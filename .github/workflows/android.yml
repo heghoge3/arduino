@@ -35,7 +35,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: vabugeode-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
+          path: |
+            android/app/build/outputs/apk/release/app-release.apk
+            android/app/build/outputs/apk/release/source-commit.txt
       - name: Локальная подпись APK
         if: env.HAS_SIGNING_KEY != 'true'
         run: echo 'Подписанные APK готовит агент локально постоянным ключом владельца. Настройка Secrets пользователем не требуется.' >> "$GITHUB_STEP_SUMMARY"
