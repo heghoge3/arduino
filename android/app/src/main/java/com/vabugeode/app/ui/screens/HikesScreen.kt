@@ -365,7 +365,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val current = vm.repo.currentTransport.key == h.device && currentStart == h.hike * 1000
     val completed = h.phase == HikeStateMsg.ENDED || h.phase == null && !current
     val headerButtonSize = 48.dp
-    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp, lineHeight = 26.sp)
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 26.sp)
     val titleInset = with(LocalDensity.current) { ((headerButtonSize - titleStyle.lineHeight.toDp()) / 2).coerceAtLeast(0.dp) }
 
     Column(
@@ -381,15 +381,24 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             IconButton(onClick = onClose, modifier = Modifier.size(headerButtonSize)) {
                 Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
             }
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.Top) {
-                    Text(h.title(), Modifier.weight(1f, fill = false).padding(top = titleInset), style = titleStyle, color = Palette.Text)
-                    IconButton(onClick = { rename = true }, modifier = Modifier.size(headerButtonSize)) {
-                        Icon(Icons.Filled.Edit, "Переименовать поход", Modifier.size(20.dp), tint = Palette.Geo)
+            Column(
+                Modifier.weight(1f).padding(start = 4.dp, top = titleInset, end = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+            ) {
+                Text(h.title(), style = titleStyle, color = Palette.Text)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        h.headingDate(completed), Modifier.weight(1f, fill = false).alignByBaseline(),
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
+                    )
+                    if (completed) {
+                        Text("· завершён", Modifier.alignByBaseline(), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                     }
                 }
-                Text(h.headingDate(completed), style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
                 if (!completed) h.label(current)?.let { HikeStatus(it) }
+            }
+            IconButton(onClick = { rename = true }, modifier = Modifier.size(headerButtonSize)) {
+                Icon(Icons.Filled.Edit, "Переименовать поход", Modifier.size(20.dp), tint = Palette.Geo)
             }
         }
 

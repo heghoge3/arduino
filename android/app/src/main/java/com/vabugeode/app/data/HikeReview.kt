@@ -6,10 +6,12 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private const val HOUR_MS = 3_600_000L
 private const val STOP_MARK_MS = 10 * 60_000L
+internal const val METERS_PER_KILOMETER = 1000.0
 
 internal data class HikeActivity(val movingMs: Long, val stoppedMs: Long, val meters: Double) {
     val paceSeconds: Int? get() = if (movingMs > 0 && meters > 0) (movingMs / meters).roundToInt() else null
@@ -47,6 +49,39 @@ internal class HikeReview(
         .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
         .distinct().map(::hour).toList()
     val fastestHourKmh = recordedHours.maxOfOrNull { it.activity.speedKmh } ?: 0.0
+    val kilometerCount = ceil(activity.meters / METERS_PER_KILOMETER).toInt()
+    private val movingTimeByDistance by lazy {
+        buildList {
+            var distance = 0.0
+            var elapsed = 0L
+            add(distance to elapsed)
+            for (sample in samples) {
+                if (sample.meters <= 0.0) continue
+                distance += sample.meters
+                elapsed += sample.endMs - sample.startMs
+                add(distance to elapsed)
+            }
+        }
+    }
+
+    fun paceBetweenDistances(fromMeters: Double, toMeters: Double): Int? {
+        val distance = toMeters - fromMeters
+        if (fromMeters < 0 || toMeters > activity.meters || !distance.isFinite() || distance <= 0.0) return null
+        val elapsed = movingTimeAt(toMeters) - movingTimeAt(fromMeters)
+        // Milliseconds per meter are numerically equal to seconds per kilometer.
+        return (elapsed / distance).roundToInt().takeIf { it > 0 }
+    }
+
+    private fun movingTimeAt(meters: Double): Double {
+        val last = movingTimeByDistance.last()
+        if (meters >= last.first) return last.second.toDouble()
+        val index = movingTimeByDistance.binarySearchBy(meters) { it.first }
+        if (index >= 0) return movingTimeByDistance[index].second.toDouble()
+        val next = -index - 1
+        val (start, startTime) = movingTimeByDistance[next - 1]
+        val (end, endTime) = movingTimeByDistance[next]
+        return startTime + (endTime - startTime) * ((meters - start) / (end - start))
+    }
 
     private fun hourIndex(timeMs: Long): Int = if (timeMs < nextHour) 0 else ((timeMs - nextHour) / HOUR_MS + 1).toInt()
 

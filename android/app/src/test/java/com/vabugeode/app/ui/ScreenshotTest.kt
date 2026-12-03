@@ -555,7 +555,7 @@ class ScreenshotTest {
         compose.waitUntil(10_000) {
             ShadowLooper.idleMainLooper()
             compose.mainClock.advanceTimeBy(100)
-            compose.onAllNodesWithText("Средний темп ходьбы").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Средний темп ходьбы", ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.mainClock.advanceTimeBy(850)
         val speedChart = hasContentDescription("График скорости по часам")
@@ -567,10 +567,14 @@ class ScreenshotTest {
         compose.onNodeWithText("Стоянки 1 ч").assertIsDisplayed()
         capture("completed-review-summary")
 
-        compose.onNodeWithText("Средний темп ходьбы").performClick()
-        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithContentDescription("График темпа по часам").assertIsDisplayed()
         compose.onNodeWithText("0 · стоянка").assertIsDisplayed()
         capture("completed-review-hours")
+        compose.onNodeWithText("По километрам").performClick()
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
+        compose.onNodeWithText("Километр 1").assertIsDisplayed()
+        capture("completed-review-kilometers")
 
         compose.mainClock.autoAdvance = true
         val slider = compose.onNodeWithContentDescription("Время на треке")

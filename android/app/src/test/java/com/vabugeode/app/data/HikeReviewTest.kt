@@ -11,6 +11,19 @@ import org.junit.Test
 
 class HikeReviewTest {
     @Test
+    fun kilometerPaceSplitsSamplesAndExcludesStopsAndGaps() {
+        val track = listOf(
+            point(0, 0), point(300, 600), point(600, 600), point(900, 1_500),
+            point(1_200, 1_900).copy(measurementGap = true),
+        )
+        val review = reviewHike(track, 0, 1_200_000, 1.0, ZoneId.of("UTC"))
+        assertEquals(2, review.kilometerCount)
+        assertEquals(433, review.paceBetweenDistances(0.0, 1_000.0))
+        assertEquals(333, review.paceBetweenDistances(1_000.0, 1_500.0))
+        assertNull(review.paceBetweenDistances(1_000.0, 2_000.0))
+    }
+
+    @Test
     fun separatesMovingTimeStopsAndMissingHours() {
         val track = (0..24).map { i -> point(i * 300, minOf(i, 12) * 300) } + point(10_800, 3600)
         val review = reviewHike(track, 0, 10_800_000, 1.0, ZoneId.of("UTC"))

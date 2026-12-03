@@ -8,7 +8,6 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -25,22 +25,25 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SegmentedButton
+import androidx.compose.material3.SegmentedButtonDefaults
+import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -70,7 +73,6 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -92,6 +94,7 @@ import com.vabugeode.app.data.HikeActivity
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.data.METERS_PER_KILOMETER
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.hikeReplay
 import com.vabugeode.app.data.isRoutePoint
@@ -118,6 +121,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -139,14 +143,14 @@ internal fun CompletedHikeReview(hike: HikeSummary, data: Pair<List<TrackPoint>,
         }
     }
     val result = completed
-    ReviewGlass(hike, end)
+    ReviewGlass(hike, end, result?.review?.activity)
     if (result == null || data == null) {
         Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         return
     }
     val review = result.review
     ActivitySummary(review)
-    HourlyPace(review)
+    PaceHistory(review)
     ReviewMap(data.first, data.second, review, result.route)
 
     val bands = remember(data.first, review.stops) {
@@ -179,17 +183,18 @@ internal fun CompletedHikeReview(hike: HikeSummary, data: Pair<List<TrackPoint>,
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewGlass(hike: HikeSummary, endMs: Long) {
+private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?) {
     val elapsed = endMs - hike.startMs
     val days = elapsed / 86_400_000L
     val (hours, minutes) = Fmt.hikeClock(elapsed % 86_400_000L).split(":")
     val distance = reviewReading(Fmt.num(hike.km) to "км")
     val duration = if (days > 0) reviewReading("$days" to "д", hours.trimStart('0').ifEmpty { "0" } to "ч", minutes to "мин")
     else reviewReading(hours.trimStart('0').ifEmpty { "0" } to "ч", minutes to "мин")
-    Column(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay().padding(horizontal = 16.dp, vertical = 13.dp)) {
+    Column(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay().padding(horizontal = 18.dp, vertical = 16.dp)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val gap = 10.dp
+            val gap = 18.dp
             val measurer = rememberTextMeasurer()
             val style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 58.sp, letterSpacing = 0.sp)
             val available = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
@@ -202,9 +207,21 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long) {
                 SectionLabel("Расстояние", Modifier.weight(1f))
                 SectionLabel("Длительность", Modifier.weight(1f))
             }
-            Row(Modifier.fillMaxWidth().padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
                 Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
                 Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+            }
+            Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
+        }
+        if (activity != null && activity.knownMs > 0) {
+            HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))
+            FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                ReviewLegend("В движении ${Fmt.duration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
+                ReviewLegend("Стоянки ${Fmt.duration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
             }
         }
     }
@@ -283,23 +300,30 @@ private fun HourlySpeedChart(review: HikeReview, modifier: Modifier, showAxes: B
 }
 
 @Composable
-private fun ActivityBar(activity: HikeActivity, modifier: Modifier) {
+private fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifier) {
     Row(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.Outline)) {
         if (activity.movingMs > 0) Box(Modifier.weight(activity.movingMs.toFloat()).height(8.dp).background(Palette.Geo))
         if (activity.stoppedMs > 0) Box(Modifier.weight(activity.stoppedMs.toFloat()).height(8.dp).background(Palette.Warn))
+        if (unknown > 0) Spacer(Modifier.weight(unknown.toFloat()).height(8.dp))
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ActivitySummary(review: HikeReview) {
+    val activity = review.activity
+    val unknown = (review.durationMs - activity.knownMs).coerceAtLeast(0)
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        ActivityBar(review.activity, Modifier.fillMaxWidth().height(8.dp))
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            ReviewLegend("В движении ${Fmt.duration(review.activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
-            ReviewLegend("Стоянки ${Fmt.duration(review.activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
+        if (activity.knownMs > 0) {
+            ActivityBar(activity, unknown, Modifier.fillMaxWidth().height(8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                val movingPercent = (100.0 * activity.movingMs / review.durationMs).roundToInt()
+                val stoppedPercent = if (unknown == 0L) 100 - movingPercent
+                else (100.0 * activity.stoppedMs / review.durationMs).roundToInt()
+                Text("$movingPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+                Text("$stoppedPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
+            }
         }
-        val unknown = review.durationMs - review.activity.knownMs
         if (unknown > 0) Text(
             "Без замеров · ${Fmt.duration(unknown)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
         )
@@ -314,61 +338,192 @@ private fun ReviewLegend(text: String, color: Color) {
     }
 }
 
+private enum class PaceMode(val title: String, val chartLabel: String) {
+    HOURS("По часам", "График темпа по часам"),
+    KILOMETERS("По километрам", "График темпа по километрам"),
+}
+
+private data class PaceSpan(val from: Double, val to: Double, val seconds: Int)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HourlyPace(review: HikeReview) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().readingPanelSurface()) {
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClick = { expanded = !expanded })
-                .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
-                .padding(horizontal = 12.dp, vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Средний темп ходьбы", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = Palette.Text)
-            val pace = review.activity.paceSeconds?.let(Fmt::pace)
-            Text(
-                if (pace == null) buildAnnotatedString { append("—") } else reviewReading(pace to "мин/км"),
-                style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 34.sp),
-                maxLines = 1, color = Palette.Geo,
-            )
-            Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, Modifier.size(18.dp), tint = Palette.Geo)
+private fun PaceHistory(review: HikeReview) {
+    var mode by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(PaceMode.HOURS) }
+    val hourly = mode == PaceMode.HOURS
+    val count = if (hourly) review.hourCount else review.kilometerCount
+    val average = review.activity.paceSeconds?.let(Fmt::pace)
+    val multiDay = review.durationMs >= 86_400_000L
+    val spans = remember(review, mode) {
+        if (hourly) {
+            review.recordedHours.mapNotNull { hour ->
+                hour.activity.paceSeconds?.takeIf { it > 0 }?.let {
+                    PaceSpan(
+                        (hour.startMs - review.startMs).toDouble() / review.durationMs,
+                        (hour.endMs - review.startMs).toDouble() / review.durationMs,
+                        it,
+                    )
+                }
+            }
+        } else {
+            // A screen has a finite number of columns. Aggregate very long traces for the plot.
+            val group = (ceil(count / 160.0).toInt()).coerceAtLeast(1)
+            (0 until count step group).mapNotNull { index ->
+                val from = index * METERS_PER_KILOMETER
+                val to = minOf((index.toLong() + group) * METERS_PER_KILOMETER, review.activity.meters)
+                review.paceBetweenDistances(from, to)?.let {
+                    PaceSpan(from / review.activity.meters, to / review.activity.meters, it)
+                }
+            }
         }
-        if (expanded) {
-            HorizontalDivider(color = Palette.Outline)
-            SectionLabel("Темп по часам", Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
-            if (review.hourCount == 0) {
-                Text("Нет замеров", Modifier.padding(start = 12.dp, bottom = 10.dp), color = Palette.TextDim)
+    }
+
+    Column(Modifier.fillMaxWidth().readingPanelSurface()) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    SectionLabel("Средний темп ходьбы")
+                    Text("Без учёта стоянок", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                }
+                Text(
+                    if (average == null) buildAnnotatedString { append("—") } else reviewReading(average to "мин/км"),
+                    style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 34.sp),
+                    maxLines = 1,
+                    color = Palette.Geo,
+                )
+            }
+            Spacer(Modifier.height(9.dp))
+            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+                // Keep distance on the left and clock time on the right, as on the hike summary.
+                val modes = listOf(PaceMode.KILOMETERS, PaceMode.HOURS)
+                modes.forEachIndexed { index, option ->
+                    SegmentedButton(
+                        selected = mode == option,
+                        onClick = { mode = option },
+                        shape = SegmentedButtonDefaults.itemShape(index, modes.size, RoundedCornerShape(7.dp)),
+                        colors = SegmentedButtonDefaults.colors(
+                            activeContainerColor = Palette.SurfaceHigh,
+                            activeContentColor = Palette.Geo,
+                            activeBorderColor = Palette.Geo.copy(alpha = 0.6f),
+                            inactiveContainerColor = Palette.Surface,
+                            inactiveContentColor = Palette.TextDim,
+                            inactiveBorderColor = Palette.Outline,
+                        ),
+                        icon = {},
+                    ) { Text(option.title, style = MaterialTheme.typography.labelMedium) }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            if (spans.isEmpty()) {
+                Text("Нет замеров темпа", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             } else {
-                PaceHoursList {
-                    items(review.hourCount) { index ->
+                val xLabels = listOf(0.0, 0.5, 1.0).map { fraction ->
+                    if (hourly) {
+                        val time = review.startMs + (review.durationMs * fraction).roundToLong()
+                        if (multiDay) Fmt.dayMonth(time) else Fmt.time(time)
+                    } else {
+                        val km = review.activity.meters * fraction / METERS_PER_KILOMETER
+                        "${Fmt.num(km, if (km % 1.0 == 0.0) 0 else 1)} км"
+                    }
+                }
+                PaceHistoryChart(spans, xLabels, mode.chartLabel)
+            }
+        }
+
+        if (count > 0) key(mode) {
+            PaceHoursList(Modifier.heightIn(max = 146.dp)) {
+                items(count) { index ->
+                    val label: String
+                    val pace: Int?
+                    val stopped: Boolean
+                    if (hourly) {
                         val hour = review.hour(index)
-                        val activity = hour.activity
-                        val date = if (review.durationMs >= 86_400_000L) "${Fmt.dayMonth(hour.startMs)}, " else ""
-                        val pace = activity.paceSeconds?.let { "${Fmt.pace(it)} мин/км" }
-                            ?: if (activity.stoppedMs > 0) "0 · стоянка" else "Нет данных"
-                        val fraction = if (review.fastestHourKmh > 0) (activity.speedKmh / review.fastestHourKmh).toFloat() else 0f
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("$date${Fmt.time(hour.startMs)}–${Fmt.time(hour.endMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                                Box(Modifier.fillMaxWidth().height(4.dp).clip(CircleShape).background(Palette.Outline)) {
-                                    if (fraction > 0f) Box(Modifier.fillMaxWidth(fraction.coerceIn(0f, 1f)).fillMaxHeight().background(Palette.Geo))
-                                }
-                            }
-                            Text(
-                                pace, Modifier.weight(0.55f), style = MaterialTheme.typography.labelMedium,
-                                color = if (activity.stoppedMs > 0 && activity.movingMs == 0L) Palette.Warn else Palette.Text,
-                                textAlign = TextAlign.End,
-                            )
-                        }
-                        if (index + 1 < review.hourCount) HorizontalDivider(color = Palette.Outline)
+                        val date = if (multiDay) "${Fmt.dayMonth(hour.startMs)}, " else ""
+                        label = "$date${Fmt.time(hour.startMs)}–${Fmt.time(hour.endMs)}"
+                        pace = hour.activity.paceSeconds
+                        stopped = hour.activity.stoppedMs > 0 && hour.activity.movingMs == 0L
+                    } else {
+                        val from = index * METERS_PER_KILOMETER
+                        val to = minOf(from + METERS_PER_KILOMETER, review.activity.meters)
+                        label = if (to - from >= METERS_PER_KILOMETER) "Километр ${index + 1}"
+                            else "${index}–${Fmt.num(to / METERS_PER_KILOMETER, 2)} км"
+                        pace = review.paceBetweenDistances(from, to)
+                        stopped = false
+                    }
+                    HorizontalDivider(color = Palette.Outline)
+                    Row(
+                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                        Text(
+                            pace?.let { "${Fmt.pace(it)} мин/км" } ?: if (stopped) "0 · стоянка" else "Нет данных",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (stopped) Palette.Warn else Palette.Text,
+                            textAlign = TextAlign.End,
+                        )
                     }
                 }
             }
         }
+        Spacer(Modifier.height(6.dp))
+    }
+}
+
+@Composable
+private fun PaceHistoryChart(spans: List<PaceSpan>, xLabels: List<String>, chartLabel: String) {
+    val fastest = spans.minOf { it.seconds }
+    val slowest = spans.maxOf { it.seconds }
+    val step = (ceil((slowest.toDouble() - fastest + 30.0) / 180.0) * 60).coerceAtLeast(60.0)
+    val minPace = (floor((fastest - 15.0) / step) * step).coerceAtLeast(0.0)
+    val maxPace = maxOf(minPace + step * 3, ceil(slowest / step) * step)
+    val measurer = rememberTextMeasurer()
+    val style = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, letterSpacing = 0.sp)
+    Canvas(Modifier.fillMaxWidth().height(135.dp).semantics { contentDescription = chartLabel }) {
+        val marks = (0..3).map { index ->
+            val seconds = minPace + (maxPace - minPace) * index / 3
+            measurer.measure(Fmt.pace(seconds.roundToInt()), style)
+        }
+        val xMarks = xLabels.map { measurer.measure(it, style) }
+        val left = marks.maxOf { it.size.width } + 7.dp.toPx()
+        val right = size.width - 2.dp.toPx()
+        val top = marks.first().size.height / 2f + 2.dp.toPx()
+        val bottom = size.height - xMarks.maxOf { it.size.height } - 6.dp.toPx()
+        if (right <= left || bottom <= top) return@Canvas
+        fun x(fraction: Double) = left + (right - left) * fraction.toFloat()
+        fun y(seconds: Int) = top + (bottom - top) * ((seconds - minPace) / (maxPace - minPace)).toFloat()
+        val grid = Palette.Geo.copy(alpha = 0.17f)
+        drawRect(Palette.SurfaceHigh, Offset(left, top), Size(right - left, bottom - top))
+        for (i in 0..6) {
+            val xx = x(i / 6.0)
+            drawLine(grid, Offset(xx, top), Offset(xx, bottom))
+        }
+        marks.forEachIndexed { i, label ->
+            val yy = top + (bottom - top) * i / 3
+            drawLine(grid, Offset(left, yy), Offset(right, yy))
+            drawText(label, topLeft = Offset(left - label.size.width - 5.dp.toPx(), yy - label.size.height / 2f))
+        }
+        xMarks.forEachIndexed { i, label ->
+            val xx = when (i) {
+                0 -> left
+                xMarks.lastIndex -> right - label.size.width
+                else -> x(0.5) - label.size.width / 2f
+            }
+            drawText(label, topLeft = Offset(xx, bottom + 4.dp.toPx()))
+        }
+        val path = Path()
+        var lastEnd = Double.NaN
+        spans.forEach { span ->
+            val yy = y(span.seconds)
+            if (span.from == lastEnd) path.lineTo(x(span.from), yy) else path.moveTo(x(span.from), yy)
+            path.lineTo(x(span.to), yy)
+            lastEnd = span.to
+        }
+        drawPixelTrace(path, Palette.Geo, width = 2.dp)
     }
 }
 
