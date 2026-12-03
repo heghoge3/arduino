@@ -1,21 +1,14 @@
 package com.vabugeode.app.ui.screens
 
-import android.os.Build
-import android.view.HapticFeedbackConstants
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.snap
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -26,29 +19,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.CustomAccessibilityAction
-import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
-import androidx.compose.ui.semantics.progressBarRangeInfo
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.model.LinkState
@@ -60,13 +44,6 @@ import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.launch
-import kotlin.math.abs
-
-private const val SWIPE_SEGMENTS = 8
-private const val SWIPE_CONFIRM_AT = 0.96f
-
-private fun completedSegments(progress: Float): Int =
-    ((progress / SWIPE_CONFIRM_AT).coerceIn(0f, 1f) * SWIPE_SEGMENTS).toInt()
 
 @Composable
 internal fun HikeControls(
@@ -86,7 +63,7 @@ internal fun HikeControls(
     val status by repo.status.collectAsStateWithLifecycle()
     val startMs by repo.hikeStartMs.collectAsStateWithLifecycle()
     val unsupported = link == LinkState.CONNECTED && firmwareConfirmed && !repo.supportsLifecycle()
-    var action by remember(repo.currentTransport.key, state?.hike, state?.revision) { mutableStateOf<Int?>(null) }
+    var showFinish by remember(repo.currentTransport.key, state?.hike, state?.revision) { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
     val enabled=confirmed && fresh && link==LinkState.CONNECTED && !busy && !pending && !stats.syncing
     val phase=state?.phase
@@ -101,7 +78,7 @@ internal fun HikeControls(
     fun sendAction(command: Int) {
         if (!enabled) return
         val expected = state
-        action = null
+        showFinish = false
         scope.launch { repo.changeHike(command, expected) }
     }
     if (phase == null && !legacyRecording && !busy && !pending && !unsupported) return
@@ -137,7 +114,7 @@ internal fun HikeControls(
                 starting = false,
                 enabled = enabled,
                 paused = paused,
-                onAction = if (legacyRecording) null else ({ action = HikeStateMsg.FINISH }),
+                onAction = if (legacyRecording) null else ({ showFinish = true }),
                 onPause = if (fullPause && !legacyRecording) ({ repo.setRecording(paused) }) else null,
             )
             val note = when {
@@ -186,29 +163,24 @@ internal fun HikeControls(
                     Modifier.fillMaxWidth().padding(top = 10.dp)) { sendAction(HikeStateMsg.START) }
             if (phase==HikeStateMsg.RECOVERY)
                 HikeActionButton("Продолжить поход", Icons.Filled.PlayArrow, Palette.Good, enabled,
-                    Modifier.fillMaxWidth().padding(top = 10.dp)) { action = HikeStateMsg.RESUME }
+                    Modifier.fillMaxWidth().padding(top = 10.dp)) { sendAction(HikeStateMsg.RESUME) }
             if (phase == HikeStateMsg.ACTIVE || phase == HikeStateMsg.RECOVERY)
                 HikeActionButton(
                     "Завершить поход", Icons.Filled.Stop, Palette.Bad, enabled,
                     Modifier.fillMaxWidth().padding(top = if (phase == HikeStateMsg.ACTIVE) 10.dp else 0.dp),
-                ) { action = HikeStateMsg.FINISH }
+                ) { showFinish = true }
         }
         if (pending && link==LinkState.CONNECTED && !busy)
             TextButton(onClick={repo.refreshInfo()}) { Text("Проверить результат") }
     }
-    when (action) {
-        HikeStateMsg.FINISH -> FinishHikeSheet(
+    if (showFinish) {
+        FinishHikeSheet(
             distanceKm = status?.distanceKm?.takeIf { phase == HikeStateMsg.ACTIVE && fresh && it.isFinite() && it >= 0 },
             elapsedMs = status?.timeUtcMs?.let { now -> startMs?.takeIf { phase == HikeStateMsg.ACTIVE && fresh && it <= now }?.let { now - it } },
             recording = status?.recording == true && phase == HikeStateMsg.ACTIVE,
             enabled = enabled,
-            onDismiss = { action = null },
+            onDismiss = { showFinish = false },
             onConfirm = { sendAction(HikeStateMsg.FINISH) },
-        )
-        HikeStateMsg.RESUME -> ResumeHikeDialog(
-            enabled = enabled,
-            onDismiss = { action = null },
-            onSwipe = { sendAction(HikeStateMsg.RESUME) },
         )
     }
 }
@@ -412,125 +384,6 @@ private fun FinishHikeSummary(distanceKm: Double?, elapsedMs: Long?, columnGap: 
                     BigValue("—", "", Palette.Geo, 44.sp)
                 } else {
                     parts.forEach { (value, unit) -> BigValue(value, unit, Palette.Geo, 44.sp) }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ResumeHikeDialog(
-    enabled: Boolean,
-    onDismiss: () -> Unit,
-    onSwipe: () -> Unit,
-) {
-    val label = "Продолжить поход"
-    val color = if (enabled) Palette.Good else Palette.TextFaint
-    val commit by rememberUpdatedState(onSwipe)
-    val shape = RoundedCornerShape(3.dp)
-    val thumbSize = 48.dp
-    val segmentGap = 4.dp
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        val view = LocalView.current
-        val tick = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            HapticFeedbackConstants.SEGMENT_TICK
-        } else {
-            HapticFeedbackConstants.CLOCK_TICK
-        }
-        Column(
-            Modifier.widthIn(max = 428.dp).fillMaxWidth().padding(horizontal = 16.dp)
-                .background(Palette.Surface, shape)
-                .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    "$label?",
-                    modifier = Modifier.weight(1f).semantics { heading() },
-                    style = MaterialTheme.typography.titleLarge,
-                    color = Palette.Text,
-                )
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Filled.Close, "Закрыть", modifier = Modifier.size(22.dp), tint = Palette.TextDim)
-                }
-            }
-            Spacer(Modifier.height(8.dp))
-            BoxWithConstraints(
-                Modifier.fillMaxWidth().height(thumbSize).testTag("hike-swipe-track"),
-            ) {
-                val travel = (maxWidth - thumbSize).coerceAtLeast(0.dp)
-                val travelPx = with(LocalDensity.current) { travel.toPx() }
-                var progress by remember { mutableFloatStateOf(0f) }
-                var dragging by remember { mutableStateOf(false) }
-                val position by animateFloatAsState(
-                    targetValue = progress, animationSpec = if (dragging) snap() else spring(), label = "swipe",
-                )
-                val litSegments = completedSegments(progress)
-                val segmentShape = RoundedCornerShape(2.dp)
-                val litSegment = Brush.verticalGradient(listOf(color.copy(alpha = 0.72f), color.copy(alpha = 0.18f)))
-                Row(
-                    Modifier.fillMaxSize().padding(start = thumbSize + segmentGap),
-                    horizontalArrangement = Arrangement.spacedBy(segmentGap),
-                ) {
-                    repeat(SWIPE_SEGMENTS) { index ->
-                        val lit = index < litSegments
-                        val segment = Modifier.weight(1f).fillMaxHeight()
-                        Box(
-                            (if (lit) segment.background(litSegment, segmentShape)
-                            else segment.background(Palette.Surface, segmentShape))
-                                .border(1.dp, if (lit) color.copy(alpha = 0.65f) else Palette.Outline, segmentShape),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            if (index == SWIPE_SEGMENTS - 1) {
-                                Icon(
-                                    Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = null,
-                                    tint = color.copy(alpha = 0.75f),
-                                    modifier = Modifier.size(14.dp),
-                                )
-                            }
-                        }
-                    }
-                }
-                Box(
-                    Modifier.align(Alignment.CenterStart).offset(x = travel * position).size(thumbSize)
-                        .background(Brush.verticalGradient(listOf(lerp(Palette.Surface, color, 0.30f), Palette.Surface)), shape)
-                        .border(1.dp, color, shape)
-                        .testTag("hike-swipe")
-                        .semantics {
-                            contentDescription = "$label. Сдвиньте вправо"
-                            progressBarRangeInfo = ProgressBarRangeInfo(litSegments.toFloat(), 0f..SWIPE_SEGMENTS.toFloat(), SWIPE_SEGMENTS - 1)
-                            if (enabled) customActions = listOf(CustomAccessibilityAction(label) { commit(); true })
-                        }
-                        .pointerInput(enabled, travelPx, view, tick) {
-                            if (!enabled || travelPx <= 0f) return@pointerInput
-                            detectHorizontalDragGestures(
-                                onDragStart = { dragging = true; progress = 0f },
-                                onDragCancel = { dragging = false; progress = 0f },
-                                onDragEnd = {
-                                    val complete = progress >= SWIPE_CONFIRM_AT
-                                    dragging = false
-                                    progress = 0f
-                                    if (complete) commit()
-                                },
-                            ) { change, delta ->
-                                change.consume()
-                                val previousSegments = completedSegments(progress)
-                                progress = (progress + delta / travelPx).coerceIn(0f, 1f)
-                                repeat(abs(completedSegments(progress) - previousSegments)) {
-                                    view.performHapticFeedback(tick)
-                                }
-                            }
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(Icons.Filled.PlayArrow, null, tint = color, modifier = Modifier.size(24.dp))
                 }
             }
         }
