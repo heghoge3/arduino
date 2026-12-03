@@ -2,9 +2,13 @@ package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material.icons.Icons
@@ -18,17 +22,20 @@ import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.data.Weather
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.roundToInt
 
@@ -43,16 +50,28 @@ internal fun WeatherPanel(vm: AppViewModel) {
         age!! < 3 * 60 * 60_000 -> "обновлено ${Fmt.time(forecast.fetchedMs)}"
         else -> "от ${Fmt.dayMonth(forecast.fetchedMs)} ${Fmt.time(forecast.fetchedMs)}"
     }
-    Panel(accent = Palette.Geo, title = "Погода", titleRight = updated) {
+    Column(Modifier.fillMaxWidth().readingPanelSurface().padding(14.dp)) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            SectionLabel("Погода", Modifier.weight(1f))
+            if (updated != null) {
+                Text(updated, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim, textAlign = TextAlign.End)
+            }
+        }
+        Spacer(Modifier.height(8.dp))
         if (forecast == null || forecast.days.isEmpty()) {
             Text(
                 "Прогноз появится, когда у телефона будут интернет и позиция",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
             )
-            return@Panel
+            return@Column
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             forecast.days.take(2).forEachIndexed { i, d ->
+                if (i == 1) VerticalDivider(Modifier.fillMaxHeight(), color = Palette.Geo.copy(alpha = 0.22f))
                 Column(Modifier.weight(1f)) {
                     Text(if (i == 0) "СЕГОДНЯ" else "ЗАВТРА", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                     Spacer(Modifier.height(4.dp))

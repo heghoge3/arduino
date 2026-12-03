@@ -161,7 +161,7 @@ class WatchService : Service() {
         }.joinToString("\n")
         val n = NotificationCompat.Builder(this, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("vabuGEOde: тревога")
+            .setContentTitle("${getString(R.string.app_name)} — тревога")
             .setContentText(text.lineSequence().first())
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
@@ -185,7 +185,7 @@ class WatchService : Service() {
     private fun watchNotification(text: String, heardMs: Long?): Notification =
         NotificationCompat.Builder(this, CH_WATCH)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle("vabuGEOde — наблюдение")
+            .setContentTitle("${getString(R.string.app_name)} — наблюдение")
             .setContentText(text)
             .setSubText(heardMs?.let { "маячок в ${Fmt.time(it)}" })
             .setOngoing(true)

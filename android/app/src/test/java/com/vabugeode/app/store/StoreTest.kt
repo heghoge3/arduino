@@ -4,8 +4,22 @@ import androidx.room.Room
 import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.demo.DemoDevice
 import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.protocol.Cmd
+import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.DeviceMsg
+import com.vabugeode.app.protocol.InfoMsg
+import com.vabugeode.app.protocol.PointMsg
+import com.vabugeode.app.protocol.PointAltitude
+import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.protocol.SyncDoneMsg
+import com.vabugeode.app.transport.Channel
+import com.vabugeode.app.transport.Packet
+import com.vabugeode.app.transport.Transport
 import com.vabugeode.app.transport.VirtualTransport
+import com.vabugeode.app.ui.components.chartBands
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.After
@@ -81,5 +95,136 @@ class StoreTest {
         val times = repo2.track.value.map { it.tsUtcMs }
         assertEquals("дубли", times.size, times.toSet().size)
         assertTrue(dev.pointCount - times.size in 0..1)
+    }
+
+    @Test
+    fun incompleteUploadAfterTwoDaysResumesFromDurableCheckpoint() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget()
+        val baseline = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        baseline.connect()
+        advanceTimeBy(1_500)
+        assertEquals(gadget.hike, dao.trackSyncThrough(gadget.key, gadget.hike))
+        baseline.use(OfflineGadget("inactive"))
+        advanceTimeBy(500)
+
+        // Two days of critical-power logging, including a one-second wake delay.
+        val expected = List(577) { gadget.hike + it * 301L }
+        gadget.times = expected
+        gadget.dropped = expected.subList(31, 535).toSet()
+        val partial = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        partial.connect()
+        advanceTimeBy(1_500)
+        assertEquals(expected.last(), dao.points(gadget.key, gadget.hike).last().ts)
+        assertEquals(gadget.hike, dao.trackSyncThrough(gadget.key, gadget.hike))
+        assertTrue(chartBands(partial.track.value).any { it.label == "нет данных" })
+        partial.use(OfflineGadget("inactive-partial"))
+        advanceTimeBy(500)
+
+        gadget.dropped = emptySet()
+        val restored = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        restored.connect()
+        advanceTimeBy(1_500)
+        assertEquals(gadget.hike, gadget.requests.last())
+        assertEquals(expected, dao.points(gadget.key, gadget.hike).map { it.ts })
+        assertEquals(expected.last(), dao.trackSyncThrough(gadget.key, gadget.hike))
+        assertTrue(chartBands(restored.track.value).none { it.label == "нет данных" })
+    }
+
+    @Test
+    fun existingHistoryWithNoCheckpointIsFetchedAgainFromTheStart() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget()
+        gadget.times = List(4) { gadget.hike + it * 1_800 }
+        val newest = gadget.point(gadget.times.last())
+        dao.putPoints(listOf(PointRow(gadget.key, gadget.hike, newest.timeUtc, Codec.encode(newest))))
+
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        repo.connect()
+        advanceTimeBy(1_500)
+
+        assertEquals(listOf(0L), gadget.requests)
+        assertEquals(gadget.times, dao.points(gadget.key, gadget.hike).map { it.ts })
+        assertEquals(gadget.times.last(), dao.trackSyncThrough(gadget.key, gadget.hike))
+    }
+
+    @Test
+    fun altitudeNegotiationBackfillsOldCopiesAndThenResumesIncrementally() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget()
+        gadget.times = listOf(gadget.hike, gadget.hike + 60)
+        val old = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        old.connect()
+        advanceTimeBy(1_500)
+        assertTrue(!gadget.altitudeRequested)
+        assertEquals(gadget.times.last(), dao.trackSyncThrough(gadget.key, gadget.hike))
+        old.use(OfflineGadget("inactive"))
+        advanceTimeBy(500)
+
+        gadget.altitudeTrack = true
+        val updated = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        updated.connect()
+        advanceTimeBy(1_500)
+        assertTrue(gadget.altitudeRequested)
+        assertEquals(0L, gadget.requests.last())
+        assertEquals(listOf(0.0, 42.0), updated.track.value.map { it.relativeAltitudeM })
+        assertEquals(gadget.times.last(), dao.trackSyncThrough(gadget.key, gadget.hike))
+        updated.use(OfflineGadget("inactive-again"))
+        advanceTimeBy(500)
+
+        val restored = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        advanceTimeBy(500)
+        assertEquals(listOf(0.0, 42.0), restored.track.value.map { it.relativeAltitudeM })
+        restored.connect()
+        advanceTimeBy(1_500)
+        assertEquals(gadget.times.last(), gadget.requests.last())
+    }
+
+    private class OfflineGadget(override val key: String = "offline-test") : Transport {
+        override val deviceName = "Offline gadget"
+        override val state = MutableStateFlow(LinkState.DISCONNECTED)
+        override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 1_024)
+        val hike = 1_790_000_000L
+        var times = listOf(hike)
+        var dropped = emptySet<Long>()
+        var altitudeTrack = false
+        var altitudeRequested = false
+        val requests = mutableListOf<Long>()
+
+        override fun connect() { state.value = LinkState.CONNECTED }
+        override fun disconnect() {
+            state.value = LinkState.DISCONNECTED
+            altitudeRequested = false
+        }
+
+        fun point(time: Long) = PointMsg(time, null, null, 0, false, 0, null, null,
+            20.0, 20.0, 50.0, 1000.0, null, null, 3200, 3, 0, null, 0, 0.0, 0.0)
+
+        private suspend fun emit(msg: DeviceMsg) {
+            incoming.emit(Packet(Channel.EVENT, Codec.encode(msg)))
+        }
+
+        override suspend fun send(data: ByteArray): Boolean {
+            when (val cmd = Codec.decodeCmd(data)) {
+                Cmd.GetInfo -> emit(InfoMsg(0, 1, if (altitudeTrack) 34 else 33, 0, 20, 100, 90,
+                    if (altitudeTrack) Proto.INFO_ALTITUDE_TRACK else 0, hike, emptyList()))
+                is Cmd.Session -> altitudeRequested = cmd.includeAltitude
+                is Cmd.SyncTrack -> {
+                    requests += cmd.sinceUtc
+                    val batch = times.filter { it >= cmd.sinceUtc }
+                    for (time in batch) if (time !in dropped) {
+                        val p = point(time)
+                        emit(if (altitudeTrack && altitudeRequested)
+                            p.copy(altitude = PointAltitude(if (time == hike) 0.0 else 42.0, 0.0, null, 0, 0, null))
+                        else p)
+                    }
+                    emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, batch.size.toLong()))
+                }
+                is Cmd.SyncMarks -> emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 0))
+                is Cmd.SyncLog -> emit(SyncDoneMsg(Proto.CMD_SYNC_LOG, 0))
+                else -> Unit
+            }
+            return true
+        }
     }
 }

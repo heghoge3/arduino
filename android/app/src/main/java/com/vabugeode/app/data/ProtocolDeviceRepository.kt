@@ -37,9 +37,11 @@ import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.protocol.LogMsg
 import com.vabugeode.app.store.PointRow
 import com.vabugeode.app.store.StoreDao
+import com.vabugeode.app.store.TrackSyncRow
 import com.vabugeode.app.store.saveState
 import com.vabugeode.app.transport.Packet
 import com.vabugeode.app.transport.Transport
+import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
@@ -105,6 +107,9 @@ class ProtocolDeviceRepository(
     fun supportsLifecycle(): Boolean = lastInfo?.let {
         it.fwMajor>0 || it.fwMinor>1 || (it.fwMinor==1 && it.fwPatch>=21)
     } == true
+    fun supportsFullPause(): Boolean = lastInfo?.let {
+        it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 35)
+    } == true
 
 
     /** Когда последний раз что-то приходило от гаджета (или сохранено в базе) */
@@ -116,6 +121,8 @@ class ProtocolDeviceRepository(
     private var connectionEpoch = 0L
     private val _statusFresh = MutableStateFlow(false)
     val statusFresh: StateFlow<Boolean> = _statusFresh
+    private val _firmwareConfirmed = MutableStateFlow(false)
+    val firmwareConfirmed: StateFlow<Boolean> = _firmwareConfirmed
     private fun hasFreshStatus(): Boolean = statusReceivedAt?.let {
         link.value == LinkState.CONNECTED && transport.state.value == LinkState.CONNECTED &&
             elapsedMs() - it in 0 until STATUS_FRESH_MS
@@ -128,7 +135,10 @@ class ProtocolDeviceRepository(
         send={ bytes -> val target=transport;val epoch=connectionEpoch
             check(target !is com.vabugeode.app.transport.BleTransport || target.negotiatedMtu>=247){"Для OTA нужен BLE MTU 247. Переподключите прибор"}
             sendLock.withLock {target===transport&&epoch==connectionEpoch&&target.send(bytes)} },
-        connected={link.value==LinkState.CONNECTED&&transport.state.value==LinkState.CONNECTED},
+        connected={
+            transport.key != VIRTUAL_ID && link.value == LinkState.CONNECTED &&
+                transport.state.value == LinkState.CONNECTED
+        },
         ready={foreground&&hasFreshStatus()&&lifecycleFresh.value&&
             lifecycle.value?.phase in listOf(HikeStateMsg.IDLE,HikeStateMsg.ENDED)&&!stats.value.syncing&&!hikeBusy.value&&!settingBusy.value})
 
@@ -146,6 +156,7 @@ class ProtocolDeviceRepository(
     private val pendingPoints = ArrayList<PointRow>()
     private val pendingMarks = ArrayList<MarkRow>()
     private val pendingLogs = ArrayList<GadgetLogRow>()
+    private val persistLock = Mutex()
     /** Последняя полученная строка журнала гаджета — догружаем только новые */
     private var logSeq = 0L
 
@@ -243,6 +254,24 @@ class ProtocolDeviceRepository(
     private var lastInfo: InfoMsg? = null
     private var hikeStartSec: Long? = null
     private var syncAfterInfo = false
+    private var altitudePackets = false
+    private class HistorySync(
+        val device: String,
+        val hike: Long,
+        val since: Long,
+        val startedAt: Long,
+        val allowFollowUp: Boolean,
+    ) {
+        var activityAt = startedAt
+        var pointsReceived = 0L
+        var through = since
+        var trackDone = false
+        var trackVerified = false
+        var marksDone = false
+    }
+    private var historySync: HistorySync? = null
+    private var historyTimeout: Job? = null
+    private var inMemoryTrackSync: TrackSyncRow? = null
 
     init {
         attach(initialTransport)
@@ -270,7 +299,13 @@ class ProtocolDeviceRepository(
         if (store != null) scope.launch {
             while (isActive) {
                 delay(1000)
-                persist()
+                try {
+                    persist()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    AppLog.e("STORE", "Не удалось записать данные: ${e.message}")
+                }
             }
         }
         scope.launch {
@@ -294,10 +329,13 @@ class ProtocolDeviceRepository(
         if (t === transport || ota.busy) return
         ota.deviceChanged(t.key)
         connectionEpoch++
+        clearHistorySync()
+        inMemoryTrackSync = null
         lifecycle.value=null; lifecycleFresh.value=false; lifecyclePending.value=false
         lifecycleReply?.second?.cancel(); lifecycleReply=null
         statusReceivedAt = null
         _statusFresh.value = false
+        _firmwareConfirmed.value = false
         scope.launch { persist(force = true) }
         transport.disconnect()
         // Загрузка из базы для прошлого источника могла ещё не закончиться — иначе она допишет
@@ -333,16 +371,21 @@ class ProtocolDeviceRepository(
     fun setLive(on: Boolean) {
         if (liveWanted == on) return
         liveWanted = on
-        if (link.value == LinkState.CONNECTED) send(Cmd.Session(live = on))
+        if (link.value == LinkState.CONNECTED && !stats.value.syncing) send(Cmd.Session(live = on))
     }
 
     /** Попрощаться: гаджет сразу вернётся к маячку и не будет ждать 60 с */
     fun bye() {
         if (link.value != LinkState.CONNECTED) return
+        val target = transport
+        val epoch = connectionEpoch
         scope.launch {
-            sendLock.withLock { transport.send(Codec.encode(Cmd.Bye)) }
+            sendLock.withLock {
+                if (target !== transport || epoch != connectionEpoch) return@launch
+                target.send(Codec.encode(Cmd.Bye))
+            }
             delay(300)
-            transport.disconnect()
+            if (target === transport && epoch == connectionEpoch) target.disconnect()
         }
     }
 
@@ -395,10 +438,10 @@ class ProtocolDeviceRepository(
         dirty = true
     }
 
-    private suspend fun persist(force: Boolean = false) {
-        val dao = store ?: return
+    private suspend fun persist(force: Boolean = false, checkpoint: TrackSyncRow? = null) = persistLock.withLock {
+        val dao = store ?: return@withLock
         val key = transport.key
-        if (key == "none") return
+        if (key == "none" && checkpoint == null) return@withLock
         val pts: List<PointRow>
         val mks: List<MarkRow>
         val lgs: List<GadgetLogRow>
@@ -407,13 +450,23 @@ class ProtocolDeviceRepository(
             mks = ArrayList(pendingMarks); pendingMarks.clear()
             lgs = ArrayList(pendingLogs); pendingLogs.clear()
         }
-        if (pts.isNotEmpty()) dao.putPoints(pts)
-        if (mks.isNotEmpty()) dao.putMarks(mks)
-        if (lgs.isNotEmpty()) {
-            dao.putGadgetLog(lgs)
-            if (lgs.size > 50) dao.trimGadgetLog(50_000)
+        try {
+            if (checkpoint != null) dao.saveTrackSync(pts, checkpoint)
+            else if (pts.isNotEmpty()) dao.putPoints(pts)
+            if (mks.isNotEmpty()) dao.putMarks(mks)
+            if (lgs.isNotEmpty()) {
+                dao.putGadgetLog(lgs)
+                if (lgs.size > 50) dao.trimGadgetLog(50_000)
+            }
+        } catch (e: Exception) {
+            synchronized(pendingPoints) {
+                pendingPoints.addAll(0, pts)
+                pendingMarks.addAll(0, mks)
+                pendingLogs.addAll(0, lgs)
+            }
+            throw e
         }
-        val seen = lastSeenMs.value ?: return
+        val seen = lastSeenMs.value ?: return@withLock
         // Состояние — раз в 30 с; сразу — при первом STATUS, при отключении и смене источника
         val firstStatus = !savedWithStatus && lastStatusBytes != null
         if (force || firstStatus || System.currentTimeMillis() - lastSavedMs > 30_000) {
@@ -425,6 +478,7 @@ class ProtocolDeviceRepository(
 
     private fun attach(t: Transport) {
         transport = t
+        altitudePackets = false
         restoreJob = if (store != null) scope.launch { restore(t.key) } else null
         transportJobs = listOf(
             scope.launch { t.incoming.collect {
@@ -436,15 +490,23 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
+                        altitudePackets = false
                         lifecycleFresh.value=false
                         statusReceivedAt = null
                         _statusFresh.value = false
+                        _firmwareConfirmed.value = false
                     }
                     link.value = st
                     if(st!=was)ota.connection(st==LinkState.CONNECTED)
                     if (st != was) AppLog.i("BLE", "${t.deviceName}: ${was.title} → ${st.title}")
                     if (st == LinkState.CONNECTED) onConnected()
-                    if (st == LinkState.DISCONNECTED && was != LinkState.DISCONNECTED) persist(force = true)
+                    if (st == LinkState.DISCONNECTED && was != LinkState.DISCONNECTED) {
+                        historySync?.let {
+                            AppLog.i("SYNC", "Связь закрыта до окончания выгрузки. Получено точек: ${it.pointsReceived}")
+                        }
+                        clearHistorySync()
+                        persist(force = true)
+                    }
                 }
             },
         )
@@ -544,9 +606,6 @@ class ProtocolDeviceRepository(
                     false
                 } else {
                     _notices.tryEmit(if (result.phase==HikeStateMsg.ENDED) "Поход завершён и сохранён на устройстве" else "Состояние похода сохранено")
-                    // A final buffered point may have been written during END.
-                    send(Cmd.SyncTrack(if (points.isEmpty()) 0 else points.lastKey()/1000))
-                    send(Cmd.SyncMarks((markMap.values.maxOfOrNull { it.tsUtcMs } ?: 0)/1000))
                     true
                 }
             }
@@ -571,13 +630,15 @@ class ProtocolDeviceRepository(
         scope.launch {
             var bytes = Codec.encode(cmd)
             if (sendLock.withLock {
+                if (target !== transport || epoch != connectionEpoch) return@launch
+                if (cmd is Cmd.Session && cmd.live && stats.value.syncing) return@launch
+                if (cmd is Cmd.Session) bytes = Codec.encode(cmd.copy(includeAltitude = altitudePackets))
                 if(cmd is Cmd.PhoneEvidence){
                     val age=cmd.ageMs+(elapsedMs()-queuedAt).coerceAtLeast(0)
                     if(age>30000 || epoch!=connectionEpoch)return@withLock false
                     bytes=Codec.encode(cmd.copy(ageMs=age))
                 }
-                target === transport && (!requireFreshStatus ||
-                    (epoch == connectionEpoch && hasFreshStatus() && recordControlsAllowed())) && target.send(bytes)
+                (!requireFreshStatus || (hasFreshStatus() && recordControlsAllowed())) && target.send(bytes)
             }) {
                 addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, bytes.toHex()))
                 stats.value = stats.value.copy(packetsOut = stats.value.packetsOut + 1)
@@ -621,7 +682,7 @@ class ProtocolDeviceRepository(
     fun refreshReadings() {
         if (link.value != LinkState.CONNECTED) return
         liveWanted = true
-        send(Cmd.Session(live = true))
+        if (!stats.value.syncing) send(Cmd.Session(live = true))
         send(Cmd.GetInfo)
     }
 
@@ -637,6 +698,97 @@ class ProtocolDeviceRepository(
         phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
         // Дальше — по ответу INFO: понять, тот же ли поход, и догрузить недостающее
         send(Cmd.GetInfo)
+    }
+
+    private fun clearHistorySync(keepSyncing: Boolean = false) {
+        historyTimeout?.cancel()
+        historyTimeout = null
+        historySync = null
+        if (!keepSyncing) stats.value = stats.value.copy(syncing = false)
+    }
+
+    private fun resumeLiveAfterHistory() {
+        send(Cmd.Session(live = liveWanted))
+        send(Cmd.SyncLog(logSeq))
+    }
+
+    private suspend fun startHistorySync(hike: Long, allowFollowUp: Boolean = true) {
+        if (historySync != null || ota.busy) return
+        val key = transport.key
+        val epoch = connectionEpoch
+        stats.value = stats.value.copy(syncing = true)
+        val needsAltitudeBackfill = altitudePackets && points.values.any { it.relativeAltitudeM == null }
+        val since = if (needsAltitudeBackfill) 0L else store?.trackSyncThrough(key, hike)
+            ?: inMemoryTrackSync?.takeIf { it.device == key && it.hike == hike }?.throughUtc
+            ?: 0L
+        if (epoch != connectionEpoch || key != transport.key || hike != hikeStartSec) return
+        val sync = HistorySync(key, hike, since, elapsedMs(), allowFollowUp)
+        historySync = sync
+        AppLog.i("SYNC", when {
+            !allowFollowUp -> "Повторная выгрузка истории"
+            since == 0L -> "Выгрузка истории с начала похода"
+            else -> "Догрузка истории от последней подтверждённой точки"
+        })
+        // POINT uses the same packet for history and live data. Keep the live stream
+        // quiet until SYNC_DONE so its count describes the batch unambiguously.
+        send(Cmd.Session(live = false))
+        send(Cmd.SyncTrack(since))
+        val lastMark = markMap.values.maxOfOrNull { it.tsUtcMs } ?: 0L
+        send(Cmd.SyncMarks(lastMark / 1000))
+        historyTimeout = scope.launch {
+            while (historySync === sync) {
+                delay(HISTORY_IDLE_TIMEOUT_MS)
+                if (historySync === sync && elapsedMs() - sync.activityAt >= HISTORY_IDLE_TIMEOUT_MS) {
+                    clearHistorySync()
+                    resumeLiveAfterHistory()
+                    AppLog.w("SYNC", "Выгрузка прервана по тайм-ауту. Точек: ${sync.pointsReceived}. Конец трека: ${sync.trackDone}, конец меток: ${sync.marksDone}")
+                    _notices.tryEmit("История загружена не полностью. Догрузка продолжится при подключении.")
+                }
+            }
+        }
+    }
+
+    private suspend fun onHistoryDone(msg: SyncDoneMsg) {
+        val sync = historySync ?: return
+        if (msg.what != Proto.CMD_SYNC_TRACK && msg.what != Proto.CMD_SYNC_MARKS) return
+        sync.activityAt = elapsedMs()
+        when (msg.what) {
+            Proto.CMD_SYNC_TRACK -> {
+                if (sync.trackDone) return
+                sync.trackDone = true
+                if (msg.count == sync.pointsReceived) {
+                    // Periodic saves and this final write share one lock. The marker
+                    // only advances in the transaction that stores the last batch.
+                    try {
+                        val checkpoint = TrackSyncRow(sync.device, sync.hike, sync.through)
+                        if (store == null) inMemoryTrackSync = checkpoint
+                        else persist(checkpoint = checkpoint)
+                        sync.trackVerified = true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.e("SYNC", "Не удалось сохранить выгрузку трека: ${e.message}")
+                    }
+                } else {
+                    AppLog.w("SYNC", "Гаджет отправил ${msg.count} точек, телефон получил ${sync.pointsReceived}")
+                }
+            }
+            Proto.CMD_SYNC_MARKS -> sync.marksDone = true
+        }
+        if (historySync !== sync || !sync.trackDone || !sync.marksDone) return
+        val fetchTail = elapsedMs() - sync.startedAt >= HISTORY_IDLE_TIMEOUT_MS
+        if (sync.allowFollowUp && (!sync.trackVerified || fetchTail)) {
+            clearHistorySync(keepSyncing = true)
+            startHistorySync(sync.hike, allowFollowUp = false)
+        } else {
+            clearHistorySync()
+            if (!sync.trackVerified) {
+                _notices.tryEmit("История загружена не полностью. Догрузка продолжится при подключении.")
+            } else {
+                AppLog.i("SYNC", "Выгрузка истории завершена. Точек в последней порции: ${sync.pointsReceived}")
+            }
+            resumeLiveAfterHistory()
+        }
     }
 
     // ---- Входящие пакеты ----
@@ -674,9 +826,8 @@ class ProtocolDeviceRepository(
                 val key=transport.key
                 store?.putHikeState(HikeStateRow(key,msg.hike,msg.revision,p.data))
                 lifecycle.value=msg; lifecycleFresh.value=true
-                if (msg.phase==HikeStateMsg.ENDED && old?.phase!=HikeStateMsg.ENDED) {
-                    send(Cmd.SyncTrack(if (points.isEmpty()) 0 else points.lastKey()/1000))
-                    send(Cmd.SyncMarks((markMap.values.maxOfOrNull { it.tsUtcMs } ?: 0)/1000))
+                if (msg.phase==HikeStateMsg.ENDED && old?.phase!=HikeStateMsg.ENDED && msg.hike == hikeStartSec) {
+                    startHistorySync(msg.hike)
                 }
                 val reply=lifecycleReply
                 if (reply!=null && reply.first==msg.operation && msg.result!=HikeStateMsg.SNAPSHOT) reply.second.complete(msg)
@@ -699,11 +850,19 @@ class ProtocolDeviceRepository(
                 onInfo(msg)
             }
             is MarkMsg -> {
+                historySync?.let { it.activityAt = elapsedMs() }
                 markMap[msg.id] = msg.toMark()
                 dirty = true
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingMarks += MarkRow(transport.key, h, msg.id, p.data) } }
             }
             is PointMsg -> {
+                historySync?.let { sync ->
+                    if (!sync.trackDone && msg.timeUtc >= sync.since) {
+                        sync.pointsReceived++
+                        sync.through = maxOf(sync.through, msg.timeUtc)
+                        sync.activityAt = elapsedMs()
+                    }
+                }
                 // В одной секунде обычная запись могла предшествовать ручной привязке.
                 // Поздняя выгрузка старой записи не должна затереть эту привязку.
                 if (points[msg.timeUtc*1000]?.src==PositionSource.START && !msg.startAnchor) return
@@ -713,14 +872,13 @@ class ProtocolDeviceRepository(
             }
             is SyncDoneMsg -> {
                 if (msg.what != Proto.CMD_SYNC_LOG || msg.count > 0) AppLog.d("SYNC", "${cmdNameByCode(msg.what)}: ${msg.count} записей")
-                if (msg.what == Proto.CMD_SYNC_MARKS) stats.value = stats.value.copy(syncing = false)
+                onHistoryDone(msg)
             }
             is AlertMsg -> {
                 // Подмену всплывашкой не показываем — она видна на Главной и на карте
                 val fresh = msg.fresh and Proto.AL_SPOOF.inv()
                 if (fresh != 0) {
                     AppLog.w("ALERT", "тревога: ${alertText(fresh)}, заряд ${msg.battPct}%")
-                    _notices.tryEmit("Тревога: ${alertText(fresh)}")
                 }
             }
             is LogMsg -> {
@@ -749,9 +907,13 @@ class ProtocolDeviceRepository(
         }
     }
 
-    private fun onInfo(m: InfoMsg) {
+    private suspend fun onInfo(m: InfoMsg) {
         if(!ota.busy && foreground)ota.check()
         val firstInfo = syncAfterInfo
+        val current = transport
+        val epoch = connectionEpoch
+        altitudePackets = m.gnssMask and Proto.INFO_ALTITUDE_TRACK != 0 &&
+            (current !is com.vabugeode.app.transport.BleTransport || current.negotiatedMtu >= Proto.STATUS_ALT_SIZE + 3)
         lastInfo = m
         if(supportsGpsPolicy2())phonePosition?.invoke()?.let{sendPhoneEvidence(it)}
         m.tempOffset100?.let { temperatureOffset100.value=it }
@@ -761,6 +923,8 @@ class ProtocolDeviceRepository(
         if (firstInfo && supportsPdr()) send(pdrSettings)
         val newHike = m.hikeStartUtc != hikeStartSec
         if (newHike) {
+            clearHistorySync()
+            inMemoryTrackSync = null
             statusReceivedAt=null; _statusFresh.value=false
             // Другой поход на устройстве: в памяти — только его точки. Что уже скачано раньше, берём из базы,
             // иначе вкладка «Графики» покажет лишь хвост, а гаджет будет заново слать весь поход
@@ -778,21 +942,16 @@ class ProtocolDeviceRepository(
             syncAfterInfo = false
             val key = transport.key
             val hike = m.hikeStartUtc
-            stats.value = stats.value.copy(syncing = true)
-            scope.launch {
-                if (newHike && hike != null) loadHike(key, hike)
-                val sincePoint = points.lastEntry()?.key?.let { it / 1000 + 1 } ?: 0
-                val sinceMark = markMap.values.maxOfOrNull { it.tsUtcMs }?.let { it / 1000 + 1 } ?: 0
-                send(Cmd.SyncTrack(sincePoint))
-                send(Cmd.SyncMarks(sinceMark))
-                send(Cmd.SetDebug(debugLog))
-                // Живой сеанс: устройство начнёт слать STATUS раз в секунду (protocol.md, порядок подключения)
-                send(Cmd.Session(live = liveWanted))
-            }
+            if (newHike && hike != null) loadHike(key, hike)
+            if (key != transport.key || epoch != connectionEpoch) return
+            send(Cmd.SetDebug(debugLog))
+            if (hike != null) startHistorySync(hike)
+            else send(Cmd.Session(live = liveWanted))
         }
         // Журнал гаджета — при каждом INFO (раз в 30 с): только новые строки
-        send(Cmd.SyncLog(logSeq))
+        if (!stats.value.syncing) send(Cmd.SyncLog(logSeq))
         info.value = buildInfo(m, status.value)
+        if (epoch == connectionEpoch && current.state.value == LinkState.CONNECTED) _firmwareConfirmed.value = true
     }
 
     private fun onStatus(m: StatusMsg) {
@@ -845,6 +1004,7 @@ class ProtocolDeviceRepository(
                 tempRaw = tempRaw ?: Double.NaN, tempCorr = tempCorr ?: Double.NaN,
                 humidity = humidity, pressureHpa = pressureHpa,
                 altBaro = altBaro ?: Double.NaN, pressureTrend3h = trend3h ?: 0.0,
+                relativeAltitudeM = relativeAltitudeM,
             ),
             power = PowerState(
                 voltage = battMv / 1000.0, currentMa = battMa, percent = battPct,
@@ -854,6 +1014,10 @@ class ProtocolDeviceRepository(
             positionSource = if ((recovering && positionSrc != 4)) PositionSource.NONE else srcOf(positionSrc),
             lat = lat?.takeUnless { positionSrc!=4 && recovering },
             lon = lon?.takeUnless { positionSrc!=4 && recovering },
+            sdOk = has(Proto.F_SD_OK),
+            lowBattery = has(Proto.F_LOW_BATT),
+            alerts = alerts,
+            timeSynced = has(Proto.F_TIME_SYNCED),
         )
     }
 
@@ -872,6 +1036,7 @@ class ProtocolDeviceRepository(
 
     companion object {
         const val STATUS_FRESH_MS = 5_000L
+        private const val HISTORY_IDLE_TIMEOUT_MS = 30_000L
         private fun sysName(s: Int) = when (s) { 0 -> "GPS"; 1 -> "BDS"; 2 -> "GLO"; else -> "GAL" }
 
         private fun srcOf(s: Int) = when (s) { 4 -> PositionSource.START; 1 -> PositionSource.GPS; 2 -> PositionSource.PDR; 3 -> PositionSource.PAUSE; else -> PositionSource.NONE }
@@ -939,7 +1104,7 @@ class ProtocolDeviceRepository(
                 else -> "Код ${c.code}"
             }
             val addr = if (c.addr != 0) "0x%02X".format(c.addr) else when (c.id) { 6 -> "SPI"; 7 -> "UART"; 9 -> "3-wire"; else -> null }
-            return SelfCheck(name, detail, level, addr)
+            return SelfCheck(name, detail, level, addr, id = c.id, code = c.code)
         }
 
         fun msgName(m: Any): String = when (m) {
@@ -1015,7 +1180,7 @@ internal fun PointMsg.toTrackPoint(): TrackPoint {
     val recoveryOnly = gpsPolicy<2 && GpsEvidence.recoveryOnly(spoofMask)
     val recovering = recoveryOnly && !startAnchor
     return TrackPoint(
-        gpsPolicy=gpsPolicy,breakBefore=breakBefore,uncertain=uncertain,
+        gpsPolicy=gpsPolicy,breakBefore=breakBefore || measurementGap,uncertain=uncertain,measurementGap=measurementGap,
         tsUtcMs = timeUtc * 1000, lat = if (recovering) Double.NaN else lat ?: Double.NaN,
         lon = if (recovering) Double.NaN else lon ?: Double.NaN,
         altGps = altGps.takeUnless { recovering }, sats = sats, hdop = hdop ?: 99.9,
@@ -1024,6 +1189,7 @@ internal fun PointMsg.toTrackPoint(): TrackPoint {
         spoofLat = spoofLat.takeUnless { recoveryOnly }, spoofLon = spoofLon.takeUnless { recoveryOnly },
         tempRaw = tempRaw ?: Double.NaN, tempCorr = tempCorr ?: Double.NaN, humidity = humidity,
         pressureHpa = pressureHpa, altBaro = altBaro ?: Double.NaN,
+        relativeAltitudeM = altitude?.let { it.relativeM ?: Double.NaN },
         battV = battMv / 1000.0, battMa = 0.0, battPercent = battPct,
         steps = steps.toInt(), headingDeg = headingDeg,
         src = if (recovering) PositionSource.NONE else if (startAnchor) PositionSource.START else srcOfCode(src), markId = null,

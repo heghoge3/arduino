@@ -1,0 +1,169 @@
+package com.vabugeode.app.data
+
+import com.vabugeode.app.model.PositionSource
+import com.vabugeode.app.model.TrackPoint
+import java.time.Instant
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+private const val HOUR_MS = 3_600_000L
+private const val STOP_MARK_MS = 10 * 60_000L
+
+internal data class HikeActivity(val movingMs: Long, val stoppedMs: Long, val meters: Double) {
+    val paceSeconds: Int? get() = if (movingMs > 0 && meters > 0) (movingMs / meters).roundToInt() else null
+    val speedKmh: Double get() = if (movingMs > 0) meters * 3600 / movingMs else 0.0
+    val knownMs get() = movingMs + stoppedMs
+}
+
+internal data class HikeHour(val startMs: Long, val endMs: Long, val activity: HikeActivity)
+
+internal data class HikeStop(val startMs: Long, val endMs: Long, val position: TrackPoint?)
+
+internal data class AltitudeReview(
+    val samples: List<Pair<Long, Double>>,
+    val ascentM: Double?,
+    val descentM: Double?,
+)
+
+internal data class ActivitySample(val startMs: Long, val endMs: Long, val meters: Double)
+
+internal class HikeReview(
+    val startMs: Long,
+    val endMs: Long,
+    private val samples: List<ActivitySample>,
+    val stops: List<HikeStop>,
+    val altitude: AltitudeReview,
+    zone: ZoneId,
+) {
+    val durationMs = endMs - startMs
+    val activity = activityBetween(startMs, endMs)
+    private val nextHour = Instant.ofEpochMilli(startMs).atZone(zone).truncatedTo(ChronoUnit.HOURS)
+        .plusHours(1).toInstant().toEpochMilli()
+    val hourCount = if (durationMs <= 0) 0 else
+        (1 + ((endMs - nextHour + HOUR_MS - 1).coerceAtLeast(0) / HOUR_MS)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+    val recordedHours = samples.asSequence()
+        .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
+        .distinct().map(::hour).toList()
+    val fastestHourKmh = recordedHours.maxOfOrNull { it.activity.speedKmh } ?: 0.0
+
+    private fun hourIndex(timeMs: Long): Int = if (timeMs < nextHour) 0 else ((timeMs - nextHour) / HOUR_MS + 1).toInt()
+
+    fun hour(index: Int): HikeHour {
+        val from = if (index == 0) startMs else nextHour + (index - 1) * HOUR_MS
+        val to = minOf(endMs, nextHour + index * HOUR_MS)
+        return HikeHour(from, to, activityBetween(from, to))
+    }
+
+    private fun activityBetween(from: Long, to: Long): HikeActivity {
+        var moving = 0L
+        var stopped = 0L
+        var meters = 0.0
+        val match = samples.binarySearchBy(from) { it.endMs }
+        val first = if (match < 0) -match - 1 else match + 1
+        for (i in first until samples.size) {
+            val sample = samples[i]
+            if (sample.startMs >= to) break
+            val duration = minOf(to, sample.endMs) - maxOf(from, sample.startMs)
+            if (sample.meters > 0) {
+                moving += duration
+                meters += sample.meters * duration / (sample.endMs - sample.startMs)
+            } else stopped += duration
+        }
+        return HikeActivity(moving, stopped, meters)
+    }
+}
+
+internal fun reviewHike(
+    track: List<TrackPoint>, startMs: Long, endMs: Long, strideMeters: Double, zone: ZoneId = ZoneId.systemDefault(),
+): HikeReview {
+    val samples = ArrayList<ActivitySample>()
+    val stops = ArrayList<HikeStop>()
+    val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
+    val hasSteps = track.any { it.steps > 0 }
+    var lastPosition: TrackPoint? = null
+    var stop: HikeStop? = null
+    fun finishStop() {
+        stop?.takeIf { it.endMs - it.startMs > STOP_MARK_MS }?.let(stops::add)
+        stop = null
+    }
+    for (i in 1 until track.size) {
+        val from = track[i - 1]
+        val to = track[i]
+        if (from.isRoutePoint()) lastPosition = from
+        val continuous = continuousForPace(from, to)
+        val meters = if (continuous) movingSampleMeters(from, to, hasSteps, stride) else 0.0
+        val stationary = continuous && meters == 0.0 &&
+            (hasSteps || (from.src == PositionSource.GPS && to.src == PositionSource.GPS &&
+                from.isRoutePoint() && to.isRoutePoint() && from.speedKmh in 0.0..<1.0 && to.speedKmh in 0.0..<1.0))
+        val a = maxOf(from.tsUtcMs, startMs)
+        val b = minOf(to.tsUtcMs, endMs)
+        if (b <= a || meters <= 0 && !stationary) {
+            finishStop()
+            continue
+        }
+        samples += ActivitySample(a, b, meters * (b - a) / (to.tsUtcMs - from.tsUtcMs))
+        if (!stationary) {
+            finishStop()
+            continue
+        }
+        stop = stop?.copy(endMs = b) ?: HikeStop(a, b, lastPosition?.takeIf { a - it.tsUtcMs in 0..MAX_SAMPLE_GAP_MS })
+    }
+    finishStop()
+    return HikeReview(startMs, endMs.coerceAtLeast(startMs), samples, stops, reviewAltitude(track, startMs), zone)
+}
+
+private fun reviewAltitude(track: List<TrackPoint>, startMs: Long): AltitudeReview {
+    val pressure = hikeStartPressure(track, startMs)
+    val samples = ArrayList<Pair<Long, Double>>()
+    var ascent = 0.0
+    var descent = 0.0
+    var anchor = Double.NaN
+    var extreme = Double.NaN
+    var direction = 0
+    var compared = false
+
+    fun endSegment() {
+        if (direction > 0) ascent += extreme - anchor
+        if (direction < 0) descent += anchor - extreme
+        anchor = Double.NaN
+        direction = 0
+    }
+    for ((i, point) in track.withIndex()) {
+        val altitude = point.relativeAltitudeM ?: altitudeFromStart(point.pressureHpa, pressure)
+        val gap = i > 0 && (point.measurementGap || point.src == PositionSource.PAUSE && point.breakBefore ||
+            point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)
+        if (gap || !altitude.isFinite()) endSegment()
+        if (!altitude.isFinite()) continue
+        samples += point.tsUtcMs to altitude
+        if (anchor.isNaN()) {
+            anchor = altitude
+            extreme = altitude
+            continue
+        }
+        compared = true
+        // Не суммируем шум датчика около вершины или подножия.
+        when {
+            direction == 0 && abs(altitude - anchor) >= 3.0 -> {
+                direction = if (altitude > anchor) 1 else -1
+                extreme = altitude
+            }
+            direction > 0 && altitude > extreme || direction < 0 && altitude < extreme -> extreme = altitude
+            direction > 0 && extreme - altitude >= 3.0 -> {
+                ascent += extreme - anchor
+                anchor = extreme
+                extreme = altitude
+                direction = -1
+            }
+            direction < 0 && altitude - extreme >= 3.0 -> {
+                descent += anchor - extreme
+                anchor = extreme
+                extreme = altitude
+                direction = 1
+            }
+        }
+    }
+    endSegment()
+    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared })
+}

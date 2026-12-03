@@ -11,9 +11,11 @@ int main() {
   gps.set(true, 100);
   assert(gps.wanted(false, false, 101));  // на стоянке не выключается следующим тиком
   assert(!gps.wanted(false, true, 102));  // защита аккумулятора важнее консоли
+  assert(gps.wanted(true, true, 103));    // автоматический поиск точки при критическом заряде
   assert(!gps.wanted(false, false, 600100));
   gps.set(false, 700000);
   assert(!gps.wanted(true, false, 700001));
+  assert(!gps.wanted(true, true, 700001));
   gps.clear();
   assert(gps.wanted(true, false, 700002));
   gps.set(true, UINT32_MAX - 100);

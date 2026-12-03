@@ -6,10 +6,12 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -45,31 +47,33 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
-import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.round
 
 /** Ряд данных для графика: (время UTC мс, значение). */
 data class ChartSeries(
     val points: List<Pair<Long, Double>>,
     val color: Color,
     val label: String,
-    val dashed: Boolean = false,
-    val fill: Boolean = true,
 )
+
+internal data class RecentChartScale(val startMs: Long, val endMs: Long, val endLabel: String)
 
 /**
  * Линейный график по времени. Умеет: восходы и закаты (солнышки), затенение ночей,
@@ -77,7 +81,7 @@ data class ChartSeries(
  * «ползунок» пальцем с подсказкой значения.
  */
 @Composable
-fun LineChart(
+internal fun LineChart(
     series: List<ChartSeries>,
     modifier: Modifier = Modifier,
     unit: String = "",
@@ -86,35 +90,48 @@ fun LineChart(
     showAxes: Boolean = true,
     interactive: Boolean = true,
     bands: List<ChartBand> = emptyList(),
+    readingTimeMs: Long? = null,
+    showBackground: Boolean = true,
+    recentScale: RecentChartScale? = null,
+    compactHeader: (@Composable (controls: @Composable () -> Unit) -> Unit)? = null,
 ) {
     val measurer = rememberTextMeasurer()
+    val restarts = remember(bands) { bands.filter { it.restart }.map { it.endMs }.sorted() }
     var touchX by remember { mutableStateOf<Float?>(null) }
     // Линия прорисовывается слева направо один раз — при первом показе графика
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
 
     val all = series.flatMap { it.points }
-    if (all.size < 2) {
-        Canvas(modifier) {}
+    val readingTimeLabel = readingTimeMs?.let { "Замер · ${Fmt.dayMonth(it)}, ${Fmt.time(it)}" }
+    if (all.size < 2 && recentScale == null) {
+        if (readingTimeLabel != null) Text(readingTimeLabel, color = Palette.TextDim, fontSize = 11.sp)
+        else Canvas(modifier) {}
         return
     }
-    val fullStart = all.minOf { it.first }
-    val fullEnd = max(all.maxOf { it.first }, fullStart + 60_000)
+    val fullStart = recentScale?.startMs ?: all.minOf { it.first }
+    val fullEnd = max(recentScale?.endMs ?: all.maxOf { it.first }, fullStart + 60_000)
     val fullSpan = fullEnd - fullStart
     var viewport by remember(fullStart) { mutableStateOf(ChartViewport()) }
     val minimumSpan = max(1.0 / 64, min(60_000.0 / fullSpan, 1.0))
     val currentMinimum by rememberUpdatedState(minimumSpan)
-    val t0 = fullStart + (viewport.start * fullSpan).toLong()
-    val t1 = max(t0 + 1, fullStart + ((viewport.start + viewport.span) * fullSpan).toLong())
+    val t0 = recentScale?.startMs ?: (fullStart + (viewport.start * fullSpan).toLong())
+    val t1 = recentScale?.endMs ?: max(t0 + 1, fullStart + ((viewport.start + viewport.span) * fullSpan).toLong())
+    val zone = ZoneId.systemDefault()
+    val timeTicks = remember(t0, t1, zone, showAxes) {
+        if (showAxes) chartTimeTicks(t0, t1, zone) else emptyList()
+    }
     val visibleSeries = series.map { it.copy(points = chartWindowPoints(it.points, t0, t1)) }
     val visible = visibleSeries.flatMap { it.points }
-    var vMin = visible.minOf { it.second }
-    var vMax = visible.maxOf { it.second }
+    var vMin = visible.minOfOrNull { it.second } ?: 0.0
+    var vMax = visible.maxOfOrNull { it.second } ?: 1.0
     if (vMax - vMin < 1e-6) { vMin -= 1; vMax += 1 }
     val padV = (vMax - vMin) * 0.12
     vMin -= padV; vMax += padV
 
-    val axisStyle = TextStyle(color = Palette.TextFaint, fontSize = 10.sp)
+    val axisStyle = TextStyle(color = Palette.TextDim, fontSize = 10.sp)
+    val recentSpan = (t1 - t0).takeIf { recentScale != null }
+    val recentLabelStyle = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, fontSize = 10.sp, letterSpacing = 0.sp)
     val gestureMod = if (interactive) Modifier.pointerInput(fullStart, showAxes) {
         awaitEachGesture {
             val down = awaitFirstDown()
@@ -163,34 +180,58 @@ fun LineChart(
         }
     } else Modifier
 
+    val controls: @Composable () -> Unit = {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val buttonSize = if (compactHeader != null) Modifier.width(32.dp) else Modifier
+            IconButton(onClick = { viewport = viewport.transform(0.5, 0.5, 0.0, minimumSpan) },
+                modifier = buttonSize, enabled = viewport.zoomed) {
+                Icon(Icons.Default.Remove, contentDescription = "Отдалить график", modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = { viewport = viewport.transform(2.0, 0.5, 0.0, minimumSpan) },
+                modifier = buttonSize, enabled = viewport.span > minimumSpan + 0.000001) {
+                Icon(Icons.Default.Add, contentDescription = "Приблизить график", modifier = Modifier.size(19.dp))
+            }
+            IconButton(onClick = { viewport = ChartViewport(); touchX = null }, modifier = buttonSize, enabled = viewport.zoomed) {
+                Icon(Icons.Default.Restore, contentDescription = "Показать весь период", modifier = Modifier.size(19.dp))
+            }
+        }
+    }
+    val hasSolarMarker = sun?.events?.any {
+        it.timeMs in t0..t1 && (it.kind == SunSchedule.Kind.SUNRISE || it.kind == SunSchedule.Kind.SUNSET)
+    } == true
     Column(modifier) {
-        if (interactive && showAxes) Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("${Fmt.num(viewport.zoom, 1)}×", color = Palette.TextDim, fontSize = 11.sp)
-            Spacer(Modifier.weight(1f))
-            IconButton(onClick = { viewport = viewport.transform(0.5, 0.5, 0.0, minimumSpan) }, enabled = viewport.zoomed) {
-                Icon(Icons.Default.Remove, contentDescription = "Отдалить график", tint = Palette.TextDim)
-            }
-            IconButton(onClick = { viewport = viewport.transform(2.0, 0.5, 0.0, minimumSpan) }, enabled = viewport.span > minimumSpan + 0.000001) {
-                Icon(Icons.Default.Add, contentDescription = "Приблизить график", tint = Palette.TextDim)
-            }
-            IconButton(onClick = { viewport = ChartViewport(); touchX = null }, enabled = viewport.zoomed) {
-                Icon(Icons.Default.Restore, contentDescription = "Показать весь период", tint = Palette.TextDim)
+        if (interactive && showAxes) {
+            if (compactHeader != null) compactHeader(controls)
+            else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    if (readingTimeLabel != null) Text(readingTimeLabel, color = Palette.TextDim, fontSize = 11.sp)
+                    if (readingTimeLabel == null || viewport.zoomed) {
+                        Text("${Fmt.num(viewport.zoom, 1)}×", color = Palette.TextDim, fontSize = 11.sp)
+                    }
+                }
+                controls()
             }
         }
     Canvas(Modifier.weight(1f).fillMaxWidth().then(gestureMod).semantics {
-        contentDescription = "График"
-        stateDescription = "Масштаб ${Fmt.num(viewport.zoom, 1)}"
+        contentDescription = if (recentSpan != null) "График температуры за ${recentTimeLabel(recentSpan)}" else "График"
+        stateDescription = recentScale?.endLabel ?: "Масштаб ${Fmt.num(viewport.zoom, 1)}"
     }) {
 
-        val left = if (showAxes) 40.dp.toPx() else 0f
-        val bottom = if (showAxes) 20.dp.toPx() else 0f
-        val top = if (showAxes) 32.dp.toPx() else 4.dp.toPx()  // сверху место под солнышки и время над ними
-        val right = 6.dp.toPx()
+        val left = if (showAxes) 40.dp.toPx() else if (recentScale != null) 3.dp.toPx() else 0f
+        val bottom = if (showAxes || recentScale != null) 20.dp.toPx() else 0f
+        val top = when {
+            showAxes && sun != null && (compactHeader == null || hasSolarMarker) -> 32.dp.toPx()
+            showAxes -> 8.dp.toPx()
+            else -> 4.dp.toPx()
+        }
+        val right = if (recentScale != null) left else 6.dp.toPx()
         val w = size.width - left - right
         val h = size.height - top - bottom
 
         fun x(t: Long) = left + ((t - t0).toFloat() / (t1 - t0).toFloat()) * w
         fun y(v: Double) = top + ((vMax - v) / (vMax - vMin)).toFloat() * h
+
+        if (showBackground && w > 0 && h > 0) drawOscilloscopeBackground(left, top, w, h)
 
         // Ночь: от конца вечерних сумерек до начала утренних; сумерки — плавным переходом
         if (sun != null) {
@@ -234,36 +275,61 @@ fun LineChart(
         }
 
         // Сетка и подписи по Y
+        if (recentScale != null) {
+            val grid = Palette.Geo.copy(alpha = 0.12f)
+            for (division in 0..12) {
+                val xx = left + w * division / 12
+                drawLine(grid, Offset(xx, top), Offset(xx, top + h))
+            }
+            for (division in 0..5) {
+                val yy = top + h * division / 5
+                drawLine(grid, Offset(left, yy), Offset(left + w, yy))
+            }
+            val baseline = top + h
+            drawLine(Palette.Geo.copy(alpha = 0.28f), Offset(left, baseline), Offset(left + w, baseline))
+            val labelTop = baseline + 5.dp.toPx()
+            val span = t1 - t0
+            val first = measurer.measure(if (span < 1_000) "0 с" else "−${recentTimeLabel(span)}", recentLabelStyle)
+            val last = measurer.measure(recentScale.endLabel, recentLabelStyle)
+            val rightX = left + w - last.size.width
+            drawText(first, topLeft = Offset(left, labelTop))
+            drawText(last, topLeft = Offset(rightX, labelTop))
+        }
         if (showAxes) {
             val step = niceStep((vMax - vMin) / 4)
+            val grid = Color(0xFF9CBDB5)
+            val minor = step / 5
+            val first = ceil(vMin / minor).toInt()
+            val last = floor(vMax / minor).toInt()
+            for (division in first..last) {
+                if (division % 5 == 0) continue
+                val yy = y(division * minor)
+                drawLine(grid.copy(alpha = 0.08f), Offset(left, yy), Offset(left + w, yy))
+            }
             var v = ceil(vMin / step) * step
             while (v <= vMax) {
                 val yy = y(v)
                 drawLine(
-                    Palette.Outline, Offset(left, yy), Offset(left + w, yy), strokeWidth = 1f,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 6f)),
+                    grid.copy(alpha = 0.22f), Offset(left, yy), Offset(left + w, yy), strokeWidth = 1f,
                 )
                 val label = Fmt.num(v, if (step < 1) 1 else 0)
                 val tl = measurer.measure(label, axisStyle)
                 drawText(tl, topLeft = Offset(left - tl.size.width - 6.dp.toPx(), yy - tl.size.height / 2))
                 v += step
             }
-            // Подписи времени по X: каждый час (или полчаса на коротком интервале)
-            val stepMs = chartTimeStep(t1 - t0)
-            val zone = ZoneId.systemDefault()
-            val offset = zone.rules.getOffset(Instant.ofEpochMilli(t0)).totalSeconds * 1000L
-            var t = (floor((t0 + offset).toDouble() / stepMs).toLong() + 1) * stepMs - offset
             // Подпись, которая налезла бы на предыдущую, пропускаем (узкий экран, длинный поход)
             var lastRight = Float.NEGATIVE_INFINITY
-            while (t < t1) {
-                val xx = x(t)
-                val tl = measurer.measure(if (stepMs < 60_000) Fmt.timeSec(t) else Fmt.time(t), axisStyle)
+            for (tick in timeTicks) {
+                val xx = x(tick.timeMs)
+                if (xx > left && xx < left + w) {
+                    drawLine(grid.copy(alpha = 0.18f), Offset(xx, top), Offset(xx, top + h))
+                }
+                val tl = measurer.measure(tick.label, axisStyle)
                 val l = xx - tl.size.width / 2
                 if (l > left && xx + tl.size.width / 2 < left + w && l > lastRight + 6.dp.toPx()) {
                     drawText(tl, topLeft = Offset(l, top + h + 4.dp.toPx()))
                     lastRight = l + tl.size.width
                 }
-                t += stepMs
             }
         }
 
@@ -297,8 +363,10 @@ fun LineChart(
 
         // Ряды
         val maxPts = max(60, (w / 2.5f).toInt())
-        clipRect(left = left, top = top, right = left + w * reveal.value, bottom = top + h) {
-            visibleSeries.forEach { s -> drawSeries(s, maxPts, ::x, ::y, top + h) }
+        val stepped = recentScale != null
+        val edge = if (stepped) 2.dp.toPx() else 0f
+        clipRect(left = left - edge, top = top, right = left + (w + edge) * reveal.value, bottom = top + h) {
+            visibleSeries.forEach { s -> drawSeries(s, maxPts, ::x, ::y, top + h, restarts, compact = !showAxes, stepped = stepped) }
         }
 
         // Ползунок
@@ -306,23 +374,35 @@ fun LineChart(
         if (tx != null && tx in left..(left + w)) {
             val t = t0 + ((tx - left) / w * (t1 - t0)).toLong()
             drawLine(Palette.TextDim, Offset(tx, top), Offset(tx, top + h), strokeWidth = 1.dp.toPx())
-            val lines = mutableListOf(Fmt.time(t))
+            val lines = mutableListOf(Fmt.dateTime(t))
             series.forEach { s ->
-                val p = nearest(s.points, t) ?: return@forEach
-                drawCircle(Palette.Bg, 6.dp.toPx(), Offset(x(p.first).coerceIn(left, left + w), y(p.second)))
-                drawCircle(s.color, 4.dp.toPx(), Offset(x(p.first).coerceIn(left, left + w), y(p.second)))
+                val p = chartPointAt(s.points, t, restarts) ?: return@forEach
+                if (p.first in t0..t1) {
+                    val center = Offset(x(p.first), y(p.second))
+                    drawCircle(Palette.Bg, 6.dp.toPx(), center)
+                    drawCircle(s.color, 4.dp.toPx(), center)
+                }
                 lines += "${s.label}: ${Fmt.num(p.second, digits)} $unit"
             }
+            if (lines.size == 1) lines += "Нет данных"
             val text = lines.joinToString("\n")
             val tl = measurer.measure(text, TextStyle(color = Palette.Text, fontSize = 11.sp))
             val pad = 6.dp.toPx()
             val bw = tl.size.width + pad * 2
-            val bx = if (tx + bw + 8.dp.toPx() < left + w) tx + 8.dp.toPx() else tx - bw - 8.dp.toPx()
+            val gap = 8.dp.toPx()
+            val preferredX = if (tx + bw + gap < left + w) tx + gap else tx - bw - gap
+            val bx = preferredX.coerceIn(left, (left + w - bw).coerceAtLeast(left))
             drawRoundRect(Palette.SurfaceHigh, Offset(bx, top + 4.dp.toPx()), Size(bw, tl.size.height + pad * 2), CornerRadius(8.dp.toPx()))
             drawText(tl, topLeft = Offset(bx + pad, top + 4.dp.toPx() + pad))
         }
     }
     }
+}
+
+private fun recentTimeLabel(ms: Long): String = when {
+    ms < 60_000 -> "${ms / 1_000} с"
+    ms % 3_600_000 < 60_000 -> "${ms / 3_600_000} ч"
+    else -> Fmt.duration(ms)
 }
 
 private val NIGHT = Color(0x4A2A2F66)
@@ -346,7 +426,27 @@ private fun DrawScope.drawSun(cx: Float, horizon: Float, r: Float, c: Color, ris
     }
     drawPath(p, c)
 }
-private const val GAP_MS = 5 * 60_000L
+private fun DrawScope.drawOscilloscopeBackground(left: Float, top: Float, width: Float, height: Float) {
+    val origin = Offset(left, top)
+    val bounds = Size(width, height)
+    drawRect(
+        Brush.radialGradient(
+            0f to Color(0xFF223839), 0.65f to Color(0xFF15282C), 1f to Color(0xFF0C171D),
+            center = Offset(left + width * 0.5f, top + height * 0.44f),
+            radius = maxOf(width, height) * 0.66f,
+        ), origin, bounds,
+    )
+    val shade = Color.Black.copy(alpha = 0.42f)
+    drawRect(
+        Brush.verticalGradient(0f to shade, 0.07f to Color.Transparent, 0.92f to Color.Transparent, 1f to shade,
+            startY = top, endY = top + height), origin, bounds,
+    )
+    drawRect(
+        Brush.horizontalGradient(0f to shade, 0.06f to Color.Transparent, 0.94f to Color.Transparent, 1f to shade,
+            startX = left, endX = left + width), origin, bounds,
+    )
+    drawRect(Color(0xFF6A8B87).copy(alpha = 0.26f), origin, bounds, style = Stroke(width = 1.dp.toPx()))
+}
 
 private fun DrawScope.drawSeries(
     s: ChartSeries,
@@ -354,40 +454,70 @@ private fun DrawScope.drawSeries(
     x: (Long) -> Float,
     y: (Double) -> Float,
     baseY: Float,
+    restarts: List<Long>,
+    compact: Boolean,
+    stepped: Boolean,
 ) {
-    val pts = downsample(s.points, maxPts)
-    if (pts.size < 2) return
+    val pts = downsample(s.points, maxPts, restarts)
+    if (pts.isEmpty() || !stepped && pts.size < 2) return
     val line = Path()
     val fill = Path()
     var started = false
     var segStartX = 0f
     var lastX = 0f
+    var lastY = 0f
+    val pixel = pixelTraceStep.toPx()
+    fun snap(value: Float) = round(value / pixel) * pixel
     for (p in pts) {
-        val xx = x(p.t); val yy = y(p.v)
+        val xx = x(p.t)
+        val yy = if (stepped) snap(y(p.v)) else y(p.v)
         if (!started || p.breakBefore) {
-            if (started && s.fill) { fill.lineTo(lastX, baseY); fill.lineTo(segStartX, baseY); fill.close() }
+            if (started) {
+                fill.lineTo(lastX, baseY)
+                fill.lineTo(segStartX, baseY)
+                fill.close()
+            }
             line.moveTo(xx, yy)
             fill.moveTo(xx, yy)
             segStartX = xx
             started = true
+        } else if (stepped) {
+            val stepX = snap((lastX + xx) / 2).coerceIn(lastX, xx)
+            line.lineTo(stepX, lastY)
+            line.lineTo(stepX, yy)
+            line.lineTo(xx, yy)
         } else {
             line.lineTo(xx, yy)
             fill.lineTo(xx, yy)
         }
         lastX = xx
+        lastY = yy
     }
-    if (s.fill) {
-        fill.lineTo(lastX, baseY); fill.lineTo(segStartX, baseY); fill.close()
-        drawPath(fill, Brush.verticalGradient(listOf(s.color.copy(alpha = 0.28f), s.color.copy(alpha = 0f))))
+    if (stepped) {
+        drawPixelTrace(line, s.color)
+        drawCircle(s.color, 1.8.dp.toPx(), Offset(lastX, lastY))
+        return
     }
+    fill.lineTo(lastX, baseY)
+    fill.lineTo(segStartX, baseY)
+    fill.close()
+    drawPath(fill, Brush.verticalGradient(listOf(s.color.copy(alpha = 0.12f), s.color.copy(alpha = 0f))))
+
+    val glowScale = if (compact) 0.72f else 1f
+    drawPath(line, s.color.copy(alpha = 0.08f), style = Stroke((9 * glowScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(line, s.color.copy(alpha = 0.15f), style = Stroke((6 * glowScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+    drawPath(line, s.color.copy(alpha = 0.23f), style = Stroke((3.8f * glowScale).dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
     drawPath(
-        line, s.color,
-        style = Stroke(
-            width = (if (s.dashed) 1.5f else 2.5f) * density,
-            cap = StrokeCap.Round, join = StrokeJoin.Round,
-            pathEffect = if (s.dashed) PathEffect.dashPathEffect(floatArrayOf(10f, 8f)) else null,
-        ),
+        line, lerp(s.color, Color.White, 0.22f),
+        style = Stroke(2.1.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round),
     )
+}
+
+internal val pixelTraceStep = 1.5.dp
+
+internal fun DrawScope.drawPixelTrace(path: Path, color: Color, width: Dp = 1.dp) {
+    drawPath(path, color.copy(alpha = 0.15f), style = Stroke((width + 2.5.dp).toPx()))
+    drawPath(path, lerp(color, Color.White, 0.18f), style = Stroke(width.toPx()))
 }
 
 /** Точка после прореживания; breakBefore — перед ней в исходных данных был пропуск. */
@@ -397,7 +527,7 @@ private class ChartPt(val t: Long, val v: Double, val breakBefore: Boolean)
  * Прореживание по времени: среднее в корзинах одинаковой длительности.
  * Разрыв рисуем только там, где он был в исходных данных (а не из-за редкой записи на стоянке).
  */
-private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int): List<ChartPt> {
+private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>): List<ChartPt> {
     if (points.isEmpty()) return emptyList()
     val t0 = points.first().first
     val span = max(1L, points.last().first - t0)
@@ -405,31 +535,19 @@ private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int): List<Char
     val out = ArrayList<ChartPt>(min(points.size, maxPts + 8))
     var i = 0
     while (i < points.size) {
-        val brk = i > 0 && points[i].first - points[i - 1].first > GAP_MS
+        val brk = i > 0 && chartHasGap(points[i - 1].first, points[i].first, restarts)
         val bucketEnd = points[i].first + bucketMs
         var sumV = 0.0
         var sumT = 0L
         var n = 0
         var j = i
-        while (j < points.size && (j == i || (points[j].first <= bucketEnd && points[j].first - points[j - 1].first <= GAP_MS))) {
+        while (j < points.size && (j == i || (points[j].first <= bucketEnd && !chartHasGap(points[j - 1].first, points[j].first, restarts)))) {
             sumV += points[j].second; sumT += points[j].first; n++; j++
         }
         out.add(ChartPt(sumT / n, sumV / n, brk))
         i = j
     }
     return out
-}
-
-private fun nearest(points: List<Pair<Long, Double>>, t: Long): Pair<Long, Double>? {
-    if (points.isEmpty()) return null
-    var lo = 0; var hi = points.size - 1
-    while (lo < hi) {
-        val mid = (lo + hi) / 2
-        if (points[mid].first < t) lo = mid + 1 else hi = mid
-    }
-    val a = points[lo]
-    val b = points.getOrNull(lo - 1) ?: return a
-    return if (abs(a.first - t) < abs(b.first - t)) a else b
 }
 
 private fun niceStep(raw: Double): Double {

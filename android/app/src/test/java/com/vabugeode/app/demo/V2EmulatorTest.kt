@@ -1,9 +1,16 @@
 package com.vabugeode.app.demo
 
 import com.vabugeode.app.data.ProtocolDeviceRepository
+import com.vabugeode.app.data.toTrackPoint
+import com.vabugeode.app.ui.components.chartBands
+import com.vabugeode.app.ui.components.chartPointAt
 import com.vabugeode.app.protocol.*
 import com.vabugeode.app.transport.VirtualTransport
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.*
 import org.junit.Assert.*
 import org.junit.Test
@@ -23,6 +30,40 @@ class V2EmulatorTest {
         fun connect(){repo.connect();scope.advanceTimeBy(5000);scope.runCurrent()}
         suspend fun start(){assertTrue(repo.changeHike(HikeStateMsg.START));scope.advanceTimeBy(3000);scope.runCurrent()}
     }
+    @Test fun connectingEmulatorDoesNotQueryFirmwareUpdate() = runTest {
+        val rig = Rig(this)
+        val notices = mutableListOf<String>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) {
+            rig.repo.notices.collect { notices.add(it) }
+        }
+        rig.connect()
+
+        assertTrue(rig.repo.statusFresh.value)
+        assertTrue(notices.toString(), notices.isEmpty())
+        assertFalse(rig.repo.log.value.any { it.name.startsWith("ACK 0x30") })
+    }
+
+    @Test fun reconnectsAfterRestoreOfLongRunningEmulator() = runTest {
+        val disk = Disk()
+        val previousProcess = CoroutineScope(backgroundScope.coroutineContext + Job(backgroundScope.coroutineContext[Job]))
+        val device = DemoDevice(previousProcess, storage = disk)
+        device.speed.value = 120
+        val initialTime = device.statusMsg(0).timeUtc
+        val elapsedSeconds = 35L * 24 * 60 * 60
+        advanceTimeBy(elapsedSeconds * 1_000 / device.speed.value)
+        runCurrent()
+        assertTrue(device.checkpoint())
+        previousProcess.cancel()
+
+        val restored = Rig(this, disk)
+        assertEquals(initialTime + elapsedSeconds, restored.device.statusMsg(0).timeUtc)
+        restored.connect()
+        assertTrue(restored.repo.statusFresh.value)
+        val env = restored.repo.status.value!!.env
+        assertTrue(env.pressureHpa > 0)
+        assertTrue(env.altBaro.isFinite())
+    }
+
     @Test fun idleExplicitStartFinishAndNextStartUseRealProtocol()=runTest {
         val r=Rig(this);r.connect()
         assertEquals(0,r.repo.lifecycle.value!!.phase);assertEquals(0,r.device.pointCount)
@@ -35,15 +76,105 @@ class V2EmulatorTest {
         r.start();assertTrue(r.device.hikeStartUtcSec>id)
         assertEquals(3,r.device.archivedEnd(id)!!.phase)
     }
-    @Test fun rebootAndSdErrorDoNotSilentlyCloseOrStart()=runTest {
+    @Test fun longInterruptionAndSdErrorDoNotSilentlyCloseOrStart()=runTest {
         val r=Rig(this);r.connect();r.start();val id=r.device.hikeStartUtcSec
-        r.device.reboot();advanceTimeBy(5000);runCurrent()
+        r.device.reboot(downtimeSeconds = 3600);advanceTimeBy(5000);runCurrent()
         assertEquals(2,r.repo.lifecycle.value!!.phase);assertEquals(id,r.device.hikeStartUtcSec)
         val n=r.device.pointCount;advanceTimeBy(3000);runCurrent();assertEquals(n,r.device.pointCount)
         r.device.setSdFailure(true)
         assertFalse(r.repo.changeHike(HikeStateMsg.FINISH));assertEquals(2,r.device.lifecycle.value.phase)
         r.device.setSdFailure(false);advanceTimeBy(2000);runCurrent()
         assertTrue(r.repo.changeHike(HikeStateMsg.RESUME));assertEquals(id,r.device.hikeStartUtcSec)
+    }
+    @Test fun shortRebootResumesSameHikeAndMarksGapWithoutPhone()=runTest {
+        val disk = Disk()
+        val device=DemoDevice(backgroundScope, storage = disk)
+        device.handle(Cmd.SetTime(1_790_000_000,180))
+        device.handle(Cmd.HikeAction(1,0,device.lifecycle.value.revision,9))
+        advanceTimeBy(500);runCurrent()
+        val lastSnapshot = disk.bytes!!.copyOf()
+        val earlierCount = device.pointCount
+        advanceTimeBy(2_000);runCurrent()
+        val id=device.hikeStartUtcSec
+        val before=device.recorded().first
+        assertTrue(before.size > earlierCount)
+        assertArrayEquals(lastSnapshot, disk.bytes)
+        device.reboot(downtimeSeconds=60)
+        assertEquals(HikeStateMsg.ACTIVE,device.lifecycle.value.phase)
+        assertEquals(id,device.hikeStartUtcSec)
+        val after=device.recorded().first
+        assertEquals(before.size+1,after.size)
+        for ((a,b) in before.zip(after)) assertArrayEquals(Codec.encode(a),Codec.encode(b))
+        assertTrue(after.last().breakBefore)
+        assertEquals(3,after.last().src)
+        assertTrue(after.last().timeUtc>before.last().timeUtc)
+        val points=after.map { it.toTrackPoint() }
+        val gap=chartBands(points).single { it.restart }
+        assertNull(chartPointAt(points.map { it.tsUtcMs to it.tempRaw },gap.startMs+1,listOf(gap.endMs)))
+        advanceTimeBy(2_000);runCurrent()
+        assertTrue(device.pointCount>after.size)
+    }
+
+    @Test fun immediatePowerLossCanResumeFromStartPointButFailedSdRequiresRecovery() = runTest {
+        val device = DemoDevice(backgroundScope)
+        device.handle(Cmd.SetTime(1_790_000_000, 180))
+        assertEquals(Proto.ACK_OK, device.handle(Cmd.HikeAction(HikeStateMsg.START, 0, device.lifecycle.value.revision, 9)))
+        val id = device.hikeStartUtcSec
+        assertEquals(1, device.pointCount)
+        device.losePower()
+        device.reboot(downtimeSeconds = 3_599)
+        assertEquals(HikeStateMsg.ACTIVE, device.lifecycle.value.phase)
+        assertEquals(id, device.hikeStartUtcSec)
+        assertEquals(2, device.pointCount)
+
+        device.setSdFailure(true)
+        device.reboot()
+        assertEquals(HikeStateMsg.RECOVERY, device.lifecycle.value.phase)
+        assertEquals(id, device.hikeStartUtcSec)
+        assertEquals(2, device.pointCount)
+    }
+    @Test fun fullPauseFreezesMeasurementsAndSurvivesReboot() = runTest {
+        val r = Rig(this)
+        r.connect()
+        r.start()
+        val id = r.device.hikeStartUtcSec
+        r.repo.setRecording(false)
+        advanceTimeBy(2_000)
+        runCurrent()
+        val before = r.device.statusMsg(0)
+        val points = r.device.pointCount
+        val marks = r.device.markCount
+        assertEquals(0, before.flags and Proto.F_RECORDING)
+        assertEquals(Proto.ACK_BUSY, r.device.handle(Cmd.Mark(0, "")))
+        advanceTimeBy(65_000)
+        runCurrent()
+        val held = r.device.statusMsg(0)
+        assertEquals(before.steps, held.steps)
+        assertEquals(before.tempRaw, held.tempRaw)
+        assertEquals(before.battMv, held.battMv)
+        assertEquals(points, r.device.pointCount)
+        assertEquals(marks, r.device.markCount)
+
+        r.device.reboot(downtimeSeconds = 7_200)
+        advanceTimeBy(8_000)
+        runCurrent()
+        assertEquals(id, r.device.hikeStartUtcSec)
+        assertEquals(HikeStateMsg.ACTIVE, r.device.lifecycle.value.phase)
+        assertEquals(points, r.device.pointCount)
+        r.repo.setRecording(true)
+        advanceTimeBy(3_000)
+        runCurrent()
+        val resumed = Codec.decodeMsg(Codec.encode(r.device.recorded().first[points])) as PointMsg
+        assertTrue(resumed.measurementGap)
+        assertTrue(resumed.breakBefore)
+        val gap = chartBands(r.device.recorded().first.map { it.toTrackPoint() }).single { it.label == "пауза" }
+        assertTrue(gap.restart)
+        r.repo.setRecording(false)
+        advanceTimeBy(2_000)
+        runCurrent()
+        val pausedCount = r.device.pointCount
+        assertTrue(r.repo.changeHike(HikeStateMsg.FINISH))
+        assertEquals(pausedCount, r.device.pointCount)
     }
     @Test fun lostReplyIsReconciledWithoutAnotherTransition()=runTest {
         val r=Rig(this);r.connect();r.start()

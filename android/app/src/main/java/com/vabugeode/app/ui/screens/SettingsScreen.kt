@@ -29,8 +29,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -98,11 +98,11 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             SectionLabel("Источник данных")
             Spacer(Modifier.height(8.dp))
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                Source.entries.forEachIndexed { i, s ->
+                Source.entries.forEachIndexed { index, s ->
                     SegmentedButton(
                         selected = source == s,
                         onClick = { vm.link.setSource(s) },
-                        shape = SegmentedButtonDefaults.itemShape(i, Source.entries.size),
+                        shape = SegmentedButtonDefaults.itemShape(index, Source.entries.size),
                     ) { Text(s.title) }
                 }
             }
@@ -158,16 +158,17 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
         }
 
         Panel {
-            Logo(size = 28.sp)
+            Logo(size = 18.sp)
             Spacer(Modifier.height(4.dp))
             Text("Версия ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             Text("Карта: © OpenStreetMap, Protomaps, OpenFreeMap", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            Text("Шрифты: VT323, IBM Plex Mono (OFL)", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            Text("Шрифты: VT323, IBM Plex Mono, Press Start 2P (OFL)", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
         Spacer(Modifier.height(8.dp))
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun EmulatorPanel(vm: AppViewModel) {
     val speed by vm.demo.speed.collectAsStateWithLifecycle()
@@ -183,11 +184,11 @@ internal fun EmulatorPanel(vm: AppViewModel) {
         Spacer(Modifier.height(6.dp))
         val options = listOf(1, 10, 30, 120)
         SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            options.forEachIndexed { i, v ->
+            options.forEachIndexed { index, v ->
                 SegmentedButton(
                     selected = speed == v,
                     onClick = { vm.demo.speed.value = v },
-                    shape = SegmentedButtonDefaults.itemShape(i, options.size),
+                    shape = SegmentedButtonDefaults.itemShape(index, options.size),
                 ) { Text("${v}×") }
             }
         }

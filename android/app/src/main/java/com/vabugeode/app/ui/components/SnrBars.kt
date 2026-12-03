@@ -9,6 +9,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -37,23 +39,45 @@ fun SnrBars(sats: List<Satellite>, modifier: Modifier = Modifier, showLabels: Bo
     }
     Canvas(modifier) {
         val labelH = if (showLabels) 14.dp.toPx() else 0f
-        val gap = 3.dp.toPx()
-        val bw = (size.width - gap * (n - 1)) / n
-        val h = size.height - labelH
+        val plotHeight = size.height - labelH
+        val inset = 3.dp.toPx()
+        val innerWidth = size.width - 2 * inset
+        val innerHeight = plotHeight - 2 * inset
+        if (innerWidth <= 0f || innerHeight <= 0f) return@Canvas
+
+        val baseline = plotHeight - inset
+
+        val gap = minOf(3.dp.toPx(), innerWidth / n * 0.35f)
+        val bw = (innerWidth - gap * (n - 1)) / n
         for (i in 0 until n) {
             val s = sats.getOrNull(i)
-            val color = when {
-                s == null -> Palette.Outline
-                s.system == "GPS" -> Palette.Geo
-                else -> Palette.Cold
+            val bh = heights[i].value * innerHeight
+            val x = inset + i * (bw + gap)
+            val top = baseline - bh
+            if (s == null) {
+                drawRect(Palette.Outline, topLeft = Offset(x, top), size = Size(bw, bh))
+                continue
             }
-            val alpha = if (s == null || s.used) 1f else 0.35f
-            val bh = heights[i].value * h
-            val x = i * (bw + gap)
-            drawRect(color.copy(alpha = alpha), topLeft = Offset(x, h - bh), size = Size(bw, bh))
-            if (showLabels && s != null) {
+
+            val color = if (s.system == "GPS") Palette.Geo else Palette.Cold
+            val intensity = if (s.used) 1f else 0.4f
+            drawRect(
+                Brush.verticalGradient(
+                    0f to color.copy(alpha = 0.84f * intensity),
+                    1f to color.copy(alpha = 0.26f * intensity),
+                    startY = top, endY = baseline,
+                ),
+                topLeft = Offset(x, top), size = Size(bw, bh),
+            )
+            val cap = minOf(1.dp.toPx(), bh)
+            val edge = top + cap / 2f
+            drawLine(
+                lerp(color, Palette.Text, 0.25f).copy(alpha = 0.78f * intensity),
+                Offset(x, edge), Offset(x + bw, edge), strokeWidth = cap,
+            )
+            if (showLabels) {
                 val tl = measurer.measure("${s.prn}", TextStyle(color = Palette.TextFaint, fontSize = 9.sp))
-                drawText(tl, topLeft = Offset(x + (bw - tl.size.width) / 2, h + 2.dp.toPx()))
+                drawText(tl, topLeft = Offset(x + (bw - tl.size.width) / 2, plotHeight + 2.dp.toPx()))
             }
         }
     }

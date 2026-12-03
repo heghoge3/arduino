@@ -42,9 +42,10 @@ void fresh_network_corroborates_but_old_or_gps_does_not(){
  TEST_ASSERT_TRUE(d.check(fix(20,60,30)).uncertain);
 }
 void new_wire_flags_preserve_policy_and_boundaries(){
- proto::Point p{};p.policy2=true;p.breakBefore=true;p.uncertain=true;uint8_t bytes[proto::POINT_SIZE];
+ proto::Point p{};p.policy2=true;p.breakBefore=true;p.uncertain=true;p.measurementGap=true;uint8_t bytes[proto::POINT_SIZE];
  TEST_ASSERT_EQUAL(proto::POINT_SIZE,proto::encodePoint(p,bytes,sizeof(bytes)));proto::Point out{};
  TEST_ASSERT_TRUE(proto::decodePoint(bytes,sizeof(bytes),out));TEST_ASSERT_TRUE(out.policy2&&out.breakBefore&&out.uncertain);
+ TEST_ASSERT_TRUE(out.measurementGap);
 }
 void old_diagnostics_replay_under_original_policy(){
  FILE* f=fopen("test/test_gps_policy/legacy-trace.bin","rb");TEST_ASSERT_NOT_NULL(f);

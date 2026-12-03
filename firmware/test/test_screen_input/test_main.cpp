@@ -13,9 +13,12 @@ void either_button_wakes_without_action() {
     Controls c(15000, 30, 1500);
     c.begin(0, true);
     c.poll(a, !a, 100);
+    TEST_ASSERT_FALSE(c.pressed());
     TEST_ASSERT_EQUAL(Button::NONE, c.poll(a, !a, 130));
     TEST_ASSERT_TRUE(c.active());
+    TEST_ASSERT_TRUE(c.pressed());
     TEST_ASSERT_EQUAL(Button::NONE, c.poll(a, !a, 5000)); // long wake is not a command
+    TEST_ASSERT_FALSE(c.pressed());
     c.poll(false, false, 5010);
     TEST_ASSERT_EQUAL(Button::NONE, c.poll(false, false, 5040));
     c.poll(a, !a, 5100); c.poll(a, !a, 5130);
@@ -92,6 +95,7 @@ void ota_does_not_freeze_timeout_or_queue_button_actions() {
   TEST_ASSERT_FALSE(c.active());
   c.poll(true, false, 15100, true);
   TEST_ASSERT_EQUAL(Button::NONE, c.poll(true, false, 15130, true));
+  TEST_ASSERT_FALSE(c.pressed());
   TEST_ASSERT_TRUE(c.active());
   TEST_ASSERT_EQUAL(Button::NONE, c.poll(true, false, 18000, true));
   // OTA ends with A still held. Its release must not start/end a hike.

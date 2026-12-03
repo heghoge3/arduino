@@ -7,6 +7,7 @@ import com.vabugeode.app.data.loadTrack
 import com.vabugeode.app.data.summarize
 import com.vabugeode.app.demo.DemoDevice
 import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.first
@@ -63,7 +64,8 @@ class HikesTest {
         val sum = summarize("virtual", fresh, null, track, dao.loadMarks("virtual", fresh))
         // 2 часа пешком в демо — несколько километров, не ноль и не сотни
         assertTrue("km=${sum.km}", sum.km in 2.0..15.0)
-        assertTrue(sum.tempMin <= sum.tempMax)
+        assertEquals(track.minOf { it.tempRaw }, sum.tempMin, 0.0)
+        assertEquals(track.maxOf { it.tempRaw }, sum.tempMax, 0.0)
         assertTrue(sum.marks >= 1)
 
         dao.putHike(HikeRow("virtual", fresh, "Урбекс"))
@@ -77,5 +79,26 @@ class HikesTest {
     @Test
     fun distanceOneDegreeLatitude() {
         assertEquals(111_195.0, distanceM(60.0, 30.0, 61.0, 30.0), 50.0)
+    }
+
+    @Test
+    fun defaultNumbersPersistAndDemoHikesHaveTheirOwnSequence() {
+        val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("test-hike-numbers", 0)
+        val first = HikeKey("tracker", 100, 1, 100, 100)
+        val second = first.copy(hike = 200)
+        val demo = first.copy(device = VIRTUAL_ID, hike = 300)
+        val numbers = HikeNumbers(prefs)
+        assertEquals(
+            mapOf((first.device to first.hike) to 1, (second.device to second.hike) to 2, (demo.device to demo.hike) to 1),
+            numbers.assign(listOf(demo, second, first)),
+        )
+
+        numbers.forget(first.device, first.hike)
+        val imported = first.copy(hike = 50)
+        val reloaded = HikeNumbers(prefs)
+        assertEquals(
+            mapOf((imported.device to imported.hike) to 3, (second.device to second.hike) to 2, (demo.device to demo.hike) to 1),
+            reloaded.assign(listOf(imported, second, demo)),
+        )
     }
 }

@@ -1,10 +1,5 @@
 package com.vabugeode.app.ui.screens
 
-import android.Manifest
-import android.content.pm.PackageManager
-import android.os.Build
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -17,12 +12,10 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.achievements.*
 import com.vabugeode.app.data.HikeSummary
@@ -59,10 +52,14 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
     val public=all.filter{!it.badge.secret}.sortedWith(compareBy({it.badge.rarity.ordinal},{AchievementCatalog.public.indexOf(it.badge)}))
     val secrets=all.filter{it.badge.secret&&it.unlocked}.sortedBy{it.badge.rarity.ordinal}
     val unlocked=all.count{it.unlocked};val secretTotal=AchievementCatalog.secretCount;val total=AchievementCatalog.total
-    val context=LocalContext.current
-    var permission by remember {mutableStateOf(Build.VERSION.SDK_INT<33||ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS)==PackageManager.PERMISSION_GRANTED)}
-    val launcher=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){permission=it}
-    LazyColumn(Modifier.fillMaxSize(),contentPadding=PaddingValues(16.dp,padding.calculateTopPadding()+10.dp,16.dp,padding.calculateBottomPadding()+24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+    LazyColumn(
+        Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(
+            start = 16.dp, top = padding.calculateTopPadding() + 8.dp,
+            end = 16.dp, bottom = padding.calculateBottomPadding() + 24.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
         item{
             Panel(accent=Palette.Warn,title="Полевой архив",titleRight="$total знаков"){
                 Row(verticalAlignment=Alignment.CenterVertically){
@@ -78,9 +75,6 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
                 Spacer(Modifier.height(12.dp))
                 Text("Учитываются только походы с включённой галочкой «Учитывать в статистике». Эмулятор не участвует.",style=MaterialTheme.typography.bodySmall,color=Palette.TextDim)
             }
-        }
-        if(!permission)item{
-            TextButton(onClick={if(Build.VERSION.SDK_INT>=33)launcher.launch(Manifest.permission.POST_NOTIFICATIONS)}){Icon(Icons.Default.NotificationsNone,null);Spacer(Modifier.width(8.dp));Text("Разрешить уведомления")}
         }
         item{
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
@@ -143,8 +137,6 @@ internal fun HikeStatisticsControl(vm:AppViewModel,h:HikeSummary){
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
     val checked=selected.any{it.device==h.device&&it.hike==h.hike}
     var confirm by remember {mutableStateOf(false)}
-    val context=LocalContext.current
-    val notificationPermission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){}
     Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()){
         Checkbox(checked=checked,onCheckedChange={if(it)confirm=true},enabled=!checked&&!h.demo&&!busy)
         Column(Modifier.weight(1f)){
@@ -156,10 +148,5 @@ internal fun HikeStatisticsControl(vm:AppViewModel,h:HikeSummary){
     }
     if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Добавить в статистику навсегда?")},text={Text("Поход начнёт учитываться в достижениях. Снять галочку и удалить этот поход через приложение, включая удаление с SD, после этого будет нельзя.")},confirmButton={TextButton(enabled=!busy,onClick={
         vm.includeStatistics(h);confirm=false
-        val prefs=context.getSharedPreferences("achievements",0)
-        if(Build.VERSION.SDK_INT>=33 && ContextCompat.checkSelfPermission(context,Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED && !prefs.getBoolean("notificationAsked",false)){
-            prefs.edit().putBoolean("notificationAsked",true).apply()
-            notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
     }){Text("Учитывать навсегда")}},dismissButton={TextButton(onClick={confirm=false}){Text("Отмена")}})
 }

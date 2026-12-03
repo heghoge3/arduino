@@ -33,6 +33,7 @@ struct Presence {
 
 // Запуск шины и датчиков. coldBoot — после включения (полная проверка), иначе после сна (быстро)
 void begin(bool coldBoot);
+void pauseMeasurements();
 const Presence& presence();
 // Перепроверить шину (самопроверка раз в минуту)
 void rescan();
@@ -58,7 +59,7 @@ bool readMotion(MotionStatus& out);  // чтение INT_STATUS сбрасыва
 void stopMotion();
 
 // Перед глубоким сном: MPU6050 в режим «будить при движении», остальное в сон
-void prepareSleep();
+bool prepareSleep();
 // Сбросить защёлку прерывания движения (после пробуждения)
 void clearMotion();
 

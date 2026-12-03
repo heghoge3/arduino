@@ -52,10 +52,49 @@ ST7567, пассивный зуммер; цикл START/END/RESUME сохран�
 
 | Часть | Версия | Состояние |
 |---|---|---|
+| Восстановление похода после сбоя, исходники | ESP32 V2 и эмулятор Android | При надёжных часах и последнем замере моложе часа продолжается тот же поход с отметкой разрыва. [Условия и сценарии](hike-lifecycle.md). Аппаратная проверка впереди |
+| GPS в экономии, локальные сборки ESP32 V2 | 0.1.38 / wiring3 | В движении поиск привязан к минутной записи при низком заряде и пятиминутной при критическом. 122 native-теста, host-проверка питания, симуляция расписания и сборки s3/s3_fake прошли. Аппаратная проверка впереди. [Логика](software.md#gps-при-экономии-заряда) |
+| Переподключение, исходники Android и локальные сборки ESP32 V2 | 0.1.36 / wiring3 | Android повторяет попытки на переднем плане и показывает последнее показание над стеклом. Обе кнопки открывают окно BLE для сопряжённого телефона. Прошли 197 Android-тестов, 121 native-тест и сборки s3/s3_fake. Аппаратная проверка впереди |
+| Полная пауза, исходники и локальные сборки ESP32 | 0.1.35 / wiring3 | Остановка замеров и записи, пауза после перезапуска, разрыв после возобновления. 121 native-тест, сборки s3 и s3_fake. Аппаратная проверка впереди |
+| Высота от старта, исходники ESP32 V2 и Android | 0.1.34 / wiring3 | Фильтр давления с поправкой по GPS и на стоянках, сохранение опоры, расширенная запись на SD и BLE. [Логика и проверка](altitude-filter.md). Полевые испытания впереди |
 | ESP32 V2, исходники и локальные сборки | 0.1.33 / wiring3 | Весь LCD через GPIO14/AO3401: power/probe/re-init/OFF; 110 native, 12 compile-probes, 4 host, 4 OTA-tools, 4 сборки. Опубликованные ссылки ниже пока на старый 0.1.32/wiring2; аппаратной приёмки и готового нового USB/OTA-комплекта нет |
-| Android | 0.10.11, versionCode 34 | Откат к интерфейсу/коду 0.10.9; прежний сертификат и OTA 0.1.32. [Проверки и выпуск](software-evidence/2026-11-15/rollback-0.10.11.md); установка на телефон не подтверждена |
+| Android, текущая сборка | 0.10.31, versionCode 54 | Опубликована 29.11.2026. Под стеклом две колонки, темп за последние 3 км в движении и длительность остановки на привале. В строке GPS белые подписи, серый значок при отключении, пустая шкала и `HDOP —` без подтверждённой позиции. Интерфейс проверен по снимкам. Прошёл 201 Android-тест. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.30, versionCode 53 | Опубликована 29.11.2026. Цвет состояния гаджета у лампочки в шапке и на иконке вкладки. Единый значок спутника во всех состояниях GPS, короткая причина отключения при наличии данных. Интерфейс проверен по снимкам. Прошли 197 Android-тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.29, versionCode 52 | Опубликована 29.11.2026. Компактный статус переподключения с жёлтой лампочкой. Ступенчатый график температуры на всю ширину стекла. Интерфейс проверен по снимкам приложения. Прошли 197 Android-тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.28, versionCode 51 | Опубликована 29.11.2026. Над стеклом указаны время последнего замера и ход переподключения. Связь восстанавливается автоматически, пока приложение открыто. Убраны кнопки отключения и отмены подключения. Прошли 197 Android-тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.27, versionCode 50 | Опубликована 29.11.2026. Под выпуклым стеклом температура, график до шести часов, расстояние и длительность. Компактная строка GPS. Интерфейс проверен на обычном и узком экранах. Прошли 196 Android-тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.26, versionCode 49 | Опубликована 29.11.2026. Короткий сбой в эмуляторе продолжает тот же поход по последней точке виртуальной SD. Ручное продолжение одним нажатием. Проверены снимки обоих состояний. Прошли 196 Android-тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.25, versionCode 48 | Опубликована 29.11.2026. В шапке записи таймер ЧЧ:ММ и индикатор состояния. Предупреждение ведёт к причине и действию во вкладке «Гаджет». Проверены снимки экранов 393 и 320 dp. Прошли 194 Android-теста. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.24, versionCode 47 | Опубликована 29.11.2026. Новый поход начинается одним нажатием. Завершение подтверждается в нижней панели с расстоянием, длительностью и двумя компактными клавишами. Проверены снимки экранов 393 и 320 dp. Прошёл 191 Android-тест. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.23, versionCode 46 | Опубликована 29.11.2026. На главной компактная строка завершённого похода с датой и кнопкой начала. Проверены снимки экранов 393 и 320 dp. Прошли 190 автоматических тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.22, versionCode 45 | Опубликована 29.11.2026. Оформление главной, кнопок и графиков восстановлено по 0.10.20. Сохранились пауза справа и подтверждение свайпом с виброоткликом. Прошли 188 автоматических тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.20, versionCode 43 | Опубликована 28.11.2026. Сегментная шкала свайпа с виброоткликом, заголовки подтверждения, кнопка паузы справа и подсветка шкалы спутников. Прошли 188 автоматических тестов. Встроенный OTA 0.1.32 / wiring2 |
+| Android, предыдущая сборка | 0.10.19, versionCode 42 | Миниатюры маршрутов, сине-серый ободок температуры, правки карты, подтверждение свайпом и полная пауза с 0.1.35 |
+| Android, предыдущая сборка | 0.10.18, versionCode 41 | Переключение через мини-графики, сглаженная линия заряда, выровненные карточки походов и запрос разрешений при первом запуске. Прошли 187 автоматических тестов |
+| Android, предыдущая сборка | 0.10.17, versionCode 40 | Сегментная шкала заряда, индикаторы на вкладке «Гаджет», обновлённая история походов и правки раскладки главной. Прошли 183 автоматических теста |
+| Android, предыдущая тестовая сборка | 0.10.14, versionCode 37 | Опубликована 26.11.2026. Название «ПОЛИМЕР» в Android, проверка обновления прошивки только для реального гаджета. 176 автоматических тестов |
+| Android, предыдущая тестовая сборка | 0.10.13, versionCode 36 | Исправления километража, догрузки истории и читаемости графиков |
+| Android, предыдущая сборка | 0.10.11, versionCode 34 | Возврат к интерфейсу и коду 0.10.9, OTA 0.1.32. [Проверки и выпуск](software-evidence/2026-11-15/rollback-0.10.11.md) |
 | V2 корпуса/платы | Проектирование | Детали заказаны, реальные замеры ожидаются; изготовление ещё не утверждено |
 
+- APK **ПОЛИМЕР 0.10.31**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.31/polymer-0.10.31.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.31/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.30**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.30/polymer-0.10.30.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.30/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.29**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.29/polymer-0.10.29.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.29/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.28**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.28/polymer-0.10.28.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.28/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.27**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.27/polymer-0.10.27.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.27/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.26**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.26/polymer-0.10.26.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.26/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.25**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.25/polymer-0.10.25.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.25/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.24**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.24/polymer-0.10.24.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.24/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.23**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.23/polymer-0.10.23.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.23/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.22**. Подпись и SHA-256 скачанного файла проверены. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.22/polymer-0.10.22.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.22/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.20**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.20/polymer-0.10.20.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.20/SHA256SUMS). Подпись и SHA-256 скачанного APK проверены.
+- APK **ПОЛИМЕР 0.10.19**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.19/polymer-0.10.19.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.19/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.18**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.18/polymer-0.10.18.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.18/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.17**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.17/polymer-0.10.17.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.17/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.16**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.16/polymer-0.10.16.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.16/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.15**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.15/polymer-0.10.15.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.15/SHA256SUMS).
+- APK **ПОЛИМЕР 0.10.14**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.14/polymer-0.10.14.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.14/SHA256SUMS).
+- APK **0.10.13**. [Скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.13/vabugeode-0.10.13.apk) · [Контрольная сумма](https://github.com/heghoge3/arduino/blob/artifacts/android-v0.10.13/SHA256SUMS).
 - APK **0.10.11 — откат интерфейса**: [скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.11/vabugeode-0.10.11.apk),
   [описание](software-evidence/2026-11-15/rollback-0.10.11.md). Устанавливается поверх с прежним ключом; удалять приложение не нужно.
 - Отклонённый владельцем APK **ПОЛИМЕР 0.10.10**: [скачать](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.10/polymer-0.10.10.apk),
@@ -587,9 +626,11 @@ USB; это аварийный путь с возможной потерей RAM
 по контексту/версии Android. Порог предупреждения о низком заряде не задан; SD1 —
 будущий контроль места, автоматическое удаление не согласовано.
 
-**DIST1 — не закрыт:** на 0.10.6 расстояние во время похода верное, в истории после
-завершения примерно ×2. Причина/воспроизведение не проверены, версия ESP32 неизвестна;
-макеты с одинаковыми числами не доказывают исправление. Задача отдельно в roadmap.
+**DIST1, 26.11.2026.** На синтетическом участке старая формула истории дала 21,4 м
+вместо 10,0 м, прибавив боковой шум GPS. В Android исправлен расчёт километража
+по сохранённым точкам. Для GPS применяется порог движения прибора 5 м или
+три значения HDOP, если это больше. Ручные привязки учитываются по шагам.
+Исходный случай владельца на 0.10.6 пока не воспроизведён на телефоне и устройстве.
 
 ## Что пока не готово
 

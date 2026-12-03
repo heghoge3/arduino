@@ -92,10 +92,13 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
     private var distanceM = 0.0
     private var usedMah = 0.0
     private var lastCurrent = 0.0
+    private var dischargeAverageMa = NOMINAL_DISCHARGE_MA
+    private var dischargeWeightSeconds = 60.0
     private var tempNoise = 0.0
     private var pressNoise = 0.0
     private var sinceLastPointMs = Long.MAX_VALUE
     private var recording = true
+    private var measurementGapPending = false
     private var markSeq = 0
     private var points = ArrayList<TrackPoint>()
     private var markList = ArrayList<Mark>()
@@ -132,6 +135,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
     private val completions=linkedMapOf<Long,HikeStateMsg>()
     private var checkpointAt=0L
     private var savedCheckpoint:ByteArray?=null
+    private val autoResumeWindowMs = 3_600_000L
 
     init { if(autoStart) boot() }
 
@@ -140,8 +144,11 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         job=scope.launch {
             while(isActive){
                 delay(TICK_MS)
-                if(powered.value){advance(TICK_MS*speed.value);scriptedMarks();publish()}
-                if(simMs-checkpointAt>=300_000){checkpoint();checkpointAt=simMs}
+                val tick=TICK_MS*speed.value
+                if(powered.value){
+                    advance(tick);scriptedMarks();publish()
+                    if(simMs-checkpointAt>=300_000){checkpoint();checkpointAt=simMs}
+                } else simMs+=tick
             }
         }
     }
@@ -158,24 +165,56 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             lifecycle.value=HikeStateMsg(0,255,1,0,0,0)
             recording=false;points.clear();markList.clear();publish();checkpoint()
         }
-        // Opening the app is not a gadget reboot. Only an explicit scenario changes ACTIVE to RECOVERY.
+        // Opening the app restores the running simulator without simulating a device reboot.
         runClock()
     }
 
-    fun reboot() {
+    fun reboot(downtimeSeconds: Long = 0) {
         val timeBefore=simMs
-        val saved=storage?.load()?:savedCheckpoint
-        if(saved!=null)try {restore(saved)}catch(_:Exception){lifecycle.value=HikeStateMsg(4,255,1,0,0,0)}
-        simMs=maxOf(simMs,timeBefore)
+        restoreForPowerCycle()
+        simMs=maxOf(simMs,timeBefore)+downtimeSeconds*1_000
         val old=lifecycle.value
-        if(old.phase==HikeStateMsg.ACTIVE)lifecycle.value=old.copy(phase=2,revision=old.revision+1)
-        recording=false;powered.value=true;publish();checkpoint();restarts.value++
+        powered.value=true
+        if (old.phase==HikeStateMsg.ACTIVE && recording) {
+            val last=points.lastOrNull { it.src!=PositionSource.PAUSE || !it.breakBefore }?.tsUtcMs
+            val resume=last!=null && last/1_000>=old.hike && timeSynced && !sdFailed.value &&
+                simMs>=points.last().tsUtcMs && recoveryPointTime()-last in 0 until autoResumeWindowMs
+            lifecycle.value=old.copy(phase=HikeStateMsg.RECOVERY,revision=old.revision+1)
+            recording=false
+            if (resume) {
+                val before=snapshot()
+                appendRecoveryPoint()
+                lifecycle.value=old.copy(revision=old.revision+1)
+                recording=true
+                if (!checkpoint()) restore(before)
+            }
+        }
+        publish();checkpoint();restarts.value++
+    }
+
+    private fun recoveryPointTime() = points.lastOrNull()?.let { maxOf(simMs,(it.tsUtcMs/1_000+1)*1_000) } ?: simMs
+
+    private fun appendRecoveryPoint() {
+        simMs=recoveryPointTime()
+        points.add(makePoint(true,null,false).copy(src=PositionSource.PAUSE,lat=Double.NaN,lon=Double.NaN,breakBefore=true,measurementGap=false))
+        sinceLastPointMs=Long.MAX_VALUE
+        pdrActive=false
     }
 
     fun losePower() {
-        val saved=storage?.load()?:savedCheckpoint
-        if(saved!=null)runCatching{restore(saved)}.getOrElse {lifecycle.value=HikeStateMsg(4,255,1,0,0,0)}
-        recording=false;powered.value=false;checkpoint();restarts.value++
+        val timeBefore=simMs
+        restoreForPowerCycle()
+        simMs=maxOf(simMs,timeBefore)
+        powered.value=false;checkpoint();restarts.value++
+    }
+
+    private fun restoreForPowerCycle() {
+        // Already recorded points are on the virtual SD. The periodic snapshot
+        // is for restoring the Android process and may be older than those points.
+        val saved = if (lifecycle.value.phase == HikeStateMsg.ERROR) storage?.load() ?: savedCheckpoint else snapshot()
+        if (saved != null && runCatching { restore(saved) }.isFailure) {
+            lifecycle.value = HikeStateMsg(HikeStateMsg.ERROR, 255, 1, 0, 0, 0)
+        }
     }
 
     fun shutdown(finish: Boolean): Boolean {
@@ -184,8 +223,14 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             if(handle(Cmd.HikeAction(2,state.hike,state.revision,java.util.UUID.randomUUID().leastSignificantBits.and(0xffffffffL).coerceAtLeast(1)))!=Proto.ACK_OK)return false
         }
         if(sdFailed.value)return false
+        val before=snapshot()
+        val current=lifecycle.value
+        if(current.phase==HikeStateMsg.ACTIVE) {
+            lifecycle.value=current.copy(phase=HikeStateMsg.RECOVERY,revision=current.revision+1)
+            recording=false
+        }
         powered.value=false
-        if(!checkpoint()){powered.value=true;return false}
+        if(!checkpoint()){restore(before);return false}
         restarts.value++;return true
     }
 
@@ -205,14 +250,26 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             1 -> {
                 if(old.phase==3)completions[old.hike]=old
                 val next=maxOf(simMs/1000,old.hike+1)
+                val clockTrusted=timeSynced
                 restart(historyMin=0,live=false,notify=false)
+                timeSynced=clockTrusted
                 startMs=next*1000;simMs=startMs;points.clear();markList.clear()
                 lifecycle.value=HikeStateMsg(1,255,old.revision+1,next,0,cmd.operation)
                 recording=true
+                points.add(makePoint(resting = false, spoof = null, indoor = false))
+                sinceLastPointMs = 0
             }
-            2 -> {if(simMs>(points.lastOrNull()?.tsUtcMs?:0))points.add(makePoint(isResting(),spoofTarget(),isIndoor()));recording=false;lifecycle.value=old.copy(phase=3,revision=old.revision+1,endedAt=simMs/1000,operation=cmd.operation)}
+            2 -> {
+                if (old.phase==HikeStateMsg.ACTIVE && recording && simMs/1000>(points.lastOrNull()?.tsUtcMs?:0)/1000) {
+                    val point = makePoint(isResting(), spoofTarget(), isIndoor())
+                    points.add(point.copy(breakBefore = point.breakBefore || measurementGapPending, measurementGap = measurementGapPending))
+                }
+                measurementGapPending=false
+                recording=false
+                lifecycle.value=old.copy(phase=3,revision=old.revision+1,endedAt=simMs/1000,operation=cmd.operation)
+            }
             3 -> {
-                points.add(makePoint(true,null,false).copy(src=PositionSource.PAUSE,lat=Double.NaN,lon=Double.NaN))
+                appendRecoveryPoint()
                 recording=true;lifecycle.value=old.copy(phase=1,revision=old.revision+1,operation=cmd.operation)
             }
             else -> return Proto.ACK_BAD_ARGS
@@ -242,6 +299,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             out.writeInt(points.size);for(i in points.indices)packet(Codec.encode(pointMsg(i)))
             out.writeInt(markList.size);for(i in markList.indices)packet(Codec.encode(markMsg(i)))
             out.writeInt(completions.size);for(m in completions.values)packet(Codec.encode(m))
+            out.writeBoolean(measurementGapPending)
             out.writeLong(java.util.zip.CRC32().apply {update(bytes.toByteArray())}.value)
         }
         return bytes.toByteArray()
@@ -264,8 +322,11 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             points=ArrayList(List(count()){(Codec.decodeMsg(packet()) as PointMsg).let {it.toTrackPoint().copy(speedKmh=it.speedKmh)}})
             markList=ArrayList(List(count()){(Codec.decodeMsg(packet()) as MarkMsg).toMark()})
             completions.clear();repeat(count()){val m=Codec.decodeMsg(packet()) as HikeStateMsg;completions[m.hike]=m}
+            measurementGapPending=input.available()>0 && input.readBoolean()
             require(input.available()==0);markSeq=markList.maxOfOrNull{it.id}?:0
         }
+        dischargeAverageMa = NOMINAL_DISCHARGE_MA
+        dischargeWeightSeconds = 60.0
         publish()
     }
 
@@ -284,9 +345,11 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         sunsetMs = SunCalc.times(today, START_LAT, START_LON).sunsetUtcMs ?: (startMs + 3 * HOUR)
         lat = START_LAT; lon = START_LON; heading = 40.0
         steps = 0; distanceM = 0.0; usedMah = 420.0
+        dischargeAverageMa = NOMINAL_DISCHARGE_MA
+        dischargeWeightSeconds = 60.0
         tempNoise = 0.0; pressNoise = 0.0
         sinceLastPointMs = Long.MAX_VALUE
-        recording = true; markSeq = 0
+        recording = true; measurementGapPending = false; markSeq = 0
         points = ArrayList(); markList = ArrayList()
         pdrActive = false; prevSpoof = false
         scriptedDone.clear()
@@ -340,7 +403,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
     private fun isIndoor(): Boolean = minute() in 196.0..206.0
 
     private fun scriptedMarks() {
-        if(lifecycle.value.phase!=1 || sdFailed.value)return
+        if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return
         val m = minute().toInt()
         val script = mapOf(
             32 to (MarkType.INTERESTING to "Старая водонапорная башня"),
@@ -360,7 +423,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
 
     private fun advance(dtMs: Long) {
         simMs += dtMs
-        if(lifecycle.value.phase!=1 || !powered.value)return
+        if(lifecycle.value.phase!=1 || !recording || !powered.value)return
         val dt = dtMs / 1000.0
         val resting = isResting()
         val spoof = spoofTarget()
@@ -381,7 +444,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             val d = speedMs * dt
             lat += d * cos(Math.toRadians(heading)) / M_PER_DEG
             lon += d * sin(Math.toRadians(heading)) / (M_PER_DEG * cos(Math.toRadians(lat)))
-            if(recording)distanceM += d
+            distanceM += d
             steps += (d / STEP_M).toInt().coerceAtLeast(1)
             if (pdrActive) {
                 // Оценка по шагам немного «уплывает» (~5 % пути)
@@ -409,6 +472,8 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         }
         lastCurrent = current
         usedMah += current * dt / 3600.0
+        dischargeWeightSeconds = minOf(dischargeWeightSeconds + dt, 30 * 60.0)
+        dischargeAverageMa += (current - dischargeAverageMa) * dt / dischargeWeightSeconds
 
         // Медленные колебания: воздух не скачет на градус за 10 секунд
         val k = dt / 60.0
@@ -418,9 +483,11 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         // Запись точки: раз в 10 с в движении, раз в 60 с на стоянке
         sinceLastPointMs = if (sinceLastPointMs == Long.MAX_VALUE) Long.MAX_VALUE else sinceLastPointMs + dtMs
         val interval = if (resting) idleIntervalMs else movingIntervalMs
-        if (!sdFailed.value && (sinceLastPointMs >= interval)) {
+        if (!sdFailed.value && sinceLastPointMs >= interval && simMs/1000>(points.lastOrNull()?.tsUtcMs?:0)/1000) {
             sinceLastPointMs = 0
-            points.add(makePoint(resting, spoof, indoor))
+            val point = makePoint(resting, spoof, indoor)
+            points.add(point.copy(breakBefore = point.breakBefore || measurementGapPending, measurementGap = measurementGapPending))
+            measurementGapPending = false
         }
     }
 
@@ -457,10 +524,10 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
     /** Рельеф: холмы 30–110 м. */
     private fun terrain(la: Double, lo: Double) = 70 + 25 * sin(la * 300) + 15 * cos(lo * 450)
 
-    /** Давление на уровне моря: стабильно, после 2,5 ч начинает падать (портится погода). */
+    /** Давление на уровне моря падает после 2,5 ч и стабилизируется на 980 гПа. */
     private fun seaLevelPressure(ms: Long = simMs): Double {
-        val h = ((ms - startMs) / 60_000.0 - 150).coerceAtLeast(0.0) / 60.0
-        return 1016.0 - 1.3 * h
+        val hoursSinceDrop = ((ms - startMs) / 60_000.0 - 150).coerceAtLeast(0.0) / 60.0
+        return (1016.0 - 1.3 * hoursSinceDrop).coerceAtLeast(980.0)
     }
 
     /** Температура воздуха: днём ~6,5°, после заката экспоненциально падает к −1°. */
@@ -536,21 +603,26 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         val pct = ((1 - usedMah / BATT_MAH) * 100).coerceIn(0.0, 100.0)
         // Упрощённая кривая разряда Li-ion
         val v = 3.30 + 0.9 * (pct / 100.0).pow(0.7) - lastCurrent * 0.0008
-        val avg = 28.0 // средний ток с учётом стоянок
         return PowerState(
             voltage = v, currentMa = lastCurrent, percent = pct.toInt(), charging = false,
-            usedMah = usedMah, hoursLeft = (BATT_MAH - usedMah) / avg,
+            usedMah = usedMah, hoursLeft = (BATT_MAH - usedMah).coerceAtLeast(0.0) / dischargeAverageMa,
         )
     }
 
     // ---- Публикация в UI ----
 
     private fun publish() {
+        val paused = lifecycle.value.phase == HikeStateMsg.ACTIVE && !recording
         val resting = isResting()
         val spoof = spoofTarget()
         val indoor = isIndoor()
         val gps = gpsNow(resting || !recording || lifecycle.value.phase!=1, spoof, indoor)
-        val env = envNow(resting)
+        val last = points.lastOrNull()
+        val env = if (paused) current?.env ?: EnvState(
+            tempRaw = last?.tempRaw ?: Double.NaN, tempCorr = last?.tempCorr ?: Double.NaN,
+            humidity = last?.humidity ?: Double.NaN, pressureHpa = last?.pressureHpa ?: Double.NaN,
+            altBaro = last?.altBaro ?: Double.NaN, pressureTrend3h = Double.NaN,
+        ) else envNow(resting)
         val src = when {
             lifecycle.value.phase!=1 -> PositionSource.NONE
             !recording -> PositionSource.PAUSE
@@ -564,13 +636,13 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         }
         current = DeviceStatus(
             timeUtcMs = simMs,
-            mode = if (resting) PowerMode.CAMP else PowerMode.MOVING,
+            mode = if (paused) current?.mode ?: PowerMode.CAMP else if (resting) PowerMode.CAMP else PowerMode.MOVING,
             recording = recording && lifecycle.value.phase==1,
-            gps = gps, env = env, power = powerNow(),
+            gps = gps, env = env, power = if (paused) current?.power ?: powerNow() else powerNow(),
             steps = steps, headingDeg = norm360(heading),
             distanceKm = distanceM / 1000.0,
             positionSource = src,
-            lat = pos.first, lon = pos.second,
+            lat = pos.first.takeUnless { paused }, lon = pos.second.takeUnless { paused },
         )
     }
 
@@ -642,7 +714,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             else -> CheckMsg(7, 0, 0, 0)
         }
         return InfoMsg(
-            fwMajor = 0, fwMinor = 1, fwPatch = 25, chip = 1,
+            fwMajor = 0, fwMinor = 1, fwPatch = 35, chip = 1,
             uptimeSec = (simMs - startMs) / 1000,
             sdTotalMb = 7580, sdFreeMb = 7480L - points.size / 40, gnssMask = 0b11,
             hikeStartUtc = lifecycle.value.hike.takeIf{it>0},
@@ -665,6 +737,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         val p = points[i]
         return PointMsg(
             timeUtc = p.tsUtcMs / 1000, lat = p.lat.takeIf {it.isFinite()}, lon = p.lon.takeIf {it.isFinite()}, src = srcCode(p.src),gpsPolicy=p.gpsPolicy,uncertain=p.uncertain,breakBefore=p.breakBefore,
+            measurementGap = p.measurementGap,
             spoof = p.spoof, spoofMask = p.spoofMask, spoofLat = p.spoofLat, spoofLon = p.spoofLon,
             tempRaw = p.tempRaw, tempCorr = p.tempCorr, humidity = p.humidity, pressureHpa = p.pressureHpa,
             altBaro = p.altBaro, altGps = p.altGps, battMv = (p.battV * 1000).roundToInt(), battPct = p.battPercent,
@@ -716,13 +789,30 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
                 timeSynced = true // время в демо ускорено — телефонное не применяем
             }
             is Cmd.PhonePos, is Cmd.PhoneEvidence -> {}
-            is Cmd.Record -> {if(lifecycle.value.phase!=1)return Proto.ACK_BUSY;recording = cmd.on}
+            is Cmd.Record -> {
+                if (lifecycle.value.phase!=HikeStateMsg.ACTIVE) return Proto.ACK_BUSY
+                if (recording != cmd.on) {
+                    if (!cmd.on && sdFailed.value) return Proto.ACK_BUSY
+                    val previousGap = measurementGapPending
+                    recording = cmd.on
+                    if (recording) measurementGapPending = true
+                    if (!checkpoint()) {
+                        recording = !cmd.on
+                        measurementGapPending = previousGap
+                        return Proto.ACK_BUSY
+                    }
+                    if (recording) {
+                        sinceLastPointMs = Long.MAX_VALUE
+                        pdrActive = false
+                    }
+                }
+            }
             is Cmd.Mark -> {
-                if(lifecycle.value.phase!=1 || sdFailed.value)return Proto.ACK_BUSY
+                if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return Proto.ACK_BUSY
                 val type = MarkType.entries.getOrNull(cmd.type) ?: return Proto.ACK_BAD_ARGS
                 addMarkInternal(type, cmd.text)
             }
-            Cmd.Clap -> {if(lifecycle.value.phase!=1 || sdFailed.value)return Proto.ACK_BUSY;addMarkInternal(MarkType.SYNC, "")}
+            Cmd.Clap -> {if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return Proto.ACK_BUSY;addMarkInternal(MarkType.SYNC, "")}
             Cmd.Find -> {} // пищать нечему
             Cmd.AchievementChime -> {}
             is Cmd.SetIntervals -> {
@@ -745,7 +835,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
     }
 
     private fun addMarkInternal(type: MarkType, text: String) {
-        if(lifecycle.value.phase!=1 || sdFailed.value)return
+        if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return
         val p = points.lastOrNull { !it.spoof }
         markList.add(Mark(++markSeq, simMs, type, text, p?.lat?.takeIf{it.isFinite()} ?: lat, p?.lon?.takeIf{it.isFinite()} ?: lon))
         logLine(2, 8, "метка #$markSeq ${type.title}")
@@ -819,5 +909,6 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         private const val M_PER_DEG = 111_320.0
         private const val STEP_M = 0.75
         private const val BATT_MAH = 3000.0 // 18650 на тестах
+        private const val NOMINAL_DISCHARGE_MA = 28.0
     }
 }

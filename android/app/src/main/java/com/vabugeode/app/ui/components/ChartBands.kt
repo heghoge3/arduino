@@ -6,15 +6,18 @@ import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.theme.Palette
 
 /** Отрезок времени, подсвеченный на графике: привал, пропуск записи */
-data class ChartBand(val startMs: Long, val endMs: Long, val label: String, val color: Color)
+data class ChartBand(val startMs: Long, val endMs: Long, val label: String, val color: Color, val restart: Boolean = false)
 
 private const val MIN = 60_000L
+// В критическом режиме прибор пишет через 300 с. Оставляем запас на пробуждение.
+internal const val CHART_GAP_MS = 5 * MIN + 15_000L
+private val TrackPoint.recoveryPoint get() = src == PositionSource.PAUSE && breakBefore
 
 /**
  * Что происходило в походе — из самих точек трека:
  * — «привал»: шагов не прибавилось 20 мин и дольше;
  * — «GPS выкл»: GPS выключен кнопкой (едем на машине) — датчики пишутся, координат нет;
- * — «нет записи»: между точками больше 5 мин (гаджет выключен).
+ * — «нет данных»: в телефоне нет точек между двумя измерениями дольше штатного интервала.
  * Подмену здесь не показываем: датчики в это время пишут верно, а для позиции есть карта.
  */
 fun chartBands(track: List<TrackPoint>): List<ChartBand> {
@@ -24,12 +27,14 @@ fun chartBands(track: List<TrackPoint>): List<ChartBand> {
     for (i in 1 until track.size) {
         val a = track[i - 1].tsUtcMs
         val b = track[i].tsUtcMs
-        if (b - a > 5 * MIN) out += ChartBand(a, b, "нет записи", Palette.TextFaint)
+        if (track[i].measurementGap) out += ChartBand(a, b, "пауза", Palette.TextFaint, restart = true)
+        else if (track[i].recoveryPoint) out += ChartBand(a, b, "перерыв записи", Palette.TextFaint, restart = true)
+        else if (b - a > CHART_GAP_MS) out += ChartBand(a, b, "нет данных", Palette.TextFaint)
     }
     // Пауза записи: подряд точки с пометкой «пауза»
     var p0 = -1
     for (i in 0..track.size) {
-        val paused = i < track.size && track[i].src == PositionSource.PAUSE
+        val paused = i < track.size && track[i].src == PositionSource.PAUSE && !track[i].recoveryPoint
         if (paused && p0 < 0) p0 = i
         if (!paused && p0 >= 0) {
             out += ChartBand(track[p0].tsUtcMs, track[i - 1].tsUtcMs, "GPS выкл", Palette.TextDim)
@@ -42,8 +47,8 @@ fun chartBands(track: List<TrackPoint>): List<ChartBand> {
     var runStart = 0
     for (i in 1..track.size) {
         // На паузе едем, а не стоим — привалом это не считаем
-        val end = i == track.size || track[i].steps != track[runStart].steps || track[i].tsUtcMs - track[i - 1].tsUtcMs > 5 * MIN ||
-            track[i].src == PositionSource.PAUSE
+        val end = i == track.size || track[i].steps != track[runStart].steps || track[i].tsUtcMs - track[i - 1].tsUtcMs > CHART_GAP_MS ||
+            track[i].src == PositionSource.PAUSE || track[i].measurementGap
         if (end) {
             val a = track[runStart].tsUtcMs
             val b = track[i - 1].tsUtcMs

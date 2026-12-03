@@ -26,8 +26,8 @@ object Palette {
     val SurfaceHigh = Color(0xFF0F1A2B)
     val Outline = Color(0xFF1E2D44)
     val Text = Color(0xFFD7EEFF)
-    val TextDim = Color(0xFF8CA3BD)
-    val TextFaint = Color(0xFF6A819E)
+    val TextDim = Color(0xFF9CB2C9)
+    val TextFaint = Color(0xFF859DB8)
 
     val Geo = Color(0xFF9FD8FF)          // основной цвет интерфейса — «GEO» в логотипе
     // Каждый цвет — свой оттенок по кругу, без повторов: красный, оранжевый, жёлтый, салатовый,
@@ -53,9 +53,10 @@ object Palette {
     val Scan = Color(0x08A0D8FF)         // сканлайны поверх экрана
 }
 
-/** Шрифты: VT323 — крупные цифры (кириллицы в нём нет), IBM Plex Mono — весь текст. */
+/** VT323 для крупных цифр, IBM Plex Mono для текста, Press Start 2P для логотипа. */
 object Fonts {
     val Pixel = FontFamily(Font(R.font.vt323))
+    val Wordmark = FontFamily(Font(R.font.press_start_2p))
     val Mono = FontFamily(
         Font(R.font.ibm_plex_mono, FontWeight.Normal),
         Font(R.font.ibm_plex_mono_medium, FontWeight.Medium),

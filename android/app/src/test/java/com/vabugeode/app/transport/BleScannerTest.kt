@@ -1,5 +1,7 @@
 package com.vabugeode.app.transport
 import android.Manifest
+import com.vabugeode.app.ui.components.AppPermissions
+import com.vabugeode.app.ui.components.requests
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,4 +29,20 @@ class BleScannerTest {
         assertTrue(com.vabugeode.app.ui.components.hasBlePermissions(app))
     }
 
+    @Test fun nearbyDevicesWorkWithoutPhoneLocationOnAndroid14() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).denyPermissions(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        assertTrue(com.vabugeode.app.ui.components.hasBlePermissions(app))
+    }
+
+    @Test fun startupRequestsOnlyMissingPermissionsSupportedByAndroid() {
+        val missing = AppPermissions(bluetooth = false, location = false, notifications = false)
+        assertEquals(
+            listOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION),
+            missing.requests(30),
+        )
+        assertEquals(5, missing.requests(34).size)
+        assertEquals(listOf(Manifest.permission.POST_NOTIFICATIONS), AppPermissions(true, true, false).requests(34))
+    }
 }

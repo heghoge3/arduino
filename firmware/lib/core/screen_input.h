@@ -3,7 +3,7 @@
 
 namespace screeninput {
 
-enum class Button : uint8_t { NONE, A_SHORT, A_LONG, B_SHORT, B_LONG, HIKE_START, HIKE_FINISH, HIKE_RESUME, PAIR, POWER_FINISH, POWER_OPEN };
+enum class Button : uint8_t { NONE, A_SHORT, A_LONG, B_SHORT, B_LONG, HIKE_START, HIKE_FINISH, HIKE_RESUME, PAIR, POWER_FINISH, POWER_OPEN, HIKE_PAUSE };
 
 // No hardware dependencies: debounce, wake-only presses and inactivity use millis().
 class Controls {
@@ -15,6 +15,7 @@ class Controls {
     a_ = Key{}; b_ = Key{};
     display_ = display;
     active_ = false;
+    pressed_ = false;
     suppress_ = wake != Button::NONE && display;
     releasedAt_ = now;
     releasing_ = true;
@@ -29,11 +30,14 @@ class Controls {
   void show(uint32_t now) { active_ = display_; lastActivity_ = now; }
   void hide() { active_ = false; }
   bool active() const { return active_; }
+  bool pressed() const { return pressed_; }
   bool held() const { return a_.raw || b_.raw || a_.down || b_.down || suppress_; }
 
   Button poll(bool a, bool b, uint32_t now, bool actionsBlocked = false) {
+    const bool aWasDown = a_.down, bWasDown = b_.down;
     const Button ea = update(a_, a, now, Button::A_SHORT, Button::A_LONG);
     const Button eb = update(b_, b, now, Button::B_SHORT, Button::B_LONG);
+    pressed_ = !actionsBlocked && !suppress_ && ((!aWasDown && a_.down) || (!bWasDown && b_.down));
     // OTA / shutdown error: wake is allowed, commands are not. Consume the whole
     // gesture even if exclusive mode ends before the buttons are released.
     if (actionsBlocked && (a_.raw || b_.raw || a_.down || b_.down ||
@@ -89,7 +93,7 @@ class Controls {
   Key a_, b_;
   uint32_t timeout_, debounce_, longPress_;
   uint32_t lastActivity_ = 0, releasedAt_ = 0;
-  bool display_ = false, active_ = false, suppress_ = false, releasing_ = false;
+  bool display_ = false, active_ = false, suppress_ = false, releasing_ = false, pressed_ = false;
 };
 
 }  // namespace screeninput

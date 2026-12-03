@@ -115,6 +115,12 @@ constexpr size_t MAX_LOG_TEXT = 80;
 
 constexpr size_t STATUS_SIZE = 64;
 constexpr size_t POINT_SIZE = 51;
+constexpr size_t STATUS_ALT_SIZE = STATUS_SIZE + 2;
+constexpr size_t POINT_ALT_SIZE = POINT_SIZE + 9;
+constexpr uint8_t SESSION_LIVE = 1, SESSION_ALTITUDE = 2;
+constexpr uint8_t ALT_MPU_QUIET = 1, ALT_STATIONARY = 2, ALT_GPS_CORRECTION = 4, ALT_GPS_USED = 8;
+constexpr uint8_t ALT_MOVING = 16;
+constexpr uint8_t INFO_ALTITUDE_TRACK = 0x80;
 constexpr size_t BEACON_SIZE = 18;
 constexpr size_t MAX_PACKET = 99;  // SATS с 24 спутниками
 
@@ -141,6 +147,7 @@ struct Status {
   uint16_t hoursLeft10;
   uint16_t seq;
   uint8_t alerts;
+  int16_t relativeAltM = NA16;
 };
 
 struct Sat {
@@ -181,6 +188,7 @@ struct Point {
   bool spoof;
   bool startAnchor = false;
   bool policy2=false,breakBefore=false,uncertain=false;
+  bool measurementGap=false;
   uint8_t spoofMask;
   int32_t spoofLat7, spoofLon7;
   int16_t tempRaw100, tempCorr100;
@@ -191,6 +199,8 @@ struct Point {
   uint8_t battPct, sats, hdop10;
   uint32_t steps;
   uint16_t heading10, speed10;
+  int16_t relativeAltM = NA16, altCorrection10 = NA16, rawGpsAltM = NA16;
+  uint8_t altitudeFlags = 0, gpsFixType = 0, vdop10 = HDOP_NA;
 };
 
 // Строка журнала: level — биты 0–1 уровень, бит 7 «время проверено»
@@ -211,11 +221,11 @@ struct Beacon {
 };
 
 // Кодирование: возвращает длину пакета (0 — не влезло в буфер)
-size_t encodeStatus(const Status& m, uint8_t* out, size_t cap);
+size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude = false);
 size_t encodeSats(const Sat* sats, size_t n, uint8_t* out, size_t cap);
 size_t encodeInfo(const Info& m, uint8_t* out, size_t cap);
 size_t encodeMark(const Mark& m, uint8_t* out, size_t cap);
-size_t encodePoint(const Point& m, uint8_t* out, size_t cap);
+size_t encodePoint(const Point& m, uint8_t* out, size_t cap, bool altitude = false);
 size_t encodeSyncDone(uint8_t what, uint32_t count, uint8_t* out, size_t cap);
 size_t encodeAck(uint8_t cmd, uint8_t result, uint8_t* out, size_t cap);
 size_t encodeHikeResult(uint8_t cmd, uint8_t result, uint32_t hike, uint8_t* out, size_t cap);

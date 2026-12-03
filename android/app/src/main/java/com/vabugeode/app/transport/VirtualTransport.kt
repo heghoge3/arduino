@@ -30,7 +30,7 @@ class VirtualTransport(
     private val device: DemoDevice,
 ) : Transport {
 
-    override val deviceName = "vabuGEOde V2 (эмулятор)"
+    override val deviceName = VIRTUAL_DEVICE_NAME
     override val key = VIRTUAL_ID
     override val state = MutableStateFlow(LinkState.DISCONNECTED)
     override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 8192)
@@ -145,7 +145,10 @@ class VirtualTransport(
 
     /** Новые точки и метки, записанные с прошлого раза. */
     private suspend fun pushNew() {
-        while (sentPoints < device.pointCount) emit(Channel.EVENT, device.pointMsg(sentPoints++))
+        while (sentPoints < device.pointCount) {
+            val point = device.pointMsg(sentPoints++)
+            if (live || point.startAnchor) emit(Channel.EVENT, point)
+        }
         while (sentMarks < device.markCount) emit(Channel.EVENT, device.markMsg(sentMarks++))
     }
 

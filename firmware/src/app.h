@@ -10,8 +10,10 @@
 #include "steps.h"
 #include "walk_distance.h"
 #include "hike_state.h"
+#include "altitude_filter.h"
+#include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x56424738;  // «VBG6»: экономный режим и ручной старт
+constexpr uint32_t PERSIST_MAGIC = 0x5642473B;  // Persists the measurement gap after a pause.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки (NVS): меняются командами с телефона
@@ -48,6 +50,7 @@ struct Persist {
 
   // Последняя достоверная позиция (для записи на стоянке и меток)
   bool gpsBreakPending=true;
+  bool measurementGapPending=false;
   bool haveGood;
   double goodLat, goodLon;
   float goodAlt;
@@ -55,7 +58,7 @@ struct Persist {
 
   double distM;
   float usedMah;
-  float avgMa;
+  battery::DischargeAverage dischargeAverage;
   uint16_t seq;
   uint8_t beaconCounter;
   uint8_t spoofMaskLast;
@@ -71,9 +74,16 @@ struct Persist {
   uint32_t pressHistAt;
   uint8_t pressHistN;
 
+  bool altitudeEnabled = false;
+  bool altitudeQuietSleep = false;
+  float altitudeLastAccel[3] = {};
+  altitude::Filter altitudeFilter;
+  altitude::Estimate altitudeEstimate;
+  uint8_t altitudeFlags = 0;
+
   // Буфер записей на стоянке (пакеты POINT)
   uint8_t campN;
-  uint8_t campBuf[CAMP_BUF][proto::POINT_SIZE];
+  uint8_t campBuf[CAMP_BUF][proto::POINT_ALT_SIZE];
 };
 
 // Текущее «мгновенное» состояние — для STATUS, маячка, экрана

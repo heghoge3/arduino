@@ -133,7 +133,7 @@ class BleTransport(
         }
         val svc = g.getService(Proto.SERVICE)
         if (svc == null) {
-            fail(g, "Это не vabuGEOde (нет нашего сервиса)")
+            fail(g, "У устройства отсутствует Bluetooth-сервис гаджета «ПОЛИМЕР».")
             return
         }
         cmdChar = svc.getCharacteristic(Proto.CHAR_COMMAND)

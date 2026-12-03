@@ -30,6 +30,7 @@ interface GadgetScanner {
 }
 
 const val VIRTUAL_ID = "virtual"
+internal const val VIRTUAL_DEVICE_NAME = "ПОЛИМЕР V2 (эмулятор)"
 
 /** Маячки эмулятора: раз в 3 с, пока к нему не подключены (как настоящий гаджет в эфире). */
 class VirtualScanner(
@@ -51,7 +52,7 @@ class VirtualScanner(
                 if (!isConnected() && device.powered.value) {
                     val now = System.currentTimeMillis()
                     found.value = mapOf(
-                        VIRTUAL_ID to FoundGadget(VIRTUAL_ID, "vabuGEOde V2 (эмулятор)", -55, device.beaconMsg(), now)
+                        VIRTUAL_ID to FoundGadget(VIRTUAL_ID, VIRTUAL_DEVICE_NAME, -55, device.beaconMsg(), now)
                     )
                 }
                 delay(3000)

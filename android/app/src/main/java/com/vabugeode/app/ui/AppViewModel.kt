@@ -48,6 +48,7 @@ import com.vabugeode.app.data.summarize
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.store.HikeRow
+import com.vabugeode.app.store.HikeNumbers
 import com.vabugeode.app.store.MarkRow
 import com.vabugeode.app.store.PointRow
 import com.vabugeode.app.transport.VIRTUAL_ID
@@ -138,7 +139,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setTemperatureOffset(value: Int) { viewModelScope.launch { repo.setTemperatureOffset(value) } }
     fun setManualStart(lat: Double,lon: Double,onResult: (String)->Unit) {
         viewModelScope.launch { onResult(if (repo.setStart(lat,lon)) "Старт задан вручную" else "Не удалось задать старт") }
     }
@@ -252,6 +252,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ---- Походы ----
 
     private val summaryCache = HashMap<Pair<String, Long>, Pair<Int, HikeSummary>>()
+    private val hikeNumbers = HikeNumbers(app.getSharedPreferences("hike-numbers", 0))
     private var summaryConfig: Pair<List<BlacklistPoint>,Int>?=null
 
     /** Все сохранённые походы. Сводку пересчитываем только у тех, где прибавились точки */
@@ -263,13 +264,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val (keys,names,zones)=inputs
             if(summaryConfig != (zones to strideCm)) {summaryCache.clear();summaryConfig=zones to strideCm}
             val named = names.associate { (it.device to it.hike) to it.name }
+            val numbers = hikeNumbers.assign(keys)
             keys.map { k ->
                 val id = k.device to k.hike
                 val cached = summaryCache[id]
                 val sum = if (cached != null && cached.first == k.n) cached.second
                 else summarize(k.device, k.hike, null, com.vabugeode.app.data.excludeBlacklisted(dao.loadTrack(k.device, k.hike),zones), dao.loadMarks(k.device, k.hike),strideCm/100.0)
                     .also { summaryCache[id] = k.n to it }
-                sum.copy(name = named[id])
+                sum.copy(name = named[id], number = numbers.getValue(id))
             }
         }
         .combine(dao.hikeStates()) { summaries, rows ->
@@ -310,7 +312,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (fromSd) {
                 if (repo.currentTransport.key != h.device || !repo.manageHike(h.hike, delete = true)) return@withLock
             }
-            withContext(Dispatchers.IO) { dao.deleteHike(h.device, h.hike) }
+            withContext(Dispatchers.IO) {
+                dao.deleteHike(h.device, h.hike)
+                hikeNumbers.forget(h.device, h.hike)
+            }
             onDeleted()
           }
         }

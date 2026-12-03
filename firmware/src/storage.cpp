@@ -20,6 +20,7 @@ constexpr uint32_t RAM_POINTS = 8000;     // ~400 КБ PSRAM: больше су�
 constexpr uint32_t RAM_MARKS = 200;
 
 bool g_sd = false;
+bool g_altitudeTrack = false;
 uint32_t g_hike = 0;
 char g_trackCsv[40], g_trackBin[40], g_markCsv[40], g_markBin[40];
 
@@ -33,7 +34,12 @@ uint16_t g_markId = 0;
 uint32_t g_sdPointCount = 0, g_sdMarkCount = 0;
 
 
-void fileNames(uint32_t t) { pathsForHike(t, g_trackCsv, g_trackBin, g_markCsv, g_markBin); }
+void fileNames(uint32_t t) {
+  pathsForHike(t, g_trackCsv, g_trackBin, g_markCsv, g_markBin);
+  if (g_altitudeTrack) hikefiles::altitudeTrackPath(t, g_trackBin);
+}
+
+size_t pointWidth() { return g_altitudeTrack ? proto::POINT_ALT_SIZE : proto::POINT_SIZE; }
 
 void isoTime(uint32_t t, char* out, size_t cap) {
   long z = t / 86400 + 719468, era = z / 146097;
@@ -72,7 +78,7 @@ void fmtScaled(char* out, size_t cap, int32_t v, float scale, int digits, bool n
 }  // namespace
 
 bool begin() {
-  if (!g_ramPoints) g_ramPoints = static_cast<uint8_t*>(ps_malloc(RAM_POINTS * proto::POINT_SIZE));
+  if (!g_ramPoints) g_ramPoints = static_cast<uint8_t*>(ps_malloc(RAM_POINTS * proto::POINT_ALT_SIZE));
   if (!g_ramMarks) g_ramMarks = static_cast<uint8_t*>(ps_malloc(RAM_MARKS * MARK_REC));
   SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
   g_sd = SD.begin(PIN_SD_CS, SPI, 4000000) && SD.cardType() != CARD_NONE;
@@ -89,19 +95,26 @@ uint32_t freeMb() { return g_sd ? (SD.totalBytes() - SD.usedBytes()) / (1024 * 1
 
 void openHike(uint32_t hikeStart) {
   g_hike = hikeStart;
+  g_altitudeTrack = false;
   if (!hikeStart) return;
+  if (g_sd) {
+    char path[40];
+    hikefiles::altitudeTrackPath(hikeStart, path);
+    g_altitudeTrack = SD.exists(path);
+  }
   fileNames(hikeStart);
   g_ramPointCount = 0;
   g_ramMarkCount = 0;
   g_sdPointCount = g_sdMarkCount = 0;
   g_markId = 0;
   if (g_sd) {
-    ensureHeader(g_trackCsv,
-                 "ts_utc,lat,lon,alt_gps,sats,hdop,speed,course,spoof,spoof_reason,temp_raw,temp_corr,hum,press,"
-                 "alt_baro,batt_v,batt_ma,steps,heading,src,mark_id");
+    const String header = String("ts_utc,lat,lon,alt_gps,sats,hdop,speed,course,spoof,spoof_reason,temp_raw,temp_corr,hum,press,"
+                                 "alt_baro,batt_v,batt_ma,steps,heading,src,mark_id") +
+        (g_altitudeTrack ? ",estimated_relative_m,correction_m,alt_gps_raw,mpu_still,moving,stationary,gps_correction,gps_used,fix_type,vdop,uncertain" : "");
+    ensureHeader(g_trackCsv, header.c_str());
     ensureHeader(g_markCsv, "ts_utc,id,type,text,lat,lon");
     // Продолжаем поход после сна/перезагрузки: сколько уже записано
-    g_sdPointCount = fileRecords(g_trackBin, proto::POINT_SIZE);
+    g_sdPointCount = fileRecords(g_trackBin, pointWidth());
     g_sdMarkCount = fileRecords(g_markBin, MARK_REC);
     proto::Mark last;
     if (g_sdMarkCount && readMark(g_sdMarkCount - 1, last)) g_markId = last.id;
@@ -109,9 +122,18 @@ void openHike(uint32_t hikeStart) {
 }
 
 uint32_t hikeStart() { return g_hike; }
+bool altitudeTrack() { return g_altitudeTrack; }
 
 bool prepareHike(uint32_t id) {
   if (!id || !g_sd || freeMb()==0) return false;
+  char legacyCsv[40], legacyBin[40], markCsv[40], markBin[40], altitude[40];
+  pathsForHike(id, legacyCsv, legacyBin, markCsv, markBin);
+  hikefiles::altitudeTrackPath(id, altitude);
+  if (!SD.exists(legacyBin) && (!SD.exists(legacyCsv) || SD.exists(altitude))) {
+    File f = SD.open(altitude, FILE_APPEND);
+    if (!f) return false;
+    f.close();
+  }
   openHike(id);
   for (const char* path : {g_trackCsv,g_trackBin,g_markCsv,g_markBin}) {
     File f=SD.open(path,FILE_APPEND);
@@ -134,10 +156,10 @@ bool verifyClosedCheckpoint() {
     f.close();return ok;
   };
   const uint8_t* point=g_ramPoints&&g_ramPointCount
-    ?g_ramPoints+((g_ramPointCount-1)%RAM_POINTS)*proto::POINT_SIZE:nullptr;
+    ?g_ramPoints+((g_ramPointCount-1)%RAM_POINTS)*proto::POINT_ALT_SIZE:nullptr;
   const uint8_t* mark=g_ramMarks&&g_ramMarkCount
     ?g_ramMarks+((g_ramMarkCount-1)%RAM_MARKS)*MARK_REC:nullptr;
-  return verify(g_trackBin,g_sdPointCount,proto::POINT_SIZE,point) &&
+  return verify(g_trackBin,g_sdPointCount,pointWidth(),point) &&
     verify(g_markBin,g_sdMarkCount,MARK_REC,mark) && SD.exists(g_trackCsv) && SD.exists(g_markCsv);
 }
 
@@ -171,15 +193,16 @@ bool deleteHike(uint32_t hike) {
 }
 
 bool appendPoint(const proto::Point& p, const CsvExtra& extra) {
-  uint8_t pkt[proto::POINT_SIZE];
-  proto::encodePoint(p, pkt, sizeof(pkt));
-  if (g_ramPoints) memcpy(g_ramPoints + (g_ramPointCount % RAM_POINTS) * proto::POINT_SIZE, pkt, sizeof(pkt));
+  uint8_t pkt[proto::POINT_ALT_SIZE];
+  proto::encodePoint(p, pkt, sizeof(pkt), true);
+  if (g_ramPoints) memcpy(g_ramPoints + (g_ramPointCount % RAM_POINTS) * sizeof(pkt), pkt, sizeof(pkt));
   g_ramPointCount++;
   if (!g_sd) return false;
 
   File b = SD.open(g_trackBin, FILE_APPEND);
   if (!b) { g_sd = false; return false; }
-  bool ok = b.write(pkt, sizeof(pkt)) == sizeof(pkt);
+  const size_t width = pointWidth();
+  bool ok = b.size() % width == 0 && b.write(pkt, width) == width;
   b.close();
   if (ok) g_sdPointCount++;
 
@@ -191,14 +214,26 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra) {
   fmtScaled(tc, sizeof(tc), p.tempCorr100, 100, 2, p.tempCorr100 == proto::NA16);
   fmtScaled(hd, sizeof(hd), p.hdop10, 10, 1, p.hdop10 == proto::HDOP_NA);
   const char* src = p.startAnchor ? "start" : p.src == 1 ? "gps" : (p.src == 2 ? "pdr" : (p.src == proto::SRC_PAUSE ? "pause" : "none"));
-  char line[256];
+  char line[352];
   int n = snprintf(line, sizeof(line), "%s,%.7f,%.7f,%s,%u,%s,%.1f,%.1f,%d,%u,%s,%s,%.2f,%.2f,%s,%.3f,%.1f,%lu,%.1f,%s,",
                    ts, p.lat7 / 1e7, p.lon7 / 1e7, altG, p.sats, hd, p.speed10 / 10.0, extra.courseDeg, p.spoof ? 1 : 0,
                    p.spoofMask, tr, tc, p.hum100 / 100.0, p.pressPa / 100.0, altB, p.battMv / 1000.0, extra.battMa,
                    (unsigned long)p.steps, p.heading10 / 10.0, src);
+  if (g_altitudeTrack && n > 0 && size_t(n) < sizeof(line)) {
+    char relative[12], correction[12], gpsRaw[12], vdop[8];
+    fmtScaled(relative, sizeof(relative), p.relativeAltM, 1, 0, p.relativeAltM == proto::NA16);
+    fmtScaled(correction, sizeof(correction), p.altCorrection10, 10, 1, p.altCorrection10 == proto::NA16);
+    fmtScaled(gpsRaw, sizeof(gpsRaw), p.rawGpsAltM, 1, 0, p.rawGpsAltM == proto::NA16);
+    fmtScaled(vdop, sizeof(vdop), p.vdop10, 10, 1, p.vdop10 == proto::HDOP_NA);
+    n += snprintf(line + n, sizeof(line) - n, ",%s,%s,%s,%d,%d,%d,%d,%d,%u,%s,%d",
+                  relative, correction, gpsRaw, bool(p.altitudeFlags & proto::ALT_MPU_QUIET),
+                  bool(p.altitudeFlags & proto::ALT_MOVING), bool(p.altitudeFlags & proto::ALT_STATIONARY),
+                  bool(p.altitudeFlags & proto::ALT_GPS_CORRECTION),
+                  bool(p.altitudeFlags & proto::ALT_GPS_USED), p.gpsFixType, vdop, p.uncertain);
+  }
   File c = SD.open(g_trackCsv, FILE_APPEND);
   if (!c) { g_sd = false; return false; }
-  ok = ok && c.println(line) == (size_t)n + 2;
+  ok = ok && n > 0 && size_t(n) < sizeof(line) && c.println(line) == (size_t)n + 2;
   c.close();
   return ok;
 }
@@ -206,17 +241,18 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra) {
 uint32_t pointCount() { return g_sd ? g_sdPointCount : g_ramPointCount; }
 
 bool readPoint(uint32_t i, proto::Point& out) {
-  uint8_t pkt[proto::POINT_SIZE];
+  uint8_t pkt[proto::POINT_ALT_SIZE];
   if (g_sd) {
     File b = SD.open(g_trackBin, FILE_READ);
     if (!b) return false;
-    bool ok = b.seek(i * proto::POINT_SIZE) && b.read(pkt, sizeof(pkt)) == sizeof(pkt);
+    const size_t width = pointWidth();
+    bool ok = i < g_sdPointCount && b.seek(i * width) && b.read(pkt, width) == int(width);
     b.close();
-    return ok && proto::decodePoint(pkt, sizeof(pkt), out);
+    return ok && proto::decodePoint(pkt, width, out);
   }
   // PSRAM: доступны только последние RAM_POINTS записей
   if (!g_ramPoints || i >= g_ramPointCount || g_ramPointCount - i > RAM_POINTS) return false;
-  return proto::decodePoint(g_ramPoints + (i % RAM_POINTS) * proto::POINT_SIZE, proto::POINT_SIZE, out);
+  return proto::decodePoint(g_ramPoints + (i % RAM_POINTS) * sizeof(pkt), sizeof(pkt), out);
 }
 
 uint32_t firstPointSince(uint32_t utc) {
@@ -242,8 +278,9 @@ uint32_t lastPointTime() {
 void forEachPoint(void (*visit)(const proto::Point&)) {
   if (g_sd) {
     File f=SD.open(g_trackBin,FILE_READ); if (!f) return;
-    uint8_t bytes[proto::POINT_SIZE]; proto::Point p{};
-    while (f.read(bytes,sizeof(bytes))==sizeof(bytes)) { if (proto::decodePoint(bytes,sizeof(bytes),p)) visit(p); }
+    uint8_t bytes[proto::POINT_ALT_SIZE]; proto::Point p{};
+    const size_t width = pointWidth();
+    while (f.read(bytes,width)==int(width)) { if (proto::decodePoint(bytes,width,p)) visit(p); }
     f.close();
   } else {
     uint32_t first=g_ramPointCount>RAM_POINTS?g_ramPointCount-RAM_POINTS:0;
@@ -313,16 +350,15 @@ uint32_t firstMarkSince(uint32_t utc) {
 uint16_t nextMarkId() { return ++g_markId; }
 
 namespace {
-// Сдвиг времени в одной записи точки (pkt — POINT_SIZE байт)
-bool shiftPoint(uint8_t* pkt, int32_t d) {
+bool shiftPoint(uint8_t* pkt, size_t width, int32_t d) {
   proto::Point p;
-  if (!proto::decodePoint(pkt, proto::POINT_SIZE, p)) return false;
+  if (!proto::decodePoint(pkt, width, p)) return false;
   p.time += (uint32_t)d;
-  return proto::encodePoint(p, pkt, proto::POINT_SIZE) == proto::POINT_SIZE;
+  return proto::encodePoint(p, pkt, width, width == proto::POINT_ALT_SIZE) == width;
 }
 
 // Сдвиг времени в одной записи метки (rec — MARK_REC байт: [длина][пакет])
-bool shiftMark(uint8_t* rec, int32_t d) {
+bool shiftMark(uint8_t* rec, size_t, int32_t d) {
   proto::Mark m;
   if (rec[0] > MARK_REC - 1 || !proto::decodeMark(rec + 1, rec[0], m)) return false;
   m.time += (uint32_t)d;
@@ -331,14 +367,14 @@ bool shiftMark(uint8_t* rec, int32_t d) {
 }
 
 // Переписать записи [from, count) файла на SD через fix
-void shiftFile(const char* path, size_t recSize, uint32_t from, uint32_t count, bool (*fix)(uint8_t*, int32_t), int32_t d) {
+void shiftFile(const char* path, size_t recSize, uint32_t from, uint32_t count, bool (*fix)(uint8_t*, size_t, int32_t), int32_t d) {
   if (from >= count) return;
   File f = SD.open(path, "r+");
   if (!f) return;
-  uint8_t buf[MARK_REC > proto::POINT_SIZE ? MARK_REC : proto::POINT_SIZE];
+  uint8_t buf[MARK_REC > proto::POINT_ALT_SIZE ? MARK_REC : proto::POINT_ALT_SIZE];
   for (uint32_t i = from; i < count; i++) {
     if (!f.seek(i * recSize) || f.read(buf, recSize) != recSize) break;
-    if (!fix(buf, d)) continue;
+    if (!fix(buf, recSize, d)) continue;
     f.seek(i * recSize);
     f.write(buf, recSize);
   }
@@ -350,15 +386,15 @@ void shiftTimes(uint32_t fromPoint, uint32_t fromMark, int32_t d) {
   if (g_ramPoints) {
     uint32_t lo = g_ramPointCount > RAM_POINTS ? g_ramPointCount - RAM_POINTS : 0;
     for (uint32_t i = fromPoint > lo ? fromPoint : lo; i < g_ramPointCount; i++)
-      shiftPoint(g_ramPoints + (i % RAM_POINTS) * proto::POINT_SIZE, d);
+      shiftPoint(g_ramPoints + (i % RAM_POINTS) * proto::POINT_ALT_SIZE, proto::POINT_ALT_SIZE, d);
   }
   if (g_ramMarks) {
     uint32_t lo = g_ramMarkCount > RAM_MARKS ? g_ramMarkCount - RAM_MARKS : 0;
     for (uint32_t i = fromMark > lo ? fromMark : lo; i < g_ramMarkCount; i++)
-      shiftMark(g_ramMarks + (i % RAM_MARKS) * MARK_REC, d);
+      shiftMark(g_ramMarks + (i % RAM_MARKS) * MARK_REC, MARK_REC, d);
   }
   if (!g_sd) return;
-  shiftFile(g_trackBin, proto::POINT_SIZE, fromPoint, g_sdPointCount, shiftPoint, d);
+  shiftFile(g_trackBin, pointWidth(), fromPoint, g_sdPointCount, shiftPoint, d);
   shiftFile(g_markBin, MARK_REC, fromMark, g_sdMarkCount, shiftMark, d);
 }
 

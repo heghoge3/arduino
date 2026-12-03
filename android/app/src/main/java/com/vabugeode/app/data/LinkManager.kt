@@ -9,10 +9,14 @@ import com.vabugeode.app.transport.NoTransport
 import com.vabugeode.app.transport.Transport
 import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Откуда берём данные. */
@@ -40,9 +44,7 @@ class SharedLinkPrefs(context: Context) : LinkPrefs {
 }
 
 /**
- * Менеджер связи (docs/gadget-logic.md, раздел 5): пока приложение открыто — слушаем маячки
- * и сами подключаемся к выбранному гаджету, как только он в эфире.
- * Пользователь нажал «Отключить» — не переподключаемся, пока не попросит.
+ * Пока приложение открыто, слушаем маячки и восстанавливаем связь с выбранным гаджетом.
  */
 class LinkManager(
     private val scope: CoroutineScope,
@@ -64,8 +66,8 @@ class LinkManager(
     val lastBeacon = MutableStateFlow<FoundGadget?>(null)
 
     private var foreground = false
-    private var userDisconnected = false
-    private var backgroundJob: kotlinx.coroutines.Job? = null
+    private var backgroundJob: Job? = null
+    private var reconnectJob: Job? = null
 
     init {
         repo.use(
@@ -90,18 +92,27 @@ class LinkManager(
 
     /**
      * Приложение на экране (true) или свёрнуто (false).
-     * Свернули: через 30 с — тихий сеанс, через 2 мин — BYE (gadget-logic.md, раздел 5).
+     * Свернули: через 30 с — тихий сеанс, через 2 мин — BYE после выгрузки истории.
      */
     fun setForeground(on: Boolean) {
         AppLog.d("APP", if (on) "приложение на экране" else "приложение свёрнуто")
         foreground = on
         repo.foreground = on
         backgroundJob?.cancel()
+        reconnectJob?.cancel()
         if (on) {
-            userDisconnected = false
             repo.setLive(true)
             _scanner.value.start()
             maybeConnect()
+            reconnectJob = scope.launch {
+                while (isActive) {
+                    delay(RECONNECT_RETRY_MS)
+                    if (selectedId.value != null && repo.link.value == LinkState.DISCONNECTED) {
+                        if (!_scanner.value.scanning.value) _scanner.value.start()
+                        maybeConnect()
+                    }
+                }
+            }
         } else {
             _scanner.value.stop()
             backgroundJob = scope.launch {
@@ -109,15 +120,21 @@ class LinkManager(
                 AppLog.d("LINK", "тихий сеанс (свёрнуто 30 с)")
                 repo.setLive(false)
                 kotlinx.coroutines.delay(BYE_AFTER_MS - QUIET_AFTER_MS)
-                AppLog.d("LINK", "BYE (свёрнуто 2 мин)")
+                val target = repo.currentTransport
+                if (repo.stats.value.syncing) {
+                    AppLog.i("LINK", "Отключение отложено до окончания выгрузки истории")
+                    repo.stats.first { !it.syncing }
+                }
+                if (repo.currentTransport !== target || repo.link.value != LinkState.CONNECTED) return@launch
+                AppLog.d("LINK", "BYE (приложение свёрнуто)")
                 repo.bye()
             }
         }
     }
 
     private fun maybeConnect() {
-        if (!foreground || userDisconnected) return
-        if (selectedId.value == null || repo.link.value != LinkState.DISCONNECTED) return
+        if (!foreground) return
+        if (selectedId.value == null || repo.link.value != LinkState.DISCONNECTED || _scanner.value.error.value != null) return
         repo.connect()
     }
 
@@ -154,7 +171,6 @@ class LinkManager(
         selectedName.value = g.name
         lastBeacon.value = g
         repo.use(bleTransport(g.id, g.name))
-        userDisconnected = false
         repo.connect()
     }
 
@@ -172,16 +188,8 @@ class LinkManager(
     fun connectNow() {
         if (selectedId.value == null) return
         AppLog.i("LINK", "подключить (кнопка)")
-        userDisconnected = false
         if (!_scanner.value.scanning.value) _scanner.value.start()
         repo.connect()
-    }
-
-    fun disconnectByUser() {
-        AppLog.i("LINK", "отключено пользователем")
-        userDisconnected = true
-        // BYE: гаджет поймёт, что отключили нарочно, и не будет держать окно переподключения
-        if (repo.link.value == LinkState.CONNECTED) repo.bye() else repo.disconnect()
     }
 
     /** Перезапустить поиск (после выдачи разрешений или включения Bluetooth) */
@@ -191,6 +199,7 @@ class LinkManager(
     }
 
     companion object {
+        internal const val RECONNECT_RETRY_MS = 8_000L
         const val QUIET_AFTER_MS = 30_000L
         const val BYE_AFTER_MS = 120_000L
     }

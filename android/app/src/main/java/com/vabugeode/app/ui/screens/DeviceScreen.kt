@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import android.net.Uri
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -18,54 +19,67 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vabugeode.app.R
 import com.vabugeode.app.model.CheckLevel
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.model.SelfCheck
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.IconBadge
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.components.PermissionWarning
 import com.vabugeode.app.ui.components.Pill
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.SnrBars
-import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.Fonts
+import com.vabugeode.app.ui.theme.Palette
 
 /** Отчёт о работе устройства: самопроверка, питание, GPS, SD (ТЗ, раздел 13). */
 @Composable
-fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues) {
+internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issues: List<GadgetIssue>) {
     val info by vm.repo.info.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val i = info
     val st = status
-    var logOpen by rememberSaveable { mutableStateOf(false) }
-    if (logOpen) {
-        BackHandler { logOpen = false }
-        LogScreen(vm, contentPadding) { logOpen = false }
-        return
+    var page by rememberSaveable { mutableStateOf(DevicePage.OVERVIEW) }
+    BackHandler(enabled = page != DevicePage.OVERVIEW) {
+        page = if (page == DevicePage.LOG) DevicePage.DIAGNOSTICS else DevicePage.OVERVIEW
+    }
+    when (page) {
+        DevicePage.LOG -> {
+            LogScreen(vm, contentPadding) { page = DevicePage.DIAGNOSTICS }
+            return
+        }
+        DevicePage.DIAGNOSTICS -> {
+            DeviceDiagnostics(vm, contentPadding, onBack = { page = DevicePage.OVERVIEW }, onLog = { page = DevicePage.LOG })
+            return
+        }
+        DevicePage.OVERVIEW -> Unit
     }
 
     Column(
@@ -77,23 +91,15 @@ fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues) {
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
-        LogEntryPanel(vm) { logOpen = true }
-        LinkPanel(vm)
+        if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
+        PermissionWarning()
+        LinkPanel(vm, showIndicators = true)
+        TextButton(onClick = { page = DevicePage.DIAGNOSTICS }) { Text("Диагностика →") }
         WherePanel(vm)
-        if (i == null || st == null) {
-            ExchangeLog(vm)
-            return@Column
-        }
-        Panel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconBadge(Icons.Filled.Memory, Palette.Geo, 44.dp)
-                Spacer(Modifier.width(12.dp))
-                Column(Modifier.weight(1f)) {
-                    Text(i.name, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
-                    Text("${i.chipModel} | прошивка ${i.firmware}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                }
-            }
-            Spacer(Modifier.height(10.dp))
+        if (i == null || st == null) return@Column
+        Panel(title = "О гаджете") {
+            KeyValue("Контроллер", i.chipModel)
+            KeyValue("Прошивка", i.firmware)
             KeyValue("Работает", Fmt.duration(i.uptimeSec * 1000))
             KeyValue("Режим", st.mode.title)
             KeyValue("Спутниковые системы", i.gnssSystems)
@@ -121,10 +127,12 @@ fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues) {
         Panel {
             SectionLabel("Питание | INA219")
             Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.Bottom) {
-                Text(if (pw.batteryKnown) "${pw.percent}%" else "—", fontFamily = Fonts.Pixel, fontSize = 52.sp, lineHeight = 48.sp, color = Palette.Battery)
-                Spacer(Modifier.width(10.dp))
-                Text(if (pw.batteryKnown) "~${Fmt.num(pw.hoursLeft, 0)} ч до разряда" else "Заряд неизвестен", color = Palette.TextDim, modifier = Modifier.padding(bottom = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (pw.batteryKnown) "${pw.percent}%" else "—",
+                    fontFamily = Fonts.Pixel, fontSize = 52.sp, lineHeight = 48.sp, color = Palette.Battery,
+                )
+                Text(Fmt.batteryRunTime(pw), color = Palette.TextDim)
             }
             Spacer(Modifier.height(8.dp))
             if (pw.batteryKnown) Meter(pw.percent / 100f, if (pw.percent < 20) Palette.Bad else Palette.Battery)
@@ -162,8 +170,50 @@ fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             KeyValue("Свободно", "${Fmt.num(i.sdFreeMb / 1024.0)} из ${Fmt.num(i.sdTotalMb / 1024.0)} ГБ")
             KeyValue("Текущий файл", "/tracks/…csv", Palette.TextDim)
         }
-        ExchangeLog(vm)
         Spacer(Modifier.height(8.dp))
+    }
+}
+
+@Composable
+private fun GadgetIssuesPanel(issues: List<GadgetIssue>) {
+    val main = issues.first()
+    Panel(accent = main.color, title = if (main.critical) "Критическая проблема" else "Требует внимания", fill = Palette.Surface) {
+        issues.forEachIndexed { index, issue ->
+            if (index > 0) {
+                Spacer(Modifier.height(8.dp))
+                HorizontalDivider(color = Palette.Outline)
+                Spacer(Modifier.height(8.dp))
+            }
+            Text(issue.title, style = MaterialTheme.typography.titleMedium, color = issue.color)
+            Spacer(Modifier.height(4.dp))
+            Text(issue.guidance, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+        }
+    }
+}
+
+private enum class DevicePage { OVERVIEW, DIAGNOSTICS, LOG }
+
+@Composable
+private fun DeviceDiagnostics(vm: AppViewModel, contentPadding: PaddingValues, onBack: () -> Unit, onLog: () -> Unit) {
+    val stats by vm.repo.stats.collectAsStateWithLifecycle()
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к гаджету", tint = Palette.TextDim)
+            }
+            Text("Диагностика", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+        }
+        LogEntryPanel(vm, onLog)
+        Panel(title = "Обмен с гаджетом") {
+            KeyValue("Принято пакетов", "${stats.packetsIn} | ${Fmt.num(stats.bytesIn / 1024.0)} КБ")
+            KeyValue("Отправлено команд", "${stats.packetsOut}")
+            KeyValue("Потеряно STATUS", "${stats.lostStatus}", if (stats.lostStatus > 0) Palette.Warn else Palette.Text)
+            KeyValue("Ошибок разбора", "${stats.errors}", if (stats.errors > 0) Palette.Bad else Palette.Text)
+        }
+        ExchangeLog(vm)
     }
 }
 
@@ -233,15 +283,16 @@ private fun WherePanel(vm: AppViewModel) {
         SectionLabel("Где гаджет")
         Spacer(Modifier.height(6.dp))
         KeyValue("Последний маячок", "${Fmt.time(r.beaconMs)} | ${Fmt.duration(System.currentTimeMillis() - r.beaconMs)} назад")
-        beacon?.let { Text(beaconSummary(it), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
+        beacon?.let { BeaconReadings(it) }
         val lat = r.phoneLat
         val lon = r.phoneLon
         if (lat != null && lon != null) {
+            val label = Uri.encode(stringResource(R.string.app_name))
             KeyValue("Телефон был здесь", "${Fmt.coord(lat, lon)}${r.phoneAcc?.let { " ±$it м" } ?: ""}")
             Spacer(Modifier.height(6.dp))
             androidx.compose.material3.OutlinedButton(
                 onClick = {
-                    val uri = android.net.Uri.parse("geo:$lat,$lon?q=$lat,$lon(vabuGEOde)")
+                    val uri = Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")
                     runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
                 },
                 shape = androidx.compose.foundation.shape.RoundedCornerShape(2.dp),

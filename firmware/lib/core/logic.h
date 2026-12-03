@@ -12,6 +12,7 @@ inline void shiftTime(uint32_t& t, int32_t d) {
 
 enum Power : uint8_t { CAMP = 0, MOVING = 1, ECONOMY = 2, CRITICAL = 3 };
 enum GpsMode : uint8_t { GPS_ALWAYS = 0, GPS_PULSE = 1 };
+constexpr int32_t LOG_FIX_WINDOW_S = 20;
 
 struct PowerConfig {
   uint32_t campAfterS = 300;   // нет шагов столько — стоянка
@@ -45,6 +46,8 @@ class PowerLogic {
   bool gpsContinuous(GpsMode mode) const;
   // Нужны ли импульсы GPS
   bool gpsPulsed(GpsMode mode) const;
+  // На малом заряде включаем GPS только для очередной записи в движении.
+  bool gpsForScheduledLog() const;
 
   PowerConfig& config() { return cfg_; }
   void shiftTime(int32_t d) { logic::shiftTime(burstStart_, d); logic::shiftTime(lastStepTime_, d); }

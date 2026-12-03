@@ -20,7 +20,6 @@ import kotlin.math.roundToInt
 fun CompassPanel(vm: AppViewModel) {
     val settings by vm.pdrSettings.collectAsStateWithLifecycle()
     val nav by vm.repo.navigationState.collectAsStateWithLifecycle()
-    val offset by vm.repo.temperatureOffset100.collectAsStateWithLifecycle()
     val busy by vm.repo.settingBusy.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val anchorMessage by vm.pdrAnchorMessage.collectAsStateWithLifecycle()
@@ -28,8 +27,6 @@ fun CompassPanel(vm: AppViewModel) {
     var stride by rememberSaveable(settings) { mutableStateOf((settings.strideCm / 100.0).toString()) }
     val strideM = stride.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.30..1.50 }
     val connected = link==LinkState.CONNECTED && vm.repo.supportsEconomy()
-    var temperature by rememberSaveable(offset) { mutableStateOf(((offset ?: 0)/100.0).toString()) }
-    val correction=temperature.replace(',','.').toDoubleOrNull()?.takeIf { it.isFinite() && it in -20.0..20.0 }
     Panel(accent = Palette.Pdr) {
         SectionLabel("GPS и шаги", color = Palette.Pdr)
         Text("Экономный режим: гироскоп и компас выключены. Шаги считаются при любом положении корпуса, обучение не требуется.", color=Palette.Text)
@@ -45,14 +42,5 @@ fun CompassPanel(vm: AppViewModel) {
             OutlinedButton(enabled=strideM!=null,onClick={vm.setPdrSettings((strideM!!*100).roundToInt(),settings.headingOffset10,settings.inverted)}) { Text("Сохранить длину шага") }
             Text("Сохраняется на телефоне и передаётся при подключении. Километраж по шагам приблизительный.",color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
         }
-    }
-    Panel(accent=Palette.Temp) {
-        SectionLabel("Поправка температуры")
-        Text("Прибавляется к показанию датчика. Например, если гаджет завышает на 3 °C, введите −3. Исходное показание сохраняется отдельно.",color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
-        OutlinedTextField(value=temperature,onValueChange={temperature=it},label={Text("Поправка, °C (−20…+20)")},
-            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),singleLine=true,isError=correction==null,modifier=Modifier.fillMaxWidth())
-        OutlinedButton(enabled=connected&&!busy&&correction!=null,onClick={vm.setTemperatureOffset((correction!!*10).roundToInt()*10)}) { Text("Сохранить на гаджете") }
-        Text("Действует на новые измерения и без телефона. Старый график не пересчитывается. Настраивайте по термометру рядом после стабилизации показаний.",color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
-        if(!connected) Text("Для изменения подключите гаджет с прошивкой 0.1.16",color=Palette.TextDim,style=MaterialTheme.typography.labelSmall)
     }
 }

@@ -1,5 +1,6 @@
 #include "hike_files.h"
 #include <stdio.h>
+#include <string.h>
 
 namespace hikefiles {
 void pathsForHike(uint32_t t, char* trackCsv, char* trackBin, char* markCsv, char* markBin) {
@@ -19,6 +20,12 @@ void pathsForHike(uint32_t t, char* trackCsv, char* trackBin, char* markCsv, cha
   snprintf(markBin, 40, "/marks/%s.bin", base);
 }
 
+void altitudeTrackPath(uint32_t t, char* path) {
+  char csv[40], markCsv[40], markBin[40];
+  pathsForHike(t, csv, path, markCsv, markBin);
+  strcpy(path + strlen(path) - 4, ".elev");
+}
+
 bool removeArchived(uint32_t target, uint32_t current, bool sdReady,
                     bool (*exists)(const char*), bool (*remove)(const char*)) {
   if (!sdReady || !target || target == current) return false;
@@ -26,6 +33,9 @@ bool removeArchived(uint32_t target, uint32_t current, bool sdReady,
   pathsForHike(target, paths[0], paths[1], paths[2], paths[3]);
   bool ok = true;
   for (auto& path : paths) if (exists(path) && !remove(path)) ok = false;
+  char altitude[40];
+  altitudeTrackPath(target, altitude);
+  if (exists(altitude) && !remove(altitude)) ok = false;
   return ok;
 }
 }

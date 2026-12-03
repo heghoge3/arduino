@@ -11,8 +11,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.clickable
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -20,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ShowChart
@@ -36,8 +39,11 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -45,6 +51,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
@@ -52,8 +59,13 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.ui.AppViewModel
+import com.vabugeode.app.ui.GadgetIssue
+import com.vabugeode.app.ui.rememberGadgetIssues
+import com.vabugeode.app.ui.components.ConnectionIndicator
+import com.vabugeode.app.ui.components.LocalAppPermissions
+import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.Logo
-import com.vabugeode.app.ui.components.Pill
+import com.vabugeode.app.ui.components.rememberAppPermissions
 import com.vabugeode.app.ui.screens.ChartsScreen
 import com.vabugeode.app.ui.screens.DeviceScreen
 import com.vabugeode.app.ui.screens.HomeScreen
@@ -99,7 +111,13 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
     val link by vm.repo.link.collectAsStateWithLifecycle()
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
+    val issues = rememberGadgetIssues(vm.repo)
+    val gadgetIssue = issues.firstOrNull()
+    val gadgetColor = if (link == LinkState.CONNECTED && fresh) gadgetIssue?.color ?: Palette.Good else null
+    var gadgetRequest by rememberSaveable { mutableIntStateOf(0) }
+    val permissions = rememberAppPermissions(vm.link::restartScan)
 
     fun toast(text: String) {
         scope.launch {
@@ -151,15 +169,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     Spacer(Modifier.width(8.dp))
                     Logo()
                 }
-                Spacer(Modifier.weight(1f))
-                Pill(
-                    // Эмулятор показываем явно, чтобы не путать с настоящим гаджетом
-                    if (link == LinkState.CONNECTED) source.title else link.title,
-                    when (link) {
-                        LinkState.CONNECTED -> Palette.Geo
-                        LinkState.CONNECTING -> Palette.Warn
-                        else -> Palette.TextDim
-                    },
+                ConnectionIndicator(
+                    if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
+                    gadgetColor,
+                    Modifier.weight(1f),
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
@@ -170,26 +183,29 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         },
         bottomBar = {
             if (!settings) {
-                TermNavBar(if(achievements)Tab.HIKES else tab) { achievements=false;tab = it }
+                TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) { achievements=false;tab = it }
             }
         },
         modifier = Modifier.fillMaxSize().scanlines(),
     ) { padding ->
-        if (settings) {
-            SettingsScreen(vm, padding)
-        } else if(achievements) {
-            AchievementsScreen(vm,padding)
-        } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { tab -> when (tab) {
-            Tab.HOME -> HomeScreen(
-                vm, padding,
-                onMark = { vm.repo.addMark(com.vabugeode.app.model.MarkType.MARK); toast("📍 Метка поставлена") },
-                onClap = { vm.repo.clap(); toast("🎬 Хлопушка! Устройство пищит и мигает — метка SYNC") },
-            )
-            Tab.MAP -> MapScreen(vm, padding, onAdded = ::toast)
-            Tab.CHARTS -> ChartsScreen(vm, padding)
-            Tab.HIKES -> HikesScreen(vm, padding) {achievements=true}
-            Tab.DEVICE -> DeviceScreen(vm, padding)
-        } }
+        CompositionLocalProvider(LocalAppPermissions provides permissions) {
+            if (settings) {
+                SettingsScreen(vm, padding)
+            } else if (achievements) {
+                AchievementsScreen(vm, padding)
+            } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
+                when (currentTab) {
+                    Tab.HOME -> HomeScreen(vm, padding, issues, onOpenGadget = {
+                        gadgetRequest++
+                        tab = Tab.DEVICE
+                    })
+                    Tab.MAP -> MapScreen(vm, padding, onAdded = ::toast)
+                    Tab.CHARTS -> ChartsScreen(vm, padding)
+                    Tab.HIKES -> HikesScreen(vm, padding) { achievements = true }
+                    Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }
+                }
+            }
+        }
     }
 }
 
@@ -204,28 +220,37 @@ private fun Modifier.scanlines() = drawWithContent {
     }
 }
 
-/** Нижняя панель терминала: квадратные ячейки, выбранная — инверсный блок */
 @Composable
-private fun TermNavBar(selected: Tab, onSelect: (Tab) -> Unit) {
-    androidx.compose.foundation.layout.Column(Modifier.background(Palette.Bg).navigationBarsPadding()) {
-        androidx.compose.foundation.layout.Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
-        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp)) {
+private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIssue?, onSelect: (Tab) -> Unit) {
+    Column(
+        Modifier
+            .background(Palette.Surface)
+            .navigationBarsPadding(),
+    ) {
+        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
+        Row(
+            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
             Tab.entries.forEach { t ->
                 val on = t == selected
-                androidx.compose.foundation.layout.Column(
-                    Modifier
-                        .weight(1f)
-                        .background(if (on) Palette.Geo else Palette.Bg)
-                        .clickable { onSelect(t) }
-                        .padding(vertical = 7.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Icon(t.icon, null, tint = if (on) Palette.Bg else Palette.TextDim, modifier = Modifier.size(22.dp))
-                    Text(
-                        t.title, maxLines = 1,
-                        style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                        color = if (on) Palette.Bg else Palette.TextDim,
-                    )
+                val tint = if (on) Palette.Geo else Palette.TextDim
+                ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(1f), selected = on) {
+                    Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(
+                            t.icon,
+                            contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
+                                if (gadgetIssue.critical) "Критическая проблема гаджета" else "Предупреждение гаджета"
+                            } else null,
+                            tint = if (t == Tab.DEVICE) gadgetColor ?: Palette.TextDim else tint,
+                            modifier = Modifier.size(22.dp),
+                        )
+                        Text(
+                            t.title, maxLines = 1,
+                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
+                            color = tint,
+                        )
+                    }
                 }
             }
         }

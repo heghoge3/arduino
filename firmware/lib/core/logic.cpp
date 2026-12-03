@@ -65,8 +65,11 @@ bool PowerLogic::gpsContinuous(GpsMode mode) const {
 }
 
 bool PowerLogic::gpsPulsed(GpsMode mode) const {
-  if (state_ == MOVING) return mode == GPS_PULSE;
-  return state_ == ECONOMY && moving_;  // экономия: только импульсами и только в движении
+  return state_ == MOVING && mode == GPS_PULSE;
+}
+
+bool PowerLogic::gpsForScheduledLog() const {
+  return moving_ && (state_ == ECONOMY || state_ == CRITICAL);
 }
 
 bool GpsPulse::update(uint32_t now, bool hasFix, bool newPoint) {

@@ -1,10 +1,6 @@
 package com.vabugeode.app.ui.screens
 
-import android.content.Context
-import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -19,7 +15,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -31,8 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
@@ -42,16 +40,26 @@ import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.TermButton
 import com.vabugeode.app.ui.theme.Palette
 
-/** Метки текущего похода под картой: быстрые кнопки, список, экспорт для CapCut. */
+/** Метки текущего похода в панели карты. */
 @Composable
-fun MarksPanel(vm: AppViewModel, marks: List<Mark>, start: Long?, onAdded: (String) -> Unit, modifier: Modifier = Modifier) {
-    val context = LocalContext.current
+fun MarksPanel(
+    vm: AppViewModel,
+    marks: List<Mark>,
+    start: Long?,
+    onAdded: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var textDialog by remember { mutableStateOf(false) }
 
     Column(modifier.background(Palette.Bg)) {
+        Row(Modifier.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel("Метки похода | ${marks.size}", Modifier.weight(1f))
+            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть метки", tint = Palette.TextDim) }
+        }
         // Быстрые метки — одной строкой, листаются вбок
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 10.dp),
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             listOf(MarkType.ENTER, MarkType.FOUND, MarkType.GUARD, MarkType.INTERESTING, MarkType.SYNC).forEach { t ->
@@ -62,15 +70,20 @@ fun MarksPanel(vm: AppViewModel, marks: List<Mark>, start: Long?, onAdded: (Stri
             }
             TermButton("✏️ Свой текст", Palette.Text) { textDialog = true }
         }
-        Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Метки похода | ${marks.size}", Modifier.weight(1f))
-            TermButton("↗ CapCut", Palette.Geo) { shareMarks(context, marks, start) }
-        }
-        LazyColumn(
-            Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
-        ) {
-            items(marks.asReversed(), key = { it.id }) { m -> MarkLine(m, start) }
+        if (marks.isEmpty()) {
+            Text(
+                "Пока нет меток",
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
+                style = MaterialTheme.typography.bodySmall,
+                color = Palette.TextDim,
+            )
+        } else {
+            LazyColumn(
+                Modifier.weight(1f, fill = false).fillMaxWidth(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
+            ) {
+                items(marks.asReversed(), key = { it.id }) { mark -> MarkLine(mark, start, compact = true) }
+            }
         }
     }
 
@@ -96,13 +109,17 @@ fun MarksPanel(vm: AppViewModel, marks: List<Mark>, start: Long?, onAdded: (Stri
 
 /** Строка метки как в логе: «14:23:05  +01:23:05  НАШЛИ  текст» */
 @Composable
-fun MarkLine(m: Mark, start: Long?) {
+fun MarkLine(m: Mark, start: Long?, compact: Boolean = false) {
     val color = markColor(m.type)
     Column {
-        Row(Modifier.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(76.dp)) {
-                Text(Fmt.timeSec(m.tsUtcMs), style = MaterialTheme.typography.labelLarge, color = Palette.Text)
-                if (start != null) {
+        Row(Modifier.padding(vertical = if (compact) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.width(if (compact) 44.dp else 76.dp)) {
+                Text(
+                    if (compact) Fmt.time(m.tsUtcMs) else Fmt.timeSec(m.tsUtcMs),
+                    style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
+                    color = if (compact) Palette.TextDim else Palette.Text,
+                )
+                if (!compact && start != null) {
                     Text("+" + Fmt.clock(m.tsUtcMs - start), style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
                 }
             }
@@ -117,28 +134,5 @@ fun MarkLine(m: Mark, start: Long?) {
             }
         }
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
-    }
-}
-
-fun shareMarks(context: Context, marks: List<Mark>, start: Long?) {
-    val send = Intent(Intent.ACTION_SEND).apply {
-        type = "text/plain"
-        putExtra(Intent.EXTRA_SUBJECT, "Метки vabuGEOde")
-        putExtra(Intent.EXTRA_TEXT, capcutExport(marks, start))
-    }
-    context.startActivity(Intent.createChooser(send, "Метки для монтажа"))
-}
-
-/** Экспорт для монтажа: «HH:MM:SS (+от старта) — тип — текст» (ТЗ, раздел 9). */
-fun capcutExport(marks: List<Mark>, start: Long?): String = buildString {
-    appendLine("Метки vabuGEOde")
-    if (start != null) appendLine("Старт: ${Fmt.timeSec(start)}")
-    appendLine()
-    marks.forEach { m ->
-        append(Fmt.timeSec(m.tsUtcMs))
-        if (start != null) append(" (+${Fmt.clock(m.tsUtcMs - start)})")
-        append(" — ${m.type.title}")
-        if (m.text.isNotBlank()) append(" — ${m.text}")
-        appendLine()
     }
 }

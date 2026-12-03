@@ -52,7 +52,13 @@ uint32_t g_motionCheckUntil = 0;
 uint32_t g_awakeUntil = 0;       // не спать до (окно после включения и т. п.)
 uint32_t g_lastAccelMs = 0, g_lastSecondMs = 0;
 uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0, g_lastResyncMs = 0;
+bool g_autonomousPowerSample = false;
 uint32_t g_tick = 0;
+uint32_t g_altitudeAccelAt = 0;
+uint8_t g_altitudeQuietSamples = 0;
+bool g_altitudeAccelSeen = false;
+uint32_t g_altitudeGpsTime = 0;
+altitude::Checkpoint g_altitudeRecovery;
 // Записи с этих номеров сделаны по непроверенным часам (с включения) — сдвинуть, когда придёт время
 constexpr uint32_t NO_SHIFT = 0xFFFFFFFF;
 RTC_DATA_ATTR uint32_t g_shiftFromPoint = NO_SHIFT, g_shiftFromMark = NO_SHIFT;  // переживают сон
@@ -63,6 +69,8 @@ bool g_clientSettings=false;
 poweroff::Slider g_sliderOff;
 bool g_sliderQuiesced=false;
 bool g_sliderHoldReleased=false;
+
+bool measurementsPaused() { return H.phase==hike::ACTIVE && !P.recording; }
 
 // Синхронизация: идёт порциями в цикле, чтобы не блокировать остальное
 struct SyncJob {
@@ -131,14 +139,24 @@ void initPersist() {
   P = Persist();
   P.magic = PERSIST_MAGIC;
   P.recording = false;
-  P.avgMa = 30;
 }
 
 struct EnergyCheckpoint { uint32_t hike; float used; };
+struct AltitudeCheckpoint { uint32_t hike; altitude::Checkpoint filter; };
+
+bool saveAltitudeCheckpoint() {
+  const AltitudeCheckpoint state{P.hikeStart, P.altitudeFilter.checkpoint()};
+  if (!P.altitudeEnabled || !isfinite(state.filter.startPressureHpa)) return true;
+  if (g_prefs.putBytes("altitude", &state, sizeof(state)) == sizeof(state)) return true;
+  LOGW(M_SD, "не удалось сохранить опору высоты");
+  return false;
+}
+
 void saveRecordCheckpoint() {
   g_prefs.putULong("last",P.lastPointTime);
   EnergyCheckpoint state{P.hikeStart,P.usedMah};
   g_prefs.putBytes("energy",&state,sizeof(state));
+  saveAltitudeCheckpoint();
 }
 
 // One NVS blob is the authoritative commit record; never publish an unverified write.
@@ -150,7 +168,7 @@ bool saveLifecycle(const hike::State& candidate) {
   return ok;
 }
 
-void loadLifecycle(bool cold) {
+void loadLifecycle() {
   if (g_prefs.isKey("life")) {
     if (g_prefs.getBytesLength("life")!=sizeof(H) ||
         g_prefs.getBytes("life",&H,sizeof(H))!=sizeof(H) || !hike::valid(H)) {
@@ -163,9 +181,6 @@ void loadLifecycle(bool cold) {
     hike::seal(H);
     if (!saveLifecycle(H)) return;
   }
-  const auto restored=hike::afterBoot(H,cold);
-  if (restored.phase==hike::ERROR) H=restored;
-  else if (restored.revision!=H.revision) saveLifecycle(restored);
   if (H.phase!=hike::ACTIVE) P.recording=false;
 }
 
@@ -196,6 +211,8 @@ void onClockJump(int32_t d) {
   shiftTime(P.goodTime, d);
   shiftTime(P.spoofAlertUntil, d);
   shiftTime(P.pressHistAt, d);
+  P.altitudeFilter.resetTiming();
+  g_altitudeGpsTime = 0;
   P.power.shiftTime(d);
   P.pulse.shiftTime(d);
   P.alerts.shiftTime(d);
@@ -207,9 +224,9 @@ void onClockJump(int32_t d) {
     storage::shiftTimes(g_shiftFromPoint, g_shiftFromMark, d);
     proto::Point p;
     for (uint8_t i = 0; i < P.campN; i++) {
-      if (proto::decodePoint(P.campBuf[i], proto::POINT_SIZE, p)) {
+      if (proto::decodePoint(P.campBuf[i], proto::POINT_ALT_SIZE, p)) {
         p.time += (uint32_t)d;
-        proto::encodePoint(p, P.campBuf[i], proto::POINT_SIZE);
+        proto::encodePoint(p, P.campBuf[i], proto::POINT_ALT_SIZE, true);
       }
     }
     // IDs are immutable, including when the RTC is corrected.
@@ -227,7 +244,14 @@ void newHike(uint32_t start) {
   uint32_t prev = g_prefs.getULong("hike", 0);
   if (start <= prev) start = prev + 1;
   P.hikeStart = start;
+  P.altitudeEnabled = storage::altitudeTrack();
+  P.altitudeFilter = altitude::Filter();
+  P.altitudeEstimate = altitude::Estimate();
+  P.altitudeFlags = 0;
+  P.altitudeQuietSleep = false;
+  g_altitudeGpsTime = 0;
   P.recording=true; P.usedMah=0;
+  P.measurementGapPending=false;
   g_prefs.putBool("rec",true);
   g_hikeUntrusted = false;
   P.distM = 0;
@@ -289,6 +313,66 @@ uint8_t hdop10(float h) { return (h >= 25.4f || isnan(h)) ? proto::HDOP_NA : (ui
 
 int32_t c7(double v) { return (int32_t)llround(v * 1e7); }
 
+void observeAltitudeMotion(float ax, float ay, float az, uint32_t ms) {
+  const float magnitudeSquared = ax * ax + ay * ay + az * az;
+  const float dx = ax - P.altitudeLastAccel[0];
+  const float dy = ay - P.altitudeLastAccel[1];
+  const float dz = az - P.altitudeLastAccel[2];
+  const bool quiet = magnitudeSquared >= 0.92f * 0.92f && magnitudeSquared <= 1.08f * 1.08f &&
+      dx * dx + dy * dy + dz * dz <= 0.04f * 0.04f;
+  if (!quiet) {
+    g_altitudeQuietSamples = 0;
+  } else if (P.altitudeQuietSleep) {
+    g_altitudeQuietSamples = 50;
+  } else if (!g_altitudeAccelSeen || ms - g_altitudeAccelAt > 250) {
+    g_altitudeQuietSamples = 0;
+  } else if (g_altitudeQuietSamples < 50) {
+    ++g_altitudeQuietSamples;
+  }
+  P.altitudeQuietSleep = false;
+  g_altitudeAccelSeen = true;
+  g_altitudeAccelAt = ms;
+  P.altitudeLastAccel[0] = ax;
+  P.altitudeLastAccel[1] = ay;
+  P.altitudeLastAccel[2] = az;
+}
+
+bool altitudeMpuQuiet(uint32_t ms) {
+  return g_altitudeAccelSeen && g_altitudeQuietSamples >= 50 && ms - g_altitudeAccelAt <= 250;
+}
+
+void updateAltitude(uint32_t ms) {
+  if (!P.altitudeEnabled || H.phase != hike::ACTIVE) return;
+  altitude::Sample input;
+  input.timeS = N.now;
+  input.pressureHpa = N.env.pressHpa;
+  input.mpuQuiet = altitudeMpuQuiet(ms);
+  const auto& parser = gps::parser();
+  const auto& fix = parser.fix();
+  const bool accepted = N.gpsOn && N.fix && N.src == 1 && !N.spoof && !N.recovering && gps::fixFresh();
+  input.moving = P.power.moving() || (accepted && N.speedKmh > 1.8f);
+  if (accepted && N.altValid && fix.altValid && fix.fixType == 3 && parser.qualityFresh(ms) &&
+      parser.verticalQualityFresh(ms) && N.satsUsed >= 5 && N.hdop > 0 && N.hdop <= 3 &&
+      (!fix.haveVdop || (fix.vdop > 0 && fix.vdop <= 4)) &&
+      fix.timeValid && fix.utc != g_altitudeGpsTime) {
+    input.trustedGpsMslM = N.altGps;
+  }
+
+  const auto prior = P.altitudeFilter.checkpoint();
+  const auto output = P.altitudeFilter.update(input);
+  if (!output.observed) return;
+  const bool gpsUsed = isfinite(input.trustedGpsMslM) && isfinite(output.relativeM);
+  if (gpsUsed) g_altitudeGpsTime = fix.utc;
+  P.altitudeEstimate = output;
+  P.altitudeFlags = (input.mpuQuiet ? proto::ALT_MPU_QUIET : 0) |
+      (output.stationary ? proto::ALT_STATIONARY : 0) |
+      (output.gpsCorrection ? proto::ALT_GPS_CORRECTION : 0) |
+      (gpsUsed ? proto::ALT_GPS_USED : 0) | (input.moving ? proto::ALT_MOVING : 0);
+  const auto updated = P.altitudeFilter.checkpoint();
+  if ((!isfinite(prior.startPressureHpa) && isfinite(updated.startPressureHpa)) ||
+      (!isfinite(prior.gpsDatumM) && isfinite(updated.gpsDatumM))) saveAltitudeCheckpoint();
+}
+
 void updateSun() {
   if (!N.haveLat) return;
   uint32_t t;
@@ -309,6 +393,7 @@ void updatePressureTrend() {
 
 void readEnvAndPower() {
   N.env = sensors::readEnv();
+  g_autonomousPowerSample = radio::state() == radio::State::OFF;
   N.pwr = sensors::readPower();
   if (!N.env.ok && sensors::presence().bme) dlog::counters().envFail++;
   if (!N.pwr.ok && sensors::presence().ina) dlog::counters().powerFail++;
@@ -338,6 +423,7 @@ proto::Status makeStatus() {
   m.hum100 = isnan(N.env.hum) ? 0 : (uint16_t)lroundf(N.env.hum * 100);
   m.pressPa = isnan(N.env.pressHpa) ? 0 : (uint32_t)lroundf(N.env.pressHpa * 100);
   m.altBaro10 = s16(N.env.altBaro, 10);
+  if (P.altitudeEnabled) m.relativeAltM = s16(P.altitudeEstimate.relativeM, 1);
   m.trend100 = s16(N.trend3h, 100);
   m.battMv = isnan(N.pwr.voltage) ? 0 : (uint16_t)lroundf(N.pwr.voltage * 1000);
   m.battMa10 = s16(N.pwr.currentMa, 10);
@@ -347,7 +433,8 @@ proto::Status makeStatus() {
   float heading = NAN;
   m.heading10 = isfinite(heading) ? (uint16_t)lroundf(heading * 10) : 65535;
   m.distM = (uint32_t)P.distM;
-  float left = BATT_CAPACITY_MAH * N.pwr.pct / 100.0f / fmaxf(P.avgMa, 1);
+  const float left = N.pwr.batteryKnown() ?
+      BATT_CAPACITY_MAH * N.pwr.pct / 100.0f / P.dischargeAverage.averageMa() : 0.0f;
   m.hoursLeft10 = (uint16_t)fminf(left * 10, 65535);
   m.seq = P.seq++;
   m.alerts = P.alerts.active();
@@ -393,6 +480,7 @@ void sendInfo() {
   info.sdTotalMb = storage::totalMb();
   info.sdFreeMb = storage::freeMb();
   info.gnssMask = gps::parser().systemsSeen();
+  if (P.altitudeEnabled) info.gnssMask |= proto::INFO_ALTITUDE_TRACK;
   info.hikeStart = P.hikeStart;
   info.gpsMode = S.gpsMode;
   info.gpsPulseS = S.gpsPulseS;
@@ -564,7 +652,7 @@ void flushCamp() {
   proto::Point p;
   uint8_t saved=0;
   while (saved<P.campN) {
-    if (!proto::decodePoint(P.campBuf[saved],proto::POINT_SIZE,p) ||
+    if (!proto::decodePoint(P.campBuf[saved],proto::POINT_ALT_SIZE,p) ||
         !storage::appendPoint(p,storage::CsvExtra{0,NAN})) {
       g_sdError=true; break;
     }
@@ -572,7 +660,7 @@ void flushCamp() {
   }
   if (saved) {
     P.campN-=saved;
-    memmove(P.campBuf,P.campBuf+saved,P.campN*proto::POINT_SIZE);
+    memmove(P.campBuf,P.campBuf+saved,P.campN*proto::POINT_ALT_SIZE);
     saveRecordCheckpoint();
   }
   if (!P.campN) P.lastFlushAt=N.now;
@@ -580,6 +668,7 @@ void flushCamp() {
 }
 
 void logPoint(bool startAnchor=false, bool gap=false) {
+  if (measurementsPaused()) return;
   if (H.phase!=hike::ACTIVE && !gap) return;
   proto::Point p{};
   p.time = N.now;
@@ -594,7 +683,8 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   p.src = paused ? proto::SRC_PAUSE : (haveGps ? 1 : (havePdr ? 2 : 0));
   p.startAnchor=startAnchor;
   p.policy2=true;p.uncertain=!paused&&!startAnchor&&N.recovering;
-  p.breakBefore=haveGps&&P.gpsBreakPending;
+  p.measurementGap=!gap && P.measurementGapPending;
+  p.breakBefore=gap || p.measurementGap || (haveGps&&P.gpsBreakPending);
   p.spoof = !paused && N.spoof;
   p.spoofMask = !paused?N.spoofMask:0;
   if (p.spoof || p.uncertain) {
@@ -608,6 +698,22 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   p.pressPa = isnan(N.env.pressHpa) ? 0 : (uint32_t)lroundf(N.env.pressHpa * 100);
   p.altBaro10 = s16(N.env.altBaro, 10);
   p.altGps10 = haveGps && N.altValid ? s16(N.altGps, 10) : proto::NA16;
+  if (P.altitudeEnabled) {
+    const auto& parser = gps::parser();
+    const auto& fix = parser.fix();
+    const uint32_t ms = millis();
+    const bool fresh = N.gpsOn && gps::fixFresh() && parser.qualityFresh(ms);
+    p.relativeAltM = s16(P.altitudeEstimate.relativeM, 1);
+    p.altCorrection10 = s16(P.altitudeEstimate.correctionM, 10);
+    p.altitudeFlags = P.altitudeFlags;
+    if (fresh) {
+      if (fix.altValid) p.rawGpsAltM = s16(fix.altM, 1);
+      if (parser.verticalQualityFresh(ms)) {
+        p.gpsFixType = fix.fixType;
+        if (fix.haveVdop && fix.vdop > 0) p.vdop10 = hdop10(fix.vdop);
+      }
+    }
+  }
   p.battMv = isnan(N.pwr.voltage) ? 0 : (uint16_t)lroundf(N.pwr.voltage * 1000);
   p.battPct = N.pwr.pct;
   p.sats = N.fix ? N.satsUsed : 0;
@@ -623,7 +729,7 @@ void logPoint(bool startAnchor=false, bool gap=false) {
     // На стоянке копим в RTC-памяти — SD не трогаем на каждой записи
     if (P.campN>=CAMP_BUF) flushCamp();
     if (P.campN>=CAMP_BUF) { g_sdError=true; return; }
-    proto::encodePoint(p, P.campBuf[P.campN++], proto::POINT_SIZE);
+    proto::encodePoint(p, P.campBuf[P.campN++], proto::POINT_ALT_SIZE, true);
     if (P.campN >= CAMP_BUF || N.now - P.lastFlushAt >= SD_FLUSH_S) flushCamp();
   } else {
     flushCamp();
@@ -641,14 +747,15 @@ void logPoint(bool startAnchor=false, bool gap=false) {
     }
   }
   if(haveGps&&!g_sdError)P.gpsBreakPending=false;
+  if(p.measurementGap&&!g_sdError)P.measurementGapPending=false;
   if (radio::live() || startAnchor) {
-    uint8_t b[proto::POINT_SIZE];
-    sendPacketEvent(b, proto::encodePoint(p, b, sizeof(b)));
+    uint8_t b[proto::POINT_ALT_SIZE];
+    sendPacketEvent(b, proto::encodePoint(p, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled));
   }
 }
 
 void addMark(uint8_t type, const char* text, uint8_t textLen) {
-  if (H.phase!=hike::ACTIVE) return;
+  if (H.phase!=hike::ACTIVE || measurementsPaused()) return;
   proto::Mark m{};
   ensureStorage();
   m.id = storage::nextMarkId();
@@ -669,6 +776,16 @@ void addMark(uint8_t type, const char* text, uint8_t textLen) {
 }
 
 void restoreSavedPoint(const proto::Point& p) {
+  if (P.altitudeEnabled) {
+    const float pressure = p.pressPa / 100.0f;
+    if (!isfinite(g_altitudeRecovery.startPressureHpa) && pressure >= 300 && pressure <= 1100)
+      g_altitudeRecovery.startPressureHpa = pressure;
+    if (p.relativeAltM != proto::NA16 && p.altCorrection10 != proto::NA16) {
+      g_altitudeRecovery.correctionM = p.altCorrection10 / 10.0f;
+      P.altitudeEstimate.relativeM = p.relativeAltM;
+      P.altitudeEstimate.correctionM = g_altitudeRecovery.correctionM;
+    }
+  }
   bool gps=p.src==1&&!p.spoof&&!p.uncertain;
   if(p.breakBefore)P.distance.breakGeometry();
   P.distance.update(p.time,p.steps,p.src!=proto::SRC_PAUSE,gps,p.lat7/1e7,p.lon7/1e7,p.hdop10/10.0f,S.strideM);
@@ -678,7 +795,95 @@ void restoreSavedPoint(const proto::Point& p) {
   P.lastPointTime=p.time;
 }
 
+void resumeRecording(bool routeEnabled) {
+  P.altitudeFilter.resetTiming();
+  g_altitudeGpsTime=0;
+  P.recording=routeEnabled;
+  P.stepDet.resume();
+  P.distance.breakGeometry();
+  P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);
+  P.haveGood=false;
+  P.gpsBreakPending=true;
+  P.spoof.forgetLastGood();
+  P.nextLogAt=N.now+1;
+}
+
+uint8_t setMeasurementRecording(bool recording) {
+  if (H.phase!=hike::ACTIVE) return proto::ACK_BUSY;
+  if (P.recording==recording) return proto::ACK_OK;
+  if (!recording) {
+    ensureStorage();
+    flushCamp();
+    if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
+  }
+  if (g_prefs.putBool("rec",recording)!=1) return proto::ACK_BUSY;
+  N.now=clockx::now();
+  if (recording) {
+    sensors::begin(false);
+    g_lastEnvMs=0;
+    resumeRecording(true);
+    P.measurementGapPending=true;
+  } else {
+    P.recording=false;
+    P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);
+    gps::power(false);
+    sensors::pauseMeasurements();
+    P.pulse.stop();
+    P.startAnchor=false;
+    N.gpsOn=N.fix=N.haveLat=N.altValid=N.spoof=N.recovering=false;
+    N.spoofMask=N.satsUsed=N.satsView=0;
+    N.speedKmh=0;
+    N.src=0;
+  }
+  return proto::ACK_OK;
+}
+
+// Deliberate OFF already commits RECOVERY. Only the durable ACTIVE state from
+// an interrupted run is eligible, and the gap must reach SD before resuming.
+void recoverColdBoot() {
+  if (H.phase!=hike::ACTIVE) return;
+  const auto recovery=hike::afterBoot(H,true);
+  if (recovery.phase==hike::ERROR) {H=recovery;return;}
+  const bool poweredOn=!powergate::sliderProfile() || powergate::switchOn();
+  if (poweredOn && !g_prefs.getBool("rec",true)) {
+    P.recording=false;
+    return;
+  }
+  const uint32_t count=storage::pointCount();
+  const uint32_t tail=storage::lastPointTime();
+  uint32_t last=0;
+  for (uint32_t i=count;tail && i>0;--i) {
+    proto::Point point{};
+    if (!storage::readPoint(i-1,point)) break;
+    if (point.src==proto::SRC_PAUSE && point.breakBefore) continue;
+    last=point.time;
+    break;
+  }
+  N.now=clockx::now();
+  if (poweredOn && last && hike::canAutoResume(H,N.now,last,clockx::trusted()) &&
+      storage::verifyClosedCheckpoint()) {
+    // The phone stores one point per second. Never replace the last measurement.
+    if (N.now==tail) {delay(1000);N.now=clockx::now();}
+    if (N.now>tail && (!powergate::sliderProfile() || powergate::switchOn()) &&
+        hike::canAutoResume(H,N.now,last,clockx::trusted())) {
+      P.recording=true;
+      logPoint(false,true);
+      P.recording=false;
+      flushCamp();
+      if (!g_sdError && !P.campN && storage::verifyClosedCheckpoint()) {
+        if (saveLifecycle(hike::afterBoot(H,true,true))) {
+          resumeRecording(true);
+          LOGI(M_SYS,"поход продолжен после перезапуска, с последней точки %lu с", (unsigned long)(N.now-last));
+        }
+        return;
+      }
+    }
+  }
+  saveLifecycle(recovery);
+}
+
 uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t operation) {
+  const bool paused=measurementsPaused();
   if (hike::replay(H,action,expectedId,revision,operation)) return proto::ACK_OK;
   uint32_t newId=0;
   if (action==hike::START) {
@@ -707,16 +912,21 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
   if (!saveLifecycle(next)) return proto::ACK_BUSY;
   if (action==hike::START) {
     newHike(newId); P.nextLogAt=N.now;
+    if (P.altitudeEnabled) {
+      readEnvAndPower();
+      updateAltitude(millis());
+    }
   } else if (action==hike::RESUME) {
-    P.recording=true; g_prefs.putBool("rec",true);
-    P.stepDet.resume(); P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);
-    P.haveGood=false; P.spoof.forgetLastGood(); P.nextLogAt=N.now+1;
+    g_prefs.putBool("rec",true);
+    resumeRecording(true);
     LOGI(M_SYS,"поход продолжен после прерывания; время разрыва неизвестно");
   } else {
     P.recording=false; g_prefs.putBool("rec",false);
+    if (paused) { sensors::begin(false); g_lastEnvMs=0; }
     gps::power(false); N.gpsOn=false;
     // NVS already contains END. Failure of this mirror must not reopen the hike.
     if (!storage::saveCompletion(H.id,&H,sizeof(H))) LOGW(M_SD,"END в NVS; копия .end пока не записана");
+    saveAltitudeCheckpoint();
     LOGI(M_SYS,"поход завершён %lu",(unsigned long)H.id);
   }
   return proto::ACK_OK;
@@ -760,7 +970,8 @@ void pumpSync() {
     size_t n = 0;
     if (g_sync.what == proto::CMD_SYNC_TRACK) {
       proto::Point p;
-      if (storage::readPoint(g_sync.idx, p)) n = proto::encodePoint(p, b, sizeof(b));
+      if (storage::readPoint(g_sync.idx, p))
+        n = proto::encodePoint(p, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled);
     } else if (g_sync.what == proto::CMD_SYNC_LOG) {
       n = dlog::syncRead(g_sync.idx, b, sizeof(b));
     } else {
@@ -882,18 +1093,15 @@ void handleCommand(const uint8_t* data, size_t len) {
       if (!storage::deleteHike(c.time)) res = proto::ACK_BUSY;
       break;
     case proto::CMD_RECORD:
-      if (H.phase!=hike::ACTIVE) { res=proto::ACK_BUSY; break; }
-      P.recording = c.flag;
-      g_prefs.putBool("rec",P.recording);
-      if (!c.flag) P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);
+      res=setMeasurementRecording(c.flag);
       break;
     case proto::CMD_MARK:
-      if (H.phase!=hike::ACTIVE) { res=proto::ACK_BUSY; break; }
+      if (H.phase!=hike::ACTIVE || measurementsPaused()) { res=proto::ACK_BUSY; break; }
       addMark(c.markType, c.text, c.textLen);
       ui::play(ui::Sound::MARK);
       break;
     case proto::CMD_CLAP:
-      if (H.phase!=hike::ACTIVE) { res=proto::ACK_BUSY; break; }
+      if (H.phase!=hike::ACTIVE || measurementsPaused()) { res=proto::ACK_BUSY; break; }
       ui::play(ui::Sound::CLAP);
       addMark(5, "", 0);
       break;
@@ -916,6 +1124,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       applySettings();
       break;
     case proto::CMD_CALIB_ALT:
+      if (measurementsPaused()) { res=proto::ACK_BUSY; break; }
       sensors::calibrateAltitude(c.altDm / 10.0f);
       S.seaLevelHpa = sensors::seaLevel();
       S.baroCalibrated = true;
@@ -926,7 +1135,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       break;
     case proto::CMD_TEMP_OFFSET:
       S.tempOffset100=c.altDm; sensors::setTemperatureOffset(c.altDm); saveSettings();
-      readEnvAndPower();
+      if (!measurementsPaused()) readEnvAndPower();
       break;
     case proto::CMD_SET_START:
       if (c.time!=P.hikeStart || !P.recording || (N.src==1 && N.fix && !N.spoof)) { res=proto::ACK_BUSY; break; }
@@ -974,7 +1183,7 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_SESSION:
       // OTA requires fresh STATUS and a responsive link even if a queued SESSION
       // was created before the update began.
-      radio::setLive(ota::exclusive() || c.flag);
+      radio::setLive(ota::exclusive() || (c.flag & proto::SESSION_LIVE), c.flag & proto::SESSION_ALTITUDE);
       break;
     case proto::CMD_BYE:
       break;  // рвём после ACK
@@ -1016,6 +1225,12 @@ void handleCommand(const uint8_t* data, size_t len) {
 // Кнопки
 // ---------------------------------------------------------------------------
 
+void openButtonReconnectWindow() {
+  if (ota::exclusive() || radio::connected() || radio::windowOpen() ||
+      (powergate::sliderProfile() && !powergate::switchOn())) return;
+  radio::openWindow(makeBeacon(), false);
+}
+
 void handleButton(ui::Button e) {
   if(powergate::sliderProfile() && (!powergate::switchOn() || g_sliderOff.busy()))return;
   e=ui::hikeButton(e);
@@ -1052,13 +1267,16 @@ void handleButton(ui::Button e) {
       ui::hikeResult(result==proto::ACK_OK); sendInfo();
       break;
     }
+    case ui::Button::HIKE_PAUSE:
+      ui::hikeResult(setMeasurementRecording(!P.recording)==proto::ACK_OK);
+      break;
     case ui::Button::A_SHORT:  // метка
-      if (H.phase!=hike::ACTIVE) break;
+      if (H.phase!=hike::ACTIVE || measurementsPaused()) break;
       addMark(0, "", 0);
       ui::play(ui::Sound::MARK);
       break;
     case ui::Button::A_LONG:  // хлопушка
-      if (H.phase!=hike::ACTIVE) break;
+      if (H.phase!=hike::ACTIVE || measurementsPaused()) break;
       ui::play(ui::Sound::CLAP);
       addMark(5, "", 0);
       break;
@@ -1118,7 +1336,7 @@ void heartbeat() {
        P.recording, N.gpsOn, N.fix, N.satsUsed, N.satsView, N.fix ? N.hdop : 0.0f, (unsigned)radio::state(),
        N.spoofMask, (unsigned long)P.stepDet.count(), (unsigned long)P.distM);
   LOGI(M_SENS, "ENV T=%.2f/%.2f P=%.1f H=%.0f U=%.3f I=%.1f %u%% mAh=%.0f avg=%.1f", N.env.tempRaw, N.env.tempCorr,
-       N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, N.pwr.pct, P.usedMah, P.avgMa);
+       N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, N.pwr.pct, P.usedMah, P.dischargeAverage.averageMa());
   LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%luM up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
        (unsigned long)(ESP.getMinFreeHeap() / 1024), (unsigned long)(ESP.getFreePsram() / 1024),
        (unsigned long)storage::freeMb(), (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
@@ -1230,20 +1448,41 @@ void watchState() {
 // Раз в секунду
 // ---------------------------------------------------------------------------
 
-void secondTick() {
+void publishReadings() {
+  uint16_t beaconEvery = P.power.beaconIntervalS(S.beaconS);
+  if (beaconEvery && radio::state() == radio::State::OFF && (int32_t)(N.now - P.nextBeaconAt) >= 0) {
+    radio::beacon(makeBeacon());
+    P.nextBeaconAt = N.now + beaconEvery;
+  } else if (radio::state() == radio::State::WINDOW && g_tick % 5 == 0) {
+    radio::updateBeacon(makeBeacon());
+  }
+  if (radio::live()) {
+    proto::Status st = makeStatus();
+    uint8_t b[proto::STATUS_ALT_SIZE];
+    radio::sendStatus(b, proto::encodeStatus(st, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled));
+    if (N.gpsOn && g_tick % 5 == 0) sendSats();
+  }
+}
+
+void secondTick(uint32_t elapsedMs) {
   g_tick++;
   uint32_t ms = millis();
   N.now = clockx::now();
+  if (measurementsPaused()) {
+    publishReadings();
+    ui::draw();
+    return;
+  }
 
   // Датчики: в пути раз в 5 с, иначе каждое пробуждение
   bool moving = P.power.state() == logic::MOVING;
-  if (!moving || ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0) {
+  const bool readEnvironment = !moving || ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0;
+  if (readEnvironment) {
     g_lastEnvMs = ms;
     readEnvAndPower();
-    if (N.pwr.ok && !isnan(N.pwr.currentMa)) {
-      P.avgMa += 0.01f * (N.pwr.currentMa - P.avgMa);
-    }
   }
+  if (radio::state() != radio::State::OFF) g_autonomousPowerSample = false;
+  P.dischargeAverage.observe(N.pwr.currentMa, elapsedMs, g_autonomousPowerSample && N.pwr.batteryKnown());
   if (N.pwr.ok && isfinite(N.pwr.currentMa)) P.usedMah += fmaxf(0,N.pwr.currentMa) / 3600.0f;
 
   // Состояние питания и GPS
@@ -1256,9 +1495,14 @@ void secondTick() {
   }
   bool newFixThisSecond = gps::takeNewFix();
   if (newFixThisSecond) onFix();
-  bool wantGps = P.recording && (P.power.gpsContinuous((logic::GpsMode)S.gpsMode) ||
-                                 (P.power.gpsPulsed((logic::GpsMode)S.gpsMode) &&
-                                  P.pulse.update(N.now, N.fix, newFixThisSecond)));
+  const int32_t logDelay = (int32_t)(N.now - P.nextLogAt);
+  const bool logDue = H.phase == hike::ACTIVE && P.recording && P.hikeStart && logDelay >= 0;
+  const bool scheduledGpsLog = logDue && P.power.gpsForScheduledLog();
+  const bool logFixWindow = scheduledGpsLog && logDelay < logic::LOG_FIX_WINDOW_S;
+  const bool fixAtDeadline = scheduledGpsLog && logDelay == logic::LOG_FIX_WINDOW_S &&
+      N.fix && N.src == 1 && !N.spoof && gps::fixFresh();
+  bool wantGps = logFixWindow || fixAtDeadline || (P.recording && (P.power.gpsContinuous((logic::GpsMode)S.gpsMode) ||
+      (P.power.gpsPulsed((logic::GpsMode)S.gpsMode) && P.pulse.update(N.now, N.fix, newFixThisSecond))));
   wantGps = g_consoleGps.wanted(wantGps, P.power.critical(), ms);
   if (!wantGps) P.pulse.stop();
   gps::power(wantGps);
@@ -1278,7 +1522,8 @@ void secondTick() {
   if (N.src!=1 && P.startAnchor) {
     N.lat=P.startLat; N.lon=P.startLon; N.haveLat=true; N.src=4;
   }
-  if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,N.src==1&&!N.spoof,N.lat,N.lon,N.hdop,S.strideM);
+  const bool hasGpsPosition = N.src == 1 && !N.spoof;
+  if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM);
   P.distM=P.distance.meters();
   if (!N.haveLat && P.haveGood) {
     N.lat = P.goodLat;
@@ -1287,14 +1532,15 @@ void secondTick() {
     updateSun();
   }
   if (g_tick % 600 == 0) updateSun();
+  if (readEnvironment) updateAltitude(ms);
 
-  // Запись
-  // На паузе GPS выключен, но датчики пишутся дальше — раз в минуту (как на стоянке), без координат
-  if (H.phase==hike::ACTIVE && P.hikeStart && (int32_t)(N.now - P.nextLogAt) >= 0) {
+  // В экономии ждём координаты только для очередной записи.
+  const bool waitingForFix = logFixWindow && N.gpsOn && !hasGpsPosition;
+  if (logDue && !waitingForFix) {
     logPoint();
-    uint16_t every = P.power.logIntervalS();
-    if (!P.recording && every < S.logCampS) every = S.logCampS;
-    P.nextLogAt = N.now + every;
+    const uint32_t scheduledAt = (scheduledGpsLog || P.power.critical()) && logDelay <= logic::LOG_FIX_WINDOW_S
+        ? P.nextLogAt : N.now;
+    P.nextLogAt = scheduledAt + P.power.logIntervalS();
   }
 
   // Тревоги
@@ -1316,22 +1562,7 @@ void secondTick() {
     sendPacketEvent(b, proto::encodeAlert(N.now, P.alerts.active(), d.fresh, N.pwr.pct, P.spoofMaskLast, b, sizeof(b)));
   }
 
-  // Маячок по расписанию
-  uint16_t beaconEvery = P.power.beaconIntervalS(S.beaconS);
-  if (beaconEvery && radio::state() == radio::State::OFF && (int32_t)(N.now - P.nextBeaconAt) >= 0) {
-    radio::beacon(makeBeacon());
-    P.nextBeaconAt = N.now + beaconEvery;
-  } else if (radio::state() == radio::State::WINDOW && g_tick % 5 == 0) {
-    radio::updateBeacon(makeBeacon());
-  }
-
-  // Живой сеанс
-  if (radio::live()) {
-    proto::Status st = makeStatus();
-    uint8_t b[proto::STATUS_SIZE];
-    radio::sendStatus(b, proto::encodeStatus(st, b, sizeof(b)));
-    if (N.gpsOn && g_tick % 5 == 0) sendSats();
-  }
+  publishReadings();
 
   // Самопроверка раз в минуту, часы — раз в 10 мин
   if (ms - g_lastSelftestMs >= 60000) {
@@ -1368,7 +1599,7 @@ bool canSleep(uint32_t ms) {
   (void)ms;
   return false;  // плата на USB, записи в PSRAM — не спим
 #else
-  bool resting = P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
+  bool resting = measurementsPaused() || P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
                  (P.power.state() == logic::ECONOMY && !P.power.moving());
   return resting && radio::state() == radio::State::OFF && !gps::isOn() && !ui::busy() && !ui::screenActive() &&
          !ui::anyHeld() && !g_sync.active && (int32_t)(ms - g_motionCheckUntil) >= 0 &&
@@ -1386,7 +1617,7 @@ void goToSleep(int32_t forceS = 0) {
   if (P.campN && N.now - P.lastFlushAt >= SD_FLUSH_S) flushCamp();
   // Будим на ближайшее: запись (если идёт) или маячок (если не невидимка); иначе через час
   uint32_t wakeAt = N.now + 3600;
-  if (H.phase==hike::ACTIVE && P.hikeStart && (int32_t)(P.nextLogAt - wakeAt) < 0) wakeAt = P.nextLogAt;
+  if (H.phase==hike::ACTIVE && P.recording && P.hikeStart && (int32_t)(P.nextLogAt - wakeAt) < 0) wakeAt = P.nextLogAt;
   uint16_t beaconEvery = P.power.beaconIntervalS(S.beaconS);
   if (beaconEvery && (int32_t)(P.nextBeaconAt - wakeAt) < 0) wakeAt = P.nextBeaconAt;
   int32_t sleepS = (int32_t)(wakeAt - N.now);
@@ -1397,8 +1628,9 @@ void goToSleep(int32_t forceS = 0) {
   LOGD(M_PWR, "сон %ld с", (long)sleepS);
   // Буфер журнала почти полон — сбросить, иначе за следующие пробуждения начнёт терять строки
   if (dlog::pending() >= logbuf::RING_N * 3 / 4) flushLog();
-  memcpy(g_rtcBlob, &P, sizeof(P));
-  sensors::prepareSleep();
+  const bool quietBeforeSleep = !measurementsPaused() && altitudeMpuQuiet(millis());
+  const bool motionArmed = !measurementsPaused() && sensors::prepareSleep();
+  P.altitudeQuietSleep = false;
   gps::power(false);
   radio::shutdown();
   ui::sleep();
@@ -1417,18 +1649,23 @@ void goToSleep(int32_t forceS = 0) {
   }
   esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_B) | sliderMask, ESP_EXT1_WAKEUP_ANY_LOW);
 #ifndef FAKE_SENSORS  // в эмуляции MPU нет, вывод INT висит в воздухе — будил бы сразу
-  if (sensors::presence().mpu) {
+  if (!measurementsPaused() && sensors::presence().mpu) {
     gpio_num_t pin = (gpio_num_t)PIN_MPU_INT;
     esp_err_t init = rtc_gpio_init(pin);
     esp_err_t dir = rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY);
     rtc_gpio_pullup_dis(pin);
     rtc_gpio_pulldown_en(pin);
     esp_err_t wake = esp_sleep_enable_ext0_wakeup(pin, 1);
+    P.altitudeQuietSleep = quietBeforeSleep && motionArmed && init == ESP_OK &&
+        dir == ESP_OK && wake == ESP_OK && rtc_gpio_get_level(pin) == 0;
     LOGI(M_PWR, "MPU wake GPIO%d=%d init=%d dir=%d ext0=%d", PIN_MPU_INT,
          rtc_gpio_get_level(pin), (int)init, (int)dir, (int)wake);
     Serial.flush();
   }
 #endif
+  (void)quietBeforeSleep;
+  (void)motionArmed;
+  memcpy(g_rtcBlob, &P, sizeof(P));
   esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // держать подтяжки кнопок
   dlog::beforeSleep((uint32_t)sleepS);
   esp_deep_sleep_start();
@@ -1522,9 +1759,14 @@ void console() {
         if (sensors::i2cProbe(a)) Serial.printf("I2C 0x%02X\n", a);
       }
     } else if (!strcmp(line, "gps on")) {
-      g_consoleGps.set(true, millis());
-      gps::power(!P.power.critical());
-      Serial.println(P.power.critical() ? "GPS выключен: критический заряд" : "GPS включён вручную на 10 мин; gps auto — автоматика");
+      if (P.power.critical()) {
+        g_consoleGps.clear();
+        Serial.println("Критический заряд: GPS включается автоматически для записи точки");
+      } else {
+        g_consoleGps.set(true, millis());
+        gps::power(true);
+        Serial.println("GPS включён вручную на 10 мин; gps auto — автоматика");
+      }
     } else if (!strcmp(line, "gps off")) {
       g_consoleGps.set(false, millis());
       gps::power(false);
@@ -1582,7 +1824,7 @@ struct SliderSaveActions {
     N.recovering=false;N.spoof=false;N.speedKmh=0;N.altValid=false;
     flushCamp();
     ensureStorage();
-    return !g_sdError && !P.campN && storage::verifyClosedCheckpoint();
+    return !g_sdError && !P.campN && storage::verifyClosedCheckpoint() && saveAltitudeCheckpoint();
   }
   bool saveSession(){
     hike::State saved;
@@ -1765,9 +2007,18 @@ void setup() {
       LOGD(M_PWR, "проснулся: %s", wake == ESP_SLEEP_WAKEUP_EXT1 ? "кнопка" : (wake == ESP_SLEEP_WAKEUP_EXT0 ? "движение" : "?"));
     }
   }
-  loadLifecycle(cold);
-  sensors::begin(cold);
-  if (wake == ESP_SLEEP_WAKEUP_EXT0) {
+  loadLifecycle();
+  const bool bootPaused=H.phase==hike::ACTIVE && (cold ? !g_prefs.getBool("rec",true) : !P.recording);
+  if (bootPaused) {
+    if (cold) sensors::pauseMeasurements();
+    N.env={false,NAN,NAN,NAN,NAN,NAN,NAN};
+    N.pwr={false,NAN,NAN,0xFF};
+    N.trend3h=NAN;
+  } else {
+    sensors::begin(cold);
+  }
+  if (cold || wake == ESP_SLEEP_WAKEUP_EXT0 || !sensors::presence().mpu) P.altitudeQuietSleep = false;
+  if (!bootPaused && wake == ESP_SLEEP_WAKEUP_EXT0) {
     sensors::clearMotion();
     g_motionCheckUntil = millis() + 30000;  // считаем шаги 30 с: вдруг пошли
   }
@@ -1804,7 +2055,15 @@ void setup() {
     P.hikeStart=H.id;
     if (H.id && H.phase!=hike::ERROR) {
       storage::openHike(H.id);
+      P.altitudeEnabled = storage::altitudeTrack();
+      AltitudeCheckpoint altitudeState{};
+      if (P.altitudeEnabled && g_prefs.getBytesLength("altitude") == sizeof(altitudeState) &&
+          g_prefs.getBytes("altitude", &altitudeState, sizeof(altitudeState)) == sizeof(altitudeState) &&
+          altitudeState.hike == H.id && P.altitudeFilter.restore(altitudeState.filter)) {
+        g_altitudeRecovery = altitudeState.filter;
+      }
       storage::forEachPoint(restoreSavedPoint);
+      if (P.altitudeEnabled) P.altitudeFilter.restore(g_altitudeRecovery);
       P.distM=P.distance.meters();
       EnergyCheckpoint energy{};
       if (g_prefs.getBytesLength("energy")==sizeof(energy)) g_prefs.getBytes("energy",&energy,sizeof(energy));
@@ -1813,15 +2072,17 @@ void setup() {
     P.recording=false;
     g_shiftFromPoint=g_shiftFromMark=NO_SHIFT;
     P.nextLogAt=N.now; P.nextBeaconAt=N.now;
+    if (!bootPaused) readEnvAndPower();
+    recoverColdBoot();
     // После включения 2 мин окно подключения (без сопряжения новых) и не спим
     g_awakeUntil = millis() + 120000;
     radio::openWindow(makeBeacon(), false);
   } else if (wake == ESP_SLEEP_WAKEUP_EXT1) {
     g_awakeUntil = millis() + 3000;  // дать кнопке отработать
   }
-  readEnvAndPower();
-  if(cold && N.pwr.ok && isfinite(N.pwr.currentMa) && N.pwr.currentMa>1) P.avgMa=N.pwr.currentMa;
+  if (!cold && !bootPaused) readEnvAndPower();
   ota::begin();
+  if (!cold && wakePin >= 0) openButtonReconnectWindow();
   g_lastSecondMs = millis() - 1000;  // первый тик — сразу, не ждать секунду
 }
 
@@ -1839,19 +2100,21 @@ void loop() {
 
   if(ota::exclusive() && ms-g_lastEnvMs>=1000){
     g_lastEnvMs=ms;N.now=clockx::now();readEnvAndPower();
-    if(radio::live()){auto status=makeStatus();uint8_t bytes[128];radio::sendStatus(bytes,proto::encodeStatus(status,bytes,sizeof(bytes)));}
+    if(radio::live()){auto status=makeStatus();uint8_t bytes[128];radio::sendStatus(bytes,proto::encodeStatus(status,bytes,sizeof(bytes),radio::altitudePackets()&&P.altitudeEnabled));}
   }
   ota::poll(otaConditions(),hike::valid(H)&&powergate::available());
   const bool actionsBlocked=ota::exclusive();
   const auto button=ui::poll(actionsBlocked);
+  if (ui::buttonPressed()) openButtonReconnectWindow();
   if(!actionsBlocked)handleButton(button);
 
   // Акселерометр 25 Гц — шаги
-  if (ms - g_lastAccelMs >= 40) {
+  if (!measurementsPaused() && ms - g_lastAccelMs >= 40) {
     g_lastAccelMs = ms;
     float ax,ay,az;
     if (sensors::readAccel(ax,ay,az)) {
       if (H.phase==hike::ACTIVE) P.stepDet.feed(ax,ay,az,ms);
+      if (P.altitudeEnabled && H.phase == hike::ACTIVE) observeAltitudeMotion(ax, ay, az, ms);
       // Диагностика реальной ходьбы: амплитуда и число отсчётов, доступные в журнале телефона.
       static float lo = 100, hi = 0;
       static uint32_t samples = 0, at = 0;
@@ -1865,14 +2128,20 @@ void loop() {
         lo = 100; hi = 0; samples = 0; at = ms;
       }
     }
-    else if (sensors::presence().mpu) dlog::counters().accelFail++;
+    else {
+      g_altitudeAccelSeen = false;
+      g_altitudeQuietSamples = 0;
+      P.altitudeQuietSleep = false;
+      if (sensors::presence().mpu) dlog::counters().accelFail++;
+    }
   }
 
-  if(!ota::exclusive())gps::poll();
+  if(!ota::exclusive() && !measurementsPaused())gps::poll();
 
-  if (ms - g_lastSecondMs >= 1000) {
+  const uint32_t elapsedMs = ms - g_lastSecondMs;
+  if (elapsedMs >= 1000) {
     g_lastSecondMs = ms;
-    if(!ota::exclusive())secondTick();
+    if(!ota::exclusive())secondTick(elapsedMs);
   }
 
   uint8_t cmd[247];

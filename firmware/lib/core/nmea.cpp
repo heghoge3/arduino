@@ -100,6 +100,7 @@ uint32_t toUnix(int y, int m, int d, int hh, int mm, int ss) {
 
 void Parser::reset() {
   fix_ = Fix();
+  haveVerticalQuality_ = false;
   rmcEpoch_=ggaEpoch_=UINT32_MAX;
   for(unsigned i=0;i<4;i++){stamps_[i]=0;seen_[i]=false;}
   validFixes_ = 0;
@@ -222,8 +223,13 @@ void Parser::onGga(char** f, int n) {
 
 void Parser::onGsa(char** f, int n, uint8_t talkerSys) {
   // $xxGSA,mode,fixType,prn×12,pdop,hdop,vdop[,systemId]
+  haveVerticalQuality_ = false;
   if (n < 18) return;
   fix_.fixType = static_cast<uint8_t>(atoi(f[2]));
+  haveVerticalQuality_ = fix_.fixType >= 1 && fix_.fixType <= 3;
+  verticalQualityAt_ = receivedMs_;
+  fix_.haveVdop = f[17][0] != 0;
+  fix_.vdop = fix_.haveVdop ? static_cast<float>(atof(f[17])) : 99.9f;
   uint8_t sys = talkerSys;
   if (n >= 19 && f[18][0]) sys = gsaSystemId(atoi(f[18]));
   if (sys == SYS_UNKNOWN) return;  // GN без id системы — не знаем, к какой относится
@@ -234,6 +240,10 @@ void Parser::onGsa(char** f, int n, uint8_t talkerSys) {
     if (f[i][0]) s.usedPrn[s.nUsed++] = static_cast<uint8_t>(atoi(f[i]));
   }
   rebuildSats();
+}
+
+bool Parser::verticalQualityFresh(uint32_t nowMs) const {
+  return haveVerticalQuality_ && nowMs - verticalQualityAt_ <= 3000;
 }
 
 void Parser::onGsv(char** f, int n, uint8_t talkerSys) {

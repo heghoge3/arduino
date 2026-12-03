@@ -6,7 +6,7 @@
 constexpr uint8_t FW_MAJOR = 0;
 constexpr uint8_t FW_MINOR = 1;
 #ifndef V2_FW_PATCH
-#define V2_FW_PATCH 33
+#define V2_FW_PATCH 38
 #endif
 constexpr uint8_t FW_PATCH = V2_FW_PATCH;
 
@@ -37,7 +37,7 @@ constexpr uint32_t SD_FLUSH_S = 900;      // на стоянке копим в R
 // Радио
 constexpr uint32_t BEACON_BURST_MS = 300;      // короткий маячок ради экономии; срочное подключение — кнопкой B
 constexpr uint16_t BEACON_ADV_INTERVAL_MS = 50;
-constexpr uint32_t WINDOW_MS = 120000;         // окно после кнопки B / тревоги
+constexpr uint32_t WINDOW_MS = 120000;         // окно для подключения телефона
 constexpr uint16_t WINDOW_ADV_INTERVAL_MS = 100;
 constexpr uint32_t SESSION_TIMEOUT_MS = 60000; // телефон молчит — рвём связь
 

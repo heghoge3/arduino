@@ -150,7 +150,12 @@ void drawPage2() {
   if (isnan(N.trend3h)) snprintf(l, sizeof(l), "Тренд: копим данные");
   else snprintf(l, sizeof(l), "За 3 ч: %+.1f%s", N.trend3h, N.trend3h <= -3 ? " ненаст." : "");
   oled.drawUTF8(0, 41, l);
-  snprintf(l, sizeof(l), "Выс. %.0f м  Вл. %.0f%%", N.env.altBaro, N.env.hum);
+  if (!P.altitudeEnabled)
+    snprintf(l, sizeof(l), "Выс. %.0f м  Вл. %.0f%%", N.env.altBaro, N.env.hum);
+  else if (isfinite(P.altitudeEstimate.relativeM))
+    snprintf(l, sizeof(l), "От ст. %+.0f м Вл. %.0f%%", P.altitudeEstimate.relativeM, N.env.hum);
+  else
+    snprintf(l, sizeof(l), "От ст. -- м  Вл. %.0f%%", N.env.hum);
   oled.drawUTF8(0, 54, l);
 }
 
@@ -197,12 +202,13 @@ void drawHike() {
     oled.drawUTF8(0,53,open?"A: да/нет B: 1,5с":"");
     oled.drawUTF8(0,64,"A долго: отмена");return;
   }
-  const char* state=phase==hike::ACTIVE ? "Идёт запись" :
+  const char* state=phase==hike::ACTIVE ? (P.recording ? "Идёт запись" : "Замеры на паузе") :
       (phase==hike::ENDED ? "Поход завершён" :
       (phase==hike::RECOVERY ? "Поход прерван" : (phase==hike::IDLE ? "Готов к походу" : "Ошибка хранения")));
   oled.drawUTF8(0,27,g_hikeError ? "Не сохранено!" : state);
   const auto action=g_hikeMenu.action(phase);
-  const char* label=action==5 ? "Выключить прибор" : action==hike::START ? "Начать поход" : (action==hike::FINISH ? "Завершить поход" :
+  const char* label=action==hike::Menu::TOGGLE_PAUSE ? (P.recording ? "Пауза замеров" : "Возобновить") :
+      action==5 ? "Выключить прибор" : action==hike::START ? "Начать поход" : (action==hike::FINISH ? "Завершить поход" :
       (action==hike::RESUME ? "Продолжить поход" : (action==4 ? "Подключить телефон" : "Показать данные")));
   oled.drawUTF8(0,41,label);
   oled.drawUTF8(0,53,g_hikeMenu.confirming ? "B держать 1,5с" : "A: выбор  B: OK");
@@ -253,6 +259,7 @@ Button poll(bool actionsBlocked) {
 }
 
 bool anyHeld() { return g_controls.held(); }
+bool buttonPressed() { return g_controls.pressed(); }
 
 Button hikeButton(Button e) {
   if (g_displayOk && g_screenOn && g_page!=4 && e==Button::B_LONG) {

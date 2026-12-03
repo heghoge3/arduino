@@ -33,11 +33,16 @@ bool commit(State& current,const State& candidate,Write write,Read read) {
   if (!read(check) || !valid(check) || memcmp(&candidate,&check,sizeof(check))) return false;
   current=candidate; return true;
 }
-inline State afterBoot(State state,bool cold) {
+constexpr uint32_t AUTO_RESUME_SECONDS = 3600;
+inline bool canAutoResume(const State& state,uint32_t now,uint32_t lastPoint,bool trustedClock) {
+  return trustedClock && valid(state) && state.phase==ACTIVE && state.revision!=UINT32_MAX &&
+      lastPoint>=state.id && now>=lastPoint && now-lastPoint<AUTO_RESUME_SECONDS;
+}
+inline State afterBoot(State state,bool cold,bool resumeActive=false) {
   if (!valid(state)) { state.phase=ERROR; return state; }
   if (cold && state.phase==ACTIVE) {
     if (state.revision==UINT32_MAX) { state.phase=ERROR; return state; }
-    state.phase=RECOVERY; state.revision++; seal(state);
+    state.phase=resumeActive ? ACTIVE : RECOVERY; state.revision++; seal(state);
   }
   return state;
 }

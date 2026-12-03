@@ -6,7 +6,7 @@ import kotlin.math.abs
 import kotlin.math.ln
 
 /** Условные пояснения за последние 30–60 минут; без непрерывных данных ничего не показываем. */
-fun chartInsight(metric: String, track: List<TrackPoint>): String? {
+fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint) -> Double = { it.altBaro }): String? {
     val sorted = track.distinctBy { it.tsUtcMs }.sortedBy { it.tsUtcMs }
     if (sorted.size < 7) return null
     val end = sorted.last().tsUtcMs
@@ -24,11 +24,10 @@ fun chartInsight(metric: String, track: List<TrackPoint>): String? {
         if (first.size < 2 || last.size < 2) return null
         return Trend(first.average(), last.average(), good.maxOf { it.second } - good.minOf { it.second })
     }
-    val t = stats({ it.tempCorr }, { it.isFinite() && it in -60.0..85.0 })
-    val raw = stats({ it.tempRaw }, { it.isFinite() && it in -60.0..85.0 })
+    val t = stats({ it.tempRaw }, { it.isFinite() && it in -60.0..85.0 })
     val p = stats({ it.pressureHpa }, { it.isFinite() && it in 300.0..1100.0 })
     val h = stats({ it.humidity }, { it.isFinite() && it in 1.0..100.0 })
-    val a = stats({ it.altBaro })
+    val a = stats(altitude)
     val v = stats({ if (it.battV in 0.5..6.0) it.battV else Double.NaN })
     val b = stats({ if (it.battV in 0.5..6.0) it.battPercent.toDouble() else Double.NaN })
     val period = if (duration == 3_600_000L) "За последний час" else "За последние 30 минут"
@@ -36,7 +35,6 @@ fun chartInsight(metric: String, track: List<TrackPoint>): String? {
     val text = when (metric) {
         "TEMP" -> when {
             t == null -> null
-            raw != null && abs(raw.last - t.last) >= 1.5 -> "Поправка отличается от датчика на ${f(raw.last - t.last)} °C и требует калибровки в корпусе."
             t.first > 0 && t.last <= 0 -> "Температура датчика пересекла 0 °C. На мокрых поверхностях возможно обледенение; состояние дороги датчик не определяет."
             t.delta <= -2 && h != null && h.delta >= 5 -> "Температура снизилась на ${f(t.delta)} °C, влажность выросла на ${f(h.delta)} п.п. Воздух у датчика приблизился к насыщению."
             t.delta >= 2 && h != null && h.delta <= -5 -> "Температура выросла на ${f(t.delta)} °C, влажность снизилась. Так бывает и при нагреве корпуса, а не только при смене погоды."
@@ -70,7 +68,11 @@ fun chartInsight(metric: String, track: List<TrackPoint>): String? {
         }
         "ALTITUDE" -> when {
             a == null -> null
-            points.zipWithNext().any { (x, y) -> x.altBaro.isFinite() && y.altBaro.isFinite() && abs(y.altBaro - x.altBaro) > 100 && y.tsUtcMs - x.tsUtcMs <= 120_000 } -> "Есть скачок барометрической высоты более 100 м за две минуты. Возможны быстрый подъём/спуск или изменение условий у датчика."
+            points.zipWithNext().any { (x, y) ->
+                val before = altitude(x)
+                val after = altitude(y)
+                before.isFinite() && after.isFinite() && abs(after - before) > 100 && y.tsUtcMs - x.tsUtcMs <= 120_000
+            } -> "Есть скачок барометрической высоты более 100 м за две минуты. Возможны быстрый подъём/спуск или изменение условий у датчика."
             abs(a.delta) >= 20 && points.last().steps == points.first().steps -> "Высота изменилась на ${f(a.delta)} м без зарегистрированных шагов. Возможны изменение давления, транспорт или пропуск шагов."
             a.delta >= 80 -> "Барометрическая высота выросла примерно на ${f(a.delta)} м. Это разница начала и конца участка, а не сумма всех подъёмов."
             a.delta <= -80 -> "Барометрическая высота снизилась примерно на ${f(a.delta)} м. Это относительная оценка по давлению."

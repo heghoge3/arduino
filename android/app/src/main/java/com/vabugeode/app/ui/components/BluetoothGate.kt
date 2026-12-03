@@ -6,41 +6,115 @@ import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import com.vabugeode.app.ui.theme.Palette
 
-/** Разрешения для работы с гаджетом: поиск и подключение по Bluetooth, геолокация телефона. */
-fun blePermissions(): Array<String> =
-    if (Build.VERSION.SDK_INT >= 31) {
-        arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
-    } else {
-        arrayOf(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
-    }
+private fun Context.granted(permission: String) =
+    ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
-fun hasBlePermissions(ctx: Context): Boolean {
-    fun granted(permission:String)=ContextCompat.checkSelfPermission(ctx,permission)==PackageManager.PERMISSION_GRANTED
-    val location=granted(Manifest.permission.ACCESS_FINE_LOCATION) ||
-        (Build.VERSION.SDK_INT>=31 || Build.VERSION.SDK_INT<29) && granted(Manifest.permission.ACCESS_COARSE_LOCATION)
-    return location && (Build.VERSION.SDK_INT<31 ||
-        granted(Manifest.permission.BLUETOOTH_SCAN)&&granted(Manifest.permission.BLUETOOTH_CONNECT))
+private fun locationGranted(ctx: Context): Boolean =
+    ctx.granted(Manifest.permission.ACCESS_FINE_LOCATION) ||
+        (Build.VERSION.SDK_INT >= 31 || Build.VERSION.SDK_INT < 29) &&
+        ctx.granted(Manifest.permission.ACCESS_COARSE_LOCATION)
+
+fun hasBlePermissions(ctx: Context): Boolean =
+    if (Build.VERSION.SDK_INT >= 31) {
+        ctx.granted(Manifest.permission.BLUETOOTH_SCAN) && ctx.granted(Manifest.permission.BLUETOOTH_CONNECT)
+    } else locationGranted(ctx)
+
+internal data class AppPermissions(val bluetooth: Boolean, val location: Boolean, val notifications: Boolean)
+
+private fun readPermissions(ctx: Context) = AppPermissions(
+    bluetooth = Build.VERSION.SDK_INT < 31 || hasBlePermissions(ctx),
+    location = locationGranted(ctx),
+    notifications = Build.VERSION.SDK_INT < 33 || ctx.granted(Manifest.permission.POST_NOTIFICATIONS),
+)
+
+internal val LocalAppPermissions = compositionLocalOf<AppPermissions?> { null }
+
+internal fun AppPermissions.requests(sdk: Int): List<String> = buildList {
+    if (sdk >= 31 && !bluetooth) {
+        add(Manifest.permission.BLUETOOTH_SCAN)
+        add(Manifest.permission.BLUETOOTH_CONNECT)
+    }
+    if (!location) {
+        add(Manifest.permission.ACCESS_COARSE_LOCATION)
+        add(Manifest.permission.ACCESS_FINE_LOCATION)
+    }
+    if (sdk >= 33 && !notifications) add(Manifest.permission.POST_NOTIFICATIONS)
+}
+
+@Composable
+internal fun rememberAppPermissions(onGranted: () -> Unit): AppPermissions {
+    val ctx = LocalContext.current
+    var current by remember(ctx) { mutableStateOf(readPermissions(ctx)) }
+    val restart by rememberUpdatedState(onGranted)
+    fun refresh() {
+        val next = readPermissions(ctx)
+        val couldScan = current.bluetooth && (Build.VERSION.SDK_INT >= 31 || current.location)
+        val canScan = next.bluetooth && (Build.VERSION.SDK_INT >= 31 || next.location)
+        current = next
+        if (!couldScan && canScan && bluetoothOn(ctx)) restart()
+    }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
+    LaunchedEffect(ctx) {
+        val prefs = ctx.getSharedPreferences("app-permissions", Context.MODE_PRIVATE)
+        if (prefs.getBoolean("initial-request", false)) return@LaunchedEffect
+        prefs.edit().putBoolean("initial-request", true).apply()
+        val missing = current.requests(Build.VERSION.SDK_INT)
+        if (missing.isNotEmpty()) launcher.launch(missing.toTypedArray())
+    }
+    return current
+}
+
+@Composable
+internal fun PermissionWarning() {
+    val ctx = LocalContext.current
+    val state = LocalAppPermissions.current ?: readPermissions(ctx)
+    if (state.bluetooth && state.location && state.notifications) return
+    Panel(accent = Palette.Warn, fill = Palette.Surface) {
+        SectionLabel("Нужны разрешения", color = Palette.Warn)
+        Spacer(Modifier.height(6.dp))
+        val style = MaterialTheme.typography.bodyMedium
+        if (!state.bluetooth) Text("Устройства поблизости — поиск гаджета и подключение.", style = style, color = Palette.Text)
+        if (!state.location) Text(
+            if (Build.VERSION.SDK_INT < 31) "Геолокация — поиск гаджета и позиция телефона."
+            else "Геолокация — позиция телефона и сверка GPS.",
+            style = style, color = Palette.Text,
+        )
+        if (!state.notifications) Text("Уведомления — тревоги от гаджета.", style = style, color = Palette.Text)
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))) },
+            shape = RoundedCornerShape(2.dp),
+        ) { Text("Открыть настройки") }
+    }
 }
 
 fun bluetoothOn(ctx: Context): Boolean {
@@ -50,43 +124,28 @@ fun bluetoothOn(ctx: Context): Boolean {
 }
 
 /**
- * Проверяет разрешения и включённый Bluetooth. Всё в порядке — показывает content,
- * иначе — объяснение и кнопку. onReady вызывается, когда всё стало можно (перезапустить поиск).
+ * Показывает связь после выдачи разрешений и включения Bluetooth.
+ * Восстановление разрешений доступно на вкладке гаджета.
  */
 @Composable
 fun BluetoothGate(onReady: () -> Unit, content: @Composable () -> Unit) {
     val ctx = LocalContext.current
-    var granted by remember { mutableStateOf(hasBlePermissions(ctx)) }
+    val permissions = LocalAppPermissions.current ?: readPermissions(ctx)
+    val granted = permissions.bluetooth && (Build.VERSION.SDK_INT >= 31 || permissions.location)
+    if (!granted) return
     var enabled by remember { mutableStateOf(bluetoothOn(ctx)) }
-    val permLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        granted = hasBlePermissions(ctx)
-        enabled = bluetoothOn(ctx)
-        if (granted && enabled) onReady()
-    }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { enabled = bluetoothOn(ctx) }
     val btLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
         enabled = bluetoothOn(ctx)
-        if (granted && enabled) onReady()
+        if (enabled) onReady()
     }
     when {
-        !granted -> Panel(accent = Palette.Warn) {
-            SectionLabel("Нужны разрешения", color = Palette.Warn)
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Bluetooth — чтобы найти гаджет и подключиться. Геолокация — чтобы гаджет сверял свой GPS " +
-                    "с телефоном (защита от подмены) и чтобы запомнить, где вы его последний раз слышали.",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.Text,
-            )
-            Spacer(Modifier.height(10.dp))
-            Button(onClick = { permLauncher.launch(blePermissions()) }, shape = RoundedCornerShape(2.dp), modifier = Modifier.fillMaxWidth()) {
-                Text("Разрешить")
-            }
-        }
         !enabled -> Panel(accent = Palette.Warn) {
             SectionLabel("Bluetooth выключен", color = Palette.Warn)
             Spacer(Modifier.height(10.dp))
-            Button(
+            OutlinedButton(
                 onClick = { btLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE)) },
-                shape = RoundedCornerShape(2.dp), modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(2.dp),
             ) { Text("Включить Bluetooth") }
         }
         else -> content()

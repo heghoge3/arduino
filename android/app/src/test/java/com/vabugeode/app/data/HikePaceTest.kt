@@ -1,0 +1,58 @@
+package com.vabugeode.app.data
+
+import com.vabugeode.app.model.PositionSource
+import com.vabugeode.app.model.TrackPoint
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Test
+
+class HikePaceTest {
+    @Test
+    fun averagesTheLatestThreeKilometersAndSkipsTheStop() {
+        val track = listOf(point(0, 0), point(300, 1500), point(600, 1500), point(900, 2500), point(1200, 3500))
+        val pace = checkNotNull(movingPace(track, 1.0))
+        assertEquals(3000.0, pace.distanceMeters, 0.0)
+        // 2 км за 10 мин и последний километр предыдущего участка за 3 мин 20 с.
+        assertEquals(267, pace.secondsPerKm)
+    }
+
+    @Test
+    fun usesTheAvailableDistanceAndDoesNotBridgePausesOrLostSamples() {
+        val track = listOf(
+            point(0, 0), point(150, 500),
+            point(280, 700).copy(measurementGap = true), point(370, 1000),
+            point(710, 1550), point(830, 1950),
+        )
+        val pace = checkNotNull(movingPace(track, .75))
+        assertEquals(900.0, pace.distanceMeters, 0.0)
+        assertEquals(400, pace.secondsPerKm)
+    }
+
+    @Test
+    fun gpsCanContributeWhenStepsAreUnavailableButStationaryDriftCannot() {
+        val first = point(0, 0).copy(src = PositionSource.GPS, lat = 60.0, lon = 30.0, speedKmh = 4.0)
+        val next = first.copy(tsUtcMs = 100_000, lat = 60.001)
+        val drift = next.copy(tsUtcMs = 150_000, lat = 60.0012, speedKmh = 0.0)
+        val track = listOf(first, next, drift)
+        val pace = checkNotNull(movingPace(track, .75))
+        assertEquals(111.2, pace.distanceMeters, .1)
+        assertEquals(899, pace.secondsPerKm)
+        assertNull(movingPace(listOf(next, drift), .75))
+    }
+
+    @Test
+    fun stopClockStartsAtTheLastChangeAndResetsWhenStepsResume() {
+        val track = listOf(point(0, 0), point(60, 73), point(120, 85), point(180, 85), point(240, 85))
+        assertEquals(180_000L, stoppedDurationMs(track, 85, 300_000))
+        assertNull(stoppedDurationMs(track, 95, 300_000))
+        assertNull(stoppedDurationMs(track, 85, 600_000))
+    }
+
+    private fun point(seconds: Long, steps: Int) = TrackPoint(
+        tsUtcMs = seconds * 1000, lat = Double.NaN, lon = Double.NaN, altGps = null, sats = 0, hdop = 1.0,
+        speedKmh = 0.0, spoof = false, spoofMask = 0, spoofLat = null, spoofLon = null,
+        tempRaw = 20.0, tempCorr = 20.0, humidity = 50.0, pressureHpa = 1000.0,
+        altBaro = 0.0, battV = 4.0, battMa = 0.0, battPercent = 80, steps = steps,
+        headingDeg = 0.0, src = PositionSource.NONE, markId = null,
+    )
+}

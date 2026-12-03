@@ -159,6 +159,19 @@ void begin(bool coldBoot) {
 
 const Presence& presence() { return g_pres; }
 
+void pauseMeasurements() {
+#ifndef FAKE_SENSORS
+  writeReg(ADDR_MPU, 0x38, 0x00);
+  writeReg(ADDR_MPU, 0x6B, 0x40);
+  // INA219 CONFIG, power-down mode. begin() restores the calibrated configuration.
+  Wire.beginTransmission(ADDR_INA);
+  Wire.write(0x00);
+  Wire.write(0x39);
+  Wire.write(0x98);
+  Wire.endTransmission();
+#endif
+}
+
 void rescan() {
 #ifndef FAKE_SENSORS
   bool hadBme = g_pres.bme && g_pres.bmeIdOk;
@@ -380,11 +393,14 @@ bool readMotion(MotionStatus& out) {
 
 void stopMotion() { clearMotion(); }
 
-void prepareSleep() {
+bool prepareSleep() {
 #ifndef FAKE_SENSORS
   if (g_pres.compass && g_pres.compassAddr == ADDR_QMC_P) writeReg(ADDR_QMC_P, 0x0A, 0x00);
-  armMotion(true);  // тот же детектор, для которого на плате подтверждены MOT=1 и INT=HIGH
+  const bool armed = armMotion(true);  // тот же детектор, для которого на плате подтверждены MOT=1 и INT=HIGH
   if (g_pres.ina) ina.powerSave(true);
+  return armed;
+#else
+  return false;
 #endif
 }
 

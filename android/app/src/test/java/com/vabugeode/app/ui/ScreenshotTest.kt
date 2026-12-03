@@ -1,40 +1,90 @@
 package com.vabugeode.app.ui
 
 import androidx.compose.foundation.verticalScroll
+import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.util.Base64
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.Surface
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHeightIsEqualTo
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.assertWidthIsEqualTo
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
 import com.vabugeode.app.App
+import com.vabugeode.app.data.toTrackPoint
+import com.vabugeode.app.data.trackKm
+import com.vabugeode.app.demo.DemoDevice
+import com.vabugeode.app.demo.EmulatorStorage
+import com.vabugeode.app.model.GpsFix
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.model.PowerMode
+import com.vabugeode.app.protocol.BeaconMsg
+import com.vabugeode.app.protocol.Cmd
+import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.HikeStateMsg
+import com.vabugeode.app.protocol.PointAltitude
+import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.store.HikeStateRow
+import com.vabugeode.app.store.HikeRow
+import com.vabugeode.app.store.PointRow
+import com.vabugeode.app.store.StoreDb
+import com.vabugeode.app.transport.FoundGadget
+import com.vabugeode.app.ui.screens.ChartsBody
+import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
 import java.io.File
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.ZoneId
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import kotlin.math.sin
 
-/**
- * Отрисовка экранов с демо-данными в PNG (app/build/screenshots).
- * Заодно проверяет, что экраны не падают. Карту не снимаем:
- * MapLibre — нативная библиотека, на JVM не работает.
- */
+/** Снимки экранов в PNG. Геометрия воспроизведения рисуется без нативной подложки MapLibre. */
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], qualifiers = "w400dp-h1500dp-xhdpi")
@@ -43,15 +93,29 @@ class ScreenshotTest {
     @get:Rule
     val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private fun shot(name: String) {
+    private fun shot(name: String, withDialog: Boolean = false) {
         // Симулятор тикает постоянно — время двигаем вручную, иначе тест не дождётся «тишины»
         compose.mainClock.advanceTimeBy(1_000)
         // Корутины viewModelScope живут на главном потоке Robolectric — двигаем и его время (подключение, синхронизация)
         ShadowLooper.idleMainLooper(6, TimeUnit.SECONDS)
         compose.mainClock.advanceTimeBy(500)
+        capture(name, withDialog)
+    }
+
+    private fun capture(name: String, withDialog: Boolean = false) {
         val view = compose.activity.window.decorView
         val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
-        compose.runOnUiThread { view.draw(Canvas(bmp)) }
+        compose.runOnUiThread {
+            val canvas = Canvas(bmp)
+            view.draw(canvas)
+            if (withDialog) {
+                val dialogView = checkNotNull(ShadowDialog.getLatestDialog().window).decorView
+                val base = IntArray(2).also(view::getLocationOnScreen)
+                val dialog = IntArray(2).also(dialogView::getLocationOnScreen)
+                canvas.translate((dialog[0] - base[0]).toFloat(), (dialog[1] - base[1]).toFloat())
+                dialogView.draw(canvas)
+            }
+        }
         val dir = File("build/screenshots").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
@@ -62,6 +126,8 @@ class ScreenshotTest {
         // Demo screenshots choose their fixture explicitly; a fresh install now uses the real gadget.
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
             .getSharedPreferences("link", 0).edit().putString("source", "EMULATOR").commit()
+        RuntimeEnvironment.getApplication().getSharedPreferences("app-permissions", 0)
+            .edit().putBoolean("initial-request", true).commit()
         // Пример прогноза — чтобы на снимке было окошко погоды (в тесте интернета нет)
         androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
             .getSharedPreferences("weather", 0).edit()
@@ -76,31 +142,116 @@ class ScreenshotTest {
 
     @Test
     fun screens() {
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+        val zone = ZoneId.systemDefault()
+        val start = LocalDateTime.parse("2026-11-13T09:53").atZone(zone).toEpochSecond()
+        val end = LocalDateTime.parse("2026-11-24T15:13").atZone(zone).toEpochSecond()
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 20, live = false)
+        val point = demo.recorded().first.first()
+        val dao = StoreDb.get(RuntimeEnvironment.getApplication()).dao()
+        runBlocking(Dispatchers.IO) {
+            dao.putPoints(listOf(start, end).map { ts ->
+                PointRow("test-gadget", start, ts, Codec.encode(point.copy(timeUtc = ts)))
+            })
+            val ended = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, start, end + 300, 0)
+            dao.putHikeState(HikeStateRow("test-gadget", start, ended.revision, Codec.encode(ended)))
+        }
         compose.mainClock.autoAdvance = false
-        compose.setContent { VabuTheme { App() } }
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        compose.setContent { VabuTheme { App(vm) } }
         shot("1_home")
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.onNodeWithText("Главная").assertIsSelected()
         compose.onNodeWithText("Графики").performClick()
+        compose.runOnIdle {
+            vm.repo.lifecycle.value = HikeStateMsg(HikeStateMsg.IDLE, HikeStateMsg.SNAPSHOT, 1, 0, 0, 0)
+            vm.repo.lifecycleFresh.value = true
+        }
         shot("2_charts")
+        compose.onNodeWithText("Графики").assertIsSelected()
+        compose.onNodeWithText("Поход не начат").assertExists()
         compose.onNodeWithText("Карта").performClick()
         shot("3_map_marks")
+        val mapHeight = compose.onNodeWithTag("map-viewport").fetchSemanticsNode().boundsInRoot.height
+        val screenHeight = compose.onRoot().fetchSemanticsNode().boundsInRoot.height
+        org.junit.Assert.assertTrue("Карта занимает только ${mapHeight / screenHeight} экрана", mapHeight > screenHeight * 0.75f)
+        compose.onNodeWithText("Метки похода", substring = true, ignoreCase = true).assertDoesNotExist()
+        compose.onNodeWithText("Метки", substring = true).performClick()
+        compose.mainClock.advanceTimeBy(700)
+        compose.onNodeWithText("Метки похода", substring = true, ignoreCase = true).assertExists()
+        compose.onNodeWithText("CapCut", substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Закрыть метки").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Метки похода", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Походы").performClick()
         // Room читает в своих потоках — ждём настоящее время, пока список не появится
-        repeat(100) {
-            if (compose.onAllNodesWithText("км").fetchSemanticsNodes().isNotEmpty()) return@repeat
-            Thread.sleep(100)
+        compose.waitUntil(10_000) {
             ShadowLooper.idleMainLooper()
             compose.mainClock.advanceTimeBy(100)
+            vm.hikes.value.orEmpty().count { it.demo } >= 2
         }
         shot("8_hikes")
-        compose.onAllNodesWithText("км")[0].performClick()
+        compose.onNodeWithText("Мои походы").assertIsDisplayed()
+        compose.onNodeWithText("0").assertIsDisplayed()
+        compose.onNodeWithText("Без трека").assertIsDisplayed()
+        compose.onNodeWithText("Последний замер").assertDoesNotExist()
+        compose.onNodeWithText("Учитывать в статистике").assertDoesNotExist()
+        compose.onNodeWithText("Поход 2").assertDoesNotExist()
+        compose.onNodeWithText("Демо-походы").performClick()
+        shot("8_hikes_expanded")
+        compose.onNodeWithText("Поход 2").assertIsDisplayed()
+        compose.onNodeWithText("Демо-походы").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Поход 2").assertDoesNotExist()
+        compose.onNodeWithText("Поход 1").performClick()
         repeat(50) {
             Thread.sleep(100)
             ShadowLooper.idleMainLooper()
             compose.mainClock.advanceTimeBy(100)
         }
         shot("9_hike_detail")
+        compose.onNodeWithText("Поход 1").assertExists()
+        compose.onNodeWithText("13–24 ноября 2026").assertIsDisplayed()
+        compose.onNodeWithText("13 ноября, 09:53").assertExists()
+        compose.onNodeWithText("24 ноября, 15:13").assertExists()
+        compose.onNodeWithText("Завершён").assertExists()
+        compose.onNodeWithText("CapCut", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Учитывать в статистике").assertExists()
+        val rename = compose.onNodeWithContentDescription("Переименовать поход")
+        compose.mainClock.autoAdvance = true
+        rename.assertIsDisplayed().performClick()
+        shot("hike-title-rename-dialog", withDialog = true)
+        compose.onNodeWithText("Название похода").assertIsDisplayed()
+        val longName = "Прогулка у озера и вдоль северного берега"
+        val setName = checkNotNull(compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsActions.SetText].action)
+        val saveName = checkNotNull(compose.onNodeWithText("Сохранить").fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnUiThread {
+            check(setName(AnnotatedString(longName)))
+            check(saveName())
+        }
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodesWithText(longName).fetchSemanticsNodes().isNotEmpty()
+        }
+        rename.assertIsDisplayed()
+        capture("hike-title-rename-long")
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithContentDescription("Назад к походам").performClick()
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText("Мои походы").assertExists()
+        compose.onNodeWithText(longName).assertExists()
+        compose.onNodeWithText("13 ноября 2026").assertExists()
         compose.onNodeWithText("Гаджет").performClick()
         shot("4_device")
+        compose.onNodeWithText("Уведомления — тревоги от гаджета.").assertExists()
+        compose.onNodeWithText("Открыть настройки").assertExists()
+        compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
+        compose.onNodeWithText("Потеряно STATUS").assertDoesNotExist()
+        compose.onNodeWithText("Диагностика →").performClick()
+        shot("device-diagnostics")
+        compose.onNodeWithText("Потеряно STATUS").assertExists()
         compose.onNodeWithText("Открыть").performClick()
         repeat(30) {
             Thread.sleep(100)
@@ -108,9 +259,570 @@ class ScreenshotTest {
             compose.mainClock.advanceTimeBy(100)
         }
         shot("10_log")
-        compose.onNodeWithText("← Гаджет").performClick()
+        compose.onNodeWithText("← Диагностика").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Назад к гаджету").performClick()
         compose.onNodeWithContentDescription("Настройки").performClick()
         shot("5_settings")
+    }
+
+    @Test
+    fun firstOpenRequestsRuntimePermissionsBeforeDeviceTab() {
+        val app = RuntimeEnvironment.getApplication()
+        val permissions = arrayOf(
+            Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.ACCESS_COARSE_LOCATION,
+            Manifest.permission.ACCESS_FINE_LOCATION,
+            Manifest.permission.POST_NOTIFICATIONS,
+        )
+        app.getSharedPreferences("app-permissions", 0).edit().clear().commit()
+        Shadows.shadowOf(app).denyPermissions(*permissions)
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+
+        compose.onNodeWithText("Главная").assertIsSelected()
+        val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
+        org.junit.Assert.assertEquals(permissions.toSet(), request.requestedPermissions.toSet())
+    }
+
+    @Test
+    fun switchFromGadgetToEmulator() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("link", 0)
+        preferences.edit()
+            .putString("source", "GADGET")
+            .putString("gadget", "AA:BB:CC:DD:EE:01")
+            .putString("gadgetName", "vabuGEOde")
+            .commit()
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onAllNodesWithText("ПОЛИМЕР", ignoreCase = true).assertCountEquals(1)
+        compose.onNodeWithText("vabuGEOde", ignoreCase = true).assertDoesNotExist()
+        compose.runOnIdle {
+            val beacon = BeaconMsg(1, Proto.B_WINDOW, 0, 21.7, 10, 0, null, 0, 0, 0)
+            vm.link.lastBeacon.value = FoundGadget("AA:BB:CC:DD:EE:01", "vabuGEOde", -55, beacon, System.currentTimeMillis())
+        }
+        shot("home-beacon-readings")
+        compose.onNodeWithText("Заряд").assertExists()
+        compose.onNodeWithText("Маячок", substring = true, ignoreCase = true).assertExists()
+
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Эмулятор").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        ShadowLooper.idleMainLooper(10, TimeUnit.SECONDS)
+        compose.mainClock.advanceTimeBy(500)
+
+        org.junit.Assert.assertEquals("EMULATOR", preferences.getString("source", null))
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Гаджет").performClick()
+        shot("device-after-switch-to-emulator")
+        compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun emulatorRebootFromSettingsContinuesTheRecentHike() {
+        compose.mainClock.autoAdvance = false
+        val app = RuntimeEnvironment.getApplication()
+        check(app.getSharedPreferences("emulator-v2", 0).edit().remove("checkpoint").commit())
+        runBlocking(Dispatchers.IO) { StoreDb.get(app).clearAllTables() }
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.runOnIdle { vm.repo.connect() }
+        fun waitForState(phase: Int) {
+            compose.waitUntil(timeoutMillis = 15_000) {
+                compose.mainClock.advanceTimeBy(100)
+                ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+                vm.repo.lifecycle.value?.phase == phase && vm.repo.statusFresh.value &&
+                    (phase != HikeStateMsg.ACTIVE || vm.repo.status.value?.recording == true) &&
+                    vm.repo.lifecycleFresh.value && !vm.repo.stats.value.syncing && !vm.repo.hikeBusy.value
+            }
+            compose.mainClock.advanceTimeBy(500)
+        }
+        waitForState(HikeStateMsg.IDLE)
+        compose.onNodeWithText("Начать поход").assertIsEnabled().performClick()
+        waitForState(HikeStateMsg.ACTIVE)
+        val hike = vm.repo.lifecycle.value!!.hike
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Сбой и перезапуск прибора").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        waitForState(HikeStateMsg.ACTIVE)
+        org.junit.Assert.assertEquals(hike, vm.repo.lifecycle.value!!.hike)
+        org.junit.Assert.assertTrue(vm.demo.recorded().first.any { it.src == 3 && it.breakBefore })
+        compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+        compose.onNodeWithText("Незавершённый поход").assertDoesNotExist()
+        capture("home-after-short-reboot")
+
+        compose.runOnIdle { vm.demo.reboot(downtimeSeconds = 3_600) }
+        waitForState(HikeStateMsg.RECOVERY)
+        compose.onNodeWithText("Незавершённый поход").assertIsDisplayed()
+        capture("home-after-long-reboot")
+        compose.onNodeWithText("Продолжить поход").performClick()
+        waitForState(HikeStateMsg.ACTIVE)
+        compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+        compose.onNodeWithText("Продолжить поход?").assertDoesNotExist()
+        org.junit.Assert.assertEquals(hike, vm.repo.lifecycle.value!!.hike)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun opensWithSavedActiveEmulatorHike() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("emulator-v2", 0)
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false, storage = object : EmulatorStorage {
+            override fun load(): ByteArray? = null
+            override fun save(bytes: ByteArray): Boolean =
+                preferences.edit().putString("checkpoint", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
+        })
+        demo.restart(historyMin = 88, live = false)
+        org.junit.Assert.assertTrue(demo.checkpoint())
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.link.value == LinkState.CONNECTED && vm.repo.statusFresh.value && vm.repo.lifecycleFresh.value &&
+                vm.repo.track.value.isNotEmpty() && !vm.repo.stats.value.syncing
+        }
+        org.junit.Assert.assertEquals(demo.hikeStartUtcSec * 1_000, vm.repo.hikeStartMs.value)
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.onNodeWithText("Идёт запись").assertExists()
+        val status = checkNotNull(vm.repo.status.value)
+        val start = checkNotNull(vm.repo.hikeStartMs.value)
+        compose.onNodeWithText(Fmt.duration(status.timeUtcMs - start)).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Длительность похода").assertIsDisplayed()
+        compose.onNodeWithText("ПРОЙДЕНО").assertIsDisplayed()
+        compose.onNodeWithText("Темп за 3 км").assertIsDisplayed()
+        val finish = compose.onNodeWithText("Завершить").fetchSemanticsNode().boundsInRoot
+        val pause = compose.onNodeWithContentDescription("Пауза измерений").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("Пауза должна быть справа от завершения", pause.left >= finish.right)
+        org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
+        shot("home-console-live")
+        captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
+        captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
+        compose.onNodeWithText("HDOP", substring = true).assertIsDisplayed()
+        captureFinishSheet("home-finish-sheet")
+        val healthy = checkNotNull(vm.repo.status.value)
+        compose.runOnIdle { vm.repo.status.value = healthy.copy(gps = healthy.gps.copy(uncertain = true)) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("GPS: позиция проверяется").assertIsDisplayed()
+        compose.onNodeWithText("HDOP —").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Уровень сигнала недоступен").assertIsDisplayed()
+        capture("home-gps-checking")
+        compose.runOnIdle { vm.repo.status.value = healthy.copy(gps = healthy.gps.copy(fix = GpsFix.SEARCHING)) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("GPS: ищет спутники").assertIsDisplayed()
+        compose.onNodeWithText("HDOP —").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Уровень сигнала недоступен").assertIsDisplayed()
+        capture("home-gps-searching")
+        compose.runOnIdle {
+            vm.repo.status.value = healthy.copy(power = healthy.power.copy(percent = 12), lowBattery = true)
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Гаджет →").assertDoesNotExist()
+        compose.runOnIdle { vm.repo.status.value = healthy }
+        compose.mainClock.advanceTimeBy(13_000)
+        compose.onNodeWithText("Гаджет →").assertDoesNotExist()
+        compose.runOnIdle {
+            vm.repo.status.value = healthy.copy(power = healthy.power.copy(percent = 12), lowBattery = true)
+        }
+        compose.mainClock.advanceTimeBy(13_000)
+        compose.onNodeWithText("Гаджет →").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Предупреждение гаджета").assertExists()
+        capture("home-gadget-warning")
+        compose.runOnIdle { vm.repo.status.value = healthy }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("Гаджет").performClick()
+        shot("device-indicators")
+        compose.onNodeWithText("На связи").assertExists()
+        compose.onNodeWithText("Отключить").assertDoesNotExist()
+        compose.onNodeWithText("Идёт").assertExists()
+        compose.onNodeWithText("Готова").assertExists()
+        compose.onNodeWithText("Главная").performClick()
+        compose.mainClock.advanceTimeBy(250)
+        captureSdFailure(vm, "home-gadget-critical")
+        compose.runOnIdle { vm.demo.losePower() }
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.link.value == LinkState.DISCONNECTED
+        }
+        shot("device-indicators-offline")
+        compose.onNodeWithText("Нет связи").assertExists()
+        compose.onAllNodesWithText("Нет данных").assertCountEquals(2)
+        compose.onNodeWithContentDescription("Критическая проблема гаджета").assertDoesNotExist()
+        compose.onNodeWithText("Главная").performClick()
+        shot("home-gadget-offline")
+        compose.onNodeWithText("Переподключаемся…").assertIsDisplayed()
+        compose.onNodeWithText("НЕТ СВЯЗИ").assertIsDisplayed()
+        compose.onNodeWithText("GPS: нет связи").assertIsDisplayed()
+        compose.onNodeWithText("Гаджет →").assertDoesNotExist()
+    }
+
+    private fun captureMotionReadout(vm: AppViewModel, minutes: Int, mode: PowerMode, name: String) {
+        val current = checkNotNull(vm.repo.status.value)
+        val track = vm.repo.track.value
+        val time = checkNotNull(vm.repo.hikeStartMs.value) + minutes * 60_000L
+        val past = track.takeWhile { it.tsUtcMs <= time }
+        val last = past.last()
+        compose.runOnIdle {
+            vm.repo.track.value = past
+            vm.repo.status.value = current.copy(
+                timeUtcMs = time, mode = mode, steps = last.steps, distanceKm = trackKm(past),
+                env = current.env.copy(tempRaw = last.tempRaw),
+                gps = if (mode == PowerMode.CAMP) current.gps.copy(fix = GpsFix.OFF) else current.gps,
+            )
+        }
+        compose.mainClock.advanceTimeBy(500)
+        if (mode == PowerMode.CAMP) {
+            compose.onNodeWithText("Остановка").assertIsDisplayed()
+            compose.onNodeWithText("Темп за ", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("GPS: выключен — привал").assertIsDisplayed()
+            compose.onNodeWithText("HDOP —").assertIsDisplayed()
+            compose.onNodeWithContentDescription("Уровень сигнала недоступен").assertIsDisplayed()
+        } else {
+            compose.onNodeWithText("Темп за ", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Темп за 3 км").assertDoesNotExist()
+        }
+        capture(name)
+        compose.runOnIdle {
+            vm.repo.track.value = track
+            vm.repo.status.value = current
+        }
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun finishedHikeOnHome() = finishedHikeScreenshot("home-finished-hike")
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun completedHikeShowsPaceReplayAndElevation() {
+        val app = RuntimeEnvironment.getApplication()
+        val start = LocalDateTime.parse("2026-11-29T10:00:00").atZone(ZoneId.systemDefault()).toEpochSecond()
+        val end = start + 3 * 3600
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val point = demo.recorded().first.last()
+        val device = "review-gadget"
+        val dao = StoreDb.get(app).dao()
+        runBlocking(Dispatchers.IO) {
+            dao.putPoints((0..180).map { minute ->
+                val station = minute in 61..120
+                val missingGps = station || minute in 16..35
+                val moved = minOf(minute, 60) + maxOf(0, minute - 120)
+                val distance = if (moved <= 60) moved.toDouble() else 60 + (moved - 60) * 1.48
+                val altitude = minOf(minute, 60) * 2.2 - maxOf(0, minute - 120) * 1.25 + sin(minute * .33) * 1.3
+                val speed = when {
+                    station -> 0.0
+                    moved <= 60 -> 2.0 + moved * .025
+                    else -> 3.5 + (moved - 60) * .041
+                }
+                val timestamp = start + minute * 60
+                val sample = point.copy(
+                    timeUtc = timestamp,
+                    lat = if (missingGps) null else 60.1 + distance * .00032 + .002 * sin(moved * .057),
+                    lon = if (missingGps) null else 30.4 + distance * .00058 + .003 * sin(moved * .12),
+                    src = if (missingGps) 0 else 1, steps = moved * 81L,
+                    speedKmh = speed, hdop = if (missingGps) null else 1.2,
+                    tempRaw = 1.5 + 3 * sin(minute * .023) + .6 * sin(minute * .66),
+                    altitude = PointAltitude(altitude, null, null, 0, 3, null),
+                    breakBefore = false, measurementGap = false, uncertain = false, spoof = false,
+                )
+                PointRow(device, start, timestamp, Codec.encode(sample))
+            })
+            dao.putHike(HikeRow(device, start, "Тропа у озера"))
+            val state = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, start, end, 0)
+            dao.putHikeState(HikeStateRow(device, start, state.revision, Codec.encode(state)))
+        }
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("Походы").performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodesWithText("Тропа у озера").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Тропа у озера").performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodesWithText("Средний темп ходьбы").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(850)
+        val speedChart = hasContentDescription("График скорости по часам")
+        val glass = hasAnyAncestor(hasTestTag("review-glass"))
+        compose.onNode(glass and speedChart).assertDoesNotExist()
+        compose.onNodeWithText("29 ноября 2026").assertIsDisplayed()
+        compose.onNode(glass and androidx.compose.ui.test.hasText("3 ч 00 мин")).assertIsDisplayed()
+        compose.onNodeWithText("В движении 2 ч").assertIsDisplayed()
+        compose.onNodeWithText("Стоянки 1 ч").assertIsDisplayed()
+        capture("completed-review-summary")
+
+        compose.onNodeWithText("Средний темп ходьбы").performClick()
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("0 · стоянка").assertIsDisplayed()
+        capture("completed-review-hours")
+
+        compose.mainClock.autoAdvance = true
+        val slider = compose.onNodeWithContentDescription("Время на треке")
+        compose.onNodeWithText("Пунктир · оценка без GPS").assertExists()
+        slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.14f) }
+        compose.onRoot().performTouchInput { swipeUp(startY = height * .84f, endY = height * .69f, durationMillis = 450) }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("10:25", useUnmergedTree = true).assertIsDisplayed()
+        capture("completed-review-gps-gap")
+        slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.25f) }
+        compose.mainClock.advanceTimeBy(250)
+        val earlier = compose.onNodeWithText("10:45", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center.x
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
+        compose.mainClock.advanceTimeBy(250)
+        val current = compose.onNodeWithText("11:30", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.x
+        org.junit.Assert.assertTrue(current > earlier)
+        compose.onNodeWithText("Стоянка · 1 ч 00 мин").assertIsDisplayed()
+        compose.onRoot().performTouchInput { swipeUp(startY = height * .8f, endY = height * .65f, durationMillis = 450) }
+        slider.performTouchInput {
+            down(center)
+            moveTo(Offset(width * .61f, centerY))
+            moveTo(Offset(width * .75f, centerY))
+        }
+        try {
+            val whileDragging = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+            org.junit.Assert.assertTrue("Progress before lifting the finger: $whileDragging", whileDragging > .60f)
+            capture("completed-review-dragging")
+        } finally {
+            slider.performTouchInput { up() }
+        }
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
+        compose.mainClock.advanceTimeBy(500)
+        capture("completed-review-replay")
+
+        val speedThumbnail = compose.onNodeWithText("СКОРОСТЬ")
+        val altitudeThumbnail = compose.onNodeWithText("ВЫСОТА")
+        val altitude = hasAnyAncestor(hasTestTag("review-altitude"))
+        val zoom = compose.onNode(altitude and hasContentDescription("Приблизить график"))
+        compose.onNode(speedChart).assertDoesNotExist()
+        zoom.assertDoesNotExist()
+        altitudeThumbnail.performScrollTo()
+        compose.onRoot().performTouchInput { swipeUp(startY = height * .84f, endY = height * .64f, durationMillis = 450) }
+        compose.mainClock.advanceTimeBy(750)
+        speedThumbnail.assertIsDisplayed()
+        altitudeThumbnail.assertIsDisplayed()
+        compose.onNodeWithText("ВЛАЖНОСТЬ").assertIsDisplayed()
+        capture("completed-review-chart-previews")
+        speedThumbnail.performClick()
+        compose.mainClock.advanceTimeBy(750)
+        compose.onNode(speedChart).assertIsDisplayed()
+        capture("completed-review-speed")
+
+        altitudeThumbnail.performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(750)
+        compose.onNode(speedChart).assertDoesNotExist()
+        compose.onNodeWithText("НАБОР").assertIsDisplayed()
+        compose.onNodeWithText("СПУСК").assertIsDisplayed()
+        zoom.performClick()
+        compose.onNode(altitude and hasContentDescription("Показать весь период")).assertIsEnabled().performClick()
+        compose.mainClock.advanceTimeBy(750)
+        capture("completed-review-altitude")
+        compose.onNodeWithText("ВЛАЖНОСТЬ").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(750)
+        zoom.assertDoesNotExist()
+        compose.onNodeWithText("ВЛАЖНОСТЬ").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h720dp-xhdpi")
+    fun hikeHeaderFitsLongNameAndDateOnNarrowScreen() {
+        val app = RuntimeEnvironment.getApplication()
+        val zone = ZoneId.systemDefault()
+        val start = LocalDateTime.parse("2026-11-29T10:00").atZone(zone).toEpochSecond()
+        val end = LocalDateTime.parse("2026-12-01T14:00").atZone(zone).toEpochSecond()
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val point = demo.recorded().first.first()
+        val name = "Прогулка у озера и вдоль северного берега"
+        val device = "header-gadget"
+        val dao = StoreDb.get(app).dao()
+        runBlocking(Dispatchers.IO) {
+            dao.putPoints(listOf(PointRow(device, start, start, Codec.encode(point.copy(timeUtc = start)))))
+            dao.putHike(HikeRow(device, start, name))
+            val state = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, start, end, 0)
+            dao.putHikeState(HikeStateRow(device, start, state.revision, Codec.encode(state)))
+        }
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("Походы").performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(name).performClick()
+        val dateLabel = "29 ноября — 1 декабря 2026"
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodesWithText(dateLabel).fetchSemanticsNodes().isNotEmpty()
+        }
+        capture("hike-header-narrow")
+        val title = compose.onNodeWithText(name).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val date = compose.onNodeWithText(dateLabel).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val edit = compose.onNodeWithContentDescription("Переименовать поход")
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
+        val back = compose.onNodeWithContentDescription("Назад к походам")
+            .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(back.right <= title.left && title.right <= edit.left)
+        org.junit.Assert.assertEquals(back.top, edit.top, 1f)
+        org.junit.Assert.assertEquals(title.left, date.left, 1f)
+        org.junit.Assert.assertTrue(title.bottom <= date.top)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-xhdpi")
+    fun finishedHikeOnNarrowHome() = finishedHikeScreenshot("home-finished-hike-narrow", captureSheet = true)
+
+    private fun finishedHikeScreenshot(name: String, captureSheet: Boolean = false) {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("emulator-v2", 0)
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false, storage = object : EmulatorStorage {
+            override fun load(): ByteArray? = null
+            override fun save(bytes: ByteArray): Boolean =
+                preferences.edit().putString("checkpoint", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
+        })
+        demo.restart(historyMin = 34, day = LocalDate.of(2026, 12, 3), live = false)
+        val state = demo.stateMessage()
+        org.junit.Assert.assertEquals(Proto.ACK_OK, demo.hikeAction(Cmd.HikeAction(HikeStateMsg.FINISH, state.hike, state.revision, 1)))
+
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.waitUntil(15_000) {
+            compose.mainClock.advanceTimeBy(100)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.lifecycle.value?.phase == HikeStateMsg.ENDED && vm.repo.lifecycleFresh.value &&
+                vm.repo.statusFresh.value && !vm.repo.stats.value.syncing
+        }
+        shot(name)
+        compose.onNodeWithText("Поход завершён").assertIsDisplayed()
+        compose.onNodeWithText("GPS: выключен — поход завершён").assertIsDisplayed()
+        compose.onNodeWithText(Fmt.dateTime(demo.stateMessage().endedAt * 1000)).assertIsDisplayed()
+        compose.onNodeWithText("Начать поход").assertIsEnabled().assertIsDisplayed().performClick()
+        compose.waitUntil(5000) {
+            compose.mainClock.advanceTimeBy(100)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.lifecycle.value?.phase == HikeStateMsg.ACTIVE && vm.repo.status.value?.recording == true &&
+                vm.repo.statusFresh.value && !vm.repo.hikeBusy.value && !vm.repo.stats.value.syncing
+        }
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("Начать поход?").assertDoesNotExist()
+        compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+        if (captureSheet) {
+            capture("home-glass-live-narrow")
+            val start = checkNotNull(vm.repo.hikeStartMs.value)
+            val status = checkNotNull(vm.repo.status.value)
+            compose.runOnIdle {
+                vm.repo.hikeStartMs.value = status.timeUtcMs - (44 * 60 + 54) * 60_000L
+            }
+            compose.mainClock.advanceTimeBy(250)
+            compose.onNodeWithText("1 д 20:54").assertIsDisplayed()
+            capture("home-glass-long-duration-narrow")
+            compose.runOnIdle { vm.repo.hikeStartMs.value = start }
+            compose.mainClock.advanceTimeBy(250)
+            captureFinishSheet("home-finish-sheet-narrow")
+            captureSdFailure(vm, "home-gadget-critical-narrow")
+        }
+    }
+
+    private fun captureSdFailure(vm: AppViewModel, name: String) {
+        compose.runOnIdle { vm.demo.setSdFailure(true) }
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.status.value?.sdOk == false
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Запись не подтверждена").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Критическая проблема гаджета").assertExists()
+        compose.onNodeWithText("SD недоступна").assertDoesNotExist()
+        capture(name)
+        compose.onNodeWithText("Гаджет →").performClick()
+        shot("device-sd-unavailable-$name")
+        compose.onNodeWithText("Гаджет").assertIsSelected()
+        compose.onNodeWithText("SD недоступна").assertIsDisplayed()
+        compose.onNodeWithText("Сбой SD").assertExists()
+    }
+
+    private fun captureFinishSheet(name: String) {
+        compose.onNodeWithText("Завершить").assertIsEnabled().performClick()
+        shot(name, withDialog = true)
+        compose.onNodeWithText("Завершить поход?").assertIsDisplayed()
+        compose.onNodeWithText("Длительность").assertIsDisplayed()
+        val finish = compose.onNodeWithTag("finish-hike-confirm").assertIsEnabled().assertIsDisplayed()
+        val keepRecording = compose.onNodeWithText("Продолжить").assertIsDisplayed()
+        val finishBounds = finish.fetchSemanticsNode().boundsInRoot
+        val keepBounds = keepRecording.fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(keepBounds.right < finishBounds.left)
+        org.junit.Assert.assertEquals(keepBounds.height, finishBounds.height, 1f)
+        org.junit.Assert.assertEquals(keepBounds.top, finishBounds.top, 1f)
+        keepRecording.performClick()
+        compose.mainClock.advanceTimeBy(250)
+        compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xhdpi")
+    fun multiDayChartsShowRecordedDatesAndDuration() {
+        compose.mainClock.autoAdvance = false
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 20, live = false)
+        val sample = demo.recorded().first.first().toTrackPoint()
+        val zone = ZoneId.of("Europe/Moscow")
+        val start = LocalDateTime.parse("2026-11-13T09:53").atZone(zone).toInstant().toEpochMilli()
+        val duration = (269 * 60L + 19) * 60_000
+        val end = start + duration
+        val windowMinutes = 4 * 24 * 60
+        val track = (0..windowMinutes step 5).filterNot { it in 540..3_600 }.map { minute ->
+            val wave = sin(minute * 0.005)
+            sample.copy(
+                tsUtcMs = end - (windowMinutes - minute) * 60_000L,
+                tempCorr = 19.0 + 6 * wave,
+                tempRaw = 20.0 + 6 * wave,
+                humidity = 54.0 + 9 * wave,
+                pressureHpa = 1003.0 + 7 * wave,
+                relativeAltitudeM = 85 * wave,
+                battPercent = 100 - minute * 75 / windowMinutes,
+                steps = 44,
+            )
+        }
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        ChartsBody(track, start, sun = null, summaryTitle = "Сводка похода")
+                    }
+                }
+            }
+        }
+        shot("charts-multi-day")
+        compose.onNodeWithText(Fmt.num(track.last().tempRaw)).assertExists()
+        compose.onNodeWithText("с поправкой", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Замер · 24 ноября, 15:12").assertExists()
+        compose.onNodeWithText("Последняя запись").assertExists()
+        compose.onNodeWithText("11 д 5 ч 19 мин").assertExists()
+        compose.onNodeWithContentDescription("Следующие показатели").assertDoesNotExist()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("ЗАРЯД").performScrollTo().performClick()
+        shot("charts-battery")
+        compose.onNodeWithText("Колебания оценки заряда сглажены.").assertExists()
+        compose.onNodeWithText("Замер · 24 ноября, 15:12").assertIsDisplayed()
     }
 
     @Test
@@ -129,6 +841,7 @@ class ScreenshotTest {
         shot("11_compass_settings")
         compose.onNodeWithText("GPS И ШАГИ").assertExists()
         compose.onNodeWithText("Сохранить калибровку").assertDoesNotExist()
+        compose.onNodeWithText("ПОПРАВКА ТЕМПЕРАТУРЫ").assertDoesNotExist()
         compose.onNodeWithText("Дополнительные настройки").performClick()
         shot("12_navigation_advanced")
         compose.onNodeWithText("Сохранить длину шага").assertExists()

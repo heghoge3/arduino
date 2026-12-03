@@ -15,6 +15,7 @@
 #include "inertial.h"
 
 #include "logbuf.h"
+#include "battery_forecast.h"
 #include "logic.h"
 #include "nmea.h"
 #include "proto.h"
@@ -88,6 +89,31 @@ void test_status_vector() {
   size_t n = proto::encodeStatus(m, b, sizeof(b));
   TEST_ASSERT_EQUAL_UINT(proto::STATUS_SIZE, n);
   assertVector("status", b, n);
+  m.relativeAltM = -125;
+  TEST_ASSERT_EQUAL_UINT(proto::STATUS_ALT_SIZE, proto::encodeStatus(m, b, sizeof(b), true));
+  TEST_ASSERT_EQUAL_HEX8(0x83, b[proto::STATUS_SIZE]);
+  TEST_ASSERT_EQUAL_HEX8(0xff, b[proto::STATUS_SIZE + 1]);
+}
+
+void test_altitude_point_keeps_legacy_fields_and_decodes_both_widths() {
+  proto::Point p{};
+  p.time = 1793000000; p.pressPa = 97800; p.altBaro10 = 3000; p.altGps10 = 3290;
+  p.relativeAltM = -125; p.altCorrection10 = -25; p.rawGpsAltM = 317;
+  p.altitudeFlags = 9; p.gpsFixType = 3; p.vdop10 = 13;
+  uint8_t extended[proto::POINT_ALT_SIZE], legacy[proto::POINT_SIZE];
+  TEST_ASSERT_EQUAL_UINT(proto::POINT_SIZE, proto::encodePoint(p, legacy, sizeof(legacy)));
+  TEST_ASSERT_EQUAL_UINT(proto::POINT_ALT_SIZE, proto::encodePoint(p, extended, sizeof(extended), true));
+  TEST_ASSERT_EQUAL_MEMORY(legacy, extended, sizeof(legacy));
+  const uint8_t tail[] = {0x83, 0xff, 0xe7, 0xff, 0x3d, 0x01, 9, 3, 13};
+  TEST_ASSERT_EQUAL_MEMORY(tail, extended + sizeof(legacy), sizeof(tail));
+  proto::Point decoded{};
+  TEST_ASSERT_TRUE(proto::decodePoint(extended, sizeof(extended), decoded));
+  TEST_ASSERT_EQUAL(-125, decoded.relativeAltM);
+  TEST_ASSERT_EQUAL(97800, decoded.pressPa);
+  TEST_ASSERT_EQUAL(3000, decoded.altBaro10);
+  TEST_ASSERT_FALSE(proto::decodePoint(extended, sizeof(extended) - 1, decoded));
+  TEST_ASSERT_TRUE(proto::decodePoint(legacy, sizeof(legacy), decoded));
+  TEST_ASSERT_EQUAL(proto::NA16, decoded.relativeAltM);
 }
 
 void test_status_no_data_vector() {
@@ -355,6 +381,10 @@ void test_nmea_fix() {
   TEST_ASSERT_EQUAL_UINT8(3, f.fixType);
   TEST_ASSERT_EQUAL_UINT8(9, f.satsUsed);
   TEST_ASSERT_FLOAT_WITHIN(0.01, 0.9, f.hdop);
+  TEST_ASSERT_TRUE(f.haveVdop);
+  TEST_ASSERT_FLOAT_WITHIN(0.01, 1.3, f.vdop);
+  TEST_ASSERT_TRUE(p.verticalQualityFresh(2999));
+  TEST_ASSERT_FALSE(p.verticalQualityFresh(3001));
   TEST_ASSERT_FLOAT_WITHIN(0.01, 71.3, f.altM);
   TEST_ASSERT_FLOAT_WITHIN(0.01, 2.32 * 1.852, f.speedKmh);
   TEST_ASSERT_EQUAL_UINT32(7, p.sentences());
@@ -680,6 +710,36 @@ void test_power_moving_and_camp() {
   TEST_ASSERT_EQUAL(logic::CAMP, q.state());
 }
 
+void test_discharge_average_uses_autonomous_current() {
+  battery::DischargeAverage average;
+  average.observe(100.0f, 1000, false);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 30.0f, average.averageMa());
+
+  for (int i = 0; i < 1200; ++i) average.observe(15.0f, 1000, true);
+  const float baseline = average.averageMa();
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 15.7143f, baseline);
+
+  for (int i = 0; i < 3600; ++i) average.observe(95.0f, 1000, false);
+  average.observe(NAN, 1000, true);
+  average.observe(-15.0f, 1000, true);
+  average.observe(60.0f, 20000, true);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, baseline, average.averageMa());
+}
+
+void test_discharge_average_weights_elapsed_time_and_smooths_spikes() {
+  battery::DischargeAverage frequent, sparse;
+  for (int i = 0; i < 60; ++i) frequent.observe(20.0f, 1000, true);
+  for (int i = 0; i < 12; ++i) sparse.observe(20.0f, 5000, true);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 25.0f, frequent.averageMa());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, frequent.averageMa(), sparse.averageMa());
+
+  for (int i = 0; i < 1800; ++i) frequent.observe(20.0f, 1000, true);
+  const float baseline = frequent.averageMa();
+  frequent.observe(120.0f, 1000, true);
+  TEST_ASSERT_TRUE(frequent.averageMa() > baseline);
+  TEST_ASSERT_TRUE(frequent.averageMa() - baseline < 0.1f);
+}
+
 void test_power_battery_hysteresis() {
   logic::PowerLogic p;
   TEST_ASSERT_EQUAL(logic::CAMP, p.update(0, 20, 0));
@@ -691,6 +751,29 @@ void test_power_battery_hysteresis() {
   TEST_ASSERT_EQUAL_UINT16(300, p.logIntervalS());
   TEST_ASSERT_EQUAL(logic::CRITICAL, p.update(50, 7, 0));
   TEST_ASSERT_EQUAL(logic::ECONOMY, p.update(60, 9, 0));
+}
+
+void test_low_power_gps_uses_scheduled_recording() {
+  logic::PowerLogic p;
+  TEST_ASSERT_EQUAL(logic::ECONOMY, p.update(1, 14, 0));
+  TEST_ASSERT_FALSE(p.gpsForScheduledLog());
+  TEST_ASSERT_EQUAL(logic::ECONOMY, p.update(2, 14, 12));
+  TEST_ASSERT_TRUE(p.gpsForScheduledLog());
+  TEST_ASSERT_FALSE(p.gpsContinuous(logic::GPS_ALWAYS));
+  TEST_ASSERT_FALSE(p.gpsPulsed(logic::GPS_PULSE));
+  TEST_ASSERT_EQUAL_UINT16(60, p.logIntervalS());
+
+  TEST_ASSERT_EQUAL(logic::CRITICAL, p.update(3, 4, 12));
+  TEST_ASSERT_TRUE(p.gpsForScheduledLog());
+  TEST_ASSERT_FALSE(p.gpsContinuous(logic::GPS_ALWAYS));
+  TEST_ASSERT_FALSE(p.gpsPulsed(logic::GPS_PULSE));
+  TEST_ASSERT_EQUAL_UINT16(300, p.logIntervalS());
+  TEST_ASSERT_EQUAL_UINT16(0, p.beaconIntervalS(30));
+  TEST_ASSERT_EQUAL(logic::CRITICAL, p.update(302, 4, 12));
+  TEST_ASSERT_FALSE(p.gpsForScheduledLog());
+  TEST_ASSERT_EQUAL(logic::MOVING, p.update(303, 19, 24));
+  TEST_ASSERT_FALSE(p.gpsForScheduledLog());
+  TEST_ASSERT_TRUE(p.gpsPulsed(logic::GPS_PULSE));
 }
 
 void test_gps_pulse() {
@@ -867,6 +950,10 @@ void test_delete_archived_hike_files() {
   TEST_ASSERT_FALSE(hikefiles::removeArchived(current, current, true, fileExists, fileRemove));
   TEST_ASSERT_FALSE(hikefiles::removeArchived(old, current, false, fileExists, fileRemove));
   TEST_ASSERT_EQUAL(10, testFiles.size());
+  char altitude[40];
+  hikefiles::altitudeTrackPath(old, altitude);
+  TEST_ASSERT_EQUAL_STRING("/tracks/20261026_073320.elev", altitude);
+  testFiles.insert(altitude);
   failRemove = paths[0];
   TEST_ASSERT_FALSE(hikefiles::removeArchived(old, current, true, fileExists, fileRemove));
   TEST_ASSERT_TRUE(fileExists(paths[0]));
@@ -874,6 +961,7 @@ void test_delete_archived_hike_files() {
   TEST_ASSERT_TRUE(hikefiles::removeArchived(old, current, true, fileExists, fileRemove));
   TEST_ASSERT_TRUE(hikefiles::removeArchived(old, current, true, fileExists, fileRemove)); // повтор после потери ответа
   TEST_ASSERT_EQUAL(6, testFiles.size());
+  TEST_ASSERT_FALSE(fileExists(altitude));
   for (auto& p : other) TEST_ASSERT_TRUE(fileExists(p));
   TEST_ASSERT_TRUE(fileExists("/blacklist.json"));
 }
@@ -1112,6 +1200,7 @@ int main(int, char**) {
   UNITY_BEGIN();
   loadVectors();
   RUN_TEST(test_status_vector);
+  RUN_TEST(test_altitude_point_keeps_legacy_fields_and_decodes_both_widths);
   RUN_TEST(test_status_no_data_vector);
   RUN_TEST(test_sats_info_mark_vectors);
   RUN_TEST(test_point_vector_and_roundtrip);
@@ -1134,6 +1223,9 @@ int main(int, char**) {
   RUN_TEST(test_recovery_is_rejected_without_reporting_new_spoof);
   RUN_TEST(test_power_moving_and_camp);
   RUN_TEST(test_power_battery_hysteresis);
+  RUN_TEST(test_low_power_gps_uses_scheduled_recording);
+  RUN_TEST(test_discharge_average_uses_autonomous_current);
+  RUN_TEST(test_discharge_average_weights_elapsed_time_and_smooths_spikes);
   RUN_TEST(test_gps_pulse);
   RUN_TEST(test_alerts);
   RUN_TEST(test_clock_jump_back);

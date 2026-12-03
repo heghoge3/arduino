@@ -39,4 +39,34 @@ class RouteTest {
         assertTrue(routeSegments(track).isEmpty())
         assertEquals(0.0, trackKm(track), 0.0)
     }
+
+    @Test
+    fun historyIgnoresGpsNoiseBelowTheLiveDistanceThreshold() {
+        val start = point(60.0).copy(hdop = 3.0)
+        val noisyFix = start.copy(tsUtcMs = 5_000, lon = 30.00015)
+        val finish = start.copy(tsUtcMs = 10_000, lat = 60.00009, steps = 13)
+        val track = listOf(start, noisyFix, finish)
+
+        val expectedKm = distanceM(start.lat, start.lon, finish.lat, finish.lon) / 1000
+        assertEquals(expectedKm, summarize("gadget", 0, null, track, emptyList()).km, 0.000001)
+        assertEquals(track, routeSegments(track).single().points)
+    }
+
+    @Test
+    fun historyUsesFiveMeterFloorWhenHdopIsMissing() {
+        val start = point(60.0).copy(hdop = 99.9)
+        val nearbyFix = start.copy(tsUtcMs = 5_000, lat = 60.000035)
+        val finish = start.copy(tsUtcMs = 10_000, lat = 60.00006)
+        val expectedKm = distanceM(start.lat, start.lon, finish.lat, finish.lon) / 1000
+
+        assertEquals(expectedKm, trackKm(listOf(start, nearbyFix, finish)), 0.000001)
+    }
+
+    @Test
+    fun repeatedManualAnchorsCountStepsWithoutAddingTheChord() {
+        val first = point(60.0, PositionSource.START)
+        val second = first.copy(tsUtcMs = 60_000, lat = 60.00067, steps = 100)
+
+        assertEquals(0.075, trackKm(listOf(first, second)), 0.000001)
+    }
 }

@@ -1,6 +1,6 @@
 // Хранилище на SD (ТЗ, раздел 5):
 //   /tracks/YYYYMMDD_HHMMSS.csv — трек для человека и ПК (колонки по ТЗ)
-//   /tracks/YYYYMMDD_HHMMSS.bin — те же записи пакетами POINT (51 байт) — для быстрой синхронизации по BLE
+//   /tracks/YYYYMMDD_HHMMSS.elev — POINT с высотой (60 байт), .bin — прежние POINT (51 байт)
 //   /marks/YYYYMMDD_HHMMSS.csv и .bin — метки (в .bin записи по 80 байт)
 //   /blacklist.json — чёрный список подмены
 // Нет SD или она сломалась — записи держатся в PSRAM, чтобы телефон всё равно мог их забрать.
@@ -24,6 +24,7 @@ uint32_t freeMb();
 // Открыть (или продолжить) поход с этим временем старта
 void openHike(uint32_t hikeStart);
 uint32_t hikeStart();
+bool altitudeTrack();
 bool prepareHike(uint32_t id);
 // Read back closed binary files after draining buffers. Does not prove SD power-loss durability.
 bool verifyClosedCheckpoint();

@@ -114,7 +114,7 @@ class VirtualLinkTest {
         assertEquals(false, r.repo.status.value!!.recording)
         val n = r.dev.pointCount
         advanceTimeBy(10_000)
-        assertTrue("пауза должна сохранять датчики", r.dev.pointCount > n)
+        assertEquals("на паузе новые точки не создаются", n, r.dev.pointCount)
         r.repo.setRecording(true)
         advanceTimeBy(10_000)
         assertTrue(r.dev.pointCount > n)

@@ -28,23 +28,41 @@ data class HikeSummary(
     val points: Int,
     val phase: Int? = null,
     val completedAtMs: Long? = null,
+    val preview: List<List<RoutePreviewPoint>> = emptyList(),
+    val number: Int? = null,
 ) {
     val demo get() = device == VIRTUAL_ID
 }
 
-/**
- * Длина пути по достоверным точкам GPS/PDR. Сохранённая последняя позиция при src=NONE
- * не считается новым измерением; через пропуски и подмену расстояние не соединяем.
- * Сдвиги меньше 3 м не считаем — это дрожание GPS на месте.
- */
+/** Координаты, пригодные для нанесения на карту. */
 fun TrackPoint.isRoutePoint(): Boolean = !uncertain && lat.isFinite() && lon.isFinite() &&
     lat in -90.0..90.0 && lon in -180.0..180.0 &&
     (src == PositionSource.START || src == PositionSource.PDR || (src == PositionSource.GPS && !spoof))
 
 data class RouteSegment(val points: List<TrackPoint>, val source: PositionSource)
+data class RoutePreviewPoint(val x: Float, val y: Float)
+
+private fun routePreview(segments: List<RouteSegment>): List<List<RoutePreviewPoint>> {
+    val visible = segments.filter { it.source != PositionSource.NONE }
+        .sortedByDescending { it.points.size }.take(16)
+    val origin = visible.firstOrNull()?.points?.first() ?: return emptyList()
+    val longitudeScale = cos(Math.toRadians(origin.lat))
+    val paths = visible.map { segment ->
+        val count = minOf(64, segment.points.size)
+        List(count) { index ->
+            val p = segment.points[(index * segment.points.lastIndex.toLong() / (count - 1)).toInt()]
+            val longitude = (p.lon - origin.lon + 540) % 360 - 180
+            RoutePreviewPoint((longitude * longitudeScale).toFloat(), (origin.lat - p.lat).toFloat())
+        }
+    }
+    val all = paths.flatten()
+    return if (all.any { it != all.first() }) paths else emptyList()
+}
+
+internal const val MAX_ROUTE_FIX_INTERVAL_MS = 120_000L
 
 private fun continuous(a: TrackPoint, b: TrackPoint): Boolean {
-    if (b.breakBefore || b.tsUtcMs - a.tsUtcMs !in 0..120_000) return false
+    if (b.breakBefore || b.tsUtcMs - a.tsUtcMs !in 0..MAX_ROUTE_FIX_INTERVAL_MS) return false
     if (a.src == PositionSource.PDR && b.src == PositionSource.PDR) {
         val steps = b.steps - a.steps
         if (steps < 0 || distanceM(a.lat, a.lon, b.lat, b.lon) > steps * 1.6 + 5) return false
@@ -143,13 +161,27 @@ fun gapSegments(track: List<TrackPoint>): List<RouteSegment> {
     return out
 }
 
-fun trackKm(track: List<TrackPoint>, strideM: Double = .75): Double {
+/** Оценка по сохранённым точкам и шагам между достоверными участками. */
+fun trackKm(track: List<TrackPoint>, strideM: Double = .75): Double = trackKm(track, routeSegments(track), strideM)
+
+private fun trackKm(track: List<TrackPoint>, segments: List<RouteSegment>, strideM: Double): Double {
     var meters=0.0
-    for (segment in routeSegments(track).filter { it.source!=PositionSource.NONE }) {
-        var prev=segment.points.first()
+    for (segment in segments) {
+        if (segment.source != PositionSource.GPS && segment.source != PositionSource.PDR) continue
+        var prev = segment.points.first()
         for (p in segment.points.drop(1)) {
-            val d=distanceM(prev.lat,prev.lon,p.lat,p.lon)
-            if (d>=3) { meters+=d; prev=p }
+            val distance = distanceM(prev.lat, prev.lon, p.lat, p.lon)
+            val moved = if (segment.source == PositionSource.GPS) {
+                // Как в walking::Distance. Диапазон POINT исключает подстановку 99,9 при отсутствии HDOP.
+                val hdop = p.hdop.takeIf { it in 0.0..25.4 } ?: 0.0
+                distance > maxOf(5.0, hdop * 3.0)
+            } else {
+                distance >= 3.0
+            }
+            if (moved) {
+                meters += distance
+                prev = p
+            }
         }
     }
     val stride=strideM.takeIf { it.isFinite() && it in .3..1.5 } ?: .75
@@ -171,18 +203,20 @@ fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
 }
 
 fun summarize(device: String, hike: Long, name: String?, track: List<TrackPoint>, marks: List<Mark>, strideM: Double = .75): HikeSummary {
-    val temps = track.map { it.tempCorr }.filter { !it.isNaN() }
+    val temps = track.map { it.tempRaw }.filter { it.isFinite() }
+    val segments = routeSegments(track)
     return HikeSummary(
         device = device, hike = hike, name = name,
         startMs = hike * 1000,
         // Конец не раньше начала (старые записи по неверным часам)
         endMs = maxOf(track.lastOrNull()?.tsUtcMs ?: 0L, hike * 1000),
-        km = trackKm(track,strideM),
+        km = trackKm(track, segments, strideM),
         tempMin = temps.minOrNull() ?: Double.NaN,
         tempMax = temps.maxOrNull() ?: Double.NaN,
         marks = marks.size,
         spoofPoints = track.count { it.spoof },
         points = track.size,
+        preview = routePreview(segments),
     )
 }
 

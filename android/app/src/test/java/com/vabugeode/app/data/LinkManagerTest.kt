@@ -3,6 +3,12 @@ package com.vabugeode.app.data
 import com.vabugeode.app.demo.DemoDevice
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.BeaconMsg
+import com.vabugeode.app.protocol.Cmd
+import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.DeviceMsg
+import com.vabugeode.app.protocol.InfoMsg
+import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.protocol.SyncDoneMsg
 import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.transport.GadgetScanner
 import com.vabugeode.app.transport.NoTransport
@@ -22,7 +28,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
-/** Менеджер связи: маячок выбранного гаджета → подключение; «Отключить» не переподключает. */
+/** Подключение по маячку и восстановление связи с выбранным гаджетом. */
 @OptIn(ExperimentalCoroutinesApi::class)
 class LinkManagerTest {
 
@@ -50,15 +56,27 @@ class LinkManagerTest {
         override val state = MutableStateFlow(LinkState.DISCONNECTED)
         override val incoming = MutableSharedFlow<Packet>()
         var connects = 0
+        var hikeStart: Long? = null
+        val trackRequests = mutableListOf<Long>()
         override fun connect() { connects++; state.value = LinkState.CONNECTING }
         override fun disconnect() { state.value = LinkState.DISCONNECTED }
-        override suspend fun send(data: ByteArray) = false
+        suspend fun emit(msg: DeviceMsg) = incoming.emit(Packet(com.vabugeode.app.transport.Channel.EVENT, Codec.encode(msg)))
+
+        override suspend fun send(data: ByteArray): Boolean {
+            val hike = hikeStart ?: return false
+            when (val command = Codec.decodeCmd(data)) {
+                Cmd.GetInfo -> emit(InfoMsg(0, 1, 17, 1, 100, 100, 80, 0, hike, emptyList()))
+                is Cmd.SyncTrack -> trackRequests += command.sinceUtc
+                else -> Unit
+            }
+            return true
+        }
     }
 
     private class Rig(scope: TestScope, prefs: MemPrefs) {
         val dev = DemoDevice(scope.backgroundScope)
         val virtual = VirtualTransport(scope.backgroundScope, dev)
-        val repo = ProtocolDeviceRepository(scope.backgroundScope, virtual, emptyList())
+        val repo = ProtocolDeviceRepository(scope.backgroundScope, virtual, emptyList(), elapsedMs = { scope.testScheduler.currentTime })
         val ble = FakeScanner()
         val transports = mutableMapOf<String, FakeTransport>()
         val link = LinkManager(
@@ -82,14 +100,14 @@ class LinkManagerTest {
     }
 
     @Test
-    fun userDisconnectIsRespected() = runTest {
+    fun emulatorReconnectsWhenPoweredBackOn() = runTest {
         val r = Rig(this, MemPrefs())
         r.link.setForeground(true)
         advanceTimeBy(5000)
-        r.link.disconnectByUser()
-        advanceTimeBy(10_000) // маячки идут, но мы не переподключаемся
+        r.dev.losePower()
+        advanceTimeBy(10_000)
         assertEquals(LinkState.DISCONNECTED, r.repo.link.value)
-        r.link.connectNow()
+        r.dev.reboot()
         advanceTimeBy(5000)
         assertEquals(LinkState.CONNECTED, r.repo.link.value)
     }
@@ -117,6 +135,46 @@ class LinkManagerTest {
         val s1 = r.repo.stats.value.lastSeq
         advanceTimeBy(3000)
         assertTrue("живой сеанс не возобновился", (r.repo.stats.value.lastSeq ?: 0) > (s1 ?: 0))
+    }
+
+    @Test
+    fun backgroundKeepsLegacyHistoryUntilFollowUpCompletes() = runTest {
+        val id = "AA:BB:CC:DD:EE:01"
+        val rig = Rig(this, MemPrefs(Source.GADGET, id, "vabuGEOde"))
+        val gadget = rig.transports.getValue(id)
+        val demo = DemoDevice(backgroundScope, autoStart = false)
+        demo.restart(historyMin = 20, live = false)
+        val point = demo.recorded().first.first()
+        gadget.hikeStart = point.timeUtc
+
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        gadget.state.value = LinkState.CONNECTED
+        advanceTimeBy(100)
+        assertEquals(listOf(0L), gadget.trackRequests)
+        assertTrue(rig.repo.stats.value.syncing)
+
+        rig.link.setForeground(false)
+        repeat(7) { n ->
+            gadget.emit(point.copy(timeUtc = point.timeUtc + n * 60L))
+            advanceTimeBy(20_000)
+        }
+        assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+        assertTrue(rig.repo.stats.value.syncing)
+
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 7))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 0))
+        advanceTimeBy(500)
+        val last = point.timeUtc + 360
+        assertEquals(listOf(0L, last), gadget.trackRequests)
+        assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+
+        gadget.emit(point.copy(timeUtc = last))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 1))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 0))
+        advanceTimeBy(500)
+        assertEquals(LinkState.DISCONNECTED, rig.repo.link.value)
+        assertEquals(7, rig.repo.track.value.size)
     }
 
     @Test
@@ -157,5 +215,25 @@ class LinkManagerTest {
         // Обратно на эмулятор
         r.link.setSource(Source.EMULATOR)
         assertSame(r.virtual, r.repo.currentTransport)
+    }
+
+    @Test
+    fun reconnectRetriesWithoutAnotherBeaconWhileInForeground() = runTest {
+        val id = "AA:BB:CC:DD:EE:01"
+        val r = Rig(this, MemPrefs(Source.GADGET, id, "ПОЛИМЕР"))
+        val transport = r.transports.getValue(id)
+        r.link.setForeground(true)
+        advanceTimeBy(100)
+        assertEquals(1, transport.connects)
+        transport.disconnect()
+        r.ble.stop()
+        advanceTimeBy(LinkManager.RECONNECT_RETRY_MS)
+        assertTrue(r.ble.scanning.value)
+        assertEquals(2, transport.connects)
+
+        r.link.setForeground(false)
+        transport.disconnect()
+        advanceTimeBy(2 * LinkManager.RECONNECT_RETRY_MS)
+        assertEquals(2, transport.connects)
     }
 }

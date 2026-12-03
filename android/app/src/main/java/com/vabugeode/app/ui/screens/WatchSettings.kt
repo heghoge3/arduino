@@ -1,14 +1,10 @@
 package com.vabugeode.app.ui.screens
 
-import android.Manifest
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -40,12 +36,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vabugeode.app.R
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.Panel
@@ -55,14 +53,10 @@ import com.vabugeode.app.ui.theme.Palette
 /** Настройка фонового наблюдения: переключатель и кнопка инструкции для XOS. */
 @Composable
 internal fun WatchPanel(vm: AppViewModel, onGuide: () -> Unit) {
-    val ctx = LocalContext.current
     val on by vm.watchEnabled.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
     val selected by vm.link.selectedId.collectAsStateWithLifecycle()
     val available = source == Source.GADGET && selected != null
-    val notifLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
-        vm.setWatch(true)  // без разрешения сервис работает, просто без уведомлений — скажет инструкция
-    }
     Panel {
         SectionLabel("Фоновое наблюдение")
         Spacer(Modifier.height(6.dp))
@@ -77,13 +71,7 @@ internal fun WatchPanel(vm: AppViewModel, onGuide: () -> Unit) {
             Switch(
                 checked = on && available,
                 enabled = available,
-                onCheckedChange = { want ->
-                    if (want && Build.VERSION.SDK_INT >= 33 && !NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
-                        notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                    } else {
-                        vm.setWatch(want)
-                    }
-                },
+                onCheckedChange = vm::setWatch,
             )
         }
         if (!available) {
@@ -105,6 +93,7 @@ internal fun WatchPanel(vm: AppViewModel, onGuide: () -> Unit) {
  */
 @Composable
 internal fun XosGuide(contentPadding: PaddingValues, onClose: () -> Unit) {
+    val appName = stringResource(R.string.app_name)
     val ctx = LocalContext.current
     BackHandler(onBack = onClose)
     // Пересчитывать галочки, когда вернулись из системных настроек
@@ -164,12 +153,12 @@ internal fun XosGuide(contentPadding: PaddingValues, onClose: () -> Unit) {
         GuideStep(
             n = 3, done = null, title = "Автозапуск (XOS)",
             text = "В XOS обычно: Настройки → Приложения → Автозапуск, или приложение «Phone Master» → «Автозапуск». " +
-                "Включите для vabuGEOde. Там же может быть «Фоновая активность» — разрешить.",
+                "Включите для «$appName». Там же может быть «Фоновая активность» — разрешить.",
             button = "Открыть настройки приложения",
         ) { open(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkg)) }
         GuideStep(
             n = 4, done = null, title = "Закрепить в недавних",
-            text = "Откройте список недавних приложений, на карточке vabuGEOde нажмите замок (или потяните её вниз). " +
+            text = "Откройте список недавних приложений, на карточке «$appName» нажмите замок (или потяните её вниз). " +
                 "Тогда «Очистить всё» её не закроет.",
             button = null,
         ) {}

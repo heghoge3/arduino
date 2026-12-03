@@ -61,6 +61,21 @@ void commit_failure_does_not_publish_and_reboot_uses_durable_record() {
   TEST_ASSERT_EQUAL(proto::ACK_OK,hike::transition(boot,hike::FINISH,100,2,42,0,600,retried));
   TEST_ASSERT_EQUAL(500,retried.endedAt);
 }
+void recent_interruption_preserves_hike_and_requires_trusted_time() {
+  const auto s=active();
+  TEST_ASSERT_TRUE(hike::canAutoResume(s,3799,200,true));
+  TEST_ASSERT_FALSE(hike::canAutoResume(s,3800,200,true));
+  TEST_ASSERT_FALSE(hike::canAutoResume(s,199,200,true));
+  TEST_ASSERT_FALSE(hike::canAutoResume(s,250,0,true));
+  TEST_ASSERT_FALSE(hike::canAutoResume(s,250,200,false));
+  auto resumed=hike::afterBoot(s,true,true);
+  TEST_ASSERT_TRUE(hike::valid(resumed));
+  TEST_ASSERT_EQUAL(hike::ACTIVE,resumed.phase);
+  TEST_ASSERT_EQUAL(s.id,resumed.id);
+  TEST_ASSERT_EQUAL(s.revision+1,resumed.revision);
+  auto deliberatelyOff=hike::afterBoot(s,true);
+  TEST_ASSERT_FALSE(hike::canAutoResume(deliberatelyOff,250,200,true));
+}
 void corrupt_metadata_is_not_an_empty_hike() {
   auto s=active(); s.id++;
   TEST_ASSERT_FALSE(hike::valid(s));
@@ -81,6 +96,9 @@ void menu_requires_a_new_hold_and_allows_cancel() {
   TEST_ASSERT_EQUAL(Button::HIKE_FINISH,menu.input(Button::B_LONG,hike::ACTIVE));
   menu.input(Button::B_SHORT,hike::ACTIVE); menu.reset(); // screen timeout / revision changed
   TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_LONG,hike::ACTIVE));
+  menu.input(Button::A_SHORT,hike::ACTIVE);
+  TEST_ASSERT_EQUAL(Button::HIKE_PAUSE,menu.input(Button::B_SHORT,hike::ACTIVE));
+  TEST_ASSERT_FALSE(menu.confirming);
 }
 void lifecycle_wire_vectors_and_reject_truncation() {
   const uint8_t command[]={2,0x1c,2,100,0,0,0,7,0,0,0,44,0,0,0};
@@ -99,6 +117,7 @@ int main(int,char**) {
   RUN_TEST(concurrent_start_and_stale_end_cannot_change_another_hike);
   RUN_TEST(sleep_preserves_active_but_reset_requires_a_decision);
   RUN_TEST(commit_failure_does_not_publish_and_reboot_uses_durable_record);
+  RUN_TEST(recent_interruption_preserves_hike_and_requires_trusted_time);
   RUN_TEST(corrupt_metadata_is_not_an_empty_hike);
   RUN_TEST(menu_requires_a_new_hold_and_allows_cancel);
   RUN_TEST(lifecycle_wire_vectors_and_reject_truncation);

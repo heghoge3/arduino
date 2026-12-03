@@ -5,28 +5,15 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
-import kotlinx.coroutines.delay
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -40,17 +27,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.offset
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -59,16 +58,13 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vabugeode.app.R
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
+import kotlinx.coroutines.delay
 
-/**
- * Логотип: «vabu[GEO]de», «GEO» — инверсный блок, как курсор терминала.
- * Живой, но спокойный: по блоку медленно проходит блик, яркость чуть «дышит»,
- * а раз в 5–10 с — короткий сбой в пару кадров (сдвиг и цветные двоения, как у старого монитора).
- */
 @Composable
-fun Logo(size: TextUnit = 30.sp, modifier: Modifier = Modifier) {
+fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier) {
     val inf = rememberInfiniteTransition(label = "logo")
     val sweep by inf.animateFloat(
         -0.6f, 1.6f,
@@ -84,25 +80,22 @@ fun Logo(size: TextUnit = 30.sp, modifier: Modifier = Modifier) {
             glitch = 0
         }
     }
-    val text = buildAnnotatedString {
-        withStyle(SpanStyle(color = Palette.Geo)) { append("vabu") }
-        withStyle(SpanStyle(color = Palette.Bg, background = Palette.Geo)) { append("GEO") }
-        withStyle(SpanStyle(color = Palette.Geo)) { append("de") }
-    }
+    val text = stringResource(R.string.app_name)
     val jitter = when (glitch) { 1 -> 2.dp; 2 -> (-1.5).dp; 3 -> 1.dp; else -> 0.dp }
     Box(modifier) {
         if (glitch != 0) {
             // Цветные двоения: красный влево, бирюзовый вправо
-            Text("vabuGEOde", fontFamily = Fonts.Pixel, fontSize = size, letterSpacing = 1.sp, color = Palette.Pink.copy(alpha = 0.55f),
-                modifier = Modifier.offset(x = jitter - 2.dp))
-            Text("vabuGEOde", fontFamily = Fonts.Pixel, fontSize = size, letterSpacing = 1.sp, color = Palette.Humidity.copy(alpha = 0.55f),
-                modifier = Modifier.offset(x = jitter + 2.dp, y = 1.dp))
+            Text(text, fontFamily = Fonts.Wordmark, fontSize = size, letterSpacing = 1.sp, color = Palette.Pink.copy(alpha = 0.55f),
+                modifier = Modifier.clearAndSetSemantics {}.offset(x = jitter - 2.dp))
+            Text(text, fontFamily = Fonts.Wordmark, fontSize = size, letterSpacing = 1.sp, color = Palette.Humidity.copy(alpha = 0.55f),
+                modifier = Modifier.clearAndSetSemantics {}.offset(x = jitter + 2.dp, y = 1.dp))
         }
         Text(
             text,
-            fontFamily = Fonts.Pixel,
+            fontFamily = Fonts.Wordmark,
             fontSize = size,
             letterSpacing = 1.sp,
+            color = Palette.Geo,
             modifier = Modifier
                 .offset(x = jitter)
                 .graphicsLayer { alpha = breathe }
@@ -205,10 +198,7 @@ fun BigValue(value: String, unit: String, color: Color, size: TextUnit = 42.sp) 
     }
 }
 
-/**
- * Плитка показателя фиксированного размера: число (кегль уменьшается для длинных значений)
- * и две строки подписи — всегда по одной строке, с многоточием.
- */
+/** Плитка показателя с общей высотой в паре. */
 @Composable
 fun StatTile(
     icon: ImageVector,
@@ -220,20 +210,30 @@ fun StatTile(
     sub: String = "",
     sub2: String = "",
     subColor: Color = Palette.TextDim,
+    valueAccessory: (@Composable () -> Unit)? = null,
 ) {
-    val len = value.length + unit.length
     val size = when {
-        len <= 6 -> 42.sp
-        len <= 8 -> 34.sp
+        unit.isEmpty() && value.length >= 6 -> 34.sp
+        value.length + unit.length <= 6 -> 42.sp
+        value.length + unit.length <= 8 -> 34.sp
         else -> 28.sp
     }
-    Panel(modifier, accent = color, title = label, padding = PaddingValues(start = 12.dp, end = 12.dp, top = 6.dp, bottom = 10.dp)) {
-        Row(Modifier.height(44.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f)) { BigValue(value, unit, color, size) }
-            Icon(icon, contentDescription = null, tint = color.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+    Column(
+        modifier.fillMaxWidth().readingPanelSurface().padding(12.dp).semantics(mergeDescendants = true) {},
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            SectionLabel(label, Modifier.weight(1f))
+            Icon(icon, null, tint = color.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
         }
-        Text(sub, style = MaterialTheme.typography.labelMedium, color = subColor)
-        Text(sub2, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        Row(Modifier.fillMaxWidth().height(40.dp), verticalAlignment = Alignment.CenterVertically) {
+            BigValue(value, unit, color, size)
+            if (valueAccessory != null) {
+                Spacer(Modifier.width(8.dp))
+                Box(Modifier.weight(1f)) { valueAccessory() }
+            }
+        }
+        if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.labelMedium, color = subColor)
+        if (sub2.isNotEmpty()) Text(sub2, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
     }
 }
 
@@ -272,16 +272,19 @@ fun Pill(text: String, color: Color, modifier: Modifier = Modifier, dot: Boolean
 /** Сегментная полоска (заряд, SD): ████████░░░ */
 @Composable
 fun Meter(fraction: Float, color: Color, modifier: Modifier = Modifier, height: Dp = 8.dp, segments: Int = 20) {
-    val animated by animateFloatAsState(fraction.coerceIn(0f, 1f), tween(500), label = "meter")
-    val filled = (animated * segments).toInt()
+    val target = if (fraction.isFinite()) fraction.coerceIn(0f, 1f) else 0f
+    val animated by animateFloatAsState(target, tween(500), label = "meter")
     Row(modifier.fillMaxWidth().height(height), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
         repeat(segments) { i ->
             Box(
                 Modifier
                     .weight(1f)
                     .height(height)
-                    .background(if (i < filled) color else color.copy(alpha = 0.15f)),
-            )
+                    .background(color.copy(alpha = 0.15f)),
+            ) {
+                val fill = (animated * segments - i).coerceIn(0f, 1f)
+                if (fill > 0f) Box(Modifier.fillMaxWidth(fill).height(height).background(color))
+            }
         }
     }
 }

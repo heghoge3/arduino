@@ -109,6 +109,11 @@ object Proto {
 
     const val STATUS_SIZE = 64
     const val POINT_SIZE = 51
+    const val STATUS_ALT_SIZE = STATUS_SIZE + 2
+    const val POINT_ALT_SIZE = POINT_SIZE + 9
+    const val SESSION_LIVE = 1
+    const val SESSION_ALTITUDE = 2
+    const val INFO_ALTITUDE_TRACK = 0x80
 }
 
 /** Ошибка разбора пакета: неверная версия, длина или тип. */
@@ -151,6 +156,7 @@ data class StatusMsg(
     val hoursLeft: Double,
     val seq: Int,
     val alerts: Int = 0,
+    val relativeAltitudeM: Double? = null,
 ) : DeviceMsg {
     fun has(flag: Int) = flags and flag != 0
 }
@@ -187,6 +193,15 @@ data class MarkMsg(
     val text: String,
 ) : DeviceMsg
 
+data class PointAltitude(
+    val relativeM: Double?,
+    val correctionM: Double?,
+    val rawGpsM: Double?,
+    val flags: Int,
+    val fixType: Int,
+    val vdop: Double?,
+)
+
 data class PointMsg(
     val timeUtc: Long,
     val lat: Double?,
@@ -211,6 +226,8 @@ data class PointMsg(
     val speedKmh: Double,
     val startAnchor: Boolean = false,
     val gpsPolicy:Int=1, val breakBefore:Boolean=false,val uncertain:Boolean=false,
+    val altitude: PointAltitude? = null,
+    val measurementGap: Boolean = false,
 ) : DeviceMsg
 
 data class SyncDoneMsg(val what: Int, val count: Long) : DeviceMsg
@@ -279,7 +296,7 @@ sealed interface Cmd {
         data class Entry(val lat: Double, val lon: Double, val radiusM: Int)
     }
     data object GetInfo : Cmd
-    data class Session(val live: Boolean) : Cmd
+    data class Session(val live: Boolean, val includeAltitude: Boolean = false) : Cmd
     data object Bye : Cmd
     data class SetGpsMode(val pulse: Boolean, val pulseS: Int) : Cmd
     data class SetRadio(val beaconS: Int) : Cmd
@@ -331,7 +348,9 @@ object Codec {
         }
         Cmd.AchievementChime -> packet(Proto.CMD_ACHIEVEMENT, 0) {}
         Cmd.GetInfo -> packet(Proto.CMD_GET_INFO, 0) {}
-        is Cmd.Session -> packet(Proto.CMD_SESSION, 1) { u8(if (cmd.live) 1 else 0) }
+        is Cmd.Session -> packet(Proto.CMD_SESSION, 1) {
+            u8((if (cmd.live) Proto.SESSION_LIVE else 0) or (if (cmd.includeAltitude) Proto.SESSION_ALTITUDE else 0))
+        }
         Cmd.Bye -> packet(Proto.CMD_BYE, 0) {}
         is Cmd.SetGpsMode -> packet(Proto.CMD_SET_GPS_MODE, 3) { u8(if (cmd.pulse) 1 else 0); u16(cmd.pulseS) }
         is Cmd.SetRadio -> packet(Proto.CMD_SET_RADIO, 2) { u16(cmd.beaconS) }
@@ -378,7 +397,9 @@ object Codec {
                 Cmd.Blacklist(List(n) { Cmd.Blacklist.Entry(r.coordRaw(), r.coordRaw(), r.u16()) }, code == Proto.CMD_BLACKLIST_V2)
             }
             Proto.CMD_GET_INFO -> Cmd.GetInfo
-            Proto.CMD_SESSION -> Cmd.Session(r.u8() != 0)
+            Proto.CMD_SESSION -> r.u8().let { flags ->
+                Cmd.Session(flags and Proto.SESSION_LIVE != 0, flags and Proto.SESSION_ALTITUDE != 0)
+            }
             Proto.CMD_BYE -> Cmd.Bye
             Proto.CMD_SET_GPS_MODE -> Cmd.SetGpsMode(r.u8() != 0, r.u16())
             Proto.CMD_SET_RADIO -> Cmd.SetRadio(r.u16())
@@ -397,7 +418,7 @@ object Codec {
     // ---- Устройство: сообщения → байты ----
 
     fun encode(m: DeviceMsg): ByteArray = when (m) {
-        is StatusMsg -> packet(Proto.MSG_STATUS, Proto.STATUS_SIZE - 2) {
+        is StatusMsg -> packet(Proto.MSG_STATUS, (if (m.relativeAltitudeM != null) Proto.STATUS_ALT_SIZE else Proto.STATUS_SIZE) - 2) {
             u32(m.timeUtc); u8(m.mode); u8(m.flags); u8(m.fix)
             u8(m.satsUsed); u8(m.satsView); u8(hdop(m.hdop))
             coord(m.lat); coord(m.lon)
@@ -411,6 +432,7 @@ object Codec {
             u16(m.battMv); i16(scaled(m.battMa, 10.0)); u8(m.battPct); u16(m.usedMah)
             u32(m.steps); u16(if (m.headingDeg.isFinite()) scaled(m.headingDeg, 10.0) else 65535); u32(m.distanceM)
             u16(scaled(m.hoursLeft, 10.0)); u16(m.seq); u8(m.alerts)
+            m.relativeAltitudeM?.let { i16(scaledOrNa(it.takeIf(Double::isFinite), 1.0)) }
         }
         is SatsMsg -> {
             val sats = m.sats.take(Proto.MAX_SATS)
@@ -434,15 +456,22 @@ object Codec {
                 u16(m.id); u32(m.timeUtc); u8(m.type); coord(m.lat); coord(m.lon); u8(t.size); bytes(t)
             }
         }
-        is PointMsg -> packet(Proto.MSG_POINT, Proto.POINT_SIZE - 2) {
+        is PointMsg -> packet(Proto.MSG_POINT, (if (m.altitude != null) Proto.POINT_ALT_SIZE else Proto.POINT_SIZE) - 2) {
             u32(m.timeUtc); coord(m.lat); coord(m.lon)
-            u8((m.src and 0x03) or (if (m.spoof) 0x04 else 0) or (if (m.startAnchor) 0x08 else 0) or (if(m.gpsPolicy>=2)0x10 else 0) or (if(m.breakBefore)0x20 else 0) or (if(m.uncertain)0x40 else 0)); u8(m.spoofMask)
+            u8((m.src and 0x03) or (if (m.spoof) 0x04 else 0) or (if (m.startAnchor) 0x08 else 0) or
+                (if (m.gpsPolicy >= 2) 0x10 else 0) or (if (m.breakBefore) 0x20 else 0) or
+                (if (m.uncertain) 0x40 else 0) or (if (m.measurementGap) 0x80 else 0))
+            u8(m.spoofMask)
             coord(m.spoofLat); coord(m.spoofLon)
             i16(scaledOrNa(m.tempRaw, 100.0)); i16(scaledOrNa(m.tempCorr, 100.0))
             u16(scaled(m.humidity, 100.0)); u32((m.pressureHpa * 100).roundToLong())
             i16(scaledOrNa(m.altBaro, 10.0)); i16(scaledOrNa(m.altGps, 10.0))
             u16(m.battMv); u8(m.battPct); u8(m.sats); u8(hdop(m.hdop))
             u32(m.steps); u16(if (m.headingDeg.isFinite()) scaled(m.headingDeg, 10.0) else 65535); u16(scaled(m.speedKmh, 10.0))
+            m.altitude?.let {
+                i16(scaledOrNa(it.relativeM, 1.0)); i16(scaledOrNa(it.correctionM, 10.0)); i16(scaledOrNa(it.rawGpsM, 1.0))
+                u8(it.flags); u8(it.fixType); u8(hdop(it.vdop))
+            }
         }
         is SyncDoneMsg -> packet(Proto.MSG_SYNC_DONE, 5) { u8(m.what); u32(m.count) }
         is HikeStateMsg -> packet(Proto.MSG_HIKE_STATE,18) {
@@ -466,7 +495,8 @@ object Codec {
         val r = reader(data)
         return when (val type = r.u8()) {
             Proto.MSG_STATUS -> {
-                r.expectSize(Proto.STATUS_SIZE)
+                val extended = data.size == Proto.STATUS_ALT_SIZE
+                r.expectSize(if (extended) Proto.STATUS_ALT_SIZE else Proto.STATUS_SIZE)
                 StatusMsg(
                     timeUtc = r.u32(), mode = r.u8(), flags = r.u8(), fix = r.u8(),
                     satsUsed = r.u8(), satsView = r.u8(), hdop = r.hdop(),
@@ -478,6 +508,7 @@ object Codec {
                     battMv = r.u16(), battMa = r.i16() / 10.0, battPct = r.u8(), usedMah = r.u16(),
                     steps = r.u32(), headingDeg = r.u16().let { if (it == 65535) Double.NaN else it / 10.0 }, distanceM = r.u32(),
                     hoursLeft = r.u16() / 10.0, seq = r.u16(), alerts = r.u8(),
+                    relativeAltitudeM = if (extended) r.i16OrNull(1.0) ?: Double.NaN else null,
                 ).let { if(it.src==4) it.copy(lat=it.lat?:0.0,lon=it.lon?:0.0) else it }
             }
             Proto.MSG_SATS -> {
@@ -503,17 +534,22 @@ object Codec {
                 MarkMsg(id, t, mt, la, lo, r.string(len))
             }
             Proto.MSG_POINT -> {
-                r.expectSize(Proto.POINT_SIZE)
+                val extended = data.size == Proto.POINT_ALT_SIZE
+                r.expectSize(if (extended) Proto.POINT_ALT_SIZE else Proto.POINT_SIZE)
                 val t = r.u32(); val la = r.coord(); val lo = r.coord()
                 val fl = r.u8()
                 PointMsg(
                     timeUtc = t, lat = la, lon = lo,gpsPolicy=if(fl and 0x10!=0)2 else 1,breakBefore=fl and 0x20!=0,uncertain=fl and 0x40!=0, src = fl and 0x03, spoof = fl and 0x04 != 0, startAnchor = fl and 0x08 != 0,
+                    measurementGap = fl and 0x80 != 0,
                     spoofMask = r.u8(), spoofLat = r.coord(), spoofLon = r.coord(),
                     tempRaw = r.i16OrNull(100.0), tempCorr = r.i16OrNull(100.0),
                     humidity = r.u16() / 100.0, pressureHpa = r.u32() / 100.0,
                     altBaro = r.i16OrNull(10.0), altGps = r.i16OrNull(10.0),
                     battMv = r.u16(), battPct = r.u8(), sats = r.u8(), hdop = r.hdop(),
                     steps = r.u32(), headingDeg = r.u16().let { if (it == 65535) Double.NaN else it / 10.0 }, speedKmh = r.u16() / 10.0,
+                    altitude = if (extended) PointAltitude(
+                        r.i16OrNull(1.0), r.i16OrNull(10.0), r.i16OrNull(1.0), r.u8(), r.u8(), r.hdop(),
+                    ) else null,
                 ).let { if(it.startAnchor) it.copy(lat=it.lat?:0.0,lon=it.lon?:0.0) else it }
             }
             Proto.MSG_SYNC_DONE -> SyncDoneMsg(r.u8(), r.u32())

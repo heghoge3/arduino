@@ -36,6 +36,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vabugeode.app.R
 import com.vabugeode.app.log.LogText
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
@@ -56,7 +57,7 @@ private fun levelColor(level: Int): Color = when (level) {
     else -> Palette.TextFaint
 }
 
-/** Вход в журнал на вкладке «Гаджет»: сколько ошибок и предупреждений за сутки */
+/** Сводка ошибок и предупреждений за сутки в диагностике. */
 @Composable
 fun LogEntryPanel(vm: AppViewModel, onOpen: () -> Unit) {
     val g by vm.gadgetLog.collectAsStateWithLifecycle()
@@ -68,11 +69,11 @@ fun LogEntryPanel(vm: AppViewModel, onOpen: () -> Unit) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "За сутки: ошибок $errors, внимание $warns",
+                    "Ошибки $errors · предупреждения $warns",
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (errors > 0) Palette.Bad else if (warns > 0) Palette.Warn else Palette.Text,
                 )
-                Text("гаджет ${g.size} строк | телефон ${a.size}", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
+                Text("За последние сутки", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
             }
             TermButton("Открыть", Palette.Geo, onClick = onOpen)
         }
@@ -97,9 +98,12 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
     }
 
     Column(Modifier.fillMaxSize().padding(contentPadding)) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(
+            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                TermButton("← Гаджет", Palette.TextDim, onClick = onClose)
+                TermButton("← Диагностика", Palette.TextDim, onClick = onClose)
                 Spacer(Modifier.weight(1f))
                 TermButton(if (sharing) "Готовим…" else "↗ Поделиться", Palette.Geo) {
                     if (sharing) return@TermButton
@@ -139,7 +143,7 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
         }
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
         ) {
             items(lines, key = { it.key }) { l -> LogLineRow(l) }
         }
@@ -171,6 +175,7 @@ private fun LogLineRow(l: LogText.Line) {
 
 /** Журнал — файлом через «Поделиться» (Telegram, почта…): текст бывает длинным для обычной отправки */
 private suspend fun shareLog(context: Context, text: String) {
+    val title = "Журнал «${context.getString(R.string.app_name)}»"
     val file = withContext(Dispatchers.IO) {
         val dir = File(context.cacheDir, "logs").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
@@ -181,8 +186,8 @@ private suspend fun shareLog(context: Context, text: String) {
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"
         putExtra(Intent.EXTRA_STREAM, uri)
-        putExtra(Intent.EXTRA_SUBJECT, "Журнал vabuGEOde")
+        putExtra(Intent.EXTRA_SUBJECT, title)
         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
     }
-    context.startActivity(Intent.createChooser(send, "Журнал vabuGEOde"))
+    context.startActivity(Intent.createChooser(send, title))
 }

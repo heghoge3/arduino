@@ -25,6 +25,7 @@ Button poll(bool actionsBlocked = false);
 Button hikeButton(Button event);
 void hikeResult(bool ok);
 bool anyHeld();
+bool buttonPressed();
 
 void play(Sound s);
 bool busy();  // играет звук или горит светодиод

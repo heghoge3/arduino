@@ -29,6 +29,8 @@ struct Fix {
   uint8_t fixType = 1;     // GSA: 1 нет, 2 2D, 3 3D
   uint8_t satsUsed = 0;
   float hdop = 99.9f;
+  float vdop = 99.9f;
+  bool haveVdop = false;
   float speedKmh = 0;
   float courseDeg = 0;
 };
@@ -41,6 +43,7 @@ class Parser {
   bool feed(char c, uint32_t receivedMs=0);
 
   const Fix& fix() const { return fix_; }
+  bool verticalQualityFresh(uint32_t nowMs) const;
   // Список спутников (из последних полных групп GSV по каждой системе)
   size_t satCount() const { return satCount_; }
   const SatInfo& sat(size_t i) const { return sats_[i]; }
@@ -78,6 +81,8 @@ class Parser {
   uint32_t rmcEpoch_=UINT32_MAX,ggaEpoch_=UINT32_MAX;
   uint32_t receivedMs_=0, stamps_[4]{};
   bool seen_[4]{};
+  uint32_t verticalQualityAt_ = 0;
+  bool haveVerticalQuality_ = false;
   Fix fix_;
   uint32_t sentences_ = 0, checksumErrors_ = 0, validFixes_ = 0;
   uint8_t systemsSeen_ = 0;

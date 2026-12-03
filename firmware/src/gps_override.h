@@ -8,7 +8,8 @@ class GpsOverride {
   void clear() { mode_ = -1; }
   bool wanted(bool automatic, bool critical, uint32_t ms) {
     if (mode_ >= 0 && static_cast<int32_t>(ms - until_) >= 0) clear();
-    return !critical && (mode_ < 0 ? automatic : mode_ == 1);
+    if (mode_ < 0 || (critical && mode_ == 1)) return automatic;
+    return mode_ == 1;
   }
  private:
   int8_t mode_ = -1;

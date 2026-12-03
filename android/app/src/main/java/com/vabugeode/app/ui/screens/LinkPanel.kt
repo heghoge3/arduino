@@ -1,6 +1,7 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -14,48 +15,59 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.data.Source
+import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.model.PowerMode
 import com.vabugeode.app.protocol.BeaconMsg
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.transport.BleTransport
 import com.vabugeode.app.transport.FoundGadget
+import com.vabugeode.app.transport.VIRTUAL_DEVICE_NAME
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.gadgetDisplayName
 import com.vabugeode.app.ui.components.BluetoothGate
 import com.vabugeode.app.ui.components.IconBadge
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.theme.Palette
 
-/** Связь: источник, выбранный гаджет, подключение, найденные маячки, счётчики обмена. */
+/** Выбранный гаджет, управление связью и поиск. */
 @Composable
-internal fun LinkPanel(vm: AppViewModel) {
+internal fun LinkPanel(vm: AppViewModel, showIndicators: Boolean = false) {
     val source by vm.link.source.collectAsStateWithLifecycle()
     if (source == Source.GADGET) {
-        BluetoothGate(onReady = { vm.link.restartScan() }) { LinkContent(vm) }
+        BluetoothGate(onReady = { vm.link.restartScan() }) { LinkContent(vm, showIndicators) }
     } else {
-        LinkContent(vm)
+        LinkContent(vm, showIndicators)
     }
 }
 
 @Composable
-private fun LinkContent(vm: AppViewModel) {
+private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val stats by vm.repo.stats.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
@@ -65,25 +77,48 @@ private fun LinkContent(vm: AppViewModel) {
     val found by scanner.found.collectAsStateWithLifecycle()
     val scanning by scanner.scanning.collectAsStateWithLifecycle()
     val scanError by scanner.error.collectAsStateWithLifecycle()
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    val showSearch = selectedId == null || searchOpen
     val color = when (link) {
         LinkState.CONNECTED -> Palette.Good
         LinkState.CONNECTING -> Palette.Warn
         else -> Palette.TextDim
     }
 
-    Panel(accent = color) {
+    Panel(accent = if (showIndicators) null else color, fill = if (showIndicators) Palette.Surface else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconBadge(Icons.Filled.Bluetooth, color, 40.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text(selectedName ?: "Гаджет не выбран", style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                Text("${source.title} | ${link.title}", style = MaterialTheme.typography.labelMedium, color = color)
+                val name = if (source == Source.EMULATOR) VIRTUAL_DEVICE_NAME else selectedName
+                Text(
+                    name?.let { gadgetDisplayName(it) } ?: "Гаджет не выбран",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Palette.Text,
+                )
+                if (selectedId != null && !showIndicators) {
+                    val state = if (stats.syncing && link == LinkState.CONNECTED) "Синхронизация…" else link.title
+                    Text(state, style = MaterialTheme.typography.labelMedium, color = color)
+                }
             }
-            if (selectedId != null) {
-                if (link == LinkState.DISCONNECTED) {
-                    Button(onClick = { vm.link.connectNow() }, shape = RoundedCornerShape(2.dp)) { Text("Подключить") }
-                } else {
-                    OutlinedButton(onClick = { vm.link.disconnectByUser() }, shape = RoundedCornerShape(2.dp)) { Text("Отключить") }
+        }
+        if (showIndicators) {
+            val status by vm.repo.status.collectAsStateWithLifecycle()
+            val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+            Spacer(Modifier.height(12.dp))
+            DeviceIndicators(link, stats.syncing, status.takeIf { fresh && link == LinkState.CONNECTED })
+        }
+        if (selectedId != null) {
+            Spacer(Modifier.height(6.dp))
+            when (link) {
+                LinkState.DISCONNECTED -> Button(onClick = vm.link::connectNow, shape = RoundedCornerShape(2.dp)) {
+                    Text("Подключить")
+                }
+                LinkState.CONNECTING -> OutlinedButton(onClick = vm.link::disconnectByUser, shape = RoundedCornerShape(2.dp)) {
+                    Text("Отменить подключение")
+                }
+                LinkState.CONNECTED -> OutlinedButton(onClick = vm.link::disconnectByUser, shape = RoundedCornerShape(2.dp)) {
+                    Text("Отключить")
                 }
             }
         }
@@ -93,15 +128,15 @@ private fun LinkContent(vm: AppViewModel) {
             Spacer(Modifier.height(6.dp))
             Text(bleError, style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
-        Spacer(Modifier.height(10.dp))
-        KeyValue("Принято пакетов", "${stats.packetsIn} | ${Fmt.num(stats.bytesIn / 1024.0)} КБ")
-        KeyValue("Отправлено команд", "${stats.packetsOut}")
-        KeyValue("Потеряно STATUS", "${stats.lostStatus}", if (stats.lostStatus > 0) Palette.Warn else Palette.Text)
-        KeyValue("Ошибок разбора", "${stats.errors}", if (stats.errors > 0) Palette.Bad else Palette.Text)
-        if (stats.syncing) KeyValue("Синхронизация", "идёт…", Palette.Warn)
     }
 
-    if (source == Source.GADGET) {
+    if (source == Source.GADGET && selectedId != null) {
+        TextButton(onClick = {
+            searchOpen = !searchOpen
+            if (searchOpen && !scanning) vm.link.restartScan()
+        }) { Text(if (showSearch) "Скрыть поиск" else "Найти другой гаджет") }
+    }
+    if (source == Source.GADGET && showSearch) {
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconBadge(Icons.AutoMirrored.Filled.BluetoothSearching, if (scanning) Palette.Geo else Palette.TextDim)
@@ -114,26 +149,83 @@ private fun LinkContent(vm: AppViewModel) {
                 Text(it, color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
             }
             Spacer(Modifier.height(6.dp))
-            if (found.isEmpty()) {
+            val candidates = found.values.sortedByDescending { it.seenAtMs }
+            if (candidates.none { it.id != selectedId }) {
                 Text(
-                    "Пока никого. Гаджет выходит в эфир раз в 30–60 с. Чтобы найти сразу — зажмите кнопку B " +
-                        "на гаджете на 1,5 с: откроется окно на 2 минуты.",
+                    "Разбудите экран прибора, удерживайте B и выберите «Подключить телефон». " +
+                        "В старых прошивках удержание B сразу открывает подключение.",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
                 )
             }
-            found.values.sortedByDescending { it.seenAtMs }.forEach { g ->
-                FoundRow(g, selected = g.id == selectedId, onChoose = { vm.link.choose(g) })
+            candidates.forEach { g ->
+                FoundRow(g, selected = g.id == selectedId, onChoose = {
+                    vm.link.choose(g)
+                    searchOpen = false
+                })
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                "Первое подключение нового телефона: зажмите B на гаджете (окно сопряжения), затем «Выбрать» " +
-                    "и подтвердите сопряжение в запросе Android.",
-                style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
-            )
             if (selectedId != null) {
                 TextButton(onClick = { vm.link.forget() }) { Text("Забыть выбранный гаджет", color = Palette.TextDim) }
             }
         }
+    }
+}
+
+private data class IndicatorState(val text: String, val color: Color, val lit: Boolean = true)
+
+@Composable
+private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceStatus?) {
+    val unknown = IndicatorState("Нет данных", Palette.TextDim, lit = false)
+    val connection = when (link) {
+        LinkState.DISCONNECTED -> IndicatorState("Нет связи", Palette.TextDim, lit = false)
+        LinkState.CONNECTING -> IndicatorState("Подключение", Palette.Warn)
+        LinkState.CONNECTED -> if (syncing) IndicatorState("Синхронизация", Palette.Geo)
+            else IndicatorState("На связи", Palette.Geo)
+    }
+    val recording = when {
+        status == null -> unknown
+        !status.recording -> IndicatorState("Выключена", Palette.TextDim, lit = false)
+        status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
+        else -> IndicatorState("Идёт", Palette.Good)
+    }
+    val card = when (status?.sdOk) {
+        true -> IndicatorState("Готова", Palette.Good)
+        false -> IndicatorState("Недоступна", Palette.Bad)
+        null -> unknown
+    }
+
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(Palette.Bg)
+            .border(1.dp, Palette.Outline)
+            .padding(horizontal = 9.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Indicator("Связь", connection, pulsing = link == LinkState.CONNECTING, flashOnLight = true)
+        HorizontalDivider(color = Palette.Outline)
+        Indicator("Запись", recording, flashOnLight = true)
+        HorizontalDivider(color = Palette.Outline)
+        Indicator("SD", card)
+    }
+}
+
+@Composable
+private fun Indicator(
+    label: String,
+    state: IndicatorState,
+    pulsing: Boolean = false,
+    flashOnLight: Boolean = false,
+) {
+    Row(
+        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+            SignalLamp(state.color, state.lit, pulsing = pulsing, flashOnLight = flashOnLight)
+            SectionLabel(label)
+        }
+        Text(state.text, Modifier.weight(1.3f), style = MaterialTheme.typography.labelMedium, color = state.color, textAlign = TextAlign.End)
     }
 }
 
@@ -149,8 +241,8 @@ private fun FoundRow(g: FoundGadget, selected: Boolean, onChoose: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(Modifier.weight(1f)) {
-            Text(g.name, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-            Text(beaconSummary(g.beacon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            Text(gadgetDisplayName(g.name), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+            Text(beaconReadingsCaption(g.beacon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             Text(
                 "${g.id}${g.rssi?.let { " | $it дБм" } ?: ""}",
                 fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Palette.TextFaint,
@@ -161,17 +253,36 @@ private fun FoundRow(g: FoundGadget, selected: Boolean, onChoose: () -> Unit) {
     }
 }
 
-/** «2,3° · 80 % · GPS 9 сп. · в пути» — из маячка, без подключения */
+/** Краткие показания из последнего сигнала, без подключения. */
+private fun beaconReadingsCaption(b: BeaconMsg): String = listOfNotNull(
+    b.tempCorr?.let { "${Fmt.num(it)} °C" },
+    b.battPct.takeIf { it in 0..100 }?.let { "Заряд $it %" },
+).joinToString(" · ").ifEmpty { "Показаний пока нет" }
+
 fun beaconSummary(b: BeaconMsg): String = buildList {
-    add(b.tempCorr?.let { "${Fmt.num(it)}°" } ?: "—°")
-    add(if (b.battPct in 0..100) "${b.battPct} %" else "заряд неизвестен")
-    add(
-        when {
-            b.flags and Proto.B_SPOOF != 0 -> "подмена GPS!"
-            b.flags and Proto.B_FIX != 0 -> "GPS ${b.satsUsed} сп."
-            else -> "GPS выкл"
-        }
-    )
-    add(PowerMode.entries.getOrNull(b.mode)?.title?.lowercase() ?: "?")
-    if (b.flags and Proto.B_WINDOW != 0) add("окно открыто")
-}.joinToString(" | ")
+    add(beaconReadingsCaption(b))
+    add(when {
+        b.flags and Proto.B_SPOOF != 0 -> "GPS не подтверждён"
+        b.flags and Proto.B_FIX != 0 -> "GPS ${b.satsUsed} сп."
+        else -> "Нет позиции GPS"
+    })
+    PowerMode.entries.getOrNull(b.mode)?.let { add(it.title) }
+    if (b.flags and Proto.B_WINDOW != 0) add("Доступен для подключения")
+}.joinToString(" · ")
+
+@Composable
+internal fun BeaconReadings(b: BeaconMsg) {
+    KeyValue("Температура", b.tempCorr?.let { "${Fmt.num(it)} °C" } ?: "—")
+    KeyValue("Заряд", if (b.battPct in 0..100) "${b.battPct} %" else "—")
+    val spoof = b.flags and Proto.B_SPOOF != 0
+    val gps = when {
+        spoof -> "Позиция не подтверждена"
+        b.flags and Proto.B_FIX != 0 -> "Есть позиция"
+        else -> "Нет позиции"
+    }
+    KeyValue("GPS", gps, if (spoof) Palette.Warn else Palette.Text)
+    PowerMode.entries.getOrNull(b.mode)?.let { KeyValue("Режим", it.title) }
+    if (b.flags and Proto.B_WINDOW != 0) {
+        Text("Гаджет доступен для подключения", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+    }
+}

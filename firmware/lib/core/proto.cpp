@@ -61,7 +61,7 @@ size_t utf8Limit(const char* s, size_t len, size_t maxBytes) {
   return n;
 }
 
-size_t encodeStatus(const Status& m, uint8_t* out, size_t cap) {
+size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude) {
   Writer w(out, cap);
   w.header(MSG_STATUS);
   w.u32(m.time); w.u8(m.mode); w.u8(m.flags); w.u8(m.fix);
@@ -78,6 +78,7 @@ size_t encodeStatus(const Status& m, uint8_t* out, size_t cap) {
   w.u32(m.steps); w.u16(m.heading10); w.u32(m.distM);
   w.u16(m.hoursLeft10); w.u16(m.seq);
   w.u8(m.alerts);
+  if (altitude) w.i16(m.relativeAltM);
   return w.done();
 }
 
@@ -118,17 +119,22 @@ size_t encodeMark(const Mark& m, uint8_t* out, size_t cap) {
   return w.done();
 }
 
-size_t encodePoint(const Point& m, uint8_t* out, size_t cap) {
+size_t encodePoint(const Point& m, uint8_t* out, size_t cap, bool altitude) {
   Writer w(out, cap);
   w.header(MSG_POINT);
   w.u32(m.time); w.i32(m.lat7); w.i32(m.lon7);
-  w.u8((m.src & 0x03) | (m.spoof ? 0x04 : 0) | (m.startAnchor ? 0x08 : 0) | (m.policy2?0x10:0) | (m.breakBefore?0x20:0) | (m.uncertain?0x40:0)); w.u8(m.spoofMask);
+  w.u8((m.src & 0x03) | (m.spoof ? 0x04 : 0) | (m.startAnchor ? 0x08 : 0) | (m.policy2?0x10:0) |
+      (m.breakBefore?0x20:0) | (m.uncertain?0x40:0) | (m.measurementGap?0x80:0)); w.u8(m.spoofMask);
   w.i32(m.spoofLat7); w.i32(m.spoofLon7);
   w.i16(m.tempRaw100); w.i16(m.tempCorr100);
   w.u16(m.hum100); w.u32(m.pressPa);
   w.i16(m.altBaro10); w.i16(m.altGps10);
   w.u16(m.battMv); w.u8(m.battPct); w.u8(m.sats); w.u8(m.hdop10);
   w.u32(m.steps); w.u16(m.heading10); w.u16(m.speed10);
+  if (altitude) {
+    w.i16(m.relativeAltM); w.i16(m.altCorrection10); w.i16(m.rawGpsAltM);
+    w.u8(m.altitudeFlags); w.u8(m.gpsFixType); w.u8(m.vdop10);
+  }
   return w.done();
 }
 
@@ -186,19 +192,25 @@ size_t encodeBeacon(const Beacon& m, uint8_t* out, size_t cap) {
 }
 
 bool decodePoint(const uint8_t* in, size_t len, Point& m) {
-  if (len != POINT_SIZE) return false;
+  if (len != POINT_SIZE && len != POINT_ALT_SIZE) return false;
+  m = Point{};
   Reader r(in, len);
   if (r.u8() != VERSION || r.u8() != MSG_POINT) return false;
   m.time = r.u32(); m.lat7 = r.i32(); m.lon7 = r.i32();
   uint8_t fl = r.u8();
   m.src = fl & 0x03; m.spoof = (fl & 0x04) != 0; m.startAnchor = (fl & 0x08) != 0;
   m.policy2=(fl&0x10)!=0;m.breakBefore=(fl&0x20)!=0;m.uncertain=(fl&0x40)!=0;
+  m.measurementGap=(fl&0x80)!=0;
   m.spoofMask = r.u8(); m.spoofLat7 = r.i32(); m.spoofLon7 = r.i32();
   m.tempRaw100 = r.i16(); m.tempCorr100 = r.i16();
   m.hum100 = r.u16(); m.pressPa = r.u32();
   m.altBaro10 = r.i16(); m.altGps10 = r.i16();
   m.battMv = r.u16(); m.battPct = r.u8(); m.sats = r.u8(); m.hdop10 = r.u8();
   m.steps = r.u32(); m.heading10 = r.u16(); m.speed10 = r.u16();
+  if (len == POINT_ALT_SIZE) {
+    m.relativeAltM = r.i16(); m.altCorrection10 = r.i16(); m.rawGpsAltM = r.i16();
+    m.altitudeFlags = r.u8(); m.gpsFixType = r.u8(); m.vdop10 = r.u8();
+  }
   return r.atEnd();
 }
 

@@ -26,6 +26,17 @@ class CodecTest {
     }
 
     @Test
+    fun altitudeStatusKeepsPressureAndDistinguishesMissingEstimateFromLegacyStatus() {
+        val updated = status.copy(relativeAltitudeM = -125.0)
+        val bytes = Codec.encode(updated)
+        assertEquals(Proto.STATUS_ALT_SIZE, bytes.size)
+        assertArrayEquals(Codec.encode(status), bytes.copyOf(Proto.STATUS_SIZE))
+        assertEquals(updated, Codec.decodeMsg(bytes))
+        assertEquals(status.copy(relativeAltitudeM = Double.NaN),
+            Codec.decodeMsg(Codec.encode(status.copy(relativeAltitudeM = Double.NaN))))
+    }
+
+    @Test
     fun statusNullFields() {
         val m = status.copy(hdop = null, lat = null, lon = null, altGps = null, tempRaw = null, tempCorr = null, altBaro = null, trend3h = null)
         val d = Codec.decodeMsg(Codec.encode(m)) as StatusMsg
@@ -54,6 +65,13 @@ class CodecTest {
         val b = Codec.encode(p)
         assertEquals(Proto.POINT_SIZE, b.size)
         assertEquals(p, Codec.decodeMsg(b))
+        val updated = p.copy(altitude = PointAltitude(-125.0, -2.5, 317.0, 9, 3, 1.3))
+        val extended = Codec.encode(updated)
+        assertEquals(Proto.POINT_ALT_SIZE, extended.size)
+        assertArrayEquals(b, extended.copyOf(b.size))
+        assertArrayEquals(byteArrayOf(0x83.toByte(), 0xff.toByte(), 0xe7.toByte(), 0xff.toByte(),
+            0x3d, 0x01, 9, 3, 13), extended.copyOfRange(b.size, extended.size))
+        assertEquals(updated, Codec.decodeMsg(extended))
     }
 
     @Test
@@ -88,7 +106,8 @@ class CodecTest {
             Cmd.Blacklist(listOf(Cmd.Blacklist.Entry(60.0346, 30.5693, 1000), Cmd.Blacklist.Entry(60.1161, 31.3864, 1000))),
             Cmd.GetInfo,
             Cmd.SyncTrack(1_793_000_000), Cmd.SyncMarks(0),
-            Cmd.Session(true), Cmd.Session(false), Cmd.Bye, Cmd.SetGpsMode(true, 45), Cmd.SetRadio(0), Cmd.AckAlert(3),
+            Cmd.Session(true), Cmd.Session(false), Cmd.Session(false, includeAltitude = true), Cmd.Bye,
+            Cmd.SetGpsMode(true, 45), Cmd.SetRadio(0), Cmd.AckAlert(3),
         )
         cmds.forEach { assertEquals(it, Codec.decodeCmd(Codec.encode(it))) }
     }

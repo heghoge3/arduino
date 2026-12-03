@@ -92,6 +92,7 @@ data class EnvState(
     val pressureHpa: Double,
     val altBaro: Double,
     val pressureTrend3h: Double, // гПа за 3 часа, минус — падает
+    val relativeAltitudeM: Double? = null, // null для прежней прошивки, NaN при отсутствии замера
 )
 
 /** Результат самопроверки одного узла (ТЗ, раздел 13). */
@@ -102,6 +103,8 @@ data class SelfCheck(
     val detail: String,
     val level: CheckLevel,
     val address: String? = null,
+    val id: Int = 0,
+    val code: Int = 0,
 )
 
 /** Сводное состояние устройства — то, что придёт в характеристике Status. */
@@ -118,6 +121,10 @@ data class DeviceStatus(
     val positionSource: PositionSource,
     val lat: Double?,
     val lon: Double?,
+    val sdOk: Boolean? = null,
+    val lowBattery: Boolean = false,
+    val alerts: Int = 0,
+    val timeSynced: Boolean? = null,
 )
 
 /** Одна строка лога трека (CSV на SD). */
@@ -146,6 +153,8 @@ data class TrackPoint(
     val src: PositionSource,
     val markId: Int?,
     val gpsPolicy:Int=1,val breakBefore:Boolean=false,val uncertain:Boolean=false,
+    val relativeAltitudeM: Double? = null,
+    val measurementGap: Boolean = false,
 )
 
 /** Типы меток для монтажа (ТЗ, раздел 9). */

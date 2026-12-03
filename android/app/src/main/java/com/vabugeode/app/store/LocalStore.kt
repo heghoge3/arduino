@@ -24,7 +24,7 @@ class PointRow(val device: String, val hike: Long, val ts: Long, val data: ByteA
 @Entity(tableName = "marks", primaryKeys = ["device", "hike", "id"])
 class MarkRow(val device: String, val hike: Long, val id: Int, val data: ByteArray)
 
-/** Своё название похода («Урбекс Кронштадт»). Нет строки — название по дате. */
+/** Своё название похода («Урбекс Кронштадт»). Без строки используется порядковое название. */
 @Entity(tableName = "hikes", primaryKeys = ["device", "hike"])
 class HikeRow(val device: String, val hike: Long, val name: String)
 
@@ -33,6 +33,10 @@ class HikeStateRow(val device: String, val hike: Long, val revision: Long, val d
 
 @Entity(tableName = "hike_pending", primaryKeys = ["device"])
 class HikePendingRow(val device: String, val data: ByteArray)
+
+/** Последняя точка из полностью полученной и сохранённой выгрузки трека. */
+@Entity(tableName = "track_sync", primaryKeys = ["device", "hike"])
+data class TrackSyncRow(val device: String, val hike: Long, val throughUtc: Long)
 
 /** Строка журнала гаджета (пакет LOG как есть, разобранные поля — для фильтров) */
 @Entity(tableName = "gadget_log", primaryKeys = ["device", "seq"])
@@ -112,6 +116,18 @@ interface StoreDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putPoints(rows: List<PointRow>)
 
+    @Query("SELECT throughUtc FROM track_sync WHERE device=:device AND hike=:hike")
+    suspend fun trackSyncThrough(device: String, hike: Long): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun putTrackSync(row: TrackSyncRow)
+
+    @Transaction
+    suspend fun saveTrackSync(points: List<PointRow>, checkpoint: TrackSyncRow) {
+        if (points.isNotEmpty()) putPoints(points)
+        putTrackSync(checkpoint)
+    }
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putMarks(rows: List<MarkRow>)
 
@@ -153,6 +169,9 @@ interface StoreDao {
     @Query("DELETE FROM hike_states WHERE device=:device AND hike=:hike")
     suspend fun deleteHikeState(device: String, hike: Long)
 
+    @Query("DELETE FROM track_sync WHERE device=:device AND hike=:hike")
+    suspend fun deleteTrackSync(device: String, hike: Long)
+
     /** Удалить поход только из телефона — файл на SD гаджета остаётся копией */
     @Transaction
     suspend fun deleteHike(device: String, hike: Long) {
@@ -161,6 +180,7 @@ interface StoreDao {
         deleteMarks(device, hike)
         deleteHikeName(device, hike)
         deleteHikeState(device, hike)
+        deleteTrackSync(device, hike)
     }
 
     // ---- Журналы ----
@@ -266,9 +286,15 @@ val MIGRATION_4_5 = object : Migration(4, 5) {
     }
 }
 
+val MIGRATION_5_6 = object : Migration(5, 6) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS `track_sync` (`device` TEXT NOT NULL, `hike` INTEGER NOT NULL, `throughUtc` INTEGER NOT NULL, PRIMARY KEY(`device`, `hike`))")
+    }
+}
+
 @Database(
-    entities = [PointRow::class, MarkRow::class, GadgetRow::class, HikeRow::class, GadgetLogRow::class, AppLogRow::class, AchievementSelection::class, AchievementUnlock::class, HikeStateRow::class, HikePendingRow::class],
-    version = 5,
+    entities = [PointRow::class, MarkRow::class, GadgetRow::class, HikeRow::class, GadgetLogRow::class, AppLogRow::class, AchievementSelection::class, AchievementUnlock::class, HikeStateRow::class, HikePendingRow::class, TrackSyncRow::class],
+    version = 6,
     exportSchema = false,
 )
 abstract class StoreDb : RoomDatabase() {
@@ -280,7 +306,7 @@ abstract class StoreDb : RoomDatabase() {
         /** Одна база на процесс: её пишут и экраны, и фоновое наблюдение */
         fun get(context: Context): StoreDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, StoreDb::class.java, "vabugeode.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build().also { instance = it }
         }
     }
