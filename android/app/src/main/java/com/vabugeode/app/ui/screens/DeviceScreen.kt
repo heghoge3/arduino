@@ -49,6 +49,7 @@ import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.model.SelfCheck
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
