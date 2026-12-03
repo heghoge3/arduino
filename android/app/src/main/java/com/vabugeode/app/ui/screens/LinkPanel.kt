@@ -17,7 +17,6 @@ import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -108,18 +107,10 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
             Spacer(Modifier.height(12.dp))
             DeviceIndicators(link, stats.syncing, status.takeIf { fresh && link == LinkState.CONNECTED })
         }
-        if (selectedId != null) {
+        if (selectedId != null && link == LinkState.DISCONNECTED) {
             Spacer(Modifier.height(6.dp))
-            when (link) {
-                LinkState.DISCONNECTED -> Button(onClick = vm.link::connectNow, shape = RoundedCornerShape(2.dp)) {
-                    Text("Подключить")
-                }
-                LinkState.CONNECTING -> OutlinedButton(onClick = vm.link::disconnectByUser, shape = RoundedCornerShape(2.dp)) {
-                    Text("Отменить подключение")
-                }
-                LinkState.CONNECTED -> OutlinedButton(onClick = vm.link::disconnectByUser, shape = RoundedCornerShape(2.dp)) {
-                    Text("Отключить")
-                }
+            Button(onClick = vm.link::connectNow, shape = RoundedCornerShape(2.dp)) {
+                Text("Подключить")
             }
         }
         // Почему не подключилось — от настоящего Bluetooth
