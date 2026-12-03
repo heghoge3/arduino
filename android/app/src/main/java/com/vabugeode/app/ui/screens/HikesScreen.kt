@@ -425,7 +425,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             val (track, marks) = d
             if (!completed) {
                 Panel(accent = Palette.Outline, title = "Трек", padding = PaddingValues(start = 0.dp, end = 0.dp, top = 6.dp, bottom = 8.dp)) {
-                    TrackMap(track, marks, Modifier.fillMaxWidth().height(320.dp))
+                    TrackMap(track, marks, Modifier.fillMaxWidth().height(320.dp), insideScrollablePage = true)
                     Row(Modifier.padding(horizontal = 12.dp)) { MapLegend(track.count { it.spoof }) }
                 }
                 if (track.size >= 2) {

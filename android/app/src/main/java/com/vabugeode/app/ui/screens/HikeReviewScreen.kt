@@ -1,6 +1,12 @@
 package com.vabugeode.app.ui.screens
 
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -32,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -39,9 +47,11 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -53,6 +63,11 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -68,6 +83,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.astro.SunSchedule
@@ -324,7 +340,7 @@ private fun HourlyPace(review: HikeReview) {
             if (review.hourCount == 0) {
                 Text("Нет замеров", Modifier.padding(start = 12.dp, bottom = 10.dp), color = Palette.TextDim)
             } else {
-                LazyColumn(Modifier.heightIn(max = 270.dp), contentPadding = PaddingValues(horizontal = 12.dp)) {
+                PaceHoursList {
                     items(review.hourCount) { index ->
                         val hour = review.hour(index)
                         val activity = hour.activity
@@ -356,6 +372,51 @@ private fun HourlyPace(review: HikeReview) {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope.() -> Unit) {
+    val edgeLimit = with(LocalDensity.current) { 16.dp.toPx() }
+    var edgeOffset by remember { mutableFloatStateOf(0f) }
+    val displacement by animateFloatAsState(
+        targetValue = edgeOffset,
+        animationSpec = if (edgeOffset == 0f) spring(dampingRatio = Spring.DampingRatioNoBouncy) else snap(),
+        label = "Эффект края списка темпа",
+    )
+    val listEdge = remember(edgeLimit) {
+        object : NestedScrollConnection {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                if (available.y != 0f) {
+                    edgeOffset = (edgeOffset + available.y * 0.25f).coerceIn(-edgeLimit, edgeLimit)
+                } else if (consumed.y != 0f) {
+                    edgeOffset = 0f
+                }
+                // Stop the list's unused vertical delta from scrolling the hike details.
+                return Offset(0f, available.y)
+            }
+
+            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                try {
+                    if (edgeOffset != 0f) withFrameNanos { }
+                } finally {
+                    edgeOffset = 0f
+                }
+                return Velocity(0f, available.y)
+            }
+        }
+    }
+    CompositionLocalProvider(LocalOverscrollConfiguration provides null) {
+        LazyColumn(
+            modifier.heightIn(max = 270.dp).nestedScroll(listEdge).drawWithContent {
+                clipRect {
+                    translate(top = displacement) { this@drawWithContent.drawContent() }
+                }
+            },
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            content = content,
+        )
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeReview, route: HikeReplay) {
@@ -368,7 +429,10 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
         val selectedMs = review.startMs + (progress.toDouble() * review.durationMs).roundToLong()
         val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
         Box(Modifier.fillMaxWidth().height(285.dp)) {
-            TrackMap(track, marks, Modifier.matchParentSize(), cursor = HikeMapCursor(route, selectedMs))
+            TrackMap(
+                track, marks, Modifier.matchParentSize(),
+                cursor = HikeMapCursor(route, selectedMs), insideScrollablePage = true,
+            )
             stop?.let {
                 Text(
                     "Стоянка · ${Fmt.duration(it.endMs - it.startMs)}",

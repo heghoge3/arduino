@@ -1,8 +1,12 @@
 package com.vabugeode.app.ui.screens
 
+import android.content.Context
 import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Paint
+import android.view.MotionEvent
+import android.view.View
+import android.widget.FrameLayout
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.filled.Satellite
@@ -268,6 +272,7 @@ internal fun TrackMap(
     topInset: Int = 40,
     onPickStart: ((Double,Double)->Unit)? = null,
     cursor: HikeMapCursor? = null,
+    insideScrollablePage: Boolean = false,
 ) {
     if (!mapAvailable) {
         if (cursor != null) {
@@ -415,7 +420,12 @@ internal fun TrackMap(
     }
 
     Box(modifier) {
-        AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it })
+        AndroidView(
+            factory = { viewContext ->
+                if (insideScrollablePage) TrackMapTouchContainer(viewContext, mapView) else mapView
+            },
+            modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
+        )
         Column(
             Modifier.align(Alignment.BottomEnd).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -475,6 +485,21 @@ internal fun TrackMap(
                 }
             }
         }
+    }
+}
+
+internal class TrackMapTouchContainer(context: Context, content: View) : FrameLayout(context) {
+    init {
+        addView(content, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    }
+
+    override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+        val startsOnMap = event.actionMasked == MotionEvent.ACTION_DOWN
+        if (startsOnMap) {
+            // AndroidView forwards this to Compose before the page receives the first move.
+            parent?.requestDisallowInterceptTouchEvent(true)
+        }
+        return super.dispatchTouchEvent(event) || startsOnMap
     }
 }
 
