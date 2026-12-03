@@ -2,14 +2,10 @@ package com.vabugeode.app.ui
 
 import android.graphics.Bitmap
 import android.graphics.Canvas
-import android.view.HapticFeedbackConstants
 import android.view.View
 import androidx.activity.ComponentActivity
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.core.view.allViews
 import com.vabugeode.app.data.HikeLifecycleTest
 import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.protocol.HikeStateMsg
@@ -17,15 +13,12 @@ import com.vabugeode.app.ui.screens.HikeControls
 import com.vabugeode.app.ui.theme.VabuTheme
 import kotlinx.coroutines.*
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
-import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
-import org.robolectric.shadows.ShadowDialog
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -79,7 +72,7 @@ class HikeControlsTest {
         } finally { scope.cancel() }
     }
 
-    @Test fun recoveryStillResumesTheSameHikeAfterSwipe() {
+    @Test fun recoveryResumesTheSameHikeOnOneTap() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         val gadget = HikeLifecycleTest.Gadget().apply { life = life.copy(phase = HikeStateMsg.RECOVERY) }
         val repo = ProtocolDeviceRepository(scope, gadget, emptyList())
@@ -87,26 +80,10 @@ class HikeControlsTest {
             compose.setContent { VabuTheme { HikeControls(repo) } }
             compose.runOnIdle { repo.connect() }
             compose.waitUntil(5000) { repo.lifecycleFresh.value && repo.statusFresh.value && !repo.stats.value.syncing }
-            compose.onNodeWithText("Продолжить поход").performClick()
-            val title = compose.onNodeWithText("Продолжить поход?").assertIsDisplayed()
-            val close = compose.onNodeWithContentDescription("Закрыть").assertIsDisplayed()
-            val thumb = compose.onNodeWithTag("hike-swipe")
-            val track = compose.onNodeWithTag("hike-swipe-track")
-            assertTrue(title.fetchSemanticsNode().boundsInRoot.right <= close.fetchSemanticsNode().boundsInRoot.left)
-            assertEquals(thumb.fetchSemanticsNode().boundsInRoot.height, track.fetchSemanticsNode().boundsInRoot.height, 0f)
-            track.performTouchInput {
-                swipe(Offset(height / 2f, centerY), Offset(width / 2f, centerY), 350)
-            }
-            compose.runOnIdle {
-                val dialogViews = ShadowDialog.getLatestDialog().window!!.decorView.allViews
-                assertTrue(dialogViews.any { Shadows.shadowOf(it).lastHapticFeedbackPerformed() == HapticFeedbackConstants.SEGMENT_TICK })
-            }
-            assertEquals(0f, thumb.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, 0f)
             assertEquals(0, gadget.actions)
-            track.performTouchInput {
-                swipe(Offset(height / 2f, centerY), Offset(right, centerY), 480)
-            }
+            compose.onNodeWithText("Продолжить поход").assertIsEnabled().performClick()
             compose.waitUntil(5000) { repo.lifecycle.value?.phase == HikeStateMsg.ACTIVE && !repo.hikeBusy.value }
+            compose.onNodeWithText("Продолжить поход?").assertDoesNotExist()
             assertEquals(1, gadget.actions)
             assertEquals(100L, gadget.life.hike)
         } finally { scope.cancel() }
