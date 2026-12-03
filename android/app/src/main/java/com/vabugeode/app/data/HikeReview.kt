@@ -19,7 +19,9 @@ internal data class HikeActivity(val movingMs: Long, val stoppedMs: Long, val me
     val knownMs get() = movingMs + stoppedMs
 }
 
-internal data class HikeHour(val startMs: Long, val endMs: Long, val activity: HikeActivity)
+internal data class HikeHour(val startMs: Long, val endMs: Long, val activity: HikeActivity) {
+    val isFullStop: Boolean get() = endMs > startMs && activity.stoppedMs == endMs - startMs
+}
 
 internal data class HikeStop(val startMs: Long, val endMs: Long, val position: TrackPoint?)
 
@@ -83,7 +85,7 @@ internal class HikeReview(
         return startTime + (endTime - startTime) * ((meters - start) / (end - start))
     }
 
-    private fun hourIndex(timeMs: Long): Int = if (timeMs < nextHour) 0 else ((timeMs - nextHour) / HOUR_MS + 1).toInt()
+    fun hourIndex(timeMs: Long): Int = if (timeMs < nextHour) 0 else ((timeMs - nextHour) / HOUR_MS + 1).toInt()
 
     fun hour(index: Int): HikeHour {
         val from = if (index == 0) startMs else nextHour + (index - 1) * HOUR_MS

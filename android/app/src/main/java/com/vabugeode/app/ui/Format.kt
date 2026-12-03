@@ -30,7 +30,8 @@ object Fmt {
     private val hm = DateTimeFormatter.ofPattern("HH:mm")
     private val hms = DateTimeFormatter.ofPattern("HH:mm:ss")
 
-    fun time(ms: Long): String = hm.format(Instant.ofEpochMilli(ms).atZone(zone))
+    fun time(ms: Long): String = time(ms, zone)
+    fun time(ms: Long, timeZone: ZoneId): String = hm.format(Instant.ofEpochMilli(ms).atZone(timeZone))
 
     /** Часы похода продолжают считаться после полуночи. */
     fun hikeClock(ms: Long): String {
@@ -40,7 +41,8 @@ object Fmt {
 
     fun pace(secondsPerKm: Int): String = String.format(Locale.ROOT, "%d:%02d", secondsPerKm / 60, secondsPerKm % 60)
     private val dm = DateTimeFormatter.ofPattern("d MMMM", java.util.Locale("ru"))
-    fun dayMonth(ms: Long): String = dm.format(Instant.ofEpochMilli(ms).atZone(zone))
+    fun dayMonth(ms: Long): String = dayMonth(ms, zone)
+    fun dayMonth(ms: Long, timeZone: ZoneId): String = dm.format(Instant.ofEpochMilli(ms).atZone(timeZone))
     fun timeSec(ms: Long): String = hms.format(Instant.ofEpochMilli(ms).atZone(zone))
     fun dateTime(ms: Long): String = DateTimeFormatter.ofPattern("d MMM yyyy, HH:mm", Locale("ru"))
         .format(Instant.ofEpochMilli(ms).atZone(zone))
