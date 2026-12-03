@@ -126,7 +126,6 @@ import kotlinx.coroutines.withContext
 import java.time.ZoneId
 import java.time.Instant
 import kotlin.math.ceil
-import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
@@ -349,8 +348,6 @@ private enum class PaceMode(val title: String, val chartLabel: String) {
     KILOMETERS("По километрам", "График темпа по километрам"),
 }
 
-private data class PaceSpan(val from: Double, val to: Double, val seconds: Int)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PaceHistory(review: HikeReview) {
@@ -361,20 +358,6 @@ internal fun PaceHistory(review: HikeReview) {
     val zone = ZoneId.systemDefault()
     val crossesDate = Instant.ofEpochMilli(review.startMs).atZone(zone).toLocalDate() !=
         Instant.ofEpochMilli(review.endMs).atZone(zone).toLocalDate()
-    val spans = remember(review, mode) {
-        if (hourly) emptyList() else {
-            // A screen has a finite number of columns. Aggregate very long traces for the plot.
-            val group = (ceil(count / 160.0).toInt()).coerceAtLeast(1)
-            (0 until count step group).mapNotNull { index ->
-                val from = index * METERS_PER_KILOMETER
-                val to = minOf((index.toLong() + group) * METERS_PER_KILOMETER, review.activity.meters)
-                review.paceBetweenDistances(from, to)?.let {
-                    PaceSpan(from / review.activity.meters, to / review.activity.meters, it)
-                }
-            }
-        }
-    }
-
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
@@ -415,17 +398,7 @@ internal fun PaceHistory(review: HikeReview) {
                 }
             }
             Spacer(Modifier.height(8.dp))
-            if (hourly && review.recordedHours.any { it.isFullStop || (it.activity.paceSeconds ?: 0) > 0 }) {
-                HourlyPaceHistoryChart(review, zone)
-            } else if (spans.isEmpty()) {
-                Text("Нет замеров темпа", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            } else {
-                val xLabels = listOf(0.0, 0.5, 1.0).map { fraction ->
-                    val km = review.activity.meters * fraction / METERS_PER_KILOMETER
-                    "${Fmt.num(km, if (km % 1.0 == 0.0) 0 else 1)} км"
-                }
-                PaceHistoryChart(spans, xLabels, mode.chartLabel)
-            }
+            key(mode) { HikePaceHistoryChart(review, hourly, zone, mode.chartLabel) }
         }
 
         if (count > 0) key(mode) {
@@ -481,59 +454,6 @@ internal fun PaceHistory(review: HikeReview) {
             }
         }
         Spacer(Modifier.height(6.dp))
-    }
-}
-
-@Composable
-private fun PaceHistoryChart(spans: List<PaceSpan>, xLabels: List<String>, chartLabel: String) {
-    val fastest = spans.minOf { it.seconds }
-    val slowest = spans.maxOf { it.seconds }
-    val step = (ceil((slowest.toDouble() - fastest + 30.0) / 180.0) * 60).coerceAtLeast(60.0)
-    val minPace = (floor((fastest - 15.0) / step) * step).coerceAtLeast(0.0)
-    val maxPace = maxOf(minPace + step * 3, ceil(slowest / step) * step)
-    val measurer = rememberTextMeasurer()
-    val style = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, letterSpacing = 0.sp)
-    Canvas(Modifier.fillMaxWidth().height(135.dp).semantics { contentDescription = chartLabel }) {
-        val marks = (0..3).map { index ->
-            val seconds = minPace + (maxPace - minPace) * index / 3
-            measurer.measure(Fmt.pace(seconds.roundToInt()), style)
-        }
-        val xMarks = xLabels.map { measurer.measure(it, style) }
-        val left = marks.maxOf { it.size.width } + 7.dp.toPx()
-        val right = size.width - 2.dp.toPx()
-        val top = marks.first().size.height / 2f + 2.dp.toPx()
-        val bottom = size.height - xMarks.maxOf { it.size.height } - 6.dp.toPx()
-        if (right <= left || bottom <= top) return@Canvas
-        fun x(fraction: Double) = left + (right - left) * fraction.toFloat()
-        fun y(seconds: Int) = top + (bottom - top) * ((seconds - minPace) / (maxPace - minPace)).toFloat()
-        val grid = Palette.Geo.copy(alpha = 0.17f)
-        drawRect(Palette.SurfaceHigh, Offset(left, top), Size(right - left, bottom - top))
-        for (i in 0..6) {
-            val xx = x(i / 6.0)
-            drawLine(grid, Offset(xx, top), Offset(xx, bottom))
-        }
-        marks.forEachIndexed { i, label ->
-            val yy = top + (bottom - top) * i / 3
-            drawLine(grid, Offset(left, yy), Offset(right, yy))
-            drawText(label, topLeft = Offset(left - label.size.width - 5.dp.toPx(), yy - label.size.height / 2f))
-        }
-        xMarks.forEachIndexed { i, label ->
-            val xx = when (i) {
-                0 -> left
-                xMarks.lastIndex -> right - label.size.width
-                else -> x(0.5) - label.size.width / 2f
-            }
-            drawText(label, topLeft = Offset(xx, bottom + 4.dp.toPx()))
-        }
-        val path = Path()
-        var lastEnd = Double.NaN
-        spans.forEach { span ->
-            val yy = y(span.seconds)
-            if (span.from == lastEnd) path.lineTo(x(span.from), yy) else path.moveTo(x(span.from), yy)
-            path.lineTo(x(span.to), yy)
-            lastEnd = span.to
-        }
-        drawPixelTrace(path, Palette.Geo, width = 2.dp)
     }
 }
 

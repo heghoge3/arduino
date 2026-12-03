@@ -40,9 +40,11 @@ internal class HikeReview(
     val stops: List<HikeStop>,
     val altitude: AltitudeReview,
     zone: ZoneId,
+    val paceTrace: HikePaceTrace? = null,
 ) {
     val durationMs = endMs - startMs
     val activity = activityBetween(startMs, endMs)
+    val paceSummarySamples: List<ActivitySample> get() = if (paceTrace == null) samples else emptyList()
     private val nextHour = Instant.ofEpochMilli(startMs).atZone(zone).truncatedTo(ChronoUnit.HOURS)
         .plusHours(1).toInstant().toEpochMilli()
     val hourCount = if (durationMs <= 0) 0 else
@@ -148,7 +150,10 @@ internal fun reviewHike(
         stop = stop?.copy(endMs = b) ?: HikeStop(a, b, lastPosition?.takeIf { a - it.tsUtcMs in 0..MAX_SAMPLE_GAP_MS })
     }
     finishStop()
-    return HikeReview(startMs, endMs.coerceAtLeast(startMs), samples, stops, reviewAltitude(track, startMs), zone)
+    return HikeReview(
+        startMs, endMs.coerceAtLeast(startMs), samples, stops, reviewAltitude(track, startMs), zone,
+        paceTrace = hikePaceTrace(samples),
+    )
 }
 
 private fun reviewAltitude(track: List<TrackPoint>, startMs: Long): AltitudeReview {

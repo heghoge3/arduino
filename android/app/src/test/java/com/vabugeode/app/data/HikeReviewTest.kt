@@ -54,6 +54,30 @@ class HikeReviewTest {
     }
 
     @Test
+    fun gpsPaceChangesWithinAnHourAndRestartsAfterStopsAndMissingMeasurements() {
+        val offsets = listOf(0.0, .0005, .0010, .0020, .0030, .0030, .0030, .0045, .0060, .0070)
+        val track = offsets.mapIndexed { minute, offset ->
+            point(minute * 60, 0).copy(
+                lat = 60.0 + offset, lon = 30.0, src = PositionSource.GPS,
+                speedKmh = if (minute in 5..6) .8 else 4.0,
+                measurementGap = minute == 8,
+            )
+        }
+        val trace = checkNotNull(reviewHike(track, 0, 540_000, .75).paceTrace)
+        val (before, after) = trace.runs
+        val stop = trace.stops.single()
+        assertEquals(300_000L, stop.startMs)
+        assertEquals(360_000L, stop.endMs)
+        assertEquals(before.last().meters, stop.meters, .001)
+        assertEquals(240_000L, before.last().timeMs)
+        assertEquals(480_000L, after.first().timeMs)
+        assertEquals(before.last().meters, after.first().meters, .001)
+        assertTrue(before.first().secondsPerKm > before.last().secondsPerKm)
+        assertEquals(after.first().secondsPerKm, after.last().secondsPerKm)
+        assertEquals(540.0, after.first().secondsPerKm.toDouble(), 2.0)
+    }
+
+    @Test
     fun sumsElevationsAcrossValidSegmentsWithoutCountingNoiseOrGap() {
         val track = listOf(0.0, 1.0, 10.0, 9.0, 8.0, 3.0, 3.5, 103.0, 110.0).mapIndexed { i, elevation ->
             point(i * 60, i * 50).copy(relativeAltitudeM = elevation, measurementGap = i == 7)
