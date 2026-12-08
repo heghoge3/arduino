@@ -698,8 +698,8 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
             if (point.tsMs > cursor.timeMs) return
             val p = position(point)
             val size = kind.sizeDp.dp.roundToPx()
-            drawImage(icons.getValue(kind), dstOffset = IntOffset((p.x - size / 2f).roundToInt(), (p.y - size / 2f).roundToInt()),
-                dstSize = IntSize(size, size), filterQuality = FilterQuality.High)
+            val topLeft = IntOffset((p.x - size * kind.anchorX).roundToInt(), (p.y - size * kind.anchorY).roundToInt())
+            drawImage(icons.getValue(kind), dstOffset = topLeft, dstSize = IntSize(size, size), filterQuality = FilterQuality.High)
         }
         cursor.route.stops.filter { it.startMs <= cursor.timeMs }.forEach { stop ->
             val point = stop.position ?: return@forEach

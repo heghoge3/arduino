@@ -258,7 +258,7 @@ private val mapAvailable = Build.FINGERPRINT != "robolectric"
 
 internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long)
 
-internal val reviewMapInset = 20.dp
+internal val reviewMapInset = 24.dp
 internal val reviewMapGround = Color(0xFF101A20)
 internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSource.GPS) 2.5.dp else 1.7.dp
 
@@ -693,8 +693,15 @@ internal fun reviewSpeedColor(speedKmh: Double): Color {
     else lerp(moderate, fast, ((speedKmh - 4) / 2).toFloat().coerceIn(0f, 1f))
 }
 
-internal enum class ReviewPin(val image: String, val sizeDp: Int = 20) {
-    START("review-start"), FINISH("review-finish", 28), STOP("review-stop", 22),
+internal enum class ReviewPin(
+    val image: String,
+    val sizeDp: Int = 20,
+    val anchorX: Float = 0.5f,
+    val anchorY: Float = 0.5f,
+) {
+    START("review-start"),
+    FINISH("review-finish", 28, anchorX = 0.175f, anchorY = 0.9f),
+    STOP("review-stop", 22),
 }
 
 internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
@@ -716,20 +723,28 @@ internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
                 drawCircle(10f, 10f, 5f, paint)
             }
             ReviewPin.FINISH -> {
-                paint.color = reviewMapGround.toArgb()
-                drawCircle(10f, 10f, 8.7f, paint)
-                paint.color = Palette.Text.toArgb()
-                paint.style = Paint.Style.STROKE
-                paint.strokeWidth = 1.15f
-                drawCircle(10f, 10f, 8.1f, paint)
-                paint.style = Paint.Style.FILL
-                drawRoundRect(5.5f, 5f, 6.7f, 15.1f, .5f, .5f, paint)
-                for (row in 0..2) for (column in 0..3) {
-                    paint.color = if ((row + column) % 2 == 0) Palette.Text.toArgb() else reviewMapGround.toArgb()
-                    val x = 6.7f + column * 1.9f
-                    val y = 5f + row * 2f
-                    drawRect(x, y, x + 1.9f, y + 2f, paint)
+                val flag = android.graphics.Path().apply {
+                    moveTo(4.6f, 3.5f)
+                    lineTo(17.5f, 3.5f)
+                    lineTo(13.5f, 7.7f)
+                    lineTo(17.5f, 11.9f)
+                    lineTo(4.6f, 11.9f)
+                    close()
                 }
+                val poleX = ReviewPin.FINISH.anchorX * 20f
+                val poleBottom = ReviewPin.FINISH.anchorY * 20f
+                paint.color = reviewMapGround.toArgb()
+                paint.style = Paint.Style.STROKE
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.strokeCap = Paint.Cap.ROUND
+                paint.strokeWidth = 2.5f
+                drawPath(flag, paint)
+                drawLine(poleX, 2.7f, poleX, poleBottom, paint)
+                paint.color = Color(0xFFD8F1FF).toArgb()
+                paint.style = Paint.Style.FILL
+                drawPath(flag, paint)
+                paint.strokeWidth = 1.3f
+                drawLine(poleX, 2.7f, poleX, poleBottom, paint)
             }
             ReviewPin.STOP -> {
                 val tent = android.graphics.Path().apply {
@@ -785,9 +800,15 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int) {
         ))
     }
     for (pin in ReviewPin.entries) s.addImage(pin.image, reviewPinBitmap(pin))
+    val finish = ReviewPin.FINISH
+    val isFinish = Expression.eq(Expression.get("icon"), finish.image)
     s.addLayer(SymbolLayer("review-stop-pins", "review-stops").withProperties(
         PropertyFactory.iconImage(Expression.get("icon")), PropertyFactory.iconAllowOverlap(true),
-    ))
+    ).apply { setFilter(Expression.neq(Expression.get("icon"), finish.image)) })
+    s.addLayer(SymbolLayer("review-finish-pin", "review-stops").withProperties(
+        PropertyFactory.iconImage(finish.image), PropertyFactory.iconAllowOverlap(true),
+        PropertyFactory.iconOffset(arrayOf((0.5f - finish.anchorX) * finish.sizeDp, (0.5f - finish.anchorY) * finish.sizeDp)),
+    ).apply { setFilter(isFinish) })
 }
 
 private fun reviewGapLayer(id: String, source: String) = LineLayer(id, source).withProperties(
