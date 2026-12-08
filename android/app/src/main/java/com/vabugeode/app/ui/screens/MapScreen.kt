@@ -26,6 +26,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -311,12 +312,16 @@ internal fun TrackMap(
     onReviewExpand: (() -> Unit)? = null,
     expandedReview: Boolean = false,
     sharedBaseMap: MutableState<BaseMap>? = null,
+    reviewOverlay: @Composable BoxScope.() -> Unit = {},
 ) {
     if (!mapAvailable) {
         if (cursor != null) {
             Column(modifier) {
                 onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
-                ReplayMapPreview(cursor, Modifier.weight(1f).fillMaxWidth())
+                Box(Modifier.weight(1f).fillMaxWidth()) {
+                    ReplayMapPreview(cursor, Modifier.matchParentSize())
+                    reviewOverlay()
+                }
             }
             return
         }
@@ -481,6 +486,7 @@ internal fun TrackMap(
                 },
                 modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
             )
+            reviewOverlay()
             Column(
                 Modifier.align(Alignment.BottomEnd).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),

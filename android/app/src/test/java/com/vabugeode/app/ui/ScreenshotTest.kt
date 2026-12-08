@@ -512,7 +512,7 @@ class ScreenshotTest {
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun completedHikeShowsPaceReplayAndElevation() {
         val app = RuntimeEnvironment.getApplication()
-        val start = LocalDateTime.parse("2026-11-29T10:00:00").atZone(ZoneId.systemDefault()).toEpochSecond()
+        val start = LocalDateTime.parse("2026-11-29T22:00:00").atZone(ZoneId.systemDefault()).toEpochSecond()
         val end = start + 3 * 3600
         val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
         demo.restart(historyMin = 1, live = false)
@@ -567,7 +567,7 @@ class ScreenshotTest {
         val speedChart = hasContentDescription("График скорости по часам")
         val glass = hasAnyAncestor(hasTestTag("review-glass"))
         compose.onNode(glass and speedChart).assertDoesNotExist()
-        compose.onNodeWithText("29 ноября 2026").assertIsDisplayed()
+        compose.onNodeWithText("29–30 ноября 2026").assertIsDisplayed()
         compose.onNode(glass and androidx.compose.ui.test.hasText("3 ч 00 мин")).assertIsDisplayed()
         compose.onNodeWithText("В движении 2 ч").assertIsDisplayed()
         compose.onNodeWithText("Стоянки 1 ч").assertIsDisplayed()
@@ -591,6 +591,9 @@ class ScreenshotTest {
         val mapButton = compose.onNodeWithContentDescription("Развернуть карту")
         mapButton.performScrollTo().performClick()
         compose.onNodeWithContentDescription("Закрыть карту").assertIsDisplayed()
+        compose.onNode(
+            hasAnyAncestor(androidx.compose.ui.test.isDialog()) and androidx.compose.ui.test.hasText("Скорость, км/ч"),
+        ).assertIsDisplayed()
         capture("completed-review-map-expanded", withDialog = true)
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
         compose.onNodeWithContentDescription("Закрыть карту").assertDoesNotExist()
@@ -600,19 +603,21 @@ class ScreenshotTest {
         compose.onNodeWithText("Финиш").assertExists()
         compose.onNodeWithText("Стоянка > 10 мин").assertExists()
         compose.onNodeWithText("Пунктир · оценка без GPS").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(" · 01:00", substring = true).assertIsDisplayed()
         capture("completed-review-route-card")
+        compose.onNodeWithText("Скорость, км/ч").performScrollTo().assertIsDisplayed()
         slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.14f) }
         compose.onRoot().performTouchInput { swipeUp(startY = height * .84f, endY = height * .69f, durationMillis = 450) }
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("10:25", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText(" · 22:25", substring = true, useUnmergedTree = true).assertIsDisplayed()
         capture("completed-review-gps-gap")
         slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.25f) }
         compose.mainClock.advanceTimeBy(250)
-        val earlier = compose.onNodeWithText("10:45", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot.center.x
+        compose.onNodeWithText(" · 22:45", substring = true, useUnmergedTree = true).assertIsDisplayed()
         slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
         compose.mainClock.advanceTimeBy(250)
-        val current = compose.onNodeWithText("11:30", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot.center.x
-        org.junit.Assert.assertTrue(current > earlier)
+        compose.onNodeWithText(" · 23:30", substring = true, useUnmergedTree = true).assertIsDisplayed()
+        org.junit.Assert.assertEquals(.5f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, .001f)
         compose.onNodeWithText("Стоянка · 1 ч 00 мин").assertIsDisplayed()
         compose.onRoot().performTouchInput { swipeUp(startY = height * .8f, endY = height * .65f, durationMillis = 450) }
         slider.performTouchInput {
