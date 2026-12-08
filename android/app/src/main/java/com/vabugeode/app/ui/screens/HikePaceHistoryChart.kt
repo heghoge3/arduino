@@ -1,7 +1,8 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
@@ -98,15 +99,38 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
                 annotation?.let { stateDescription = it }
             }
             .pointerInput(review, intervals, left, rightMargin, top, footer) {
-                detectTapGestures { point ->
-                    val width = size.width - rightMargin - left
-                    val height = size.height - footer - top
-                    if (width > 0 && height > 0 && point.x in left..(size.width - rightMargin) &&
-                        point.y in top..(size.height - footer)
-                    ) {
-                        val meters = (point.x - left).toDouble() / width * distance
-                        selected = intervals.indexOfFirst { meters <= it.toMeters }
-                            .takeIf { it >= 0 && intervals[it].seconds != null }
+                awaitEachGesture {
+                    val down = awaitFirstDown()
+                    val right = size.width - rightMargin
+                    val bottom = size.height - footer
+                    val width = right - left
+                    if (width <= 0 || bottom <= top || down.position.x !in left..right || down.position.y !in top..bottom) {
+                        return@awaitEachGesture
+                    }
+
+                    fun selectAt(x: Float) {
+                        val meters = (x.coerceIn(left, right) - left).toDouble() / width * distance
+                        val result = intervals.binarySearchBy(meters) { it.toMeters }
+                        val index = if (result >= 0) result else -result - 1
+                        selected = index.takeIf { intervals.getOrNull(it)?.seconds != null }
+                    }
+
+                    var scrubbing = false
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        if (change.isConsumed || event.changes.any { it.id != down.id && it.pressed }) break
+
+                        val travel = change.position - down.position
+                        if (!scrubbing && travel.getDistance() > viewConfiguration.touchSlop) {
+                            if (abs(travel.y) >= abs(travel.x)) break
+                            scrubbing = true
+                        }
+                        if (scrubbing || !change.pressed) {
+                            selectAt(change.position.x)
+                            change.consume()
+                        }
+                        if (!change.pressed) break
                     }
                 }
             },

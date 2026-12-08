@@ -690,7 +690,7 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w320dp-h720dp-xhdpi")
-    fun kilometerPaceShowsExactIntervalOnTap() {
+    fun kilometerPaceShowsExactIntervalOnTapAndWhileDragging() {
         val zone = ZoneId.systemDefault()
         val start = LocalDateTime.parse("2026-11-29T10:00").atZone(zone).toInstant().toEpochMilli()
         val minute = 60_000L
@@ -707,6 +707,29 @@ class ScreenshotTest {
         compose.setContent { VabuTheme { PaceHistory(review) } }
         val chart = compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
         chart.performTouchInput { click(Offset(width * .50f, height * .48f)) }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Км 1 · 11:40 мин/км"))
+            .assertIsDisplayed()
+        chart.performTouchInput {
+            down(Offset(width * .55f, height * .48f))
+            moveTo(Offset(width * .96f, height * .48f))
+        }
+        try {
+            compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "1–1,2 км · 16:40 мин/км"))
+                .assertIsDisplayed()
+            capture("pace-kilometer-scrub")
+            chart.performTouchInput { moveTo(Offset(width * .55f, height * .48f)) }
+            compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Км 1 · 11:40 мин/км"))
+                .assertIsDisplayed()
+        } finally {
+            chart.performTouchInput { up() }
+        }
+
+        // A vertical page scroll through the chart must leave the selected kilometer alone.
+        chart.performTouchInput {
+            down(Offset(width * .96f, height * .32f))
+            moveTo(Offset(width * .96f, height * .68f))
+            up()
+        }
         compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Км 1 · 11:40 мин/км"))
             .assertIsDisplayed()
         compose.onNodeWithText("Все интервалы (2)").performClick()
