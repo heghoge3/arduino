@@ -260,7 +260,6 @@ internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long)
 
 internal val reviewMapInset = 20.dp
 internal val reviewMapGround = Color(0xFF101A20)
-internal val reviewPinSize = 20.dp
 internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSource.GPS) 2.5.dp else 1.7.dp
 
 @Composable
@@ -694,16 +693,19 @@ internal fun reviewSpeedColor(speedKmh: Double): Color {
     else lerp(moderate, fast, ((speedKmh - 4) / 2).toFloat().coerceIn(0f, 1f))
 }
 
-internal enum class ReviewPin(val image: String) { START("review-start"), FINISH("review-finish"), STOP("review-stop") }
+internal enum class ReviewPin(val image: String, val sizeDp: Int = 20) {
+    START("review-start"), FINISH("review-finish", 28), STOP("review-stop", 22),
+}
 
 internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
     val scale = 4
-    val pixels = reviewPinSize.value.toInt() * scale
+    val pixels = pin.sizeDp * scale
     // MapLibre uses bitmap density to keep the logical symbol size.
     val icon = Bitmap.createBitmap(pixels, pixels, Bitmap.Config.ARGB_8888).apply { density = 160 * scale }
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     android.graphics.Canvas(icon).apply {
-        scale(scale.toFloat(), scale.toFloat())
+        val drawingScale = pixels / 20f
+        scale(drawingScale, drawingScale)
         when (pin) {
             ReviewPin.START -> {
                 paint.color = reviewMapGround.toArgb()
@@ -714,21 +716,38 @@ internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
                 drawCircle(10f, 10f, 5f, paint)
             }
             ReviewPin.FINISH -> {
+                paint.color = reviewMapGround.toArgb()
+                drawCircle(10f, 10f, 8.7f, paint)
                 paint.color = Palette.Text.toArgb()
-                drawRect(4f, 4f, 5.5f, 17f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.15f
+                drawCircle(10f, 10f, 8.1f, paint)
+                paint.style = Paint.Style.FILL
+                drawRoundRect(5.5f, 5f, 6.7f, 15.1f, .5f, .5f, paint)
                 for (row in 0..2) for (column in 0..3) {
                     paint.color = if ((row + column) % 2 == 0) Palette.Text.toArgb() else reviewMapGround.toArgb()
-                    val x = 5.5f + column * 2.5f
-                    val y = 4f + row * 2.5f
-                    drawRect(x, y, x + 2.5f, y + 2.5f, paint)
+                    val x = 6.7f + column * 1.9f
+                    val y = 5f + row * 2f
+                    drawRect(x, y, x + 1.9f, y + 2f, paint)
                 }
             }
             ReviewPin.STOP -> {
-                paint.color = Palette.Warn.toArgb()
-                drawCircle(10f, 10f, 7f, paint)
+                val tent = android.graphics.Path().apply {
+                    moveTo(6.6f, 4.5f); lineTo(13.4f, 4.5f)
+                    lineTo(18f, 15.4f); lineTo(2f, 15.4f); close()
+                }
                 paint.color = reviewMapGround.toArgb()
-                drawRoundRect(7f, 6f, 9f, 14f, .5f, .5f, paint)
-                drawRoundRect(11f, 6f, 13f, 14f, .5f, .5f, paint)
+                paint.style = Paint.Style.STROKE
+                paint.strokeJoin = Paint.Join.ROUND
+                paint.strokeWidth = 2.5f
+                drawPath(tent, paint)
+                paint.style = Paint.Style.FILL
+                paint.color = Color(0xFFFFAD18).toArgb()
+                drawPath(tent, paint)
+                paint.color = reviewMapGround.toArgb()
+                drawPath(android.graphics.Path().apply {
+                    moveTo(10f, 8f); lineTo(13f, 14.4f); lineTo(7f, 14.4f); close()
+                }, paint)
             }
         }
     }

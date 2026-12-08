@@ -5,6 +5,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
@@ -33,7 +34,6 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
@@ -470,14 +470,12 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
 
     var progress by rememberSaveable(review.startMs, review.endMs) { mutableFloatStateOf(1f) }
     var expanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
-    var qualityExpanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val selectedMs = review.startMs + (progress.toDouble() * review.durationMs).roundToLong()
     val cursor = HikeMapCursor(route, selectedMs)
     val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
-    val gpsCount = remember(track) { track.count { it.src == PositionSource.GPS && it.isRoutePoint() } }
     val spoofCount = remember(track) { track.count { it.spoofLat != null && it.spoofLon != null } }
 
     Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
@@ -555,28 +553,21 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
             }
 
             HorizontalDivider(color = Palette.Outline)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 42.dp)
-                    .clickable(role = Role.Button) { qualityExpanded = !qualityExpanded }
-                    .semantics { stateDescription = if (qualityExpanded) "Развёрнуто" else "Свёрнуто" },
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
+            FlowRow(
+                Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
             ) {
-                val qualityColor = if (estimated || bySteps || spoofCount > 0 || gpsCount == 0) Palette.Warn else Palette.Geo
-                Box(Modifier.size(8.dp).background(qualityColor, CircleShape))
-                Text("Качество GPS", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-                Icon(
-                    if (qualityExpanded) Icons.Filled.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                    contentDescription = null, modifier = Modifier.size(18.dp), tint = Palette.Text,
-                )
-            }
-            if (qualityExpanded) {
-                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Точек GPS: $gpsCount", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                    if (bySteps) Text("Тонкая линия · по шагам", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                    if (estimated) Text("Пунктир · оценка без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                    if (spoofCount > 0) Text("Непроверенные точки: $spoofCount", style = MaterialTheme.typography.labelSmall, color = Palette.Bad)
+                if (route.lines.isNotEmpty()) {
+                    RoutePinLegend(ReviewPin.START, "Старт")
+                    RoutePinLegend(ReviewPin.FINISH, "Финиш")
                 }
+                if (route.stops.any { it.position != null }) RoutePinLegend(ReviewPin.STOP, "Стоянка > 10 мин")
+                val style = MaterialTheme.typography.labelSmall
+                if (bySteps) Text("Тонкая линия · по шагам", style = style, color = Palette.TextDim)
+                if (estimated) Text("Пунктир · оценка без GPS", style = style, color = Palette.TextDim)
+                if (spoofCount > 0) Text("● Непроверено $spoofCount", style = style, color = Palette.Bad)
+                if (hasMarks) Text("● Метки", style = style, color = Palette.TextDim)
             }
         }
     }
@@ -588,6 +579,15 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
                 cursor = cursor, onReviewExpand = { expanded = false }, expandedReview = true, sharedBaseMap = baseMap,
             )
         }
+    }
+}
+
+@Composable
+private fun RoutePinLegend(pin: ReviewPin, label: String) {
+    val icon = remember(pin) { reviewPinBitmap(pin).asImageBitmap() }
+    Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Image(icon, contentDescription = null, modifier = Modifier.size(16.dp))
+        Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
     }
 }
 
@@ -697,7 +697,7 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
         fun pin(point: ReplayPoint, kind: ReviewPin) {
             if (point.tsMs > cursor.timeMs) return
             val p = position(point)
-            val size = reviewPinSize.roundToPx()
+            val size = kind.sizeDp.dp.roundToPx()
             drawImage(icons.getValue(kind), dstOffset = IntOffset((p.x - size / 2f).roundToInt(), (p.y - size / 2f).roundToInt()),
                 dstSize = IntSize(size, size), filterQuality = FilterQuality.High)
         }
