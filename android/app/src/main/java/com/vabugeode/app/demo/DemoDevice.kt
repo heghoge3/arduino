@@ -36,6 +36,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -51,6 +52,8 @@ import kotlin.math.sqrt
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
+enum class EmulatorRestMode { SCENARIO, WALK, REST }
+
 /**
  * Виртуальное устройство: ведёт себя как прошивка — пишет «на SD» трек и метки,
  * принимает команды и отдаёт данные в виде сообщений протокола (docs/protocol.md).
@@ -63,7 +66,13 @@ import kotlin.random.Random
  * - после заката резко падает температура (исходная идея проекта);
  * - стоянки с выключенным GPS, потеря сигнала в здании, эпизоды подмены GNSS.
  */
-class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, private val storage: EmulatorStorage? = null) {
+class DemoDevice(
+    private val scope: CoroutineScope,
+    autoStart: Boolean = true,
+    private val storage: EmulatorStorage? = null,
+    initialWalkingSpeedKmh: Double = DEFAULT_WALKING_KMH,
+    initialRestMode: EmulatorRestMode = EmulatorRestMode.SCENARIO,
+) {
 
     private val zone = ZoneId.of("Europe/Moscow")
     private val rnd = Random(42)
@@ -80,6 +89,33 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
 
     /** Во сколько раз демо-время быстрее реального. */
     val speed = MutableStateFlow(30)
+    private val walkingSpeedTarget = MutableStateFlow(
+        initialWalkingSpeedKmh.takeIf { it.isFinite() }?.coerceIn(MIN_WALKING_KMH, MAX_WALKING_KMH) ?: DEFAULT_WALKING_KMH,
+    )
+    val walkingSpeedKmh = walkingSpeedTarget.asStateFlow()
+    private val restSetting = MutableStateFlow(initialRestMode)
+    val restMode = restSetting.asStateFlow()
+
+    fun setWalkingSpeedKmh(kmh: Double) {
+        if (!kmh.isFinite()) return
+        val target = kmh.coerceIn(MIN_WALKING_KMH, MAX_WALKING_KMH)
+        if (walkingSpeedTarget.value == target) return
+        walkingSpeedTarget.value = target
+        publish()
+    }
+
+    fun setRestMode(mode: EmulatorRestMode) {
+        if (restSetting.value == mode) return
+        val wasResting = isResting()
+        if (powered.value && recording && lifecycle.value.phase == HikeStateMsg.ACTIVE &&
+            wasResting != isResting(mode)
+        ) {
+            appendPointIfNew(wasResting, spoofTarget(), isIndoor())
+        }
+        restSetting.value = mode
+        publish()
+    }
+
 
     // ---- Внутреннее состояние симуляции ----
     private var startMs = 0L
@@ -256,13 +292,12 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
                 startMs=next*1000;simMs=startMs;points.clear();markList.clear()
                 lifecycle.value=HikeStateMsg(1,255,old.revision+1,next,0,cmd.operation)
                 recording=true
-                points.add(makePoint(resting = false, spoof = null, indoor = false))
+                points.add(makePoint(resting = isResting(), spoof = null, indoor = false))
                 sinceLastPointMs = 0
             }
             2 -> {
-                if (old.phase==HikeStateMsg.ACTIVE && recording && simMs/1000>(points.lastOrNull()?.tsUtcMs?:0)/1000) {
-                    val point = makePoint(isResting(), spoofTarget(), isIndoor())
-                    points.add(point.copy(breakBefore = point.breakBefore || measurementGapPending, measurementGap = measurementGapPending))
+                if (old.phase == HikeStateMsg.ACTIVE && recording) {
+                    appendPointIfNew(isResting(), spoofTarget(), isIndoor())
                 }
                 measurementGapPending=false
                 recording=false
@@ -382,7 +417,12 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
     private fun minute(): Double = (simMs - startMs) / 60_000.0
 
     /** Стоянка: GPS выключен, запись раз в 60 с. Цикл: 50 мин идём, 15 стоим. */
-    private fun isResting(): Boolean {
+    private fun isResting(mode: EmulatorRestMode = restSetting.value): Boolean {
+        when (mode) {
+            EmulatorRestMode.REST -> return true
+            EmulatorRestMode.WALK -> return false
+            EmulatorRestMode.SCENARIO -> Unit
+        }
         val m = minute()
         if (m < 45) return false
         val cycle = (m - 45) % 65.0
@@ -440,12 +480,13 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
                 val toStart = Math.toDegrees(atan2(-dLonM, -dLatM))
                 heading += angleDiff(toStart, heading) * 0.05
             }
-            val speedMs = (4.3 + rnd.nextGaussian() * 0.3) / 3.6 * (if (indoor) 0.4 else 1.0)
+            val speedMs = walkingSpeedSampleKmh() / 3.6 * (if (indoor) 0.4 else 1.0)
             val d = speedMs * dt
             lat += d * cos(Math.toRadians(heading)) / M_PER_DEG
             lon += d * sin(Math.toRadians(heading)) / (M_PER_DEG * cos(Math.toRadians(lat)))
+            val previousStepsAtDistance = (distanceM / STEP_M).toInt()
             distanceM += d
-            steps += (d / STEP_M).toInt().coerceAtLeast(1)
+            steps += (distanceM / STEP_M).toInt() - previousStepsAtDistance
             if (pdrActive) {
                 // Оценка по шагам немного «уплывает» (~5 % пути)
                 val err = Math.toRadians(heading + 8.0)
@@ -483,13 +524,18 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         // Запись точки: раз в 10 с в движении, раз в 60 с на стоянке
         sinceLastPointMs = if (sinceLastPointMs == Long.MAX_VALUE) Long.MAX_VALUE else sinceLastPointMs + dtMs
         val interval = if (resting) idleIntervalMs else movingIntervalMs
-        if (!sdFailed.value && sinceLastPointMs >= interval && simMs/1000>(points.lastOrNull()?.tsUtcMs?:0)/1000) {
-            sinceLastPointMs = 0
-            val point = makePoint(resting, spoof, indoor)
-            points.add(point.copy(breakBefore = point.breakBefore || measurementGapPending, measurementGap = measurementGapPending))
-            measurementGapPending = false
-        }
+        if (sinceLastPointMs >= interval) appendPointIfNew(resting, spoof, indoor)
     }
+
+    private fun appendPointIfNew(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) {
+        if (sdFailed.value || simMs / 1000 <= (points.lastOrNull()?.tsUtcMs ?: 0) / 1000) return
+        sinceLastPointMs = 0
+        val point = makePoint(resting, spoof, indoor)
+        points.add(point.copy(breakBefore = point.breakBefore || measurementGapPending, measurementGap = measurementGapPending))
+        measurementGapPending = false
+    }
+
+    private fun walkingSpeedSampleKmh() = (walkingSpeedTarget.value + rnd.nextGaussian() * 0.3).coerceAtLeast(0.0)
 
     private fun makePoint(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean): TrackPoint {
         val env = envNow(resting)
@@ -592,7 +638,7 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
             fix = if (used >= 4) GpsFix.FIX_3D else GpsFix.FIX_2D,
             satsUsed = used, satsInView = inView,
             hdop = (0.8 + rnd.nextDouble() * 0.9),
-            speedKmh = 4.3 + rnd.nextGaussian() * 0.3,
+            speedKmh = walkingSpeedSampleKmh(),
             courseDeg = norm360(heading),
             altGps = terrain(lat, lon) + rnd.nextGaussian() * 4,
             satellites = sats, spoof = false, spoofMask = 0,
@@ -905,6 +951,9 @@ class DemoDevice(private val scope: CoroutineScope, autoStart: Boolean = true, p
         const val START_LAT = 60.1580
         const val START_LON = 30.5150
         private const val HOUR = 3_600_000L
+        const val DEFAULT_WALKING_KMH = 4.3
+        const val MIN_WALKING_KMH = 1.0
+        const val MAX_WALKING_KMH = 8.0
         private const val TICK_MS = 200L
         private const val M_PER_DEG = 111_320.0
         private const val STEP_M = 0.75

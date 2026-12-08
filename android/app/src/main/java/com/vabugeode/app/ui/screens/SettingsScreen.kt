@@ -22,6 +22,8 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -29,6 +31,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -37,6 +42,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.data.blockingRadiusFromDiameterKm
 import com.vabugeode.app.BuildConfig
+import com.vabugeode.app.demo.DemoDevice
+import com.vabugeode.app.demo.EmulatorRestMode
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.KeyValue
@@ -172,6 +179,8 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
 @Composable
 internal fun EmulatorPanel(vm: AppViewModel) {
     val speed by vm.demo.speed.collectAsStateWithLifecycle()
+    val walkingKmh by vm.demo.walkingSpeedKmh.collectAsStateWithLifecycle()
+    val restMode by vm.demo.restMode.collectAsStateWithLifecycle()
     Panel(accent = Palette.Geo) {
         SectionLabel("Эмулятор V2", color = Palette.Geo)
         Spacer(Modifier.height(6.dp))
@@ -190,6 +199,37 @@ internal fun EmulatorPanel(vm: AppViewModel) {
                     onClick = { vm.demo.speed.value = v },
                     shape = SegmentedButtonDefaults.itemShape(index, options.size),
                 ) { Text("${v}×") }
+            }
+        }
+        Spacer(Modifier.height(12.dp))
+        KeyValue("Скорость ходьбы", "${Fmt.num(walkingKmh)} км/ч")
+        Slider(
+            value = walkingKmh.toFloat(),
+            onValueChange = { vm.demo.setWalkingSpeedKmh(it.toDouble()) },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Скорость ходьбы эмулятора" },
+            valueRange = DemoDevice.MIN_WALKING_KMH.toFloat()..DemoDevice.MAX_WALKING_KMH.toFloat(),
+            steps = 69,
+            colors = SliderDefaults.colors(activeTickColor = Color.Transparent, inactiveTickColor = Color.Transparent),
+            onValueChangeFinished = vm::saveEmulatorMovementSettings,
+        )
+        Text("Движение и привал", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        Spacer(Modifier.height(6.dp))
+        val modes = listOf(
+            EmulatorRestMode.SCENARIO to "По сценарию",
+            EmulatorRestMode.WALK to "Идти",
+            EmulatorRestMode.REST to "Привал",
+        )
+        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
+            modes.forEachIndexed { index, (mode, label) ->
+                SegmentedButton(
+                    selected = restMode == mode,
+                    onClick = {
+                        vm.demo.setRestMode(mode)
+                        vm.saveEmulatorMovementSettings()
+                    },
+                    shape = SegmentedButtonDefaults.itemShape(index, modes.size),
+                    icon = {},
+                ) { Text(label, style = MaterialTheme.typography.labelMedium) }
             }
         }
         Spacer(Modifier.height(10.dp))

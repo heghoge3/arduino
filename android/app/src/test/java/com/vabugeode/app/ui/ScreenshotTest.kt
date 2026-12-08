@@ -322,6 +322,24 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
 
         org.junit.Assert.assertEquals("EMULATOR", preferences.getString("source", null))
+        val walkingSpeed = compose.onNodeWithContentDescription("Скорость ходьбы эмулятора")
+        walkingSpeed.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(6.5f) }
+        val rest = compose.onNodeWithText("Привал")
+        rest.performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        rest.assertIsSelected()
+        compose.onNodeWithText("6,5 км/ч").assertExists()
+        capture("emulator-movement-settings")
+        val emulatorPrefs = app.getSharedPreferences("emulator-v2", 0)
+        org.junit.Assert.assertEquals("REST", emulatorPrefs.getString("rest-mode", null))
+        org.junit.Assert.assertEquals(6.5f, emulatorPrefs.getFloat("walking-kmh", 0f), .01f)
+        for (mode in listOf("Идти", "По сценарию")) {
+            val control = compose.onNodeWithText(mode)
+            control.performClick()
+            compose.mainClock.advanceTimeBy(300)
+            control.assertIsSelected()
+        }
+
         compose.onNodeWithContentDescription("Назад").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Гаджет").performClick()

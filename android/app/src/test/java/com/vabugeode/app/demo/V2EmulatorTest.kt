@@ -2,6 +2,7 @@ package com.vabugeode.app.demo
 
 import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.data.toTrackPoint
+import com.vabugeode.app.model.PowerMode
 import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.chartPointAt
 import com.vabugeode.app.protocol.*
@@ -30,6 +31,58 @@ class V2EmulatorTest {
         fun connect(){repo.connect();scope.advanceTimeBy(5000);scope.runCurrent()}
         suspend fun start(){assertTrue(repo.changeHike(HikeStateMsg.START));scope.advanceTimeBy(3000);scope.runCurrent()}
     }
+    @Test fun walkingSpeedAndRestChangeTheRecordedHike() = runTest {
+        val device = DemoDevice(backgroundScope)
+        device.speed.value = 1
+        val start = Cmd.HikeAction(HikeStateMsg.START, 0, device.lifecycle.value.revision, 1)
+        assertEquals(Proto.ACK_OK, device.handle(start))
+        val hikeId = device.hikeStartUtcSec
+
+        device.setWalkingSpeedKmh(2.0)
+        advanceTimeBy(60_000)
+        runCurrent()
+        val slow = device.statusMsg(0)
+        assertTrue(slow.distanceM in 28L..38L)
+        assertTrue(slow.steps in 36L..52L)
+        assertTrue(slow.speedKmh in 1.0..3.0)
+
+        device.setWalkingSpeedKmh(6.0)
+        advanceTimeBy(60_000)
+        runCurrent()
+        val fast = device.statusMsg(0)
+        assertTrue(fast.distanceM - slow.distanceM in 90L..110L)
+        assertTrue(fast.speedKmh in 5.0..7.0)
+
+        device.setRestMode(EmulatorRestMode.REST)
+        val pointCount = device.pointCount
+        advanceTimeBy(120_000)
+        runCurrent()
+        val rested = device.statusMsg(0)
+        assertEquals(PowerMode.CAMP.ordinal, rested.mode)
+        assertEquals(0.0, rested.speedKmh, 0.0)
+        assertEquals(fast.steps, rested.steps)
+        assertEquals(fast.distanceM, rested.distanceM)
+        assertTrue(device.pointCount > pointCount)
+        assertTrue(device.recorded().first.drop(pointCount).all { it.steps == fast.steps && !it.measurementGap })
+
+        device.setRestMode(EmulatorRestMode.WALK)
+        advanceTimeBy(20_000)
+        runCurrent()
+        val walking = device.statusMsg(0)
+        assertEquals(PowerMode.MOVING.ordinal, walking.mode)
+        assertTrue(walking.steps > rested.steps)
+        assertTrue(walking.distanceM > rested.distanceM)
+        assertEquals(hikeId, device.hikeStartUtcSec)
+
+        device.setRestMode(EmulatorRestMode.SCENARIO)
+        device.speed.value = 120
+        advanceTimeBy(22_000)
+        runCurrent()
+        assertEquals(PowerMode.CAMP.ordinal, device.statusMsg(0).mode)
+        device.setRestMode(EmulatorRestMode.WALK)
+        assertEquals(PowerMode.MOVING.ordinal, device.statusMsg(0).mode)
+    }
+
     @Test fun connectingEmulatorDoesNotQueryFirmwareUpdate() = runTest {
         val rig = Rig(this)
         val notices = mutableListOf<String>()

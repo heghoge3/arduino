@@ -25,6 +25,8 @@ import kotlinx.coroutines.launch
 import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.data.SharedLinkPrefs
 import com.vabugeode.app.demo.DemoDevice
+import com.vabugeode.app.demo.EmulatorRestMode
+import com.vabugeode.app.demo.EmulatorStorage
 import com.vabugeode.app.model.BlacklistPoint
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.transport.BleScanner
@@ -66,13 +68,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * устройство → байты протокола → транспорт → репозиторий → экраны.
      */
     private val emulatorPrefs=app.getSharedPreferences("emulator-v2",0)
-    val demo = DemoDevice(viewModelScope,storage=object:com.vabugeode.app.demo.EmulatorStorage {
-        override fun load():ByteArray?=emulatorPrefs.getString("checkpoint",null)?.let {
-            runCatching {android.util.Base64.decode(it,android.util.Base64.NO_WRAP)}.getOrElse {ByteArray(0)}
-        }
-        override fun save(bytes:ByteArray)=emulatorPrefs.edit().putString("checkpoint",
-            android.util.Base64.encodeToString(bytes,android.util.Base64.NO_WRAP)).commit()
-    })
+    val demo = DemoDevice(
+        viewModelScope,
+        storage = object : EmulatorStorage {
+            override fun load(): ByteArray? = emulatorPrefs.getString("checkpoint", null)?.let {
+                runCatching { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }.getOrElse { ByteArray(0) }
+            }
+            override fun save(bytes: ByteArray) = emulatorPrefs.edit().putString(
+                "checkpoint", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
+            ).commit()
+        },
+        initialWalkingSpeedKmh = emulatorPrefs.getFloat("walking-kmh", DemoDevice.DEFAULT_WALKING_KMH.toFloat()).toDouble(),
+        initialRestMode = EmulatorRestMode.entries.firstOrNull { it.name == emulatorPrefs.getString("rest-mode", null) }
+            ?: EmulatorRestMode.SCENARIO,
+    )
+
+    fun saveEmulatorMovementSettings() {
+        emulatorPrefs.edit()
+            .putFloat("walking-kmh", demo.walkingSpeedKmh.value.toFloat())
+            .putString("rest-mode", demo.restMode.value.name)
+            .apply()
+    }
+
     private val virtualTransport = VirtualTransport(viewModelScope, demo)
 
     private val dao = StoreDb.get(app).dao().also { AppLog.start(it) }
