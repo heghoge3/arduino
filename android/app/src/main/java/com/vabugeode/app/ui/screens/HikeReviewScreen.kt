@@ -568,8 +568,15 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
         "$date · $selectedTime"
     } else selectedTime
     val stops = remember(review, route) {
-        route.stops.map { (it.startMs - review.startMs).toDouble() / review.durationMs }
-            .filter { it in 0.0..1.0 }.map { it.toFloat() }
+        route.stops.mapNotNull { stop ->
+            val start = maxOf(stop.startMs, review.startMs)
+            val end = minOf(stop.endMs, review.endMs)
+            if (start >= end) null else {
+                val from = (start - review.startMs).toDouble() / review.durationMs
+                val to = (end - review.startMs).toDouble() / review.durationMs
+                from.toFloat() to to.toFloat()
+            }
+        }
     }
 
     Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp)) {
@@ -598,9 +605,10 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
                     if (state.value > 0f) {
                         drawLine(Palette.Geo, Offset(left, y), Offset(left + (right - left) * state.value, y), thickness, cap = StrokeCap.Round)
                     }
-                    for (stop in stops) {
-                        val x = left + (right - left) * stop
-                        drawLine(Palette.Warn, Offset(x, y - 5.dp.toPx()), Offset(x, y), 1.5.dp.toPx(), cap = StrokeCap.Round)
+                    for ((from, to) in stops) {
+                        val start = left + (right - left) * from
+                        val end = left + (right - left) * to
+                        drawLine(Palette.Warn, Offset(start, y), Offset(end, y), thickness)
                     }
                 }
             },
