@@ -127,26 +127,11 @@ fun ChartsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
     }
 }
 
-internal data class HikeChart(
-    val id: String,
-    val title: String,
-    val value: String,
-    val unit: String,
-    val color: Color,
-    val preview: @Composable (Modifier) -> Unit,
-    val detail: @Composable () -> Unit,
-)
-
-/** Сводка заката + графики всех показателей. Общие для вкладки «Графики» и экрана похода. */
+/** Сводка и графики текущей записи. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChartsBody(
-    track: List<TrackPoint>, start: Long?, sun: SunSchedule?, summaryTitle: String,
-    includeAltitude: Boolean = true, hikeCharts: List<HikeChart> = emptyList(),
-) {
+internal fun ChartsBody(track: List<TrackPoint>, start: Long?, sun: SunSchedule?, summaryTitle: String) {
     var selected by rememberSaveable { mutableStateOf(Metric.TEMP) }
-    var selectedHikeChartId by rememberSaveable { mutableStateOf<String?>(null) }
-    val selectedHikeChart = hikeCharts.firstOrNull { it.id == selectedHikeChartId }
     val startPressure = remember(track, start) { hikeStartPressure(track, start) }
     val bands = remember(track) { chartBands(track) }
     val series = remember(track, startPressure, bands) {
@@ -158,39 +143,29 @@ internal fun ChartsBody(
     }
     val mainChart = remember { BringIntoViewRequester() }
     var openMainChart by remember { mutableStateOf(false) }
-    LaunchedEffect(selected, selectedHikeChartId) {
+    LaunchedEffect(selected) {
         if (openMainChart) {
             openMainChart = false
             mainChart.bringIntoView()
         }
     }
     Box(Modifier.fillMaxWidth().bringIntoViewRequester(mainChart)) {
-        if (selectedHikeChart != null) selectedHikeChart.detail()
-        else BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
+        BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
     }
 
     SunsetSummary(track, start, sun, summaryTitle)
 
     SectionLabel("Другие показатели", Modifier.padding(top = 4.dp))
-    Metric.entries.filter {
-        (selectedHikeChart != null || it != selected) && (includeAltitude || it != Metric.ALTITUDE)
-    }.forEach { metric ->
+    Metric.entries.filter { it != selected }.forEach { metric ->
         val samples = series.getValue(metric)
         val value = Fmt.num(samples.lastOrNull()?.second ?: Double.NaN, metric.digits)
         ChartThumbnail(metric.title, value, metric.unit, metric.color, onClick = {
             openMainChart = true
             selected = metric
-            selectedHikeChartId = null
         }) {
             LineChart(listOf(ChartSeries(samples, metric.color, metric.title)), it,
                 sun = sun, showAxes = false, interactive = false, bands = bands)
         }
-    }
-    hikeCharts.filter { it != selectedHikeChart }.forEach { chart ->
-        ChartThumbnail(chart.title, chart.value, chart.unit, chart.color, onClick = {
-            openMainChart = true
-            selectedHikeChartId = chart.id
-        }, preview = chart.preview)
     }
 }
 

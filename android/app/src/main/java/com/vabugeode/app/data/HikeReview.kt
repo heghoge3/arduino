@@ -71,8 +71,9 @@ internal class HikeReview(
     val recordedHours = samples.asSequence()
         .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
         .distinct().map(::hour).toList()
-    val fastestHourKmh = recordedHours.maxOfOrNull { it.activity.speedKmh } ?: 0.0
     val kilometerCount = ceil(activity.meters / METERS_PER_KILOMETER).toInt()
+    fun activitySamples(): List<ActivitySample> = samples
+
     fun kilometer(index: Int): KilometerPace {
         val from = index * METERS_PER_KILOMETER
         val to = minOf(from + METERS_PER_KILOMETER, activity.meters)
@@ -176,12 +177,12 @@ internal fun reviewHike(
     }
     finishStop()
     return HikeReview(
-        startMs, endMs.coerceAtLeast(startMs), samples, stops, reviewAltitude(track, startMs), zone,
+        startMs, endMs.coerceAtLeast(startMs), samples, stops, reviewAltitude(track, startMs, endMs), zone,
         fromTrack = true,
     )
 }
 
-private fun reviewAltitude(track: List<TrackPoint>, startMs: Long): AltitudeReview {
+private fun reviewAltitude(track: List<TrackPoint>, startMs: Long, endMs: Long): AltitudeReview {
     val pressure = hikeStartPressure(track, startMs)
     val samples = ArrayList<Pair<Long, Double>>()
     var ascent = 0.0
@@ -198,6 +199,7 @@ private fun reviewAltitude(track: List<TrackPoint>, startMs: Long): AltitudeRevi
         direction = 0
     }
     for ((i, point) in track.withIndex()) {
+        if (point.tsUtcMs !in startMs..endMs) continue
         val altitude = point.relativeAltitudeM ?: altitudeFromStart(point.pressureHpa, pressure)
         val gap = i > 0 && (point.measurementGap || point.src == PositionSource.PAUSE && point.breakBefore ||
             point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)

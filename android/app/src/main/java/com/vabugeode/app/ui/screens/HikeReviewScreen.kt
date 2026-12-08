@@ -55,7 +55,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -78,7 +77,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -91,7 +89,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vabugeode.app.astro.SunSchedule
-import com.vabugeode.app.data.AltitudeReview
 import com.vabugeode.app.data.HikeActivity
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.HikeReview
@@ -107,16 +104,9 @@ import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.ChartBand
-import com.vabugeode.app.ui.components.ChartSeries
-import com.vabugeode.app.ui.components.LineChart
-import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
-import com.vabugeode.app.ui.components.chartBands
-import com.vabugeode.app.ui.components.chartTimeTicks
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
-import com.vabugeode.app.ui.components.drawPixelTrace
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
@@ -125,11 +115,15 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private data class CompletedReview(val review: HikeReview, val route: HikeReplay, val sun: SunSchedule?)
+private data class CompletedReview(
+    val review: HikeReview,
+    val route: HikeReplay,
+    val sun: SunSchedule?,
+    val measurements: HikeMeasurementData,
+)
 
 @Composable
 internal fun CompletedHikeReview(hike: HikeSummary, data: Pair<List<TrackPoint>, List<Mark>>?, strideMeters: Double) {
@@ -142,7 +136,7 @@ internal fun CompletedHikeReview(hike: HikeSummary, data: Pair<List<TrackPoint>,
                 val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
                     SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
                 }
-                CompletedReview(review, hikeReplay(track, review.stops, strideMeters), sun)
+                CompletedReview(review, hikeReplay(track, review.stops, strideMeters), sun, hikeMeasurementData(track, review))
             }
         }
     }
@@ -156,34 +150,7 @@ internal fun CompletedHikeReview(hike: HikeSummary, data: Pair<List<TrackPoint>,
     PaceHistory(review)
     ReviewMap(data.first, data.second, review, result.route)
 
-    val bands = remember(data.first, review.stops) {
-        chartBands(data.first).filter { it.label != "привал" } +
-            review.stops.map { ChartBand(it.startMs, it.endMs, "стоянка", Palette.Good) }
-    }
-    if (data.first.size >= 2) {
-        val altitude = review.altitude
-        val altitudeSeries = remember(altitude.samples) { listOf(ChartSeries(altitude.samples, Palette.Altitude, "высота")) }
-        val hikeCharts = buildList {
-            if (review.recordedHours.isNotEmpty()) add(HikeChart(
-                id = "speed", title = "Скорость", value = Fmt.num(review.activity.speedKmh), unit = "км/ч", color = Palette.Geo,
-                preview = { HourlySpeedChart(review, it, showAxes = false) },
-                detail = {
-                    Panel(accent = Palette.Geo, title = "Скорость по часам", titleRight = "км/ч", padding = PaddingValues(10.dp)) {
-                        HourlySpeedChart(review, Modifier.fillMaxWidth().height(156.dp), showAxes = true)
-                    }
-                },
-            ))
-            add(HikeChart(
-                id = "altitude", title = "Высота", value = Fmt.num(altitude.samples.lastOrNull()?.second ?: Double.NaN, 0),
-                unit = "м", color = Palette.Altitude,
-                preview = { LineChart(altitudeSeries, it, sun = result.sun, showAxes = false, interactive = false, bands = bands) },
-                detail = { AltitudePanel(altitude, result.sun, bands) },
-            ))
-        }
-        ChartsBody(data.first, hike.startMs, result.sun, "Закат и температура", includeAltitude = false, hikeCharts = hikeCharts)
-    } else {
-        AltitudePanel(review.altitude, result.sun, bands)
-    }
+    HikeMeasurements(result.measurements, review, result.sun)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -241,70 +208,6 @@ private fun reviewReading(vararg parts: Pair<String, String>) = buildAnnotatedSt
         if (index > 0) withStyle(SpanStyle(fontSize = 0.32.em)) { append(' ') }
         append(value)
         withStyle(SpanStyle(fontFamily = Fonts.Mono, fontSize = 0.30.em)) { append(" $unit") }
-    }
-}
-
-@Composable
-private fun HourlySpeedChart(review: HikeReview, modifier: Modifier, showAxes: Boolean) {
-    val step = (ceil(review.fastestHourKmh / 2) / 2).coerceAtLeast(0.5)
-    val measurer = rememberTextMeasurer()
-    val labels = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, letterSpacing = 0.sp)
-    val zone = ZoneId.systemDefault()
-    val ticks = remember(review.startMs, review.endMs, zone) { chartTimeTicks(review.startMs, review.endMs, zone) }
-    val multiDay = review.durationMs >= 86_400_000L
-    val start = if (multiDay) Fmt.dayMonth(review.startMs) else Fmt.time(review.startMs)
-    val end = if (multiDay) Fmt.dayMonth(review.endMs) else Fmt.time(review.endMs)
-    Canvas(modifier.then(if (showAxes) Modifier.semantics { contentDescription = "График скорости по часам" } else Modifier)) {
-        val speeds = if (showAxes) (0..4).map { division ->
-            val speed = step * division
-            measurer.measure(Fmt.num(speed, if (speed % 1 == 0.0) 0 else 1), labels)
-        } else emptyList()
-        val startLabel = if (showAxes) measurer.measure(start, labels) else null
-        val endLabel = if (showAxes) measurer.measure(end, labels) else null
-        val top = if (showAxes) speeds.last().size.height / 2f + 2.dp.toPx() else 2.dp.toPx()
-        val bottom = size.height - (startLabel?.let { it.size.height + 7.dp.toPx() } ?: 2.dp.toPx())
-        val left = if (showAxes) speeds.maxOf { it.size.width } + 8.dp.toPx() else 2.dp.toPx()
-        val right = size.width - 2.dp.toPx()
-        if (bottom <= top || right <= left) return@Canvas
-        val grid = Palette.Geo.copy(alpha = 0.15f)
-        fun x(time: Long) = left + (right - left) * ((time - review.startMs).toDouble() / review.durationMs).toFloat()
-        fun y(speed: Double) = bottom - (bottom - top) * (speed / (step * 4)).toFloat()
-        drawRect(Palette.SurfaceHigh, Offset(left, top), Size(right - left, bottom - top))
-        for (division in 0..4) {
-            val yy = y(step * division)
-            drawLine(if (division == 0) Palette.Outline else grid, Offset(left, yy), Offset(right, yy))
-            speeds.getOrNull(division)?.let { label ->
-                drawText(label, topLeft = Offset(left - label.size.width - 5.dp.toPx(), yy - label.size.height / 2f))
-            }
-        }
-        val labelY = bottom + 6.dp.toPx()
-        val endLabelX = right - (endLabel?.size?.width ?: 0)
-        val startLabelRight = left + (startLabel?.size?.width ?: 0)
-        startLabel?.let { drawText(it, topLeft = Offset(left, labelY)) }
-        if (endLabel != null && endLabelX >= startLabelRight) drawText(endLabel, topLeft = Offset(endLabelX, labelY))
-        var previousLabelRight = startLabelRight
-        val labelGap = 8.dp.toPx()
-        for (tick in ticks) {
-            val xx = x(tick.timeMs)
-            drawLine(grid, Offset(xx, top), Offset(xx, bottom))
-            if (!showAxes) continue
-            val label = measurer.measure(tick.label, labels)
-            val labelX = xx - label.size.width / 2f
-            if (labelX >= previousLabelRight + labelGap && labelX + label.size.width <= endLabelX - labelGap) {
-                drawText(label, topLeft = Offset(labelX, labelY))
-                previousLabelRight = labelX + label.size.width
-            }
-        }
-        val path = Path()
-        var endOfPreviousHour: Long? = null
-        for (hour in review.recordedHours) {
-            val yy = y(hour.activity.speedKmh)
-            val x0 = x(hour.startMs)
-            if (hour.startMs == endOfPreviousHour) path.lineTo(x0, yy) else path.moveTo(x0, yy)
-            path.lineTo(x(hour.endMs), yy)
-            endOfPreviousHour = hour.endMs
-        }
-        drawPixelTrace(path, Palette.Geo, width = if (showAxes) 2.dp else 1.dp)
     }
 }
 
@@ -631,47 +534,6 @@ private fun RoutePinLegend(pin: ReviewPin, label: String) {
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(icon, contentDescription = null, modifier = Modifier.size(16.dp))
         Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-    }
-}
-
-@Composable
-private fun AltitudePanel(altitude: AltitudeReview, sun: SunSchedule?, bands: List<ChartBand>) {
-    val title = "Высота от старта"
-    val modifier = Modifier.testTag("review-altitude")
-    val header: @Composable (@Composable () -> Unit) -> Unit = { controls ->
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            ElevationReading("Набор", "↑", altitude.ascentM, Modifier.weight(1f))
-            ElevationReading("Спуск", "↓", altitude.descentM, Modifier.weight(1f))
-            controls()
-        }
-    }
-    Panel(modifier, accent = Palette.Altitude, title = title, padding = PaddingValues(12.dp)) {
-        if (altitude.samples.isEmpty()) {
-            Text("Нет замеров высоты", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-        } else if (altitude.samples.size == 1) header({})
-        else LineChart(
-            series = listOf(ChartSeries(altitude.samples, Palette.Altitude, "высота")),
-            modifier = Modifier.fillMaxWidth().height(194.dp),
-            unit = "м", digits = 0, sun = sun, bands = bands, compactHeader = header,
-        )
-    }
-}
-
-@Composable
-private fun ElevationReading(label: String, arrow: String, meters: Double?, modifier: Modifier) {
-    Column(modifier) {
-        SectionLabel(label)
-        val value = buildAnnotatedString {
-            if (meters == null) append("—") else {
-                withStyle(SpanStyle(fontFamily = Fonts.Mono, fontSize = 0.56.em)) { append("$arrow ") }
-                append(reviewReading(Fmt.num(meters, 0) to "м"))
-            }
-        }
-        Text(
-            value, color = Palette.Altitude,
-            style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 33.sp),
-            maxLines = 1, softWrap = false,
-        )
     }
 }
 

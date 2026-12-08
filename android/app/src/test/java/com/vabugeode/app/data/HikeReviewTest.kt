@@ -2,6 +2,8 @@ package com.vabugeode.app.data
 
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
+import com.vabugeode.app.ui.screens.HikeMeasurementKind
+import com.vabugeode.app.ui.screens.hikeMeasurementData
 import java.time.ZoneId
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
@@ -32,11 +34,37 @@ class HikeReviewTest {
         assertEquals(1000, review.activity.paceSeconds)
         assertEquals(3, review.hourCount)
         assertEquals(1000, review.hour(0).activity.paceSeconds)
-        assertEquals(3.6, review.fastestHourKmh, .001)
+        assertEquals(3.6, review.hour(0).activity.speedKmh, .001)
         assertEquals(3_600_000L, review.hour(1).activity.stoppedMs)
         assertNull(review.hour(1).activity.paceSeconds)
         assertEquals(0L, review.hour(2).activity.knownMs)
         assertEquals(3_600_000L, review.stops.single().startMs)
+    }
+
+    @Test
+    fun measurementSummariesUseRecordedValuesAndExcludeUnknownSpeed() {
+        val track = listOf(
+            point(0, 0).copy(tempRaw = -0.2, battPercent = 80),
+            point(60, 60).copy(tempRaw = Double.NaN, battPercent = 79),
+            point(120, 60).copy(tempRaw = 1.0, battPercent = 99, battV = 0.0),
+            point(180, 90).copy(tempRaw = 0.5, measurementGap = true),
+            point(240, 150).copy(tempRaw = 0.6, battPercent = 84),
+            point(300, 210).copy(tempRaw = 25.0, battPercent = 100, relativeAltitudeM = 1200.0),
+        )
+        val review = reviewHike(track, 0, 240_000, 1.0)
+        val data = hikeMeasurementData(track, review).measurements.associateBy { it.kind }
+        val temperature = data.getValue(HikeMeasurementKind.TEMPERATURE)
+        val speed = data.getValue(HikeMeasurementKind.SPEED)
+        val battery = data.getValue(HikeMeasurementKind.BATTERY)
+
+        assertEquals("−0,2…+1,0 °C", temperature.value)
+        assertEquals(listOf(120_000L), temperature.breaks)
+        assertEquals("3,6 км/ч", speed.value)
+        assertEquals(listOf(3.6, 0.0, 3.6), speed.points.map { it.second })
+        assertEquals(listOf(210_000L), speed.breaks)
+        assertEquals("+4 п.п.", battery.value)
+        assertEquals(listOf(80.0, 79.0, 80.0, 84.0), battery.points.map { it.second })
+        assertTrue(review.altitude.samples.all { it.first <= 240_000 })
     }
 
     @Test

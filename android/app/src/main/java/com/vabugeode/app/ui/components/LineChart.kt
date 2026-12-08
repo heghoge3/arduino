@@ -58,11 +58,14 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
+import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.round
 
@@ -94,9 +97,12 @@ internal fun LineChart(
     showBackground: Boolean = true,
     recentScale: RecentChartScale? = null,
     compactHeader: (@Composable (controls: @Composable () -> Unit) -> Unit)? = null,
+    timeBounds: LongRange? = null,
+    sampleBreaks: List<Long> = emptyList(),
+    holdLevel: Boolean = false,
 ) {
     val measurer = rememberTextMeasurer()
-    val restarts = remember(bands) { bands.filter { it.restart }.map { it.endMs }.sorted() }
+    val restarts = remember(bands, sampleBreaks) { (bands.filter { it.restart }.map { it.endMs } + sampleBreaks).sorted() }
     var touchX by remember { mutableStateOf<Float?>(null) }
     // Линия прорисовывается слева направо один раз — при первом показе графика
     val reveal = remember { Animatable(0f) }
@@ -109,8 +115,9 @@ internal fun LineChart(
         else Canvas(modifier) {}
         return
     }
-    val fullStart = recentScale?.startMs ?: all.minOf { it.first }
-    val fullEnd = max(recentScale?.endMs ?: all.maxOf { it.first }, fullStart + 60_000)
+    val fullStart = recentScale?.startMs ?: timeBounds?.first ?: all.minOf { it.first }
+    val minimumDuration = if (timeBounds == null) 60_000L else 1L
+    val fullEnd = max(recentScale?.endMs ?: timeBounds?.last ?: all.maxOf { it.first }, fullStart + minimumDuration)
     val fullSpan = fullEnd - fullStart
     var viewport by remember(fullStart) { mutableStateOf(ChartViewport()) }
     val minimumSpan = max(1.0 / 64, min(60_000.0 / fullSpan, 1.0))
@@ -312,13 +319,35 @@ internal fun LineChart(
                 drawLine(
                     grid.copy(alpha = 0.22f), Offset(left, yy), Offset(left + w, yy), strokeWidth = 1f,
                 )
-                val label = Fmt.num(v, if (step < 1) 1 else 0)
+                val decimals = ceil(-log10(step)).toInt().coerceIn(0, 6)
+                val label = Fmt.num(v, decimals)
                 val tl = measurer.measure(label, axisStyle)
                 drawText(tl, topLeft = Offset(left - tl.size.width - 6.dp.toPx(), yy - tl.size.height / 2))
                 v += step
             }
             // Подпись, которая налезла бы на предыдущую, пропускаем (узкий экран, длинный поход)
             var lastRight = Float.NEGATIVE_INFINITY
+            var endLabelX = left + w
+            if (timeBounds != null) {
+                val first = Instant.ofEpochMilli(t0).atZone(zone)
+                val last = Instant.ofEpochMilli(t1).atZone(zone)
+                val labelFormat = when {
+                    first.year != last.year -> dateWithYearAxis
+                    t1 - t0 >= 172_800_000L -> dateAxis
+                    first.toLocalDate() != last.toLocalDate() -> dateTimeAxis
+                    t1 - t0 < 60_000L -> secondsAxis
+                    else -> timeAxis
+                }
+                val startLabel = measurer.measure(labelFormat.format(first), axisStyle)
+                val endLabel = measurer.measure(labelFormat.format(last), axisStyle)
+                val labelY = top + h + 4.dp.toPx()
+                drawText(startLabel, topLeft = Offset(left, labelY))
+                lastRight = left + startLabel.size.width
+                if (left + w - endLabel.size.width > lastRight + 6.dp.toPx()) {
+                    endLabelX = left + w - endLabel.size.width
+                    drawText(endLabel, topLeft = Offset(endLabelX, labelY))
+                }
+            }
             for (tick in timeTicks) {
                 val xx = x(tick.timeMs)
                 if (xx > left && xx < left + w) {
@@ -326,7 +355,7 @@ internal fun LineChart(
                 }
                 val tl = measurer.measure(tick.label, axisStyle)
                 val l = xx - tl.size.width / 2
-                if (l > left && xx + tl.size.width / 2 < left + w && l > lastRight + 6.dp.toPx()) {
+                if (l > left && xx + tl.size.width / 2 + 6.dp.toPx() < endLabelX && l > lastRight + 6.dp.toPx()) {
                     drawText(tl, topLeft = Offset(l, top + h + 4.dp.toPx()))
                     lastRight = l + tl.size.width
                 }
@@ -366,7 +395,7 @@ internal fun LineChart(
         val stepped = recentScale != null
         val edge = if (stepped) 2.dp.toPx() else 0f
         clipRect(left = left - edge, top = top, right = left + (w + edge) * reveal.value, bottom = top + h) {
-            visibleSeries.forEach { s -> drawSeries(s, maxPts, ::x, ::y, top + h, restarts, compact = !showAxes, stepped = stepped) }
+            visibleSeries.forEach { s -> drawSeries(s, maxPts, ::x, ::y, top + h, restarts, compact = !showAxes, stepped = stepped || holdLevel, holdLevel = holdLevel) }
         }
 
         // Ползунок
@@ -457,9 +486,16 @@ private fun DrawScope.drawSeries(
     restarts: List<Long>,
     compact: Boolean,
     stepped: Boolean,
+    holdLevel: Boolean,
 ) {
-    val pts = downsample(s.points, maxPts, restarts)
-    if (pts.isEmpty() || !stepped && pts.size < 2) return
+    val pts = downsample(s.points, maxPts, restarts, holdLevel)
+    if (pts.isEmpty()) return
+    pts.forEachIndexed { index, point ->
+        if ((index == 0 || point.breakBefore) && (index == pts.lastIndex || pts[index + 1].breakBefore)) {
+            drawCircle(s.color, 1.8.dp.toPx(), Offset(x(point.t), y(point.v)))
+        }
+    }
+    if (!stepped && pts.size < 2) return
     val line = Path()
     val fill = Path()
     var started = false
@@ -470,7 +506,7 @@ private fun DrawScope.drawSeries(
     fun snap(value: Float) = round(value / pixel) * pixel
     for (p in pts) {
         val xx = x(p.t)
-        val yy = if (stepped) snap(y(p.v)) else y(p.v)
+        val yy = if (stepped && !holdLevel) snap(y(p.v)) else y(p.v)
         if (!started || p.breakBefore) {
             if (started) {
                 fill.lineTo(lastX, baseY)
@@ -482,7 +518,7 @@ private fun DrawScope.drawSeries(
             segStartX = xx
             started = true
         } else if (stepped) {
-            val stepX = snap((lastX + xx) / 2).coerceIn(lastX, xx)
+            val stepX = if (holdLevel) xx else snap((lastX + xx) / 2).coerceIn(lastX, xx)
             line.lineTo(stepX, lastY)
             line.lineTo(stepX, yy)
             line.lineTo(xx, yy)
@@ -513,6 +549,12 @@ private fun DrawScope.drawSeries(
     )
 }
 
+private val dateWithYearAxis = DateTimeFormatter.ofPattern("dd.MM.yy")
+private val dateAxis = DateTimeFormatter.ofPattern("dd.MM")
+private val dateTimeAxis = DateTimeFormatter.ofPattern("dd.MM HH:mm")
+private val secondsAxis = DateTimeFormatter.ofPattern("HH:mm:ss")
+private val timeAxis = DateTimeFormatter.ofPattern("HH:mm")
+
 internal val pixelTraceStep = 1.5.dp
 
 internal fun DrawScope.drawPixelTrace(path: Path, color: Color, width: Dp = 1.dp) {
@@ -527,7 +569,7 @@ private class ChartPt(val t: Long, val v: Double, val breakBefore: Boolean)
  * Прореживание по времени: среднее в корзинах одинаковой длительности.
  * Разрыв рисуем только там, где он был в исходных данных (а не из-за редкой записи на стоянке).
  */
-private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>): List<ChartPt> {
+private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>, holdLevel: Boolean): List<ChartPt> {
     if (points.isEmpty()) return emptyList()
     val t0 = points.first().first
     val span = max(1L, points.last().first - t0)
@@ -544,7 +586,10 @@ private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: 
         while (j < points.size && (j == i || (points[j].first <= bucketEnd && !chartHasGap(points[j - 1].first, points[j].first, restarts)))) {
             sumV += points[j].second; sumT += points[j].first; n++; j++
         }
-        out.add(ChartPt(sumT / n, sumV / n, brk))
+        if (holdLevel) {
+            val (time, value) = points[j - 1]
+            out.add(ChartPt(time, value, brk))
+        } else out.add(ChartPt(sumT / n, sumV / n, brk))
         i = j
     }
     return out
