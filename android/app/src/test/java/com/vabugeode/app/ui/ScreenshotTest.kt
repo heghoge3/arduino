@@ -588,8 +588,19 @@ class ScreenshotTest {
         compose.onNodeWithText("Километр 1").assertIsDisplayed()
 
         compose.mainClock.autoAdvance = true
+        val mapButton = compose.onNodeWithContentDescription("Развернуть карту")
+        mapButton.performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Закрыть карту").assertIsDisplayed()
+        capture("completed-review-map-expanded", withDialog = true)
+        compose.onNodeWithContentDescription("Закрыть карту").performClick()
+        compose.onNodeWithContentDescription("Закрыть карту").assertDoesNotExist()
         val slider = compose.onNodeWithContentDescription("Время на треке")
+        val quality = compose.onNodeWithText("Качество GPS")
+        compose.onNodeWithText("Пунктир · оценка без GPS").assertDoesNotExist()
+        quality.performScrollTo().performClick()
         compose.onNodeWithText("Пунктир · оценка без GPS").assertExists()
+        quality.performClick()
+        capture("completed-review-route-card")
         slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.14f) }
         compose.onRoot().performTouchInput { swipeUp(startY = height * .84f, endY = height * .69f, durationMillis = 450) }
         compose.mainClock.advanceTimeBy(500)

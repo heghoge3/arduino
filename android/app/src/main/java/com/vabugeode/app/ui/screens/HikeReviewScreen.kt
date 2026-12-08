@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
@@ -32,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
@@ -88,6 +90,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.AltitudeReview
 import com.vabugeode.app.data.HikeActivity
@@ -455,33 +459,72 @@ internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope
 @OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeReview, route: HikeReplay) {
-    Panel(title = "Трек", accent = Palette.TextFaint.copy(alpha = 0.68f), padding = PaddingValues(start = 0.dp, end = 0.dp, top = 6.dp, bottom = 8.dp)) {
-        if (route.lines.isEmpty() && route.stops.isEmpty() && marks.none { it.lat != null && it.lon != null }) {
+    val hasMarks = marks.any { it.lat != null && it.lon != null }
+    if (route.lines.isEmpty() && route.stops.isEmpty() && !hasMarks) {
+        Column(Modifier.fillMaxWidth().readingPanelSurface()) {
+            Text("Маршрут", Modifier.padding(start = 12.dp, top = 10.dp), style = MaterialTheme.typography.titleMedium)
             Text("Маршрут не записан", Modifier.padding(12.dp), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            return@Panel
         }
-        var progress by rememberSaveable(review.startMs, review.endMs) { mutableFloatStateOf(1f) }
-        val selectedMs = review.startMs + (progress.toDouble() * review.durationMs).roundToLong()
-        val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
-        Box(Modifier.fillMaxWidth().height(285.dp)) {
+        return
+    }
+
+    var progress by rememberSaveable(review.startMs, review.endMs) { mutableFloatStateOf(1f) }
+    var expanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
+    var qualityExpanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
+    val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
+    val selectedMs = review.startMs + (progress.toDouble() * review.durationMs).roundToLong()
+    val cursor = HikeMapCursor(route, selectedMs)
+    val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
+    val estimated = route.lines.any { it.estimated }
+    val bySteps = route.lines.any { it.source == PositionSource.PDR }
+    val gpsCount = remember(track) { track.count { it.src == PositionSource.GPS && it.isRoutePoint() } }
+    val spoofCount = remember(track) { track.count { it.spoofLat != null && it.spoofLon != null } }
+
+    Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
+        Box(Modifier.fillMaxWidth().height(354.dp)) {
             TrackMap(
                 track, marks, Modifier.matchParentSize(),
-                cursor = HikeMapCursor(route, selectedMs), insideScrollablePage = true,
+                cursor = cursor, insideScrollablePage = true, onReviewExpand = { expanded = true }, sharedBaseMap = baseMap,
             )
             stop?.let {
                 Text(
                     "Стоянка · ${Fmt.duration(it.endMs - it.startMs)}",
-                    Modifier.padding(8.dp).readingPanelSurface().padding(horizontal = 8.dp, vertical = 5.dp),
+                    Modifier.padding(start = 8.dp, top = 55.dp).readingPanelSurface().padding(horizontal = 8.dp, vertical = 5.dp),
                     style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
                 )
             }
         }
-        if (review.durationMs > 0) {
-            val multiDay = review.durationMs >= 86_400_000L
-            val selectedTime = Fmt.time(selectedMs)
-            val selectedLabel = if (multiDay) Fmt.dateTime(selectedMs) else selectedTime
-            Column(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, top = if (multiDay) 26.dp else 14.dp)) {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+            if (route.lines.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.Top,
+                ) {
+                    Text("Скорость", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+                    Column(Modifier.weight(1f).padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Box(Modifier.fillMaxWidth().height(5.dp).background(
+                            Brush.horizontalGradient(listOf(reviewSpeedColor(2.0), reviewSpeedColor(4.0), reviewSpeedColor(6.0))), CircleShape,
+                        ))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("2", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                            Text("4", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                            Text("6 км/ч", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                        }
+                    }
+                }
+            }
+
+            if (review.durationMs > 0) {
+                HorizontalDivider(color = Palette.Outline)
+                val multiDay = review.durationMs >= 86_400_000L
+                val selectedTime = Fmt.time(selectedMs)
+                val selectedLabel = if (multiDay) Fmt.dateTime(selectedMs) else selectedTime
+                Text("Ход похода", Modifier.padding(top = 10.dp), style = MaterialTheme.typography.titleSmall, color = Palette.Text)
+                Row(
+                    Modifier.fillMaxWidth().padding(top = if (multiDay) 22.dp else 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
+                ) {
                     Text(Fmt.time(review.startMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                     Slider(
                         progress, { progress = it }, Modifier.weight(1f).semantics {
@@ -490,12 +533,14 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
                         },
                         thumb = {
                             Box(Modifier.size(14.dp).background(Palette.Geo, CircleShape), contentAlignment = Alignment.Center) {
-                                Column(
-                                    Modifier.wrapContentSize(unbounded = true).offset(y = if (multiDay) (-27).dp else (-21).dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                ) {
-                                    if (multiDay) Text(Fmt.dayMonth(selectedMs), style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                                    Text(selectedTime, style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+                                if (progress in 0.001f..0.999f) {
+                                    Column(
+                                        Modifier.wrapContentSize(unbounded = true).offset(y = if (multiDay) (-22).dp else (-15).dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        if (multiDay) Text(Fmt.dayMonth(selectedMs), style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                                        Text(selectedTime, style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+                                    }
                                 }
                             }
                         },
@@ -508,34 +553,40 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
                     Text(Fmt.time(review.endMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
             }
-        }
-        if (route.lines.isNotEmpty()) {
-            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Box(Modifier.fillMaxWidth().height(5.dp).background(
-                    Brush.horizontalGradient(listOf(reviewSpeedColor(2.0), reviewSpeedColor(4.0), reviewSpeedColor(6.0))), CircleShape,
-                ))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("≤ 2", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                    Text("4", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                    Text("≥ 6 км/ч", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+
+            HorizontalDivider(color = Palette.Outline)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 42.dp)
+                    .clickable(role = Role.Button) { qualityExpanded = !qualityExpanded }
+                    .semantics { stateDescription = if (qualityExpanded) "Развёрнуто" else "Свёрнуто" },
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val qualityColor = if (estimated || bySteps || spoofCount > 0 || gpsCount == 0) Palette.Warn else Palette.Geo
+                Box(Modifier.size(8.dp).background(qualityColor, CircleShape))
+                Text("Качество GPS", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+                Icon(
+                    if (qualityExpanded) Icons.Filled.KeyboardArrowUp else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    contentDescription = null, modifier = Modifier.size(18.dp), tint = Palette.Text,
+                )
+            }
+            if (qualityExpanded) {
+                Column(Modifier.padding(bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Точек GPS: $gpsCount", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                    if (bySteps) Text("Тонкая линия · по шагам", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                    if (estimated) Text("Пунктир · оценка без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                    if (spoofCount > 0) Text("Непроверенные точки: $spoofCount", style = MaterialTheme.typography.labelSmall, color = Palette.Bad)
                 }
             }
         }
-        FlowRow(Modifier.padding(horizontal = 12.dp, vertical = 3.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            if (route.lines.isNotEmpty()) {
-                Text("▶ Старт", fontSize = 11.sp, color = Palette.Geo)
-                Text("■ Финиш", fontSize = 11.sp, color = Palette.Text)
-            }
-            if (route.stops.isNotEmpty()) Text("Ⅱ Стоянка > 10 мин", fontSize = 11.sp, color = Palette.Warn)
-            if (route.lines.any { it.source == PositionSource.PDR }) {
-                Text("Тонкая линия · по шагам", fontSize = 11.sp, color = Palette.TextDim)
-            }
-            if (route.lines.any { it.estimated }) {
-                Text("Пунктир · оценка без GPS", fontSize = 11.sp, color = Palette.TextDim)
-            }
-            val spoofCount = track.count { it.spoofLat != null && it.spoofLon != null }
-            if (spoofCount > 0) Text("● Непроверено $spoofCount", fontSize = 11.sp, color = Palette.Bad)
-            if (marks.any { it.lat != null && it.lon != null }) Text("● Метки", fontSize = 11.sp, color = Palette.TextDim)
+    }
+
+    if (expanded) {
+        Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            TrackMap(
+                track, marks, Modifier.fillMaxSize().padding(10.dp).readingPanelSurface(accent = Palette.TextFaint),
+                cursor = cursor, onReviewExpand = { expanded = false }, expandedReview = true, sharedBaseMap = baseMap,
+            )
         }
     }
 }
@@ -590,7 +641,7 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
             cursor.route.stops.mapNotNull { stop -> stop.position?.let { ReplayPoint(stop.startMs, it.lat, it.lon) } }
         }
     }
-    Canvas(modifier.background(Palette.SurfaceHigh)) {
+    Canvas(modifier.background(reviewMapGround)) {
         if (reference.isEmpty()) return@Canvas
         val first = reference.first()
         val originY = mercatorY(first.lat)
@@ -604,18 +655,10 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
         val scale = minOf((size.width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
             (size.height - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
         if (scale <= 0) return@Canvas
-        val cell = reviewRouteStep.toPx() / scale
         fun position(p: ReplayPoint) = Offset(
             (size.width / 2 + (x(p) - (minX + maxX) / 2) * scale).toFloat(),
             (size.height / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
         )
-        val grid = Palette.Outline.copy(alpha = 0.45f)
-        for (i in 1..9) {
-            val xx = size.width * i / 10
-            val yy = size.height * i / 10
-            drawLine(grid, Offset(xx, 0f), Offset(xx, size.height))
-            drawLine(grid, Offset(0f, yy), Offset(size.width, yy))
-        }
         fun path(points: List<ReplayPoint>) = Path().apply {
             points.forEachIndexed { i, point ->
                 val p = position(point)
@@ -630,8 +673,8 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
         cursor.route.lines.forEach { line ->
             if (line.estimated) drawPath(path(line.points), muted, style = gapStroke)
             else {
-                val stroke = Stroke(reviewRouteWidth(line.source).toPx(), cap = StrokeCap.Square, join = StrokeJoin.Miter)
-                drawPath(path(line.stepped(cell).points), muted, style = stroke)
+                val stroke = Stroke(reviewRouteWidth(line.source).toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                drawPath(path(line.points), muted, style = stroke)
             }
         }
         cursor.route.linesUntil(cursor.timeMs).forEach { original ->
@@ -639,7 +682,7 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
                 drawPath(path(original.points), reviewSpeedColor(original.points.first().speedKmh), style = gapStroke)
                 return@forEach
             }
-            val line = original.stepped(cell)
+            val line = original
             val width = reviewRouteWidth(line.source).toPx()
             for (i in 1 until line.points.size) {
                 val a = line.points[i - 1]
@@ -648,7 +691,7 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
                 val to = position(b)
                 if (from == to) continue
                 drawLine(Brush.linearGradient(listOf(reviewSpeedColor(a.speedKmh), reviewSpeedColor(b.speedKmh)), from, to),
-                    from, to, strokeWidth = width, cap = StrokeCap.Square)
+                    from, to, strokeWidth = width, cap = StrokeCap.Round)
             }
         }
         fun pin(point: ReplayPoint, kind: ReviewPin) {

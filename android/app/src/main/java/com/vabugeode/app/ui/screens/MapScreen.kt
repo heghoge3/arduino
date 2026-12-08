@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.filled.Satellite
@@ -21,6 +22,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.ZoomOutMap
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +57,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -63,6 +67,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
@@ -98,7 +103,9 @@ import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.expressions.Expression
+import org.maplibre.android.style.layers.BackgroundLayer
 import org.maplibre.android.style.layers.CircleLayer
+import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
@@ -111,8 +118,6 @@ import org.maplibre.geojson.LineString
 import org.maplibre.geojson.Point
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.pow
-import kotlin.math.roundToInt
 
 /**
  * Онлайн-стиль — только если офлайн-файл региона не загружен (см. OfflineMap).
@@ -246,7 +251,7 @@ fun MapLegend(spoofCount: Int) {
 }
 
 /** Подложка карты */
-private enum class BaseMap(val title: String) { SCHEME("Схема"), SATELLITE("Спутник"), HYBRID("Гибрид") }
+internal enum class BaseMap(val title: String) { SCHEME("Схема"), SATELLITE("Спутник"), HYBRID("Гибрид") }
 
 /** На JVM-тестах (Robolectric) нативной карты нет — рисуем заглушку */
 private val mapAvailable = Build.FINGERPRINT != "robolectric"
@@ -254,9 +259,40 @@ private val mapAvailable = Build.FINGERPRINT != "robolectric"
 internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long)
 
 internal val reviewMapInset = 20.dp
-internal val reviewRouteStep = 3.dp
-internal val reviewPinSize = 24.dp
-internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSource.GPS) 2.dp else 1.5.dp
+internal val reviewMapGround = Color(0xFF101A20)
+internal val reviewPinSize = 20.dp
+internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSource.GPS) 2.5.dp else 1.7.dp
+
+@Composable
+private fun ReviewMapHeader(
+    onExpand: () -> Unit,
+    expanded: Boolean,
+    onFit: (() -> Unit)? = null,
+    baseMapLabel: String? = null,
+    onBaseMapChange: () -> Unit = {},
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text("Маршрут", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+        if (baseMapLabel != null) {
+            IconButton(onClick = onBaseMapChange) {
+                Icon(Icons.Filled.Layers, baseMapLabel, Modifier.size(21.dp), tint = Palette.Text)
+            }
+        }
+        if (expanded && onFit != null) {
+            IconButton(onClick = onFit) {
+                Icon(Icons.Filled.ZoomOutMap, "Весь маршрут", Modifier.size(21.dp), tint = Palette.Text)
+            }
+        }
+        IconButton(onClick = onExpand) {
+            val label = if (expanded) "Закрыть карту" else "Развернуть карту"
+            Icon(if (expanded) Icons.Filled.Close else Icons.Filled.ZoomOutMap, label, Modifier.size(21.dp), tint = Palette.Text)
+        }
+    }
+    HorizontalDivider(color = Palette.Outline)
+}
 
 /**
  * Карта трека: GPS сплошной, по шагам пунктир, ложные точки подмены красным, метки.
@@ -273,10 +309,16 @@ internal fun TrackMap(
     onPickStart: ((Double,Double)->Unit)? = null,
     cursor: HikeMapCursor? = null,
     insideScrollablePage: Boolean = false,
+    onReviewExpand: (() -> Unit)? = null,
+    expandedReview: Boolean = false,
+    sharedBaseMap: MutableState<BaseMap>? = null,
 ) {
     if (!mapAvailable) {
         if (cursor != null) {
-            ReplayMapPreview(cursor, modifier)
+            Column(modifier) {
+                onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
+                ReplayMapPreview(cursor, Modifier.weight(1f).fillMaxWidth())
+            }
             return
         }
         Box(modifier.border(1.dp, Palette.Outline), contentAlignment = Alignment.Center) {
@@ -296,12 +338,10 @@ internal fun TrackMap(
     var follow by remember { mutableStateOf(false) }
     var fitted by remember { mutableStateOf(false) }
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
-    var routeZoom by remember { mutableIntStateOf(0) }
     val topPx = with(LocalDensity.current) { topInset.dp.roundToPx() }
     val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
     val reviewing = cursor != null
     val replayTime by rememberUpdatedState(cursor?.timeMs)
-    val routeCell = 2 * Math.PI * reviewRouteStep.value / (512 * 2.0.pow(routeZoom))
     val reviewFitPoints = remember(cursor?.route, marks) {
         cursor?.route?.let { route ->
             route.lines.flatMap { it.points }.map { LatLng(it.lat, it.lon) }.ifEmpty {
@@ -339,7 +379,6 @@ internal fun TrackMap(
             m.uiSettings.isRotateGesturesEnabled = false
             m.uiSettings.isLogoEnabled = false
             m.uiSettings.isAttributionEnabled = false
-            m.addOnCameraIdleListener { routeZoom = m.cameraPosition.zoom.roundToInt() }
         }
         onDispose {
             lifecycle.removeObserver(observer)
@@ -352,7 +391,8 @@ internal fun TrackMap(
     // Подложка: спутник или схема (офлайн-файлы), без файлов — онлайн-схема
     val hasSat = remember { OfflineMap.available(context, OfflineMap.Kind.SATELLITE) }
     val hasScheme = remember { OfflineMap.available(context, OfflineMap.Kind.SCHEME) }
-    var mode by rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
+    val localBaseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
+    var mode by (sharedBaseMap ?: localBaseMap)
     if (!hasSat) mode = BaseMap.SCHEME
     LaunchedEffect(map, mode, reviewing, gradientIndices.size) {
         val m = map ?: return@LaunchedEffect
@@ -366,6 +406,7 @@ internal fun TrackMap(
         }
         val builder = if (json != null) Style.Builder().fromJson(json) else Style.Builder().fromUri(STYLE_URL)
         m.setStyle(builder) { s ->
+            if (reviewing && mode == BaseMap.SCHEME) applyReviewBasemap(s)
             setupLayers(s, reviewing, gradientIndices.size)
             style = s
         }
@@ -384,21 +425,20 @@ internal fun TrackMap(
         val m = map ?: return@LaunchedEffect
         if (mapSize.width <= 2 * reviewInsetPx || mapSize.height <= 2 * reviewInsetPx || reviewFitPoints.isEmpty()) return@LaunchedEffect
         fitReviewTrack(m, reviewFitPoints, reviewInsetPx)
-        routeZoom = m.cameraPosition.zoom.roundToInt()
     }
-    LaunchedEffect(style, cursor?.route, routeCell) {
+    LaunchedEffect(style, cursor?.route) {
         val source = style?.getSourceAs<GeoJsonSource>("track") ?: return@LaunchedEffect
         val route = cursor?.route ?: return@LaunchedEffect
         val features = withContext(Dispatchers.Default) {
             route.lines.map { line ->
                 if (line.estimated) line.asGapFeature()
-                else lineFeature(line.stepped(routeCell).points.map { Point.fromLngLat(it.lon, it.lat) },
+                else lineFeature(line.points.map { Point.fromLngLat(it.lon, it.lat) },
                     if (line.source == PositionSource.GPS) "gps" else "pdr")
             }
         }
         source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
-    LaunchedEffect(style, cursor?.route, marks, gradientIndices, routeCell) {
+    LaunchedEffect(style, cursor?.route, marks, gradientIndices) {
         val s = style ?: return@LaunchedEffect
         val route = cursor?.route ?: return@LaunchedEffect
         var previousCuts: List<Long>? = null
@@ -408,7 +448,7 @@ internal fun TrackMap(
                 val points = route.lines[index].points
                 timeMs.coerceIn(points.first().tsMs, points.last().tsMs)
             }
-            updateReviewLayers(s, HikeMapCursor(route, timeMs), marks, gradientIndices, routeCell, cuts, previousCuts)
+            updateReviewLayers(s, HikeMapCursor(route, timeMs), marks, gradientIndices, cuts, previousCuts)
             previousCuts = cuts
         }
     }
@@ -419,69 +459,77 @@ internal fun TrackMap(
         }
     }
 
-    Box(modifier) {
-        AndroidView(
-            factory = { viewContext ->
-                if (insideScrollablePage) TrackMapTouchContainer(viewContext, mapView) else mapView
-            },
-            modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
-        )
-        Column(
-            Modifier.align(Alignment.BottomEnd).padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            if (hasSat) {
-                // По кругу: схема → спутник → гибрид (гибрид — только если есть схема для дорог и подписей)
-                SmallFloatingActionButton(
-                    onClick = {
-                        mode = when (mode) {
-                            BaseMap.SCHEME -> BaseMap.SATELLITE
-                            BaseMap.SATELLITE -> if (hasScheme) BaseMap.HYBRID else BaseMap.SCHEME
-                            BaseMap.HYBRID -> BaseMap.SCHEME
-                        }
-                    },
-                    containerColor = if (mode != BaseMap.SCHEME) Palette.Geo else Palette.SurfaceHigh,
-                    contentColor = if (mode != BaseMap.SCHEME) Palette.Bg else Palette.Text,
-                ) { Icon(if (mode == BaseMap.HYBRID) Icons.Filled.Layers else Icons.Filled.Satellite, "Подложка: ${mode.title}") }
-            }
-            if (track.any { it.spoofLat != null }) {
-                SmallFloatingActionButton(
-                    onClick = { follow = false; fitSpoof(map, track, topPx) },
-                    containerColor = Palette.BadBg, contentColor = Palette.Bad,
-                ) { Text("!", fontFamily = Fonts.Pixel, fontSize = 24.sp) }
-            }
-            SmallFloatingActionButton(
-                onClick = {
-                    follow = false
-                    if (reviewing) map?.let { fitReviewTrack(it, reviewFitPoints, reviewInsetPx) }
-                    else fitTrack(map, track, topPx)
-                },
-                containerColor = Palette.SurfaceHigh, contentColor = Palette.Text,
-            ) { Icon(Icons.Filled.ZoomOutMap, "Весь трек") }
-            if (me != null) {
-                SmallFloatingActionButton(
-                    onClick = { follow = !follow },
-                    containerColor = if (follow) Palette.Geo else Palette.SurfaceHigh,
-                    contentColor = if (follow) Palette.Bg else Palette.Text,
-                ) { Icon(Icons.Filled.MyLocation, "Следовать") }
-            }
+    val changeBaseMap: () -> Unit = {
+        mode = when (mode) {
+            BaseMap.SCHEME -> BaseMap.SATELLITE
+            BaseMap.SATELLITE -> if (hasScheme) BaseMap.HYBRID else BaseMap.SCHEME
+            BaseMap.HYBRID -> BaseMap.SCHEME
         }
-        Row(
-            Modifier.align(Alignment.BottomStart).padding(start = 8.dp, end = 72.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text(
-                when {
-                    mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
-                    OfflineMap.available(context) -> "© OpenStreetMap · офлайн"
-                    else -> "© OpenStreetMap · онлайн"
+    }
+    val fit: () -> Unit = {
+        follow = false
+        if (reviewing) map?.let { fitReviewTrack(it, reviewFitPoints, reviewInsetPx) }
+        else fitTrack(map, track, topPx)
+    }
+    Column(modifier) {
+        onReviewExpand?.let {
+            ReviewMapHeader(it, expandedReview, fit, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().background(reviewMapGround)) {
+            AndroidView(
+                factory = { viewContext ->
+                    if (insideScrollablePage) TrackMapTouchContainer(viewContext, mapView) else mapView
                 },
-                fontSize = 10.sp, color = Palette.TextDim,
+                modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
             )
-            val attachedMap = map
-            if (attachedMap != null) {
-                IconButton(onClick = { AttributionDialogManager(context, attachedMap).onClick(mapView) }) {
-                    Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
+            Column(
+                Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                if (hasSat && onReviewExpand == null) {
+                    SmallFloatingActionButton(
+                        onClick = changeBaseMap,
+                        containerColor = if (mode != BaseMap.SCHEME) Palette.Geo else Palette.SurfaceHigh,
+                        contentColor = if (mode != BaseMap.SCHEME) Palette.Bg else Palette.Text,
+                    ) { Icon(if (mode == BaseMap.HYBRID) Icons.Filled.Layers else Icons.Filled.Satellite, "Подложка: ${mode.title}") }
+                }
+                if (track.any { it.spoofLat != null }) {
+                    SmallFloatingActionButton(
+                        onClick = { follow = false; fitSpoof(map, track, topPx) },
+                        containerColor = Palette.BadBg, contentColor = Palette.Bad,
+                    ) { Text("!", fontFamily = Fonts.Pixel, fontSize = 24.sp) }
+                }
+                if (onReviewExpand == null) {
+                    SmallFloatingActionButton(onClick = fit, containerColor = Palette.SurfaceHigh, contentColor = Palette.Text) {
+                        Icon(Icons.Filled.ZoomOutMap, "Весь трек")
+                    }
+                }
+                if (me != null) {
+                    SmallFloatingActionButton(
+                        onClick = { follow = !follow },
+                        containerColor = if (follow) Palette.Geo else Palette.SurfaceHigh,
+                        contentColor = if (follow) Palette.Bg else Palette.Text,
+                    ) { Icon(Icons.Filled.MyLocation, "Следовать") }
+                }
+            }
+            Row(
+                Modifier.align(Alignment.BottomStart).padding(start = 8.dp, end = 72.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    when {
+                        mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
+                        reviewing -> "© OpenStreetMap"
+                        OfflineMap.available(context) -> "© OpenStreetMap · офлайн"
+                        else -> "© OpenStreetMap · онлайн"
+                    },
+                    fontSize = 10.sp, color = Palette.TextDim,
+                )
+                val attachedMap = map
+                if (attachedMap != null) {
+                    IconButton(onClick = { AttributionDialogManager(context, attachedMap).onClick(mapView) }) {
+                        Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
+                    }
                 }
             }
         }
@@ -520,8 +568,8 @@ private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int) {
             PropertyFactory.lineColor(hex(if (reviewing) Palette.TextFaint else Palette.Geo)),
             PropertyFactory.lineOpacity(if (reviewing) 0.38f else 1f),
             PropertyFactory.lineWidth(if (reviewing) reviewRouteWidth(PositionSource.GPS).value else 4f),
-            PropertyFactory.lineCap(if (reviewing) Property.LINE_CAP_SQUARE else Property.LINE_CAP_ROUND),
-            PropertyFactory.lineJoin(if (reviewing) Property.LINE_JOIN_MITER else Property.LINE_JOIN_ROUND),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+            PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
         ).apply { setFilter(Expression.eq(Expression.get("src"), "gps")) }
     )
     if (reviewing) setupReviewLayers(s, gradientSlots)
@@ -615,10 +663,35 @@ private fun markFeatures(marks: List<Mark>) = marks.mapNotNull { m ->
     }
 }
 
-internal fun reviewSpeedColor(speedKmh: Double) = if (speedKmh <= 4) {
-    lerp(Palette.Cold, Palette.Humidity, ((speedKmh - 2) / 2).toFloat().coerceIn(0f, 1f))
-} else {
-    lerp(Palette.Humidity, Palette.Warn, ((speedKmh - 4) / 2).toFloat().coerceIn(0f, 1f))
+private fun applyReviewBasemap(style: Style) {
+    style.getLayerAs<BackgroundLayer>("background")?.setProperties(PropertyFactory.backgroundColor(hex(reviewMapGround)))
+    for (id in listOf("earth", "landuse_residential")) {
+        style.getLayerAs<FillLayer>(id)?.setProperties(PropertyFactory.fillColor(hex(reviewMapGround)))
+    }
+    style.getLayerAs<FillLayer>("landcover_wood")?.setProperties(
+        PropertyFactory.fillColor("#192D28"), PropertyFactory.fillPattern(""), PropertyFactory.fillOpacity(0.9f),
+    )
+    for (id in listOf("landuse_park", "landuse_urban_green")) {
+        style.getLayerAs<FillLayer>(id)?.setProperties(PropertyFactory.fillColor("#192D28"))
+    }
+    style.getLayerAs<FillLayer>("water")?.setProperties(PropertyFactory.fillColor("#112B43"))
+    for (id in listOf("waterway", "water_stream", "water_river")) {
+        style.getLayerAs<LineLayer>(id)?.setProperties(PropertyFactory.lineColor("#18384D"))
+    }
+    for (id in listOf("highway_path", "highway_minor", "highway_major_subtle", "roads_other", "roads_minor", "roads_minor_service")) {
+        style.getLayerAs<LineLayer>(id)?.setProperties(PropertyFactory.lineColor("#33434B"))
+    }
+    for (id in listOf("highway_major_casing", "highway_motorway_casing", "roads_major", "roads_highway")) {
+        style.getLayerAs<LineLayer>(id)?.setProperties(PropertyFactory.lineColor("#46565D"))
+    }
+}
+
+internal fun reviewSpeedColor(speedKmh: Double): Color {
+    val slow = Color(0xFF3D83F5)
+    val moderate = Color(0xFF3CE8D5)
+    val fast = Color(0xFF8BF46D)
+    return if (speedKmh <= 4) lerp(slow, moderate, ((speedKmh - 2) / 2).toFloat().coerceIn(0f, 1f))
+    else lerp(moderate, fast, ((speedKmh - 4) / 2).toFloat().coerceIn(0f, 1f))
 }
 
 internal enum class ReviewPin(val image: String) { START("review-start"), FINISH("review-finish"), STOP("review-stop") }
@@ -626,26 +699,36 @@ internal enum class ReviewPin(val image: String) { START("review-start"), FINISH
 internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
     val scale = 4
     val pixels = reviewPinSize.value.toInt() * scale
-    // MapLibre uses bitmap density to keep the symbol's logical size at 24 dp.
+    // MapLibre uses bitmap density to keep the logical symbol size.
     val icon = Bitmap.createBitmap(pixels, pixels, Bitmap.Config.ARGB_8888).apply { density = 160 * scale }
     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    paint.color = when (pin) {
-        ReviewPin.START -> Palette.Geo
-        ReviewPin.FINISH -> Palette.Text
-        ReviewPin.STOP -> Palette.Warn
-    }.toArgb()
     android.graphics.Canvas(icon).apply {
         scale(scale.toFloat(), scale.toFloat())
-        drawRoundRect(1f, 1f, 23f, 23f, 4f, 4f, paint)
-        paint.color = Palette.Bg.toArgb()
         when (pin) {
-            ReviewPin.START -> drawPath(android.graphics.Path().apply {
-                moveTo(8f, 6f); lineTo(18f, 12f); lineTo(8f, 18f); close()
-            }, paint)
-            ReviewPin.FINISH -> drawRect(7f, 7f, 17f, 17f, paint)
+            ReviewPin.START -> {
+                paint.color = reviewMapGround.toArgb()
+                drawCircle(10f, 10f, 5f, paint)
+                paint.color = Palette.Geo.toArgb()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 1.5f
+                drawCircle(10f, 10f, 5f, paint)
+            }
+            ReviewPin.FINISH -> {
+                paint.color = Palette.Text.toArgb()
+                drawRect(4f, 4f, 5.5f, 17f, paint)
+                for (row in 0..2) for (column in 0..3) {
+                    paint.color = if ((row + column) % 2 == 0) Palette.Text.toArgb() else reviewMapGround.toArgb()
+                    val x = 5.5f + column * 2.5f
+                    val y = 4f + row * 2.5f
+                    drawRect(x, y, x + 2.5f, y + 2.5f, paint)
+                }
+            }
             ReviewPin.STOP -> {
-                drawRect(7f, 6f, 10f, 18f, paint)
-                drawRect(14f, 6f, 17f, 18f, paint)
+                paint.color = Palette.Warn.toArgb()
+                drawCircle(10f, 10f, 7f, paint)
+                paint.color = reviewMapGround.toArgb()
+                drawRoundRect(7f, 6f, 9f, 14f, .5f, .5f, paint)
+                drawRoundRect(11f, 6f, 13f, 14f, .5f, .5f, paint)
             }
         }
     }
@@ -667,11 +750,11 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int) {
     s.addLayer(visibleGap)
     s.addLayer(LineLayer("review-gps", "review-route").withProperties(
         PropertyFactory.lineColor(color), PropertyFactory.lineWidth(reviewRouteWidth(PositionSource.GPS).value),
-        PropertyFactory.lineCap(Property.LINE_CAP_SQUARE), PropertyFactory.lineJoin(Property.LINE_JOIN_MITER),
+        PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     ).apply { setFilter(Expression.eq(Expression.get("src"), "gps")) })
     s.addLayer(LineLayer("review-pdr", "review-route").withProperties(
         PropertyFactory.lineColor(color), PropertyFactory.lineWidth(reviewRouteWidth(PositionSource.PDR).value),
-        PropertyFactory.lineJoin(Property.LINE_JOIN_MITER),
+        PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     ).apply { setFilter(Expression.eq(Expression.get("src"), "pdr")) })
 
     repeat(gradientSlots) { i ->
@@ -679,7 +762,7 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int) {
         s.addSource(GeoJsonSource(id, GeoJsonOptions().withLineMetrics(true)))
         s.addLayer(LineLayer(id, id).withProperties(
             PropertyFactory.lineWidth(reviewRouteWidth(PositionSource.GPS).value),
-            PropertyFactory.lineCap(Property.LINE_CAP_SQUARE), PropertyFactory.lineJoin(Property.LINE_JOIN_MITER),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
         ))
     }
     for (pin in ReviewPin.entries) s.addImage(pin.image, reviewPinBitmap(pin))
@@ -709,7 +792,7 @@ private data class ReviewLayers(
 
 private suspend fun updateReviewLayers(
     s: Style, cursor: HikeMapCursor, marks: List<Mark>, gradientIndices: List<Int>,
-    cell: Double, cuts: List<Long>, previousCuts: List<Long>?,
+    cuts: List<Long>, previousCuts: List<Long>?,
 ) {
     val layers = withContext(Dispatchers.Default) {
         fun pin(point: ReplayPoint, kind: ReviewPin) = Feature.fromGeometry(Point.fromLngLat(point.lon, point.lat)).apply {
@@ -718,7 +801,7 @@ private suspend fun updateReviewLayers(
         val gradients = buildMap {
             gradientIndices.forEachIndexed { slot, index ->
                 if (previousCuts?.get(slot) == cuts[slot]) return@forEachIndexed
-                val line = cursor.route.lines[index].until(cuts[slot])?.stepped(cell)
+                val line = cursor.route.lines[index].until(cuts[slot])
                 put(slot, line?.let {
                     val stops = it.gradientStops().map { (progress, speed) -> Expression.stop(progress, hex(reviewSpeedColor(speed))) }
                     val ramp = Expression.interpolate(Expression.linear(), Expression.lineProgress(), *stops.toTypedArray())
@@ -737,7 +820,7 @@ private suspend fun updateReviewLayers(
                     add(visible.asGapFeature())
                     continue
                 }
-                val line = visible.stepped(cell)
+                val line = visible
                 val source = if (line.source == PositionSource.GPS) "gps" else "pdr"
                 for (i in 1 until line.points.size) {
                     val from = line.points[i - 1]
