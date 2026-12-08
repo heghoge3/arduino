@@ -105,6 +105,7 @@ private enum class Tab(val title: String, val icon: ImageVector) {
 @Composable
 internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
+    var openHikeId by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var achievements by rememberSaveable {mutableStateOf(openAchievements>0)}
     LaunchedEffect(openAchievements){if(openAchievements>0)achievements=true}
@@ -166,8 +167,15 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     }
                     Text(if(settings)"Настройки" else "Достижения", style = MaterialTheme.typography.titleLarge, color = Palette.Text)
                 } else {
-                    Spacer(Modifier.width(8.dp))
-                    Logo()
+                    if (tab == Tab.HIKES && openHikeId != null) {
+                        IconButton(onClick = { openHikeId = null }, modifier = Modifier.size(48.dp)) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
+                        }
+                        Logo(size = 17.sp)
+                    } else {
+                        Spacer(Modifier.width(8.dp))
+                        Logo()
+                    }
                 }
                 ConnectionIndicator(
                     if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
@@ -201,7 +209,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     })
                     Tab.MAP -> MapScreen(vm, padding, onAdded = ::toast)
                     Tab.CHARTS -> ChartsScreen(vm, padding)
-                    Tab.HIKES -> HikesScreen(vm, padding) { achievements = true }
+                    Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { openHikeId = it }) { achievements = true }
                     Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }
                 }
             }

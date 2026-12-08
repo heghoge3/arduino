@@ -54,7 +54,7 @@ class HikeReviewTest {
     }
 
     @Test
-    fun gpsPaceChangesWithinAnHourAndRestartsAfterStopsAndMissingMeasurements() {
+    fun placesStopAtRecordedDistanceAndSkipsMissingMeasurements() {
         val offsets = listOf(0.0, .0005, .0010, .0020, .0030, .0030, .0030, .0045, .0060, .0070)
         val track = offsets.mapIndexed { minute, offset ->
             point(minute * 60, 0).copy(
@@ -63,18 +63,13 @@ class HikeReviewTest {
                 measurementGap = minute == 8,
             )
         }
-        val trace = checkNotNull(reviewHike(track, 0, 540_000, .75).paceTrace)
-        val (before, after) = trace.runs
-        val stop = trace.stops.single()
+        val review = reviewHike(track, 0, 540_000, .75)
+        val stop = review.paceStops.single()
         assertEquals(300_000L, stop.startMs)
         assertEquals(360_000L, stop.endMs)
-        assertEquals(before.last().meters, stop.meters, .001)
-        assertEquals(240_000L, before.last().timeMs)
-        assertEquals(480_000L, after.first().timeMs)
-        assertEquals(before.last().meters, after.first().meters, .001)
-        assertTrue(before.first().secondsPerKm > before.last().secondsPerKm)
-        assertEquals(after.first().secondsPerKm, after.last().secondsPerKm)
-        assertEquals(540.0, after.first().secondsPerKm.toDouble(), 2.0)
+        assertEquals(distanceM(60.0, 30.0, 60.003, 30.0), stop.meters, .001)
+        assertEquals(distanceM(60.0, 30.0, 60.004, 30.0), review.activity.meters, .001)
+
     }
 
     @Test

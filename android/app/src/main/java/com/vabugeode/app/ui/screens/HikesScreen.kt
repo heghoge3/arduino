@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -40,6 +39,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -48,13 +48,13 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -129,18 +129,26 @@ private fun HikeSummary.timeLabels(): Pair<String, String> {
 
 /** Вкладка «Походы»: список сохранённых в телефоне походов и экран одного похода. */
 @Composable
-fun HikesScreen(vm: AppViewModel, contentPadding: PaddingValues, onAchievements:()->Unit={}) {
+internal fun HikesScreen(
+    vm: AppViewModel,
+    contentPadding: PaddingValues,
+    openId: String?,
+    onOpenHike: (String?) -> Unit,
+    onAchievements: () -> Unit,
+) {
     val hikes by vm.hikes.collectAsStateWithLifecycle()
     val achievements by vm.achievements.progress.collectAsStateWithLifecycle()
-    var openId by rememberSaveable { mutableStateOf<String?>(null) }
     var demoExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val list = hikes ?: return Waiting(contentPadding, "Читаем базу походов")
     val (recorded, demo) = remember(list) { list.partition { !it.demo } }
     val showDemo = demoExpanded ?: recorded.isEmpty()
     val open = openId?.let { id -> list.firstOrNull { it.id() == id } }
+    LaunchedEffect(openId, open) {
+        if (openId != null && open == null) onOpenHike(null)
+    }
     if (open != null) {
-        BackHandler { openId = null }
-        HikeDetail(vm, open, contentPadding) { openId = null }
+        BackHandler { onOpenHike(null) }
+        HikeDetail(vm, open, contentPadding) { onOpenHike(null) }
         return
     }
 
@@ -166,7 +174,7 @@ fun HikesScreen(vm: AppViewModel, contentPadding: PaddingValues, onAchievements:
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         }
         items(recorded, key = { it.id() }) { hike ->
-            HikeCard(hike) { openId = hike.id() }
+            HikeCard(hike) { onOpenHike(hike.id()) }
         }
         if (demo.isNotEmpty()) item {
             Row(
@@ -186,7 +194,7 @@ fun HikesScreen(vm: AppViewModel, contentPadding: PaddingValues, onAchievements:
             }
         }
         if (showDemo) items(demo, key = { it.id() }) { hike ->
-            HikeCard(hike) { openId = hike.id() }
+            HikeCard(hike) { onOpenHike(hike.id()) }
         }
     }
 }
@@ -376,30 +384,20 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Spacer(Modifier.height(4.dp))
-        Row(verticalAlignment = Alignment.Top) {
-            IconButton(onClick = onClose, modifier = Modifier.size(headerButtonSize)) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
-            }
-            Column(
-                Modifier.weight(1f).padding(start = 4.dp, top = titleInset, end = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                Text(h.title(), style = titleStyle, color = Palette.Text)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        h.headingDate(completed), Modifier.weight(1f, fill = false).alignByBaseline(),
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
-                    )
-                    if (completed) {
-                        Text("· завершён", Modifier.alignByBaseline(), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    }
+        Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+            Row(verticalAlignment = Alignment.Top) {
+                Text(h.title(), Modifier.weight(1f, fill = false).padding(top = titleInset), style = titleStyle, color = Palette.Geo)
+                IconButton(onClick = { rename = true }, modifier = Modifier.size(headerButtonSize)) {
+                    Icon(Icons.Filled.Edit, "Переименовать поход", Modifier.size(20.dp), tint = Palette.Geo)
                 }
-                if (!completed) h.label(current)?.let { HikeStatus(it) }
             }
-            IconButton(onClick = { rename = true }, modifier = Modifier.size(headerButtonSize)) {
-                Icon(Icons.Filled.Edit, "Переименовать поход", Modifier.size(20.dp), tint = Palette.Geo)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(h.headingDate(completed), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                if (completed) {
+                    Text("· завершён", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                }
             }
+            if (!completed) h.label(current)?.let { HikeStatus(it) }
         }
 
         if (completed) CompletedHikeReview(h, data, pdr.strideCm / 100.0)

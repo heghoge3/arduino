@@ -46,7 +46,6 @@ import com.vabugeode.app.App
 import com.vabugeode.app.data.ActivitySample
 import com.vabugeode.app.data.AltitudeReview
 import com.vabugeode.app.data.HikeReview
-import com.vabugeode.app.data.hikePaceTrace
 import com.vabugeode.app.data.toTrackPoint
 import com.vabugeode.app.data.trackKm
 import com.vabugeode.app.demo.DemoDevice
@@ -562,7 +561,7 @@ class ScreenshotTest {
         compose.waitUntil(10_000) {
             ShadowLooper.idleMainLooper()
             compose.mainClock.advanceTimeBy(100)
-            compose.onAllNodesWithText("Средний темп ходьбы", ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Темп ходьбы", ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
         }
         compose.mainClock.advanceTimeBy(850)
         val speedChart = hasContentDescription("График скорости по часам")
@@ -576,36 +575,17 @@ class ScreenshotTest {
         compose.onNode(glass and androidx.compose.ui.test.hasText("33%")).assertIsDisplayed()
         capture("completed-review-summary")
 
-        val hourlyChart = compose.onNodeWithContentDescription("График темпа по часам").assertIsDisplayed()
-        compose.onNodeWithText("Стоянка").assertDoesNotExist()
-        capture("pace-trace-hours")
-        compose.onNodeWithText("Все интервалы (3)").performClick()
-        compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithText("Стоянка").assertIsDisplayed()
-        compose.onNodeWithText("17:23 мин/км").assertIsDisplayed()
-        compose.onNodeWithText("13:33 мин/км").assertIsDisplayed()
-        capture("completed-review-intervals")
-        compose.onNodeWithText("Все интервалы (3)").performClick()
-        compose.mainClock.advanceTimeBy(250)
-        hourlyChart.performTouchInput { click(Offset(width * 0.30f, height * 0.5f)) }
-        compose.mainClock.advanceTimeBy(250)
-        compose.onNode(SemanticsMatcher("Точный темп на участке графика") { node ->
-            node.config.getOrElse(SemanticsProperties.Text) { emptyList() }.any {
-                it.text.matches(Regex("10:[0-5][0-9] · [0-9]+:[0-5][0-9] мин/км"))
-            }
-        }).assertIsDisplayed()
-        hourlyChart.performTouchInput { click(Offset(width * 0.60f, height * 0.5f)) }
-        compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithText("11:00–12:00 · Стоянка · 1 ч 00 мин").assertIsDisplayed()
-        capture("pace-trace-stop")
-        compose.onNodeWithText("По километрам").performClick()
-        compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
+        val chart = compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
+        compose.onNodeWithText("По часам").assertDoesNotExist()
         compose.onNodeWithText("Километр 1").assertDoesNotExist()
+        capture("hike-review-kilometer-points")
+        chart.performTouchInput { click(Offset(width * .15f, height * .48f)) }
+        compose.mainClock.advanceTimeBy(250)
+        chart.assertIsDisplayed()
+        capture("hike-review-kilometer-selection")
         compose.onNodeWithText("Все интервалы (8)").performClick()
         compose.mainClock.advanceTimeBy(250)
         compose.onNodeWithText("Километр 1").assertIsDisplayed()
-        capture("pace-trace-kilometers")
 
         compose.mainClock.autoAdvance = true
         val slider = compose.onNodeWithContentDescription("Время на треке")
@@ -675,7 +655,7 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w320dp-h720dp-xhdpi")
-    fun paceTraceTapDistinguishesStopsFromMissingData() {
+    fun kilometerPaceShowsExactIntervalOnTap() {
         val zone = ZoneId.systemDefault()
         val start = LocalDateTime.parse("2026-11-29T10:00").atZone(zone).toInstant().toEpochMilli()
         val minute = 60_000L
@@ -687,57 +667,34 @@ class ScreenshotTest {
         )
         val review = HikeReview(
             start, start + 30 * minute, samples, emptyList(), AltitudeReview(emptyList(), null, null), zone,
-            paceTrace = hikePaceTrace(samples),
+            fromTrack = true,
         )
         compose.setContent { VabuTheme { PaceHistory(review) } }
-        val chart = compose.onNodeWithContentDescription("График темпа по часам").assertIsDisplayed()
-        chart.performTouchInput { click(Offset(width * .46f, height * .48f)) }
-        compose.onNodeWithText("10:10–10:15 · Стоянка · 5 мин").assertIsDisplayed()
-        chart.performTouchInput { click(Offset(width * .71f, height * .48f)) }
-        compose.onNodeWithText("Нет данных", substring = true).assertIsDisplayed()
-        capture("pace-trace-gap")
-
-        compose.onNodeWithText("По километрам").performClick()
-        val distanceChart = compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
-        distanceChart.performTouchInput { click(Offset(width * .50f, height * .48f)) }
-        compose.onNodeWithText("8:20 мин/км", substring = true).assertIsDisplayed()
+        val chart = compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
+        chart.performTouchInput { click(Offset(width * .50f, height * .48f)) }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Км 1 · 11:40 мин/км"))
+            .assertIsDisplayed()
         compose.onNodeWithText("Все интервалы (2)").performClick()
-        compose.onNodeWithText("Километр 1").assertIsDisplayed()
+        compose.onNodeWithText("11:40 мин/км").assertIsDisplayed()
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "w320dp-h720dp-xhdpi")
-    fun legacyHourlyPaceAcrossMidnightKeepsTheIntervalValueOnTap() {
+    fun legacyPaceKeepsTheOriginalIntervalValueOnTap() {
         val zone = ZoneId.systemDefault()
-        val start = LocalDateTime.parse("2026-11-29T23:00").atZone(zone).toInstant().toEpochMilli()
         val hour = 3_600_000L
         val samples = listOf(
-            ActivitySample(start, start + hour, 3_600.0),
-            ActivitySample(start + hour, start + 2 * hour, 0.0),
-            ActivitySample(start + 2 * hour, start + 2 * hour + hour / 2, 1_800.0),
-            ActivitySample(start + 2 * hour + hour / 2, start + 3 * hour, 0.0),
-            ActivitySample(start + 26 * hour, start + 27 * hour, 4_000.0),
+            ActivitySample(0, hour, 3_600.0),
+            ActivitySample(hour, 2 * hour, 0.0),
+            ActivitySample(2 * hour, 2 * hour + hour / 2, 1_800.0),
+            ActivitySample(26 * hour, 27 * hour, 4_000.0),
         )
-        val review = HikeReview(start, start + 27 * hour, samples, emptyList(), AltitudeReview(emptyList(), null, null), zone)
-        compose.setContent {
-            VabuTheme { PaceHistory(review) }
-        }
-        val chart = compose.onNodeWithContentDescription("График темпа по часам").assertIsDisplayed()
-        compose.onNodeWithText("Все интервалы (27)").assertIsDisplayed()
-        capture("pace-legacy-intervals")
-        chart.performTouchInput { click(Offset(width * .55f, height * .45f)) }
-        compose.onNodeWithText("Нет данных", substring = true).assertIsDisplayed()
-        chart.performTouchInput { click(Offset(width * .985f, height * .45f)) }
-        compose.onNodeWithText("1 декабря, 01:00–02:00 · 15:00 мин/км").assertIsDisplayed()
-        capture("hourly-pace-multi-day-selected")
-        compose.onNodeWithText("Все интервалы (27)").performClick()
-        compose.onNodeWithText("Стоянка").assertIsDisplayed()
-        compose.onNodeWithText("30 ноября, 01:00–02:00").assertIsDisplayed()
-        compose.onAllNodesWithText("16:40 мин/км").assertCountEquals(2)
-        compose.onNodeWithText("По километрам").performClick()
-        compose.onNodeWithContentDescription("График темпа по километрам")
-            .performTouchInput { click(Offset(width * .61f, height * .48f)) }
-        compose.onNodeWithText("· 16:40 мин/км", substring = true).assertIsDisplayed()
+        val review = HikeReview(0, 27 * hour, samples, emptyList(), AltitudeReview(emptyList(), null, null), zone)
+        compose.setContent { VabuTheme { PaceHistory(review) } }
+        val chart = compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
+        chart.performTouchInput { click(Offset(width * .61f, height * .48f)) }
+        compose.onNode(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "3,6–5,4 км · 16:40 мин/км"))
+            .assertIsDisplayed()
     }
 
     @Test
@@ -782,8 +739,9 @@ class ScreenshotTest {
             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
         val back = compose.onNodeWithContentDescription("Назад к походам")
             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
-        org.junit.Assert.assertTrue(back.right <= title.left && title.right <= edit.left)
-        org.junit.Assert.assertEquals(back.top, edit.top, 1f)
+        org.junit.Assert.assertTrue(title.right <= edit.left + 1f)
+        org.junit.Assert.assertTrue(back.bottom <= title.top)
+        org.junit.Assert.assertTrue(title.top in edit.top..edit.center.y)
         org.junit.Assert.assertEquals(title.left, date.left, 1f)
         org.junit.Assert.assertTrue(title.bottom <= date.top)
     }

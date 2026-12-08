@@ -38,15 +38,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.SegmentedButton
-import androidx.compose.material3.SegmentedButtonDefaults
-import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -124,7 +120,6 @@ import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.ZoneId
-import java.time.Instant
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
@@ -343,21 +338,10 @@ private fun ReviewLegend(text: String, color: Color) {
     }
 }
 
-private enum class PaceMode(val title: String, val chartLabel: String) {
-    HOURS("По часам", "График темпа по часам"),
-    KILOMETERS("По километрам", "График темпа по километрам"),
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun PaceHistory(review: HikeReview) {
-    var mode by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(PaceMode.HOURS) }
-    val hourly = mode == PaceMode.HOURS
-    val count = if (hourly) review.hourCount else review.kilometerCount
+    val count = review.kilometerCount
     val average = review.activity.paceSeconds?.let(Fmt::pace)
-    val zone = ZoneId.systemDefault()
-    val crossesDate = Instant.ofEpochMilli(review.startMs).atZone(zone).toLocalDate() !=
-        Instant.ofEpochMilli(review.endMs).atZone(zone).toLocalDate()
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
             Row(
@@ -366,8 +350,8 @@ internal fun PaceHistory(review: HikeReview) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    SectionLabel("Средний темп ходьбы")
-                    Text("Без учёта стоянок", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    SectionLabel("Темп ходьбы")
+                    Text("Средний без стоянок", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
                 Text(
                     if (average == null) buildAnnotatedString { append("—") } else reviewReading(average to "мин/км"),
@@ -376,32 +360,11 @@ internal fun PaceHistory(review: HikeReview) {
                     color = Palette.Geo,
                 )
             }
-            Spacer(Modifier.height(9.dp))
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                // Keep distance on the left and clock time on the right, as on the hike summary.
-                val modes = listOf(PaceMode.KILOMETERS, PaceMode.HOURS)
-                modes.forEachIndexed { index, option ->
-                    SegmentedButton(
-                        selected = mode == option,
-                        onClick = { mode = option },
-                        shape = SegmentedButtonDefaults.itemShape(index, modes.size, RoundedCornerShape(7.dp)),
-                        colors = SegmentedButtonDefaults.colors(
-                            activeContainerColor = Palette.SurfaceHigh,
-                            activeContentColor = Palette.Geo,
-                            activeBorderColor = Palette.Geo.copy(alpha = 0.6f),
-                            inactiveContainerColor = Palette.Surface,
-                            inactiveContentColor = Palette.TextDim,
-                            inactiveBorderColor = Palette.Outline,
-                        ),
-                        icon = {},
-                    ) { Text(option.title, style = MaterialTheme.typography.labelMedium) }
-                }
-            }
             Spacer(Modifier.height(8.dp))
-            key(mode) { HikePaceHistoryChart(review, hourly, zone, mode.chartLabel) }
+            HikePaceHistoryChart(review)
         }
 
-        if (count > 0) key(mode) {
+        if (count > 0) {
             var expanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
             HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
             Row(
@@ -420,22 +383,9 @@ internal fun PaceHistory(review: HikeReview) {
             }
             if (expanded) PaceHoursList(Modifier.heightIn(max = 146.dp)) {
                 items(count) { index ->
-                    val label: String
-                    val pace: Int?
-                    val stopped: Boolean
-                    if (hourly) {
-                        val hour = review.hour(index)
-                        label = paceHourLabel(hour, crossesDate, zone)
-                        pace = hour.activity.paceSeconds
-                        stopped = hour.isFullStop
-                    } else {
-                        val from = index * METERS_PER_KILOMETER
-                        val to = minOf(from + METERS_PER_KILOMETER, review.activity.meters)
-                        label = if (to - from >= METERS_PER_KILOMETER) "Километр ${index + 1}"
-                            else "${index}–${Fmt.num(to / METERS_PER_KILOMETER, 2)} км"
-                        pace = review.paceBetweenDistances(from, to)
-                        stopped = false
-                    }
+                    val interval = review.kilometer(index)
+                    val label = if (interval.toMeters - interval.fromMeters >= METERS_PER_KILOMETER) "Километр ${index + 1}"
+                        else "${index}–${Fmt.num(interval.toMeters / METERS_PER_KILOMETER, 2)} км"
                     HorizontalDivider(color = Palette.Outline)
                     Row(
                         Modifier.fillMaxWidth().padding(vertical = 7.dp),
@@ -444,9 +394,9 @@ internal fun PaceHistory(review: HikeReview) {
                     ) {
                         Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                         Text(
-                            pace?.let { "${Fmt.pace(it)} мин/км" } ?: if (stopped) "Стоянка" else "Нет данных",
+                            interval.seconds?.let { "${Fmt.pace(it)} мин/км" } ?: "Нет данных",
                             style = MaterialTheme.typography.labelMedium,
-                            color = if (stopped) Palette.Warn else Palette.Text,
+                            color = Palette.Text,
                             textAlign = TextAlign.End,
                         )
                     }

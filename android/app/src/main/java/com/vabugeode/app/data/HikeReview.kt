@@ -33,6 +33,10 @@ internal data class AltitudeReview(
 
 internal data class ActivitySample(val startMs: Long, val endMs: Long, val meters: Double)
 
+internal data class PaceStopInterval(val startMs: Long, val endMs: Long, val meters: Double)
+
+internal data class KilometerPace(val fromMeters: Double, val toMeters: Double, val seconds: Int?)
+
 internal class HikeReview(
     val startMs: Long,
     val endMs: Long,
@@ -40,11 +44,26 @@ internal class HikeReview(
     val stops: List<HikeStop>,
     val altitude: AltitudeReview,
     zone: ZoneId,
-    val paceTrace: HikePaceTrace? = null,
+    fromTrack: Boolean = false,
 ) {
     val durationMs = endMs - startMs
     val activity = activityBetween(startMs, endMs)
-    val paceSummarySamples: List<ActivitySample> get() = if (paceTrace == null) samples else emptyList()
+    val paceSummarySamples: List<ActivitySample> = if (fromTrack) emptyList() else samples
+    val paceStops = buildList<PaceStopInterval> {
+        var distance = 0.0
+        for (sample in samples) {
+            if (sample.meters > 0) {
+                distance += sample.meters
+            } else {
+                val previous = lastOrNull()
+                if (previous != null && previous.endMs == sample.startMs) {
+                    set(lastIndex, previous.copy(endMs = sample.endMs))
+                } else {
+                    add(PaceStopInterval(sample.startMs, sample.endMs, distance))
+                }
+            }
+        }
+    }
     private val nextHour = Instant.ofEpochMilli(startMs).atZone(zone).truncatedTo(ChronoUnit.HOURS)
         .plusHours(1).toInstant().toEpochMilli()
     val hourCount = if (durationMs <= 0) 0 else
@@ -54,6 +73,12 @@ internal class HikeReview(
         .distinct().map(::hour).toList()
     val fastestHourKmh = recordedHours.maxOfOrNull { it.activity.speedKmh } ?: 0.0
     val kilometerCount = ceil(activity.meters / METERS_PER_KILOMETER).toInt()
+    fun kilometer(index: Int): KilometerPace {
+        val from = index * METERS_PER_KILOMETER
+        val to = minOf(from + METERS_PER_KILOMETER, activity.meters)
+        return KilometerPace(from, to, paceBetweenDistances(from, to))
+    }
+
     private val movingTimeByDistance by lazy {
         buildList {
             var distance = 0.0
@@ -152,7 +177,7 @@ internal fun reviewHike(
     finishStop()
     return HikeReview(
         startMs, endMs.coerceAtLeast(startMs), samples, stops, reviewAltitude(track, startMs), zone,
-        paceTrace = hikePaceTrace(samples),
+        fromTrack = true,
     )
 }
 
