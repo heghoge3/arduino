@@ -562,11 +562,13 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
         Instant.ofEpochMilli(review.startMs).atZone(zone).toLocalDate() !=
             Instant.ofEpochMilli(review.endMs).atZone(zone).toLocalDate()
     }
-    val selectedTime = Fmt.time(selectedMs)
-    val selectedLabel = if (crossesMidnight) {
-        val date = Instant.ofEpochMilli(selectedMs).atZone(zone).format(timelineDayFormat).trimEnd('.')
-        "$date · $selectedTime"
-    } else selectedTime
+    fun timeLabel(timeMs: Long): String {
+        val time = Fmt.time(timeMs, zone)
+        if (!crossesMidnight) return time
+        val date = Instant.ofEpochMilli(timeMs).atZone(zone).format(timelineDayFormat).trimEnd('.')
+        return "$date · $time"
+    }
+    val selectedLabel = timeLabel(selectedMs)
     val stops = remember(review, route) {
         route.stops.mapNotNull { stop ->
             val start = maxOf(stop.startMs, review.startMs)
@@ -613,9 +615,12 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
                 }
             },
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(Fmt.time(review.startMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            Text(Fmt.time(review.endMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(timeLabel(review.startMs), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            Text(
+                timeLabel(review.endMs), Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim, textAlign = TextAlign.End,
+            )
         }
     }
 }

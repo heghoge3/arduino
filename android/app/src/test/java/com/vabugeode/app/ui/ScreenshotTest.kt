@@ -621,7 +621,8 @@ class ScreenshotTest {
         compose.onNodeWithText("Финиш").assertExists()
         compose.onNodeWithText("Стоянка > 10 мин").assertExists()
         compose.onNodeWithText("Пунктир · оценка без GPS").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(" · 01:00", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(" · 22:00", substring = true).assertIsDisplayed()
+        compose.onAllNodesWithText(" · 01:00", substring = true).assertCountEquals(2)
         capture("completed-review-route-card")
         compose.onNodeWithText("Скорость, км/ч").performScrollTo().assertIsDisplayed()
         slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.14f) }
