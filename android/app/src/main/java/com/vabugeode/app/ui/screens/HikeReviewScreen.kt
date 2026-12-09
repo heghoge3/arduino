@@ -118,7 +118,7 @@ import java.util.Locale
 import kotlin.math.roundToInt
 import kotlin.math.roundToLong
 
-private data class CompletedReview(
+private data class HikeReviewContent(
     val review: HikeReview,
     val route: HikeReplay,
     val sun: SunSchedule?,
@@ -126,31 +126,37 @@ private data class CompletedReview(
 )
 
 @Composable
-internal fun CompletedHikeReview(hike: HikeSummary, data: Pair<List<TrackPoint>, List<Mark>>?, strideMeters: Double) {
-    val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
+internal fun HikeDetailsReview(
+    hike: HikeSummary,
+    data: Pair<List<TrackPoint>, List<Mark>>?,
+    strideMeters: Double,
+    completed: Boolean,
+    afterSummary: @Composable () -> Unit,
+) {
     val track = data?.first
-    val completed by produceState<CompletedReview?>(null, hike.startMs, end, track, strideMeters) {
+    val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
+    val result by produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters) {
         value = withContext(Dispatchers.Default) {
             track?.let {
                 val review = reviewHike(track, hike.startMs, end, strideMeters)
                 val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
                     SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
                 }
-                CompletedReview(review, hikeReplay(track, review.stops, strideMeters), sun, hikeMeasurementData(track, review))
+                HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, hikeMeasurementData(track, review))
             }
         }
     }
-    val result = completed
-    ReviewGlass(hike, end, result?.review?.activity)
-    if (result == null || data == null) {
+    val content = result
+    ReviewGlass(hike, end, content?.review?.activity)
+    afterSummary()
+    if (content == null || data == null) {
         Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         return
     }
-    val review = result.review
+    val review = content.review
     PaceHistory(review)
-    ReviewMap(data.first, data.second, review, result.route)
-
-    HikeMeasurements(result.measurements, review, result.sun)
+    ReviewMap(data.second, review, content.route, completed)
+    HikeMeasurements(content.measurements, review, content.sun)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -273,7 +279,7 @@ internal fun PaceHistory(review: HikeReview) {
         }
 
         if (count > 0) {
-            var expanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
+            var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
             HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 40.dp)
@@ -362,7 +368,7 @@ internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeReview, route: HikeReplay) {
+private fun ReviewMap(marks: List<Mark>, review: HikeReview, route: HikeReplay, completed: Boolean) {
     val hasMarks = marks.any { it.lat != null && it.lon != null }
     if (route.lines.isEmpty() && route.stops.isEmpty() && !hasMarks) {
         Column(Modifier.fillMaxWidth().readingPanelSurface()) {
@@ -372,11 +378,12 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
         return
     }
 
-    var progress by rememberSaveable(review.startMs, review.endMs) { mutableFloatStateOf(1f) }
-    var expanded by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(false) }
+    var replayTime by rememberSaveable(review.startMs) { mutableStateOf<Long?>(null) }
+    var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
-    val selectedMs = review.startMs + (progress.toDouble() * review.durationMs).roundToLong()
-    val cursor = HikeMapCursor(route, selectedMs)
+    val selectedMs = replayTime?.coerceIn(review.startMs, review.endMs) ?: review.endMs
+    val progress = if (review.durationMs > 0) ((selectedMs - review.startMs).toDouble() / review.durationMs).toFloat() else 1f
+    val cursor = HikeMapCursor(route, selectedMs, completed)
     val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
@@ -396,14 +403,16 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
 
     Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
         TrackMap(
-            track, marks, Modifier.fillMaxWidth().height(354.dp),
+            emptyList(), marks, Modifier.fillMaxWidth().height(354.dp),
             cursor = cursor, insideScrollablePage = true, onReviewExpand = { expanded = true },
             sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
         )
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             if (review.durationMs > 0) {
                 HorizontalDivider(color = Palette.Outline)
-                ReviewTimeline(review, route, progress, selectedMs) { progress = it }
+                ReviewTimeline(review, route, progress, selectedMs) {
+                    replayTime = if (it >= 1f) null else review.startMs + (it.toDouble() * review.durationMs).roundToLong()
+                }
             }
 
             HorizontalDivider(color = Palette.Outline)
@@ -414,7 +423,8 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
             ) {
                 if (route.lines.isNotEmpty()) {
                     RoutePinLegend(ReviewPin.START, "Старт")
-                    RoutePinLegend(ReviewPin.FINISH, "Финиш")
+                    if (completed) RoutePinLegend(ReviewPin.FINISH, "Финиш")
+                    else RoutePinLegend(ReviewPin.LATEST, "Последняя точка")
                 }
                 if (route.stops.any { it.position != null }) RoutePinLegend(ReviewPin.STOP, "Стоянка > 10 мин")
                 val style = MaterialTheme.typography.labelSmall
@@ -428,7 +438,7 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
     if (expanded) {
         Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             TrackMap(
-                track, marks, Modifier.fillMaxSize().padding(10.dp).readingPanelSurface(accent = Palette.TextFaint),
+                emptyList(), marks, Modifier.fillMaxSize().padding(10.dp).readingPanelSurface(accent = Palette.TextFaint),
                 cursor = cursor, onReviewExpand = { expanded = false }, expandedReview = true,
                 sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
             )
@@ -611,6 +621,6 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
             pin(ReplayPoint(stop.startMs, point.lat, point.lon), ReviewPin.STOP)
         }
         cursor.route.startPoint?.let { pin(it, ReviewPin.START) }
-        cursor.route.endPoint?.let { pin(it, ReviewPin.FINISH) }
+        cursor.route.endPoint?.let { pin(it, cursor.endPin) }
     }
 }

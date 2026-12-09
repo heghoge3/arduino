@@ -310,7 +310,9 @@ internal enum class BaseMap(val title: String) { SCHEME("Схема"), SATELLITE
 /** На JVM-тестах (Robolectric) нативной карты нет — рисуем заглушку */
 private val mapAvailable = Build.FINGERPRINT != "robolectric"
 
-internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long)
+internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long, val completed: Boolean = true) {
+    val endPin get() = if (completed) ReviewPin.FINISH else ReviewPin.LATEST
+}
 
 internal val reviewMapInset = 24.dp
 internal val reviewMapGround = Color(0xFF101A20)
@@ -399,6 +401,7 @@ internal fun TrackMap(
     val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
     val reviewing = cursor != null
     val replayTime by rememberUpdatedState(cursor?.timeMs)
+    val completed = cursor?.completed == true
     val reviewFitPoints = remember(cursor?.route, marks) {
         cursor?.route?.let { route ->
             route.lines.flatMap { it.points }.map { LatLng(it.lat, it.lon) }.ifEmpty {
@@ -481,7 +484,9 @@ internal fun TrackMap(
     LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx) {
         val m = map ?: return@LaunchedEffect
         if (mapSize.width <= 2 * reviewInsetPx || mapSize.height <= 2 * reviewInsetPx || reviewFitPoints.isEmpty()) return@LaunchedEffect
+        if (!completed && fitted) return@LaunchedEffect
         fitReviewTrack(m, reviewFitPoints, reviewInsetPx)
+        fitted = true
     }
     LaunchedEffect(style, cursor?.route) {
         val source = style?.getSourceAs<GeoJsonSource>("track") ?: return@LaunchedEffect
@@ -495,7 +500,7 @@ internal fun TrackMap(
         }
         source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
-    LaunchedEffect(style, cursor?.route, marks, gradientIndices) {
+    LaunchedEffect(style, cursor?.route, marks, gradientIndices, completed) {
         val s = style ?: return@LaunchedEffect
         val route = cursor?.route ?: return@LaunchedEffect
         var previousCuts: List<Long>? = null
@@ -505,7 +510,7 @@ internal fun TrackMap(
                 val points = route.lines[index].points
                 timeMs.coerceIn(points.first().tsMs, points.last().tsMs)
             }
-            updateReviewLayers(s, HikeMapCursor(route, timeMs), marks, gradientIndices, cuts, previousCuts)
+            updateReviewLayers(s, HikeMapCursor(route, timeMs, completed), marks, gradientIndices, cuts, previousCuts)
             previousCuts = cuts
         }
     }
@@ -738,6 +743,7 @@ internal enum class ReviewPin(
     val anchorY: Float = 0.5f,
 ) {
     START("review-start"),
+    LATEST("review-latest"),
     FINISH("review-finish", 28, anchorX = 0.175f, anchorY = 0.9f),
     STOP("review-stop", 22),
 }
@@ -759,6 +765,12 @@ internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
                 paint.style = Paint.Style.STROKE
                 paint.strokeWidth = 1.5f
                 drawCircle(10f, 10f, 5f, paint)
+            }
+            ReviewPin.LATEST -> {
+                paint.color = reviewMapGround.toArgb()
+                drawCircle(10f, 10f, 6f, paint)
+                paint.color = Palette.Geo.toArgb()
+                drawCircle(10f, 10f, 4f, paint)
             }
             ReviewPin.FINISH -> {
                 val flag = android.graphics.Path().apply {
@@ -920,7 +932,7 @@ private suspend fun updateReviewLayers(
                 stop.position?.let { add(pin(ReplayPoint(stop.startMs, it.lat, it.lon), ReviewPin.STOP)) }
             }
             cursor.route.startPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, ReviewPin.START)) }
-            cursor.route.endPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, ReviewPin.FINISH)) }
+            cursor.route.endPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, cursor.endPin)) }
         }
         ReviewLayers(gradients, overflow, pins, markFeatures(marks.filter { it.tsUtcMs <= cursor.timeMs }))
     }

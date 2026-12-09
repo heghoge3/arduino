@@ -41,6 +41,7 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -62,7 +63,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.achievements.AchievementCatalog
-import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.TrackPoint
@@ -70,7 +70,6 @@ import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.BigValue
-import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.SignalLamp
@@ -148,7 +147,9 @@ internal fun HikesScreen(
     }
     if (open != null) {
         BackHandler { onOpenHike(null) }
-        HikeDetail(vm, open, contentPadding) { onOpenHike(null) }
+        key(open.device, open.hike) {
+            HikeDetail(vm, open, contentPadding) { onOpenHike(null) }
+        }
         return
     }
 
@@ -323,21 +324,6 @@ private fun HikeStatus(label: HikeLabel) {
 }
 
 @Composable
-private fun HikeMetrics(h: HikeSummary) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Column(Modifier.weight(1f)) {
-            SectionLabel("Расстояние")
-            BigValue(Fmt.num(h.km), "км", Palette.Geo)
-        }
-        Column(Modifier.weight(1f)) {
-            SectionLabel("Длительность")
-            Spacer(Modifier.height(6.dp))
-            Text(Fmt.duration(h.endMs - h.startMs), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-        }
-    }
-}
-
-@Composable
 private fun HikeTimes(h: HikeSummary) {
     val (start, end) = h.timeLabels()
     Column {
@@ -360,7 +346,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val protected=selected.any{it.device==h.device&&it.hike==h.hike}
     // Перечитываем, когда в текущий поход дописались точки
-    val data by produceState<Pair<List<TrackPoint>, List<Mark>>?>(null, h.device, h.hike, h.points) {
+    val data by produceState<Pair<List<TrackPoint>, List<Mark>>?>(null, h.device, h.hike, h.points, h.endMs, h.marks) {
         value = vm.loadHike(h.device, h.hike)
     }
     var rename by remember { mutableStateOf(false) }
@@ -372,6 +358,11 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val pdr by vm.pdrSettings.collectAsStateWithLifecycle()
     val current = vm.repo.currentTransport.key == h.device && currentStart == h.hike * 1000
     val completed = h.phase == HikeStateMsg.ENDED || h.phase == null && !current
+    val paused = if (current && h.phase == HikeStateMsg.ACTIVE) {
+        val status by vm.repo.status.collectAsStateWithLifecycle()
+        val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+        fresh && status?.recording == false
+    } else false
     val headerButtonSize = 48.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 26.sp)
     val titleInset = with(LocalDensity.current) { ((headerButtonSize - titleStyle.lineHeight.toDp()) / 2).coerceAtLeast(0.dp) }
@@ -393,53 +384,42 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(h.headingDate(completed), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                if (completed) {
-                    Text("· завершён", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                }
+                Text(
+                    when {
+                        completed -> "· завершён"
+                        h.phase == HikeStateMsg.RECOVERY -> "· прерван"
+                        paused -> "· на паузе"
+                        h.phase == HikeStateMsg.ACTIVE -> "· в процессе"
+                        else -> "· не завершён"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (h.phase == HikeStateMsg.RECOVERY) Palette.Warn else Palette.TextDim,
+                )
             }
-            if (!completed) h.label(current)?.let { HikeStatus(it) }
         }
 
-        if (completed) CompletedHikeReview(h, data, pdr.strideCm / 100.0)
+        HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed) {
+            if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
+        }
 
-        Panel(title = if (completed) "Запись" else null, fill = Palette.Surface) {
-            if (completed) h.label(current)?.let { HikeStatus(it) }
-            else {
-                HikeMetrics(h)
-                Spacer(Modifier.height(6.dp))
-            }
+        Panel(title = "Запись", fill = Palette.Surface) {
+            if (completed || h.demo) h.label(current)?.let { HikeStatus(it) }
             HikeTimes(h)
             h.completedAtMs?.let { HikeField("Завершение", Fmt.dateTime(it)) }
             Spacer(Modifier.height(6.dp))
             HikeField("Температура", "${Fmt.num(h.tempMin)} … ${Fmt.num(h.tempMax)} °C", Palette.Temp)
-            HikeField("Метки", "${h.marks}")
+            HikeField("Метки", "${data?.second?.size ?: h.marks}")
             HikeField("Точек записано", "${h.points}")
         }
 
         if (!current && !protected) TermButton("✕ Удалить", Palette.Bad) { delete = true }
         if (!h.demo) HikeStatisticsControl(vm, h)
         if (current) {
-            HikeControls(vm.repo)
+            if (completed) HikeControls(vm.repo)
             if(!protected)Text("Последняя запись устройства защищена от удаления до следующего похода.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
         }
 
-        val d = data
-        if (d == null) {
-            if (!completed) Text("Загрузка…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-        } else {
-            val (track, marks) = d
-            if (!completed) {
-                Panel(accent = Palette.Outline, title = "Трек", padding = PaddingValues(start = 0.dp, end = 0.dp, top = 6.dp, bottom = 8.dp)) {
-                    TrackMap(track, marks, Modifier.fillMaxWidth().height(320.dp), insideScrollablePage = true)
-                    Row(Modifier.padding(horizontal = 12.dp)) { MapLegend() }
-                }
-                if (track.size >= 2) {
-                    val sun = remember(h.hike, track.size) {
-                        track.firstOrNull { !it.lat.isNaN() }?.let { p -> SunSchedule.compute(h.startMs, h.endMs, p.lat, p.lon) }
-                    }
-                    ChartsBody(track, h.startMs, sun, "Закат и температура")
-                }
-            }
+        data?.second?.let { marks ->
             SectionLabel("Метки | ${marks.size}", Modifier.padding(top = 4.dp))
             Column { marks.forEach { MarkLine(it, h.startMs) } }
         }

@@ -371,6 +371,22 @@ class ScreenshotTest {
         compose.onNodeWithText("Начать поход").assertIsEnabled().performClick()
         waitForState(HikeStateMsg.ACTIVE)
         val hike = vm.repo.lifecycle.value!!.hike
+        compose.onNodeWithText("Походы").performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            val number = vm.hikes.value?.firstOrNull { it.demo && it.hike == hike }?.number
+            number != null && compose.onAllNodesWithText("Поход $number").fetchSemanticsNodes().isNotEmpty()
+        }
+        val number = vm.hikes.value!!.first { it.demo && it.hike == hike }.number
+        compose.onNodeWithText("Поход $number").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithTag("review-glass").assertIsDisplayed()
+        compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+        compose.onNodeWithText("Завершить").assertIsEnabled()
+        capture("active-hike-controls")
+        compose.onNodeWithText("Главная").performClick()
+        compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithContentDescription("Настройки").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Сбой и перезапуск прибора").performScrollTo().performClick()
@@ -685,6 +701,80 @@ class ScreenshotTest {
         humidity.performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("Влажность · %").assertIsDisplayed()
         compose.onNodeWithText("Закат", substring = true).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun activeHikeDetailKeepsTheSelectedTimeAndMeasurementAsPointsArrive() {
+        val app = RuntimeEnvironment.getApplication()
+        val start = LocalDateTime.parse("2026-11-29T10:00").atZone(ZoneId.systemDefault()).toEpochSecond()
+        val device = "active-review-gadget"
+        val name = "Тропа вдоль реки"
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val seed = demo.recorded().first.first()
+        fun sample(minute: Int): PointRow {
+            val ts = start + minute * 60
+            val point = seed.copy(
+                timeUtc = ts, lat = 60.1 + minute * .0004, lon = 30.4 + minute * .0002,
+                src = 1, steps = minute * 65L, speedKmh = 3.2, uncertain = false, spoof = false,
+                breakBefore = false, measurementGap = false,
+            )
+            return PointRow(device, start, ts, Codec.encode(point))
+        }
+
+        val state = HikeStateMsg(HikeStateMsg.ACTIVE, HikeStateMsg.SNAPSHOT, 1, start, 0, 0)
+        val dao = StoreDb.get(app).dao()
+        runBlocking(Dispatchers.IO) {
+            dao.putPoints((0..60).map(::sample))
+            dao.putHike(HikeRow(device, start, name))
+            dao.putHikeState(HikeStateRow(device, start, state.revision, Codec.encode(state)))
+        }
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        fun waitForText(text: String, ignoreCase: Boolean = false) {
+            compose.waitUntil(10_000) {
+                ShadowLooper.idleMainLooper()
+                compose.mainClock.advanceTimeBy(100)
+                compose.onAllNodesWithText(text, ignoreCase = ignoreCase).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        compose.onNodeWithText("Походы").performClick()
+        waitForText(name)
+        compose.onNodeWithText(name).performClick()
+        waitForText("Темп ходьбы", ignoreCase = true)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("· в процессе").assertIsDisplayed()
+        compose.onNodeWithTag("review-glass").assertIsDisplayed()
+        capture("active-hike-summary")
+        compose.onNodeWithText("Последняя точка").assertExists()
+        compose.onNodeWithText("Финиш").assertDoesNotExist()
+        val slider = compose.onNodeWithContentDescription("Время на треке")
+        slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
+        fun selectedTime(time: String) = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, time)
+        compose.onNode(selectedTime("10:30")).assertExists()
+        capture("active-hike-replay")
+
+        val humidity = compose.onNode(hasAnyAncestor(hasTestTag("hike-measurements")) and androidx.compose.ui.test.hasText("Влажность"))
+        humidity.performScrollTo().performClick().assertIsSelected()
+        compose.mainClock.autoAdvance = false
+        runBlocking(Dispatchers.IO) { dao.putPoints((61..70).map(::sample)) }
+        waitForText("11:10")
+        compose.mainClock.autoAdvance = true
+        humidity.assertIsSelected()
+        compose.onNode(selectedTime("10:30")).assertExists()
+        slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
+        compose.onNode(selectedTime("11:10")).assertExists()
+
+        compose.mainClock.autoAdvance = false
+        val ended = state.copy(phase = HikeStateMsg.ENDED, revision = 2, endedAt = start + 70 * 60)
+        runBlocking(Dispatchers.IO) {
+            dao.putHikeState(HikeStateRow(device, start, ended.revision, Codec.encode(ended)))
+        }
+        waitForText("Финиш")
+        compose.onNodeWithText("Последняя точка").assertDoesNotExist()
+        humidity.assertIsSelected()
     }
 
     @Test

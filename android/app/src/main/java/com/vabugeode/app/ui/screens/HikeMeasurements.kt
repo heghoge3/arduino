@@ -166,7 +166,7 @@ internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): H
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun: SunSchedule?) {
-    var selected by rememberSaveable(review.startMs, review.endMs) { mutableStateOf(HikeMeasurementKind.TEMPERATURE) }
+    var selected by rememberSaveable(review.startMs) { mutableStateOf(HikeMeasurementKind.TEMPERATURE) }
     val requester = remember { BringIntoViewRequester() }
     var scrollToChart by remember { mutableStateOf(false) }
     LaunchedEffect(selected, scrollToChart) {
