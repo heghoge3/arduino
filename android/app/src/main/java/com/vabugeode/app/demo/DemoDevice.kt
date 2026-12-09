@@ -167,6 +167,12 @@ class DemoDevice(
     val sdFailed=MutableStateFlow(false)
     val powered=MutableStateFlow(true)
     val loseNextReply=MutableStateFlow(false)
+    private var preparedTarget: Cmd.HikeTarget? = null
+    internal val hikeTarget: Pair<Double, Double>?
+        get() = preparedTarget?.takeIf { target ->
+            val state = lifecycle.value
+            target.hike == state.hike && (state.phase == HikeStateMsg.ACTIVE || state.phase == HikeStateMsg.RECOVERY)
+        }?.position
     private var lastAction: Cmd.HikeAction?=null
     private val completions=linkedMapOf<Long,HikeStateMsg>()
     private var checkpointAt=0L
@@ -287,7 +293,9 @@ class DemoDevice(
                 if(old.phase==3)completions[old.hike]=old
                 val next=maxOf(simMs/1000,old.hike+1)
                 val clockTrusted=timeSynced
+                val target = preparedTarget?.takeIf { it.hike == old.hike && it.revision == old.revision }
                 restart(historyMin=0,live=false,notify=false)
+                preparedTarget = target?.copy(hike = next, revision = old.revision + 1)
                 timeSynced=clockTrusted
                 startMs=next*1000;simMs=startMs;points.clear();markList.clear()
                 lifecycle.value=HikeStateMsg(1,255,old.revision+1,next,0,cmd.operation)
@@ -335,6 +343,8 @@ class DemoDevice(
             out.writeInt(markList.size);for(i in markList.indices)packet(Codec.encode(markMsg(i)))
             out.writeInt(completions.size);for(m in completions.values)packet(Codec.encode(m))
             out.writeBoolean(measurementGapPending)
+            out.writeBoolean(preparedTarget != null)
+            preparedTarget?.let { packet(Codec.encode(it)) }
             out.writeLong(java.util.zip.CRC32().apply {update(bytes.toByteArray())}.value)
         }
         return bytes.toByteArray()
@@ -358,6 +368,9 @@ class DemoDevice(
             markList=ArrayList(List(count()){(Codec.decodeMsg(packet()) as MarkMsg).toMark()})
             completions.clear();repeat(count()){val m=Codec.decodeMsg(packet()) as HikeStateMsg;completions[m.hike]=m}
             measurementGapPending=input.available()>0 && input.readBoolean()
+            preparedTarget = if (input.available() > 0 && input.readBoolean()) {
+                Codec.decodeCmd(packet()) as Cmd.HikeTarget
+            } else null
             require(input.available()==0);markSeq=markList.maxOfOrNull{it.id}?:0
         }
         dischargeAverageMa = NOMINAL_DISCHARGE_MA
@@ -392,6 +405,7 @@ class DemoDevice(
 
         lifecycle.value=HikeStateMsg(1,255,lifecycle.value.revision+1,startMs/1000,0,0)
         lastAction=null
+        preparedTarget = null
 
         // История: первые 2 часа похода считаем сразу
         logLine(2, 0, "включение: питание, прошивка V2 (эмулятор)")
@@ -760,7 +774,7 @@ class DemoDevice(
             else -> CheckMsg(7, 0, 0, 0)
         }
         return InfoMsg(
-            fwMajor = 0, fwMinor = 1, fwPatch = 35, chip = 1,
+            fwMajor = 0, fwMinor = 1, fwPatch = 39, chip = 1,
             uptimeSec = (simMs - startMs) / 1000,
             sdTotalMb = 7580, sdFreeMb = 7480L - points.size / 40, gnssMask = 0b11,
             hikeStartUtc = lifecycle.value.hike.takeIf{it>0},
@@ -828,6 +842,18 @@ class DemoDevice(
         logLine(3, 9, "команда ${cmd::class.simpleName}")
         when (cmd) {
             is Cmd.HikeAction -> return hikeAction(cmd)
+            is Cmd.HikeTarget -> {
+                val state = lifecycle.value
+                if (!powered.value || state.hike != cmd.hike || state.revision != cmd.revision ||
+                    (state.phase != HikeStateMsg.IDLE && state.phase != HikeStateMsg.ENDED)
+                ) return Proto.ACK_BUSY
+                val previous = preparedTarget
+                preparedTarget = cmd.takeIf { it.position != null }
+                if (!checkpoint()) {
+                    preparedTarget = previous
+                    return Proto.ACK_BUSY
+                }
+            }
             is Cmd.HikeEnd -> return if(archivedEnd(cmd.hike)!=null || (lifecycle.value.hike==cmd.hike&&lifecycle.value.phase==3))Proto.ACK_OK else Proto.ACK_BUSY
             is Cmd.NewHike, is Cmd.DeleteHike -> return Proto.ACK_UNSUPPORTED
             is Cmd.SetTime -> {

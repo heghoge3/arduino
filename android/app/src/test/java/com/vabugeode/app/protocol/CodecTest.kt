@@ -92,6 +92,20 @@ class CodecTest {
     }
 
     @Test
+    fun hikeTargetPacketDistinguishesZeroCoordinatesFromClear() {
+        val zero = Cmd.HikeTarget(0, 1, 0.0 to 0.0)
+        val clear = zero.copy(position = null)
+        val encoded = Codec.encode(zero)
+        assertArrayEquals(byteArrayOf(2, 0x1F, 0, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0), encoded)
+        assertEquals(zero, Codec.decodeCmd(encoded))
+        assertEquals(clear, Codec.decodeCmd(Codec.encode(clear)))
+        assertEquals(zero.copy(position = 60.1234567 to -179.9999),
+            Codec.decodeCmd(Codec.encode(zero.copy(position = 60.1234567 to -179.9999))))
+        encoded[10] = 2
+        org.junit.Assert.assertThrows(ProtocolException::class.java) { Codec.decodeCmd(encoded) }
+    }
+
+    @Test
     fun commandsRoundTrip() {
         val cmds = listOf(
             Cmd.SetTime(1_793_000_000, 180),

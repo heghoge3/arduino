@@ -31,6 +31,28 @@ class V2EmulatorTest {
         fun connect(){repo.connect();scope.advanceTimeBy(5000);scope.runCurrent()}
         suspend fun start(){assertTrue(repo.changeHike(HikeStateMsg.START));scope.advanceTimeBy(3000);scope.runCurrent()}
     }
+    @Test fun targetConfiguredThroughBlePersistsAndAppliesToOnlyTheNextHike() = runTest {
+        val rig = Rig(this)
+        rig.connect()
+        val before = requireNotNull(rig.repo.lifecycle.value)
+        val goal = 60.1 to 30.5
+        assertTrue(rig.repo.setHikeTarget(before, goal))
+        assertNull(rig.device.hikeTarget)
+
+        val restored = DemoDevice(backgroundScope, storage = rig.disk)
+        val initial = restored.lifecycle.value
+        assertEquals(Proto.ACK_OK, restored.handle(Cmd.HikeAction(HikeStateMsg.START, initial.hike, initial.revision, 1)))
+        assertEquals(goal, restored.hikeTarget)
+        assertEquals(Proto.ACK_BUSY, restored.handle(Cmd.HikeTarget(initial.hike, initial.revision, null)))
+
+        val active = restored.lifecycle.value
+        assertEquals(Proto.ACK_OK, restored.handle(Cmd.HikeAction(HikeStateMsg.FINISH, active.hike, active.revision, 2)))
+        assertNull(restored.hikeTarget)
+        val ended = restored.lifecycle.value
+        assertEquals(Proto.ACK_OK, restored.handle(Cmd.HikeAction(HikeStateMsg.START, ended.hike, ended.revision, 3)))
+        assertNull(restored.hikeTarget)
+    }
+
     @Test fun walkingSpeedAndRestChangeTheRecordedHike() = runTest {
         val device = DemoDevice(backgroundScope)
         device.speed.value = 1

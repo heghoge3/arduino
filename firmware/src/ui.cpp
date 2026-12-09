@@ -3,12 +3,14 @@
 #include <Arduino.h>
 #include <U8g2lib.h>
 #include <math.h>
+#include <utility>
 
 #include "app.h"
 #include "backlight.h"
 #include "lcd_power.h"
 #include "clock.h"
 #include "config.h"
+#include "gps.h"
 #include "pins.h"
 #include "power.h"
 #include "radio.h"
@@ -40,7 +42,8 @@ bool g_displayOk = false;
 bool g_screenOn = false;
 screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
 uint8_t g_page = 0;
-constexpr uint8_t PAGES = 5;
+constexpr uint8_t HIKE_PAGE = 4;
+constexpr uint8_t TRACK_PAGE = 5;
 hike::Menu g_hikeMenu;
 uint32_t g_menuRevision=0;
 bool g_hikeError=false;
@@ -192,6 +195,81 @@ void drawPage4() {
   }
 }
 
+void drawTrack() {
+  drawHeader("трек");
+  const auto& track = navigationTrack();
+  const bool fresh = H.phase == hike::ACTIVE && P.recording && N.fix && N.src == 1 &&
+      N.haveLat && !N.spoof && !N.recovering && gps::fixFresh();
+  navigation::Coordinate current{};
+  if (fresh) {
+    current = {int32_t(lround(N.lat * 1e7)), int32_t(lround(N.lon * 1e7))};
+  }
+  const auto* target = navigationTarget();
+  if (track.size() || fresh) {
+    const auto origin = fresh ? current : (track.end() - 1)->position;
+    const double lonFactor = cos(origin.lat7 / 1e7 * M_PI / 180);
+    const auto east = [&](navigation::Coordinate point) { return navigation::longitudeDelta(origin, point) * lonFactor; };
+    const auto north = [&](navigation::Coordinate point) { return (double(point.lat7) - origin.lat7) / 1e7; };
+    double westEdge = 0, eastEdge = 0, southEdge = 0, northEdge = 0;
+    for (const auto& point : track) {
+      const double x = east(point.position), y = north(point.position);
+      westEdge = fmin(westEdge, x); eastEdge = fmax(eastEdge, x);
+      southEdge = fmin(southEdge, y); northEdge = fmax(northEdge, y);
+    }
+    const double scale = fmin(76 / fmax(eastEdge - westEdge, .00002),
+                              38 / fmax(northEdge - southEdge, .00002));
+    const auto xPixel = [&](navigation::Coordinate p) { return 47 + lround((east(p) - (westEdge + eastEdge) / 2) * scale); };
+    const auto yPixel = [&](navigation::Coordinate p) { return 42 - lround((north(p) - (southEdge + northEdge) / 2) * scale); };
+    for (const auto* point = track.begin(); point != track.end(); ++point) {
+      const auto x = xPixel(point->position), y = yPixel(point->position);
+      if (point->startsSegment) oled.drawPixel(x, y);
+      else oled.drawLine(xPixel((point - 1)->position), yPixel((point - 1)->position), x, y);
+    }
+    if (fresh) oled.drawCircle(xPixel(current), yPixel(current), 3);
+  } else {
+    oled.drawUTF8(0, 40, "Нет трека");
+  }
+  oled.drawUTF8(0, 25, "С");
+  oled.drawVLine(88, 17, 47);
+
+  if (navigationTargetPrepared()) {
+    oled.drawUTF8(91, 32, "Цель");
+    oled.drawUTF8(91, 47, "задана");
+  } else if (!target) {
+    oled.drawUTF8(91, 32, "Цели");
+    oled.drawUTF8(91, 47, "нет");
+  } else if (!fresh) {
+    oled.drawStr(96, 32, "GPS");
+    oled.drawUTF8(91, 47, "жду");
+  } else {
+    const auto direct = navigation::direction(current, *target);
+    if (direct.meters < 1) {
+      oled.drawUTF8(91, 33, "Цель");
+      oled.drawUTF8(91, 49, "рядом");
+      return;
+    }
+    const auto ray = [&](double degrees, int length) {
+      const double rad = degrees * M_PI / 180;
+      return std::pair<int, int>{lround(sin(rad) * length), -lround(cos(rad) * length)};
+    };
+    const auto tip = ray(direct.degrees, 9);
+    const auto left = ray(direct.degrees - 150, 6), right = ray(direct.degrees + 150, 6);
+    const int tx = 108 + tip.first, ty = 28 + tip.second;
+    oled.drawLine(108 - tip.first, 28 - tip.second, tx, ty);
+    oled.drawLine(tx, ty, tx + left.first, ty + left.second);
+    oled.drawLine(tx, ty, tx + right.first, ty + right.second);
+    char label[16];
+    snprintf(label, sizeof(label), "%03d", int(lround(direct.degrees)) % 360);
+    oled.drawStr(91, 50, label);
+    oled.drawCircle(112, 42, 1);
+    if (direct.meters < 999.5) snprintf(label, sizeof(label), "%ld м", lround(direct.meters));
+    else if (direct.meters < 10000) snprintf(label, sizeof(label), "%.1f км", direct.meters / 1000);
+    else snprintf(label, sizeof(label), "%.0f км", direct.meters / 1000);
+    oled.setFont(u8g2_font_5x8_t_cyrillic);
+    oled.drawUTF8(128 - oled.getUTF8Width(label), 63, label);
+  }
+}
+
 void drawHike() {
   const auto phase=static_cast<hike::Phase>(H.phase);
   drawHeader("поход");
@@ -235,7 +313,7 @@ void begin(bool coldBoot, int wakePin) {
                    (wakePin == PIN_BTN_B ? Button::B_SHORT : Button::NONE));
   if (coldBoot) g_controls.show(millis());
   g_screenOn = g_controls.active();
-  g_page=H.phase==hike::ACTIVE ? 0 : 4;
+  g_page=H.phase==hike::ACTIVE ? 0 : HIKE_PAGE;
   g_menuRevision=H.revision;
   if (g_screenOn) draw();
   else displayPower.off();
@@ -253,7 +331,7 @@ Button poll(bool actionsBlocked) {
     g_screenOn = g_controls.active();
     if (!g_screenOn) displayPower.off();
     g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false;
-    if (g_screenOn) { g_page = H.phase==hike::ACTIVE ? 0 : 4; draw(); }
+    if (g_screenOn) { g_page = H.phase==hike::ACTIVE ? 0 : HIKE_PAGE; draw(); }
   }
   return event;
 }
@@ -262,10 +340,10 @@ bool anyHeld() { return g_controls.held(); }
 bool buttonPressed() { return g_controls.pressed(); }
 
 Button hikeButton(Button e) {
-  if (g_displayOk && g_screenOn && g_page!=4 && e==Button::B_LONG) {
-    g_page=4; g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false; draw(); return Button::NONE;
+  if (g_displayOk && g_screenOn && g_page!=HIKE_PAGE && e==Button::B_LONG) {
+    g_page=HIKE_PAGE; g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false; draw(); return Button::NONE;
   }
-  if (g_page!=4 || !g_displayOk || !g_screenOn) return e;
+  if (g_page!=HIKE_PAGE || !g_displayOk || !g_screenOn) return e;
   const auto phase=static_cast<hike::Phase>(H.phase);
   g_hikeMenu.powerAvailable=powergate::available()&&!powergate::sliderProfile()&&phase!=hike::ERROR;
   if(g_shutdown){
@@ -310,7 +388,7 @@ bool busy() { return g_pattern != nullptr; }
 
 void screenOn() {
   if (!g_screenOn) {
-    g_page = H.phase==hike::ACTIVE ? 0 : 4;
+    g_page = H.phase==hike::ACTIVE ? 0 : HIKE_PAGE;
   }
   g_screenOn = true;
   g_controls.show(millis());
@@ -322,7 +400,12 @@ void nextPage() {
     screenOn();
     return;
   }
-  g_page = (g_page + 1) % PAGES;
+  switch (g_page) {
+    case 2: g_page = TRACK_PAGE; break;
+    case TRACK_PAGE: g_page = 3; break;
+    case HIKE_PAGE: g_page = 0; break;
+    default: ++g_page; break;
+  }
   g_controls.show(millis());
   draw();
 }
@@ -339,7 +422,8 @@ void draw() {
     case 1: drawPage2(); break;
     case 2: drawPage3(); break;
     case 3: drawPage4(); break;
-    default: drawHike(); break;
+    case HIKE_PAGE: drawHike(); break;
+    case TRACK_PAGE: drawTrack(); break;
   }
   oled.sendBuffer();
   // Supply was enabled and controller initialized before the first LCD command.

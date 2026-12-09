@@ -64,6 +64,7 @@ enum CmdCode : uint8_t {
   CMD_HIKE_ACTION=0x1C,
   CMD_GET_HIKE_END=0x1D,
   CMD_PHONE_POS_V2=0x1E,
+  CMD_HIKE_TARGET=0x1F,
 };
 
 enum AckResult : uint8_t {

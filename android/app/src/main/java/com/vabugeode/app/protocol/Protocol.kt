@@ -39,6 +39,7 @@ object Proto {
     // Команды телефона
     const val CMD_SET_TIME = 0x01
     const val CMD_PHONE_POS_V2 = 0x1E
+    const val CMD_HIKE_TARGET = 0x1F
     const val CMD_PHONE_POS = 0x02
     const val CMD_RECORD = 0x03
     const val CMD_MARK = 0x04
@@ -290,6 +291,7 @@ sealed interface Cmd {
     data class CalibAlt(val altM: Double) : Cmd
     data class CalibCompass(val start: Boolean) : Cmd
     data class TemperatureOffset(val hundredths: Int) : Cmd
+    data class HikeTarget(val hike: Long, val revision: Long, val position: Pair<Double, Double>?) : Cmd
     data class SetStart(val hike: Long, val lat: Double, val lon: Double) : Cmd
     data class PdrSettings(val strideCm: Int, val headingOffset10: Int, val inverted: Boolean) : Cmd
     data class Blacklist(val points: List<Entry>, val explicitRadius: Boolean = false) : Cmd {
@@ -336,6 +338,12 @@ object Codec {
         is Cmd.SetIntervals -> packet(Proto.CMD_SET_INTERVALS, 4) { u16(cmd.movingSec); u16(cmd.idleSec) }
         is Cmd.CalibAlt -> packet(Proto.CMD_CALIB_ALT, 2) { i16(scaled(cmd.altM, 10.0)) }
         is Cmd.TemperatureOffset -> packet(Proto.CMD_TEMP_OFFSET, 2) { i16(cmd.hundredths) }
+        is Cmd.HikeTarget -> packet(Proto.CMD_HIKE_TARGET, 17) {
+            require(cmd.hike in 0..0xffffffffL && cmd.revision in 1..0xffffffffL)
+            val (lat, lon) = cmd.position ?: (0.0 to 0.0)
+            require(lat in -90.0..90.0 && lon in -180.0..180.0)
+            u32(cmd.hike); u32(cmd.revision); u8(if (cmd.position == null) 0 else 1); coord(lat); coord(lon)
+        }
         is Cmd.SetStart -> packet(Proto.CMD_SET_START, 12) { u32(cmd.hike); coord(cmd.lat); coord(cmd.lon) }
         is Cmd.PdrSettings -> packet(Proto.CMD_PDR_SETTINGS, 5) { u16(cmd.strideCm); i16(cmd.headingOffset10); u8(if (cmd.inverted) 1 else 0) }
         is Cmd.CalibCompass -> packet(Proto.CMD_CALIB_COMPASS, 1) { u8(if (cmd.start) 1 else 0) }
@@ -388,6 +396,17 @@ object Codec {
             Proto.CMD_SET_INTERVALS -> Cmd.SetIntervals(r.u16(), r.u16())
             Proto.CMD_CALIB_ALT -> Cmd.CalibAlt(r.i16() / 10.0)
             Proto.CMD_TEMP_OFFSET -> Cmd.TemperatureOffset(r.i16())
+            Proto.CMD_HIKE_TARGET -> {
+                val hike = r.u32()
+                val revision = r.u32()
+                val flag = r.u8()
+                val lat = r.coordRaw()
+                val lon = r.coordRaw()
+                if (revision == 0L || flag !in 0..1 || lat !in -90.0..90.0 || lon !in -180.0..180.0 ||
+                    (flag == 0 && (lat != 0.0 || lon != 0.0))
+                ) throw ProtocolException("Invalid hike target")
+                Cmd.HikeTarget(hike, revision, if (flag == 1) lat to lon else null)
+            }
             Proto.CMD_SET_START -> Cmd.SetStart(r.u32(), r.coordRaw(), r.coordRaw())
             Proto.CMD_PDR_SETTINGS -> Cmd.PdrSettings(r.u16(), r.i16(), r.u8() != 0)
             Proto.CMD_CALIB_COMPASS -> Cmd.CalibCompass(r.u8() != 0)

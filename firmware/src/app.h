@@ -10,6 +10,7 @@
 #include "steps.h"
 #include "walk_distance.h"
 #include "hike_state.h"
+#include "hike_navigation.h"
 #include "altitude_filter.h"
 #include "battery_forecast.h"
 
@@ -116,3 +117,8 @@ extern Snapshot N;
 
 // Самопроверка (ТЗ, раздел 13): заполнить проверки для INFO и экрана
 uint8_t buildChecks(proto::Check* out);
+
+// LCD navigation is read-only with respect to the recorded track.
+const navigation::Track& navigationTrack();
+const navigation::Coordinate* navigationTarget();
+bool navigationTargetPrepared();

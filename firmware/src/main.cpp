@@ -44,6 +44,21 @@ namespace {
 RTC_DATA_ATTR uint8_t g_rtcBlob[sizeof(Persist)];
 
 Preferences g_prefs;
+
+struct TargetRecord {
+  TargetRecord(uint32_t hike = 0, uint32_t revision = 0,
+               navigation::Coordinate position = {}, uint32_t enabled = 0)
+      : hike(hike), revision(revision), position(position), enabled(enabled) {}
+  uint32_t hike;
+  uint32_t revision;
+  navigation::Coordinate position;
+  uint32_t enabled;
+};
+TargetRecord g_pendingTarget;
+TargetRecord g_activeTarget;
+navigation::Track g_navigationTrack;
+uint32_t g_navigationHike = 0;
+
 bool g_storageReady = false;
 bool g_sdError = false;
 GpsOverride g_consoleGps;
@@ -88,8 +103,25 @@ int syncSlot(uint8_t what) { return what == proto::CMD_SYNC_TRACK ? 0 : (what ==
 // Настройки и состояние
 // ---------------------------------------------------------------------------
 
+bool readTarget(const char* key, TargetRecord& record) {
+  return g_prefs.getBytesLength(key) == sizeof(record) &&
+      g_prefs.getBytes(key, &record, sizeof(record)) == sizeof(record) &&
+      record.enabled <= 1 && record.revision && record.position.valid();
+}
+
+bool saveTarget(const char* key, const TargetRecord& record) {
+  return g_prefs.putBytes(key, &record, sizeof(record)) == sizeof(record);
+}
+
+bool targetPrepared() {
+  return g_pendingTarget.enabled && g_pendingTarget.hike == H.id &&
+      g_pendingTarget.revision == H.revision && (H.phase == hike::IDLE || H.phase == hike::ENDED);
+}
+
 void loadSettings() {
   g_prefs.begin("vabu", false);
+  if (!readTarget("navNext", g_pendingTarget)) g_pendingTarget = {};
+  if (!readTarget("navActive", g_activeTarget)) g_activeTarget = {};
   S.gpsMode = g_prefs.getUChar("gm", logic::GPS_ALWAYS);
   S.gpsPulseS = g_prefs.getUShort("gp", DEF_GPS_PULSE_S);
   S.beaconS = g_prefs.getUShort("bs", DEF_BEACON_S);
@@ -746,6 +778,7 @@ void logPoint(bool startAnchor=false, bool gap=false) {
       saveRecordCheckpoint();
     }
   }
+  if (g_navigationHike == H.id) g_navigationTrack.append(p);
   if(haveGps&&!g_sdError)P.gpsBreakPending=false;
   if(p.measurementGap&&!g_sdError)P.measurementGapPending=false;
   if (radio::live() || startAnchor) {
@@ -903,6 +936,15 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     // Preserve the previous completion before moving on to a new ID.
     if (H.phase==hike::ENDED && !storage::saveCompletion(H.id,&H,sizeof(H))) return proto::ACK_BUSY;
     if (!storage::prepareHike(newId)) { storage::openHike(H.id); return proto::ACK_BUSY; }
+    const bool prepared = targetPrepared();
+    if (prepared || g_activeTarget.hike == next.id) {
+      // A retry can reuse a proposed ID after an interrupted start. Replace its old target.
+      TargetRecord target{next.id, next.revision,
+                          prepared ? g_pendingTarget.position : navigation::Coordinate{},
+                          prepared ? 1u : 0u};
+      if (!saveTarget("navActive", target)) { storage::openHike(H.id); return proto::ACK_BUSY; }
+      g_activeTarget = target;
+    }
   } else {
     if (action==hike::FINISH && H.phase==hike::ACTIVE && N.now>P.lastPointTime) logPoint();
     if (action==hike::RESUME) logPoint(false,true);
@@ -1077,6 +1119,17 @@ void handleCommand(const uint8_t* data, size_t len) {
                ended.phase!=hike::ENDED || ended.id!=c.time) { res=proto::ACK_BUSY; break; }
       sendPacketEvent(b,proto::encodeHikeState(ended.phase,254,ended.revision,ended.id,
           ended.endedAt,ended.operation,b,sizeof(b)));
+      break;
+    }
+    case proto::CMD_HIKE_TARGET: {
+      if ((H.phase != hike::IDLE && H.phase != hike::ENDED) ||
+          c.time != H.id || c.revision != H.revision) {
+        res = proto::ACK_BUSY;
+        break;
+      }
+      const TargetRecord target{H.id, H.revision, {c.lat7, c.lon7}, c.flag};
+      if (!saveTarget("navNext", target)) { res = proto::ACK_BUSY; break; }
+      g_pendingTarget = target;
       break;
     }
     case proto::CMD_HIKE_ACTION: {
@@ -1958,6 +2011,32 @@ void logBoot(Preferences& prefs) {
   d.end();
   (void)prefs;
 }
+
+const navigation::Track& navigationTrack() {
+  if (g_navigationHike != H.id) {
+    g_navigationTrack = {};
+    if (H.id) {
+      ensureStorage();
+      storage::forEachPoint([](const proto::Point& point) { g_navigationTrack.append(point); });
+      for (uint8_t i = 0; i < P.campN; ++i) {
+        proto::Point point{};
+        proto::decodePoint(P.campBuf[i], proto::POINT_ALT_SIZE, point);
+        g_navigationTrack.append(point);
+      }
+    }
+    g_navigationHike = H.id;
+  }
+  return g_navigationTrack;
+}
+
+const navigation::Coordinate* navigationTarget() {
+  return g_activeTarget.enabled && g_activeTarget.hike == H.id &&
+      (H.phase == hike::ACTIVE || H.phase == hike::RECOVERY)
+      ? &g_activeTarget.position : nullptr;
+}
+
+bool navigationTargetPrepared() { return targetPrepared(); }
+
 
 void setup() {
   const bool backlightOk=backlight::begin(); // Before OTA rollback and peripheral init.

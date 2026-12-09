@@ -306,6 +306,11 @@ uint8_t decodeCommand(const uint8_t* in, size_t len, Command& c) {
       c.lat7=r.i32();c.lon7=r.i32();c.accuracyM=r.u16();c.time=r.u32();c.flag=r.u8();
       if(c.lat7< -900000000||c.lat7>900000000||c.lon7< -1800000000||c.lon7>1800000000||!c.accuracyM||c.accuracyM>1000||c.time>30000||c.flag>3)return ACK_BAD_ARGS;
       break;
+    case CMD_HIKE_TARGET:
+      c.time = r.u32(); c.revision = r.u32(); c.flag = r.u8(); c.lat7 = r.i32(); c.lon7 = r.i32();
+      if (!c.revision || c.flag > 1 || c.lat7 < -900000000 || c.lat7 > 900000000 ||
+          c.lon7 < -1800000000 || c.lon7 > 1800000000 || (!c.flag && (c.lat7 || c.lon7))) return ACK_BAD_ARGS;
+      break;
     case CMD_HIKE_ACTION:
       c.flag=r.u8(); c.time=r.u32(); c.revision=r.u32(); c.operation=r.u32();
       if(c.flag<1 || c.flag>3 || !c.operation || !c.revision) return ACK_BAD_ARGS;

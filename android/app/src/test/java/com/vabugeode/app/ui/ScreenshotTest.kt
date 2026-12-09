@@ -969,7 +969,7 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance=true
         var result:Pair<Double,Double>?=null
         compose.setContent { VabuTheme {
-            com.vabugeode.app.ui.screens.ManualStartForm("","",true,{},{} ) {lat,lon -> result=lat to lon}
+            com.vabugeode.app.ui.screens.HikePointForm("", "", true, {}, {}, onConfirm = { lat, lon -> result = lat to lon })
         } }
         compose.onNodeWithText("Широта").performSemanticsAction(SemanticsActions.SetText) {it(AnnotatedString("91"))}
         compose.onNodeWithText("Долгота").performSemanticsAction(SemanticsActions.SetText) {it(AnnotatedString("30.2"))}
@@ -979,6 +979,25 @@ class ScreenshotTest {
         shot("13_manual_start_form")
         compose.onNodeWithText("Задать старт").performClick()
         org.junit.Assert.assertEquals(60.1 to 30.2,result)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun hikeTargetFormConfirmsOrClearsThePoint() {
+        var result: Pair<Double, Double>? = null
+        compose.setContent { VabuTheme {
+            com.vabugeode.app.ui.screens.HikePointForm(
+                "60.1", "30.2", true, {}, {},
+                onConfirm = { lat, lon -> result = lat to lon },
+                onClearTarget = { result = null },
+            )
+        } }
+        compose.onNodeWithText("ЦЕЛЬ СЛЕДУЮЩЕГО ПОХОДА").assertIsDisplayed()
+        capture("hike-target-form")
+        compose.onNodeWithText("Сохранить на гаджете").performClick()
+        org.junit.Assert.assertEquals(60.1 to 30.2, result)
+        compose.onNodeWithText("Убрать цель").performClick()
+        org.junit.Assert.assertNull(result)
     }
 
     @Test

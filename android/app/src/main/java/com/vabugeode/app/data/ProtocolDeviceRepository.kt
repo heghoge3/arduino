@@ -209,7 +209,8 @@ class ProtocolDeviceRepository(
     private var settingReply: Pair<Int, CompletableDeferred<Int>>? = null
     fun supportsEconomy(): Boolean = lastInfo?.let { it.fwMajor>0 || it.fwMinor>1 || (it.fwMinor==1 && it.fwPatch>=16) } == true
     private fun blacklistCommand() = Cmd.Blacklist(blacklist.value.map { Cmd.Blacklist.Entry(it.lat,it.lon,it.radiusM) }, supportsEconomy())
-    private suspend fun changeSetting(cmd: Cmd): Boolean = settingMutex.withLock {
+    private suspend fun changeSetting(cmd: Cmd, stillAllowed: () -> Boolean = { true }): Boolean = settingMutex.withLock {
+        if (!stillAllowed()) return@withLock false
         if (ota.busy || link.value!=LinkState.CONNECTED || !supportsEconomy()) {
             _notices.tryEmit("Нужно подключить гаджет с прошивкой 0.1.16 или новее"); return@withLock false
         }
@@ -220,7 +221,7 @@ class ProtocolDeviceRepository(
         try {
             val bytes=Codec.encode(cmd)
             val result=withTimeoutOrNull(10_000) {
-                if (sendLock.withLock { target===transport && target.send(bytes) }) {
+                if (sendLock.withLock { target===transport && stillAllowed() && target.send(bytes) }) {
                     addLog(LogEntry(System.currentTimeMillis(),true,cmdName(bytes),bytes.size,bytes.toHex()))
                     reply.await()
                 } else null
@@ -241,6 +242,20 @@ class ProtocolDeviceRepository(
         require(lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0)
         val hike=hikeStartMs.value?.div(1000) ?: return false
         return changeSetting(Cmd.SetStart(hike,lat,lon))
+    }
+
+    fun supportsHikeTarget(): Boolean = lastInfo?.let {
+        it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 39)
+    } == true
+
+    suspend fun setHikeTarget(expected: HikeStateMsg, position: Pair<Double, Double>?): Boolean {
+        val selected = transport
+        return changeSetting(Cmd.HikeTarget(expected.hike, expected.revision, position)) {
+            val state = lifecycle.value
+            selected === transport && supportsHikeTarget() && lifecycleFresh.value &&
+                state?.hike == expected.hike && state.revision == expected.revision &&
+                (state.phase == HikeStateMsg.IDLE || state.phase == HikeStateMsg.ENDED)
+        }
     }
 
     val deviceName: String get() = transport.deviceName
@@ -1127,6 +1142,7 @@ class ProtocolDeviceRepository(
         fun cmdNameByCode(code: Int) = when (code) {
             Proto.CMD_GET_HIKE_END -> "GET_HIKE_END"
             Proto.CMD_HIKE_ACTION -> "HIKE_ACTION"
+            Proto.CMD_HIKE_TARGET -> "HIKE_TARGET"
             Proto.CMD_NEW_HIKE -> "NEW_HIKE"
             Proto.CMD_DELETE_HIKE -> "DELETE_HIKE"
             Proto.CMD_PDR_SETTINGS -> "PDR_SETTINGS"
