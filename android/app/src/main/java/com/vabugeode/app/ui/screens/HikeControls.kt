@@ -211,7 +211,7 @@ private fun CompactHikeHeader(
         ) {
             val details = if (onOpenGadget != null) {
                 Modifier.heightIn(min = 48.dp).clickable(
-                    role = Role.Button, onClickLabel = "Открыть предупреждения гаджета", onClick = onOpenGadget,
+                    role = Role.Button, onClickLabel = "Открыть предупреждения устройства", onClick = onOpenGadget,
                 )
             } else Modifier
             Row(Modifier.weight(1f).then(details), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -226,7 +226,7 @@ private fun CompactHikeHeader(
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (subtitle != null) Text(subtitle, style = subtitleStyle, color = Palette.TextDim)
                         if (onOpenGadget != null) {
-                            Text("Гаджет →", style = MaterialTheme.typography.labelMedium, color = lamp)
+                            Text("Устройство →", style = MaterialTheme.typography.labelMedium, color = lamp)
                         }
                     }
                 }

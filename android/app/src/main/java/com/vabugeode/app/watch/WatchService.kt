@@ -70,7 +70,7 @@ class WatchService : Service() {
         }
         createChannels(this)
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-        ServiceCompat.startForeground(this, NOTIF_WATCH, watchNotification("Ищем гаджет…", null), type)
+        ServiceCompat.startForeground(this, NOTIF_WATCH, watchNotification("Ищем устройство…", null), type)
 
         val prefs = SharedLinkPrefs(this)
         val id = prefs.gadgetId
@@ -110,7 +110,7 @@ class WatchService : Service() {
                     delay(60_000)
                     val now = System.currentTimeMillis()
                     if (lastHeardMs > 0 && now - lastHeardMs > 10 * 60_000) {
-                        updateWatch("Гаджет не слышно ${Fmt.duration(now - lastHeardMs)}")
+                        updateWatch("Нет сигнала от устройства уже ${Fmt.duration(now - lastHeardMs)}")
                     }
                     // 10 мин тишины с последнего маячка или перезапуска — перезапустить поиск: система могла
                     // его тихо остановить (сон, перезапуск службы). Не чаще раза в 10 мин
@@ -155,8 +155,8 @@ class WatchService : Service() {
         if (fresh == 0) return
         AppLog.w("WATCH", "тревога по маячку: 0x%02X".format(fresh))
         val text = buildList {
-            if (fresh and Proto.AL_CRIT_BATT != 0) add("Критический заряд гаджета — запись почти остановлена")
-            else if (fresh and Proto.AL_LOW_BATT != 0) add("Низкий заряд гаджета (< 15 %)")
+            if (fresh and Proto.AL_CRIT_BATT != 0) add("Критический заряд устройства — запись почти остановлена")
+            else if (fresh and Proto.AL_LOW_BATT != 0) add("Низкий заряд устройства (< 15 %)")
             if (fresh and Proto.AL_SD_ERROR != 0) add("Ошибка карты SD — запись только в память")
         }.joinToString("\n")
         val n = NotificationCompat.Builder(this, CH_ALERTS)
@@ -215,12 +215,12 @@ class WatchService : Service() {
         fun createChannels(ctx: Context) {
             val nm = ctx.getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(
-                NotificationChannel(CH_WATCH, "Наблюдение за гаджетом", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CH_WATCH, "Наблюдение за устройством", NotificationManager.IMPORTANCE_LOW).apply {
                     description = "Постоянное уведомление со сводкой из маячка"
                 }
             )
             nm.createNotificationChannel(
-                NotificationChannel(CH_ALERTS, "Тревоги гаджета", NotificationManager.IMPORTANCE_HIGH).apply {
+                NotificationChannel(CH_ALERTS, "Тревоги устройства", NotificationManager.IMPORTANCE_HIGH).apply {
                     description = "Подмена GPS, низкий заряд, ошибка SD"
                 }
             )

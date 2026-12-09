@@ -20,7 +20,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /** Откуда берём данные. */
-enum class Source(val title: String) { EMULATOR("Эмулятор"), GADGET("Гаджет") }
+enum class Source(val title: String) { EMULATOR("Эмулятор"), GADGET("Устройство") }
 
 /** Где хранить выбор (SharedPreferences в приложении, память — в тестах). */
 interface LinkPrefs {
@@ -141,7 +141,7 @@ class LinkManager(
     fun setSource(s: Source) {
         if(repo.ota.busy)return
         if (s == source.value) return
-        AppLog.i("LINK", "источник: ${if (s == Source.EMULATOR) "эмулятор" else "гаджет"}")
+        AppLog.i("LINK", "источник: ${if (s == Source.EMULATOR) "эмулятор" else "устройство"}")
         _scanner.value.stop()
         prefs.source = s
         source.value = s
@@ -164,7 +164,7 @@ class LinkManager(
     /** Выбрать гаджет из найденных и подключиться */
     fun choose(g: FoundGadget) {
         if(repo.ota.busy)return
-        AppLog.i("LINK", "выбран гаджет ${g.name} ${g.id}, сигнал ${g.rssi} дБм")
+        AppLog.i("LINK", "выбрано устройство ${g.name} ${g.id}, сигнал ${g.rssi} дБм")
         prefs.gadgetId = g.id
         prefs.gadgetName = g.name
         selectedId.value = g.id
@@ -176,7 +176,7 @@ class LinkManager(
 
     fun forget() {
         if(repo.ota.busy)return
-        AppLog.i("LINK", "гаджет забыт")
+        AppLog.i("LINK", "устройство забыто")
         prefs.gadgetId = null
         prefs.gadgetName = null
         selectedId.value = null

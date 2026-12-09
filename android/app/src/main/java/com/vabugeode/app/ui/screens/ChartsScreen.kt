@@ -94,15 +94,15 @@ fun ChartsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             hikeKnown && hike?.phase == HikeStateMsg.ENDED ->
                 "Поход завершён" to "Откройте запись во вкладке «Походы»."
             hikeKnown && hike?.phase == HikeStateMsg.ERROR ->
-                "Состояние похода неизвестно" to "Откройте диагностику во вкладке «Гаджет»."
-            link == LinkState.CONNECTING -> "Подключаем гаджет" to "Графики появятся после загрузки замеров."
-            link == LinkState.DISCONNECTED -> "Подключите гаджет" to "Так приложение получит замеры для графиков."
+                "Состояние похода неизвестно" to "Откройте диагностику во вкладке «Устройство»."
+            link == LinkState.CONNECTING -> "Подключаем устройство" to "Графики появятся после загрузки замеров."
+            link == LinkState.DISCONNECTED -> "Подключите устройство" to "Так приложение получит замеры для графиков."
             stats.syncing || !firmwareKnown -> "Загружаем замеры" to "Графики появятся после синхронизации."
             start == null && !vm.repo.supportsLifecycle() ->
-                "Поход не начат" to "Начните запись на гаджете."
+                "Поход не начат" to "Начните запись на устройстве."
             start == null && !hikeKnown ->
-                "Проверяем состояние похода" to "Ожидаем ответ гаджета."
-            else -> "Пока мало замеров" to "График появится, когда гаджет запишет ещё одну точку."
+                "Проверяем состояние похода" to "Ожидаем ответ устройства."
+            else -> "Пока мало замеров" to "График появится, когда устройство запишет ещё одну точку."
         }
         Box(Modifier.fillMaxSize().padding(contentPadding).padding(24.dp), contentAlignment = Alignment.Center) {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

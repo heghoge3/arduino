@@ -22,7 +22,7 @@ internal fun HikePointForm(initialLat:String,initialLon:String,available:Boolean
     Panel(accent=if (target) Palette.Geo else Palette.Pdr) {
         SectionLabel(if (target) "Цель следующего похода" else "Начать отсюда без GPS")
         Text(
-            if (target) "Гаджет сохранит точку для следующего похода. Стрелка на экране «Трек» укажет на неё по прямой."
+            if (target) "Устройство сохранит точку для следующего похода. Стрелка на экране «Трек» укажет на неё по прямой."
             else "Точка будет отмечена как заданная вручную. Это привязка текущего места; накопленные записи сохраняются.",
             color = Palette.TextDim,
         )
@@ -34,11 +34,11 @@ internal fun HikePointForm(initialLat:String,initialLon:String,available:Boolean
         onClearTarget?.let { TextButton(onClick = it, enabled = available) { Text("Убрать цель") } }
         Row {
             TextButton(onClick=onCancel) { Text("Отмена") }
-            TextButton(enabled=available&&lat!=null&&lon!=null,onClick={onConfirm(lat!!,lon!!)}) { Text(if (target) "Сохранить на гаджете" else "Задать старт") }
+            TextButton(enabled=available&&lat!=null&&lon!=null,onClick={onConfirm(lat!!,lon!!)}) { Text(if (target) "Сохранить на устройстве" else "Задать старт") }
         }
         if (!available) Text(
-            if (target) "Подключите гаджет и дождитесь подтверждения состояния перед стартом."
-            else "Нужно подключение к гаджету, включённая запись и отсутствие достоверного GPS.",
+            if (target) "Подключите устройство и дождитесь подтверждения состояния перед стартом."
+            else "Нужно подключение к устройству, включённая запись и отсутствие достоверного GPS.",
             color = Palette.TextDim,
         )
     }

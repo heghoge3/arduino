@@ -212,7 +212,7 @@ class ProtocolDeviceRepository(
     private suspend fun changeSetting(cmd: Cmd, stillAllowed: () -> Boolean = { true }): Boolean = settingMutex.withLock {
         if (!stillAllowed()) return@withLock false
         if (ota.busy || link.value!=LinkState.CONNECTED || !supportsEconomy()) {
-            _notices.tryEmit("Нужно подключить гаджет с прошивкой 0.1.16 или новее"); return@withLock false
+            _notices.tryEmit("Нужно подключить устройство с прошивкой 0.1.16 или новее"); return@withLock false
         }
         val target=transport
         val reply=CompletableDeferred<Int>()
@@ -227,7 +227,7 @@ class ProtocolDeviceRepository(
                 } else null
             }
             if (target!==transport || link.value!=LinkState.CONNECTED || result!=Proto.ACK_OK) {
-                _notices.tryEmit("Нет подтверждения изменения от гаджета. Переподключитесь и проверьте настройку.")
+                _notices.tryEmit("Нет подтверждения изменения от устройства. Переподключитесь и проверьте настройку.")
                 false
             } else true
         } finally { settingReply=null; settingBusy.value=false }
@@ -235,7 +235,7 @@ class ProtocolDeviceRepository(
     suspend fun setTemperatureOffset(value: Int): Boolean {
         require(value in -2000..2000)
         val ok=changeSetting(Cmd.TemperatureOffset(value))
-        if (ok) { temperatureOffset100.value=value; _notices.tryEmit("Поправка температуры сохранена на гаджете") }
+        if (ok) { temperatureOffset100.value=value; _notices.tryEmit("Поправка температуры сохранена на устройстве") }
         return ok
     }
     suspend fun setStart(lat: Double,lon: Double): Boolean {
@@ -538,7 +538,7 @@ class ProtocolDeviceRepository(
     suspend fun manageHike(hike: Long, delete: Boolean): Boolean = hikeLock.withLock {
         val selected = transport
         if (link.value != LinkState.CONNECTED || stats.value.syncing) {
-            _notices.tryEmit("Подключитесь к гаджету и дождитесь окончания синхронизации")
+            _notices.tryEmit("Подключитесь к устройству и дождитесь окончания синхронизации")
             return@withLock false
         }
         if (!delete && supportsLifecycle()) {
@@ -556,8 +556,8 @@ class ProtocolDeviceRepository(
             if (transport !== selected || result != Proto.ACK_OK) {
                 _notices.tryEmit(when (result) {
                     Proto.ACK_UNSUPPORTED -> "Обновите прошивку до 0.1.13 для управления походами"
-                    Proto.ACK_BUSY -> "Гаджет занят, поход ещё текущий или SD недоступна. Дождитесь синхронизации и повторите"
-                    else -> "Нет подтверждения гаджета. Поход в телефоне не удалён; переподключитесь перед повтором"
+                    Proto.ACK_BUSY -> "Устройство занято, поход ещё текущий или SD недоступна. Дождитесь синхронизации и повторите"
+                    else -> "Нет подтверждения устройства. Поход в телефоне не удалён; переподключитесь перед повтором"
                 })
                 return@withLock false
             }
@@ -785,7 +785,7 @@ class ProtocolDeviceRepository(
                         AppLog.e("SYNC", "Не удалось сохранить выгрузку трека: ${e.message}")
                     }
                 } else {
-                    AppLog.w("SYNC", "Гаджет отправил ${msg.count} точек, телефон получил ${sync.pointsReceived}")
+                    AppLog.w("SYNC", "Устройство отправило ${msg.count} точек, телефон получил ${sync.pointsReceived}")
                 }
             }
             Proto.CMD_SYNC_MARKS -> sync.marksDone = true
@@ -913,7 +913,7 @@ class ProtocolDeviceRepository(
                 settingReply?.let { (code,reply) -> if (code==msg.cmd) reply.complete(msg.result) }
                 if (msg.result != Proto.ACK_OK && msg.cmd!=Proto.CMD_GET_HIKE_END && !(msg.cmd==Proto.CMD_ACHIEVEMENT && msg.result==Proto.ACK_BUSY)) {
                 hikeReply?.let { (code, _, reply) -> if (code == msg.cmd) reply.complete(msg.result) }
-                AppLog.w("BLE", "гаджет отклонил ${cmdNameByCode(msg.cmd)}: ${ackText(msg.result)}")
+                AppLog.w("BLE", "устройство отклонило ${cmdNameByCode(msg.cmd)}: ${ackText(msg.result)}")
                 _notices.tryEmit(if (msg.cmd == Proto.CMD_CALIB_COMPASS && msg.result == Proto.ACK_BAD_ARGS)
                     "Калибровка не сохранена: вращайте по всем трём осям не менее 20 с, затем положите горизонтально и повторите."
                     else "Устройство отклонило ${cmdNameByCode(msg.cmd)}: ${ackText(msg.result)}")
@@ -943,7 +943,7 @@ class ProtocolDeviceRepository(
             statusReceivedAt=null; _statusFresh.value=false
             // Другой поход на устройстве: в памяти — только его точки. Что уже скачано раньше, берём из базы,
             // иначе вкладка «Графики» покажет лишь хвост, а гаджет будет заново слать весь поход
-            AppLog.i("SYNC", "поход на гаджете ${m.hikeStartUtc}, в приложении был $hikeStartSec")
+            AppLog.i("SYNC", "поход на устройстве ${m.hikeStartUtc}, в приложении был $hikeStartSec")
             if (supportsLifecycle()) hikeStartSec?.let { send(Cmd.HikeEnd(it)) }
             hikeStartSec = m.hikeStartUtc
             hikeStartMs.value = m.hikeStartUtc?.let { it * 1000 }
@@ -1101,7 +1101,7 @@ class ProtocolDeviceRepository(
                     else "Нужна калибровка: Настройки → Маршрут по шагам" else "Обнаружен; калибровка и направление пока не поддерживаются"
                 13 -> "Калибровка: вращайте корпус по трём осям, затем завершите в настройках"
                 14 -> "Нужна короткая прогулка с достоверным GPS; шаги считаются при любой ориентации"
-                15 -> "Гироскоп настроится автоматически, когда гаджет пару секунд неподвижен"
+                15 -> "Гироскоп настроится автоматически, когда устройство пару секунд неподвижно"
                 16 -> "Нет устойчивого направления ходьбы; приблизительная линия может прерваться"
                 17 -> "Долго без GPS: ошибка направления накапливается"
                 18 -> "Обнаружен; отключён для экономии питания"

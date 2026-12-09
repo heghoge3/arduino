@@ -471,7 +471,7 @@ internal fun HomeConnectionStatus(
 ) {
     val reconnecting = hasGadget && link != LinkState.CONNECTED && scanError == null
     val title = when {
-        !hasGadget -> "Гаджет не выбран"
+        !hasGadget -> "Устройство не выбрано"
         link == LinkState.CONNECTED -> "Ожидаем свежие показания"
         scanError != null -> "Нет связи"
         else -> "Переподключаемся…"
@@ -496,15 +496,15 @@ internal fun HomeConnectionStatus(
                 )
             }
             when {
-                !hasGadget -> Text("Выберите прибор на вкладке «Гаджет».", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+                !hasGadget -> Text("Откройте вкладку «Устройство», чтобы подключиться.", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
                 link != LinkState.CONNECTED && scanError != null ->
                     Text(scanError, style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
                 reconnecting && hardware ->
-                    Text("Для подключения нажмите любую кнопку на гаджете.", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    Text("Для подключения нажмите любую кнопку на устройстве.", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
         }
         if (hardware && (scanError != null || !hasGadget) && onOpenGadget != null && link != LinkState.CONNECTED) {
-            TextButton(onClick = onOpenGadget) { Text("Гаджет →") }
+            TextButton(onClick = onOpenGadget) { Text("Устройство →") }
         }
     }
 }

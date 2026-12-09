@@ -151,7 +151,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 pdrAnchorMessage.value = "Нет свежей позиции телефона. Проверьте геолокацию и разрешение; начало маршрута пока неизвестно."
             } else {
                 val ok=repo.setStart(fix.lat,fix.lon)
-                pdrAnchorMessage.value = if (ok) "Старт задан по телефону, точность ±${fix.accuracyM} м" else "Старт не подтверждён гаджетом"
+                pdrAnchorMessage.value = if (ok) "Старт задан по телефону, точность ±${fix.accuracyM} м" else "Старт не подтверждён устройством"
             }
         }
     }

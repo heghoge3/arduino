@@ -162,9 +162,9 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             val saved = vm.repo.setHikeTarget(expected, position)
             if (saved) {
                 pointForm = null
-                onAdded(if (position == null) "Цель убрана" else "Цель сохранена в гаджете")
+                onAdded(if (position == null) "Цель убрана" else "Цель сохранена в устройстве")
             } else {
-                onAdded("Гаджет не подтвердил цель следующего похода")
+                onAdded("Устройство не подтвердило цель следующего похода")
             }
         }
     }

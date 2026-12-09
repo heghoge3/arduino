@@ -39,19 +39,19 @@ object LogText {
 
     private val full = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss")
 
-    /** «2026-10-31 17:03:22 Г W GPS фикс потерян»; Г — гаджет, Т — телефон; «?» — время гаджета не проверено */
+    /** «2026-10-31 17:03:22 У W GPS фикс потерян»; У — устройство, Т — телефон; «?» — время устройства не проверено */
     fun format(l: Line, zone: ZoneId = ZoneId.systemDefault()): String {
         val ts = if (l.timeMs > 0) full.format(Instant.ofEpochMilli(l.timeMs).atZone(zone)) + (if (l.timeOk) "" else "?")
         else "---- +${l.uptimeSec ?: 0}с"
-        return "$ts ${if (l.gadget) "Г" else "Т"} ${levelChar(l.level)} ${l.tag} ${l.text}"
+        return "$ts ${if (l.gadget) "У" else "Т"} ${levelChar(l.level)} ${l.tag} ${l.text}"
     }
 
     fun export(g: List<GadgetLogRow>, a: List<AppLogRow>, zone: ZoneId = ZoneId.systemDefault()): String = buildString {
         appendLine("Журнал vabuGEOde")
         appendLine("Приложение ${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
         appendLine("Выгружено ${full.format(Instant.now().atZone(zone))} ($zone)")
-        appendLine("Г — гаджет, Т — телефон; E ошибка, W внимание, I инфо, D отладка; «?» — время гаджета не проверено")
-        appendLine("Строк: гаджет ${g.size}, телефон ${a.size}")
+        appendLine("У — устройство, Т — телефон; E ошибка, W внимание, I инфо, D отладка; «?» — время устройства не проверено")
+        appendLine("Строк в журнале устройства — ${g.size}, в журнале телефона — ${a.size}.")
         appendLine()
         merge(g, a).asReversed().forEach { appendLine(format(it, zone)) }
     }

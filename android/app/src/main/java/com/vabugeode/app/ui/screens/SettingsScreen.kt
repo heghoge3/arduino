@@ -115,8 +115,8 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                if (source == Source.GADGET) "Настоящий гаджет по Bluetooth."
-                else "Виртуальный гаджет внутри приложения — для проверки без железа.",
+                if (source == Source.GADGET) "Подключение к устройству по Bluetooth."
+                else "Виртуальное устройство внутри приложения — для проверки без железа.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
             )
         }
@@ -152,7 +152,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
                     }) { Text("Изменить диаметр") }
                 }
             }
-            Text("Сохраняется на телефоне. Передаётся подключённому гаджету или при следующем подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
+            Text("Сохраняется на телефоне. Передаётся подключённому устройству или при следующем подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
         }
 
         if (source == Source.GADGET) CompassPanel(vm)

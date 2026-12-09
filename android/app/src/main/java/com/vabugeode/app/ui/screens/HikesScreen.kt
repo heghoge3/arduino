@@ -448,10 +448,10 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
                 Text("Удалить «${h.title()}»? Отменить удаление нельзя.")
                 if (!h.demo) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = fromSd, onCheckedChange = { fromSd = it }, enabled = !busy)
-                    Text("Также удалить трек и метки с SD гаджета")
+                    Text("Также удалить трек и метки с SD устройства")
                 }
                 if (fromSd && (vm.repo.currentTransport.key != h.device || link != com.vabugeode.app.model.LinkState.CONNECTED))
-                    Text("Подключите тот гаджет, который записал поход.", color = Palette.Warn)
+                    Text("Подключите устройство, которое записало поход.", color = Palette.Warn)
                 if (!fromSd) Text("Копия на SD останется.")
             } },
             confirmButton = {

@@ -31,7 +31,7 @@ fun CompassPanel(vm: AppViewModel) {
         SectionLabel("GPS и шаги", color = Palette.Pdr)
         Text("Экономный режим: гироскоп и компас выключены. Шаги считаются при любом положении корпуса, обучение не требуется.", color=Palette.Text)
         Text("Без GPS сохраняются шаги и датчики. Когда достоверная позиция вернётся, привязки соединятся пунктиром. Пунктир не показывает повороты внутри здания; расстояние оценивается по шагам.", color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
-        if (nav!=19) Text("Обновите гаджет до прошивки 0.1.16",color=Palette.Pdr)
+        if (nav!=19) Text("Обновите устройство до прошивки 0.1.16",color=Palette.Pdr)
         Text("Без GPS старт можно задать на вкладке «Карта» или по позиции телефона.",color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
         OutlinedButton(enabled=connected&&!busy,onClick={vm.seedPdrFromPhone()}) { Text("Начало от телефона") }
         anchorMessage?.let { Text(it,color=Palette.TextDim,style=MaterialTheme.typography.labelMedium) }

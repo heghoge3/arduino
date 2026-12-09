@@ -68,7 +68,7 @@ class BleTransport(
                 setupJob = scope.launch { setup(g) }
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 if (state.value == LinkState.CONNECTING && status != BluetoothGatt.GATT_SUCCESS) {
-                    lastError.value = "Гаджет не ответил (код $status)"
+                    lastError.value = "Устройство не ответило (код $status)"
                 }
                 cleanup()
             }
@@ -128,12 +128,12 @@ class BleTransport(
         // MTU 247 accommodates OTA DATA (238 bytes); OTA checks the negotiated value.
         op { g.requestMtu(Proto.MTU) }
         if (op(10_000) { g.discoverServices() } != BluetoothGatt.GATT_SUCCESS) {
-            fail(g, "Не удалось прочитать сервисы гаджета")
+            fail(g, "Не удалось прочитать сервисы устройства")
             return
         }
         val svc = g.getService(Proto.SERVICE)
         if (svc == null) {
-            fail(g, "У устройства отсутствует Bluetooth-сервис гаджета «ПОЛИМЕР».")
+            fail(g, "У выбранного устройства нет Bluetooth-сервиса «ПОЛИМЕР».")
             return
         }
         cmdChar = svc.getCharacteristic(Proto.CHAR_COMMAND)
@@ -206,7 +206,7 @@ class BleTransport(
             state.value = LinkState.DISCONNECTED
             return
         } catch (e: IllegalArgumentException) {
-            lastError.value = "Неверный адрес гаджета"
+            lastError.value = "Неверный адрес устройства"
             state.value = LinkState.DISCONNECTED
             return
         }
@@ -216,8 +216,8 @@ class BleTransport(
         connectTimeoutJob = scope.launch {
             delay(CONNECT_TIMEOUT_MS)
             if (gatt === attempt && state.value == LinkState.CONNECTING) {
-                AppLog.w("GATT", "гаджет не ответил за ${CONNECT_TIMEOUT_MS / 1000} с")
-                lastError.value = "Гаджет не ответил за ${CONNECT_TIMEOUT_MS / 1000} с"
+                AppLog.w("GATT", "устройство не ответило за ${CONNECT_TIMEOUT_MS / 1000} с")
+                lastError.value = "Устройство не ответило за ${CONNECT_TIMEOUT_MS / 1000} с"
                 gatt?.disconnect()
                 cleanup()
             }
@@ -250,7 +250,7 @@ class BleTransport(
         if (st != BluetoothGatt.GATT_SUCCESS) AppLog.w("GATT", "запись команды: код $st")
         if (st in AUTH_ERRORS) {
             // Команды — только по шифрованной связи: ждём, пока Android проведёт сопряжение, и пробуем снова
-            lastError.value = "Подтвердите сопряжение на телефоне (на гаджете — долгое нажатие B)"
+            lastError.value = "Подтвердите сопряжение на телефоне (на устройстве — долгое нажатие B)"
             val bonded = withTimeoutOrNull(30_000) {
                 while (g.device.bondState != BluetoothDevice.BOND_BONDED) delay(500)
                 true

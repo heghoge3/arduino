@@ -102,13 +102,13 @@ internal fun PermissionWarning() {
         SectionLabel("Нужны разрешения", color = Palette.Warn)
         Spacer(Modifier.height(6.dp))
         val style = MaterialTheme.typography.bodyMedium
-        if (!state.bluetooth) Text("Устройства поблизости — поиск гаджета и подключение.", style = style, color = Palette.Text)
+        if (!state.bluetooth) Text("Устройства поблизости — поиск и подключение по Bluetooth.", style = style, color = Palette.Text)
         if (!state.location) Text(
-            if (Build.VERSION.SDK_INT < 31) "Геолокация — поиск гаджета и позиция телефона."
+            if (Build.VERSION.SDK_INT < 31) "Геолокация — поиск устройства и позиция телефона."
             else "Геолокация — позиция телефона и сверка GPS.",
             style = style, color = Palette.Text,
         )
-        if (!state.notifications) Text("Уведомления — тревоги от гаджета.", style = style, color = Palette.Text)
+        if (!state.notifications) Text("Уведомления — тревоги от устройства.", style = style, color = Palette.Text)
         Spacer(Modifier.height(8.dp))
         OutlinedButton(
             onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))) },

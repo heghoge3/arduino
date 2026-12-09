@@ -98,7 +98,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         TextButton(onClick = { page = DevicePage.DIAGNOSTICS }) { Text("Диагностика →") }
         WherePanel(vm)
         if (i == null || st == null) return@Column
-        Panel(title = "О гаджете") {
+        Panel(title = "Об устройстве") {
             KeyValue("Контроллер", i.chipModel)
             KeyValue("Прошивка", i.firmware)
             KeyValue("Работает", Fmt.duration(i.uptimeSec * 1000))
@@ -203,12 +203,12 @@ private fun DeviceDiagnostics(vm: AppViewModel, contentPadding: PaddingValues, o
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = onBack) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к гаджету", tint = Palette.TextDim)
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к устройству", tint = Palette.TextDim)
             }
             Text("Диагностика", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
         }
         LogEntryPanel(vm, onLog)
-        Panel(title = "Обмен с гаджетом") {
+        Panel(title = "Обмен с устройством") {
             KeyValue("Принято пакетов", "${stats.packetsIn} | ${Fmt.num(stats.bytesIn / 1024.0)} КБ")
             KeyValue("Отправлено команд", "${stats.packetsOut}")
             KeyValue("Потеряно STATUS", "${stats.lostStatus}", if (stats.lostStatus > 0) Palette.Warn else Palette.Text)
@@ -281,7 +281,7 @@ private fun WherePanel(vm: AppViewModel) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val beacon = r.beacon?.let { com.vabugeode.app.protocol.Codec.decodeBeacon(it) }
     Panel {
-        SectionLabel("Где гаджет")
+        SectionLabel("Где устройство")
         Spacer(Modifier.height(6.dp))
         KeyValue("Последний маячок", "${Fmt.time(r.beaconMs)} | ${Fmt.duration(System.currentTimeMillis() - r.beaconMs)} назад")
         beacon?.let { BeaconReadings(it) }
@@ -302,7 +302,7 @@ private fun WherePanel(vm: AppViewModel) {
             Text("Позиция телефона неизвестна (нет разрешения на геолокацию)", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
         }
         Text(
-            "Маячок слышно в радиусе ~10–30 м — гаджет был рядом с этой точкой.",
+            "Маячок слышно в радиусе ~10–30 м — устройство было рядом с этой точкой.",
             style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
         )
     }

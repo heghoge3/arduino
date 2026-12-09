@@ -36,7 +36,7 @@ interface Transport {
 
 /** Гаджет ещё не выбран: ни подключиться, ни отправить. */
 object NoTransport : Transport {
-    override val deviceName = "Гаджет не выбран"
+    override val deviceName = "Устройство не выбрано"
     override val key = "none"
     override val state: StateFlow<LinkState> = MutableStateFlow(LinkState.DISCONNECTED)
     override val incoming: SharedFlow<Packet> = MutableSharedFlow()

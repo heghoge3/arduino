@@ -91,7 +91,7 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
             Column(Modifier.weight(1f)) {
                 val name = if (source == Source.EMULATOR) VIRTUAL_DEVICE_NAME else selectedName
                 Text(
-                    name?.let { gadgetDisplayName(it) } ?: "Гаджет не выбран",
+                    name?.let { gadgetDisplayName(it) } ?: "Устройство не выбрано",
                     style = MaterialTheme.typography.titleMedium,
                     color = Palette.Text,
                 )
@@ -125,14 +125,14 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
         TextButton(onClick = {
             searchOpen = !searchOpen
             if (searchOpen && !scanning) vm.link.restartScan()
-        }) { Text(if (showSearch) "Скрыть поиск" else "Найти другой гаджет") }
+        }) { Text(if (showSearch) "Скрыть поиск" else "Найти другое устройство") }
     }
     if (source == Source.GADGET && showSearch) {
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconBadge(Icons.AutoMirrored.Filled.BluetoothSearching, if (scanning) Palette.Geo else Palette.TextDim)
                 Spacer(Modifier.width(10.dp))
-                SectionLabel(if (scanning) "Ищем гаджеты рядом…" else "Поиск остановлен", Modifier.weight(1f))
+                SectionLabel(if (scanning) "Ищем устройства рядом…" else "Поиск остановлен", Modifier.weight(1f))
                 TextButton(onClick = { vm.link.restartScan() }) { Text("Обновить") }
             }
             scanError?.let {
@@ -155,7 +155,7 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
                 })
             }
             if (selectedId != null) {
-                TextButton(onClick = { vm.link.forget() }) { Text("Забыть выбранный гаджет", color = Palette.TextDim) }
+                TextButton(onClick = { vm.link.forget() }) { Text("Забыть выбранное устройство", color = Palette.TextDim) }
             }
         }
     }
@@ -274,6 +274,6 @@ internal fun BeaconReadings(b: BeaconMsg) {
     KeyValue("GPS", gps, if (spoof) Palette.Warn else Palette.Text)
     PowerMode.entries.getOrNull(b.mode)?.let { KeyValue("Режим", it.title) }
     if (b.flags and Proto.B_WINDOW != 0) {
-        Text("Гаджет доступен для подключения", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+        Text("Устройство доступно для подключения", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
     }
 }

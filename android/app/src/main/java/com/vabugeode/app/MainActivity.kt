@@ -7,6 +7,8 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
@@ -14,6 +16,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -99,7 +102,7 @@ private enum class Tab(val title: String, val icon: ImageVector) {
     MAP("Карта", Icons.Filled.Map),
     CHARTS("Графики", Icons.AutoMirrored.Filled.ShowChart),
     HIKES("Походы", Icons.Filled.Hiking),
-    DEVICE("Гаджет", Icons.Filled.Memory),
+    DEVICE("Устройство", Icons.Filled.Memory),
 }
 
 @Composable
@@ -243,21 +246,24 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
             Tab.entries.forEach { t ->
                 val on = t == selected
                 val tint = if (on) Palette.Geo else Palette.TextDim
-                ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(1f), selected = on) {
+                ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) 1.25f else 1f), selected = on) {
                     Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
                             t.icon,
                             contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
-                                if (gadgetIssue.critical) "Критическая проблема гаджета" else "Предупреждение гаджета"
+                                if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
                             } else null,
                             tint = if (t == Tab.DEVICE) gadgetColor ?: Palette.TextDim else tint,
                             modifier = Modifier.size(22.dp),
                         )
-                        Text(
-                            t.title, maxLines = 1,
-                            style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp),
-                            color = tint,
-                        )
+                        BoxWithConstraints {
+                            val style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
+                            val measurer = rememberTextMeasurer()
+                            val width = measurer.measure(t.title, style, maxLines = 1, softWrap = false).size.width
+                            val available = with(LocalDensity.current) { maxWidth.toPx() }
+                            val scale = ((available - 1f) / width).coerceIn(0.1f, 1f)
+                            Text(t.title, maxLines = 1, softWrap = false, style = style.copy(fontSize = style.fontSize * scale), color = tint)
+                        }
                     }
                 }
             }

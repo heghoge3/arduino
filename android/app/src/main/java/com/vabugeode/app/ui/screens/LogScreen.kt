@@ -115,7 +115,7 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
                 }
             }
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Всё", "Гаджет", "Телефон").forEachIndexed { i, t ->
+                listOf("Всё", "Устройство", "Телефон").forEachIndexed { i, t ->
                     TermButton(t, Palette.Geo, selected = source == i) { source = i }
                 }
                 TermButton("Только проблемы", Palette.Warn, selected = problems) { problems = !problems }
@@ -124,7 +124,7 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
                 Column(Modifier.weight(1f)) {
                     Text("Подробный журнал (отладка)", style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
                     Text(
-                        "Гаджет пишет снимок состояния раз в минуту вместо 10 и все команды. На батарею почти не влияет.",
+                        "Устройство пишет снимок состояния раз в минуту вместо 10 и все команды. На батарею почти не влияет.",
                         style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint,
                     )
                 }
@@ -137,7 +137,7 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
         if (lines.isEmpty()) {
             Text(
-                "Пусто. Журнал гаджета приходит при каждом подключении.",
+                "Пусто. Журнал устройства приходит при каждом подключении.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim, modifier = Modifier.padding(16.dp),
             )
         }
@@ -160,7 +160,7 @@ private fun LogLineRow(l: LogText.Line) {
                 style = MaterialTheme.typography.labelSmall, color = Palette.TextDim,
             )
             Text(
-                (if (l.gadget) "ГАДЖ " else "ТЕЛ ") + l.tag,
+                (if (l.gadget) "УСТР " else "ТЕЛ ") + l.tag,
                 style = MaterialTheme.typography.labelSmall,
                 color = if (l.gadget) Palette.Geo else Palette.Pressure,
             )

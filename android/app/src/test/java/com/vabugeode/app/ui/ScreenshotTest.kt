@@ -249,9 +249,9 @@ class ScreenshotTest {
         compose.onNodeWithText("Мои походы").assertExists()
         compose.onNodeWithText(longName).assertExists()
         compose.onNodeWithText("13 ноября 2026").assertExists()
-        compose.onNodeWithText("Гаджет").performClick()
+        compose.onNodeWithText("Устройство").performClick()
         shot("4_device")
-        compose.onNodeWithText("Уведомления — тревоги от гаджета.").assertExists()
+        compose.onNodeWithText("Уведомления — тревоги от устройства.").assertExists()
         compose.onNodeWithText("Открыть настройки").assertExists()
         compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
         compose.onNodeWithText("Потеряно STATUS").assertDoesNotExist()
@@ -267,7 +267,7 @@ class ScreenshotTest {
         shot("10_log")
         compose.onNodeWithText("← Диагностика").performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithContentDescription("Назад к гаджету").performClick()
+        compose.onNodeWithContentDescription("Назад к устройству").performClick()
         compose.onNodeWithContentDescription("Настройки").performClick()
         shot("5_settings")
     }
@@ -342,7 +342,7 @@ class ScreenshotTest {
 
         compose.onNodeWithContentDescription("Назад").performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Гаджет").performClick()
+        compose.onNodeWithText("Устройство").performClick()
         shot("device-after-switch-to-emulator")
         compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
     }
@@ -466,20 +466,20 @@ class ScreenshotTest {
             vm.repo.status.value = healthy.copy(power = healthy.power.copy(percent = 12), lowBattery = true)
         }
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Гаджет →").assertDoesNotExist()
+        compose.onNodeWithText("Устройство →").assertDoesNotExist()
         compose.runOnIdle { vm.repo.status.value = healthy }
         compose.mainClock.advanceTimeBy(13_000)
-        compose.onNodeWithText("Гаджет →").assertDoesNotExist()
+        compose.onNodeWithText("Устройство →").assertDoesNotExist()
         compose.runOnIdle {
             vm.repo.status.value = healthy.copy(power = healthy.power.copy(percent = 12), lowBattery = true)
         }
         compose.mainClock.advanceTimeBy(13_000)
-        compose.onNodeWithText("Гаджет →").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Предупреждение гаджета").assertExists()
+        compose.onNodeWithText("Устройство →").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Предупреждение устройства").assertExists()
         capture("home-gadget-warning")
         compose.runOnIdle { vm.repo.status.value = healthy }
         compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithText("Гаджет").performClick()
+        compose.onNodeWithText("Устройство").performClick()
         shot("device-indicators")
         compose.onNodeWithText("На связи").assertExists()
         compose.onNodeWithText("Отключить").assertDoesNotExist()
@@ -496,13 +496,13 @@ class ScreenshotTest {
         shot("device-indicators-offline")
         compose.onNodeWithText("Нет связи").assertExists()
         compose.onAllNodesWithText("Нет данных").assertCountEquals(2)
-        compose.onNodeWithContentDescription("Критическая проблема гаджета").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Критическая проблема устройства").assertDoesNotExist()
         compose.onNodeWithText("Главная").performClick()
         shot("home-gadget-offline")
         compose.onNodeWithText("Переподключаемся…").assertIsDisplayed()
         compose.onNodeWithText("НЕТ СВЯЗИ").assertIsDisplayed()
         compose.onNodeWithText("GPS: нет связи").assertIsDisplayed()
-        compose.onNodeWithText("Гаджет →").assertDoesNotExist()
+        compose.onNodeWithText("Устройство →").assertDoesNotExist()
     }
 
     private fun captureMotionReadout(vm: AppViewModel, minutes: Int, mode: PowerMode, name: String) {
@@ -866,6 +866,15 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = false
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
+        val deviceLabel = "Устройство"
+        val labelLayouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        compose.onNodeWithText(deviceLabel, useUnmergedTree = true)
+            .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(labelLayouts) }
+        val layout = labelLayouts.single()
+        org.junit.Assert.assertEquals(deviceLabel.length, layout.getLineEnd(0, visibleEnd = true))
+        val lastLetter = layout.getBoundingBox(deviceLabel.lastIndex)
+        org.junit.Assert.assertTrue("The last letter must fit in the tab", lastLetter.right <= layout.size.width + 1f)
+        capture("device-label-narrow")
         compose.onNodeWithText("Походы").performClick()
         compose.waitUntil(10_000) {
             ShadowLooper.idleMainLooper()
@@ -957,12 +966,12 @@ class ScreenshotTest {
         }
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Запись не подтверждена").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Критическая проблема гаджета").assertExists()
+        compose.onNodeWithContentDescription("Критическая проблема устройства").assertExists()
         compose.onNodeWithText("SD недоступна").assertDoesNotExist()
         capture(name)
-        compose.onNodeWithText("Гаджет →").performClick()
+        compose.onNodeWithText("Устройство →").performClick()
         shot("device-sd-unavailable-$name")
-        compose.onNodeWithText("Гаджет").assertIsSelected()
+        compose.onNodeWithText("Устройство").assertIsSelected()
         compose.onNodeWithText("SD недоступна").assertIsDisplayed()
         compose.onNodeWithText("Сбой SD").assertExists()
     }
@@ -1084,7 +1093,7 @@ class ScreenshotTest {
         } }
         compose.onNodeWithText("ЦЕЛЬ СЛЕДУЮЩЕГО ПОХОДА").assertIsDisplayed()
         capture("hike-target-form")
-        compose.onNodeWithText("Сохранить на гаджете").performClick()
+        compose.onNodeWithText("Сохранить на устройстве").performClick()
         org.junit.Assert.assertEquals(60.1 to 30.2, result)
         compose.onNodeWithText("Убрать цель").performClick()
         org.junit.Assert.assertNull(result)
