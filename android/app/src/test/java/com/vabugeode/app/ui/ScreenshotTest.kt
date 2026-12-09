@@ -558,7 +558,9 @@ class ScreenshotTest {
                     speedKmh = speed, hdop = if (missingGps) null else 1.2,
                     tempRaw = 1.5 + 3 * sin(minute * .023) + .6 * sin(minute * .66),
                     altitude = PointAltitude(altitude, null, null, 0, 3, null),
-                    breakBefore = false, measurementGap = false, uncertain = false, spoof = false,
+                    breakBefore = false, measurementGap = false, uncertain = minute == 20, spoof = false,
+                    spoofLat = if (minute == 20) 59.0 else null,
+                    spoofLon = if (minute == 20) 31.0 else null,
                 )
                 PointRow(device, start, timestamp, Codec.encode(sample))
             })
@@ -615,6 +617,9 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Закрыть карту").assertDoesNotExist()
         val slider = compose.onNodeWithContentDescription("Время на треке")
         compose.onNodeWithText("Качество GPS").assertDoesNotExist()
+        compose.onNodeWithText("Непроверено", substring = true, ignoreCase = true).assertDoesNotExist()
+        compose.onNodeWithText("Непроверенных GPS-точек", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Подозрение на подмену").assertDoesNotExist()
         compose.onNodeWithText("Старт").assertExists()
         compose.onNodeWithText("Финиш").assertExists()
         compose.onNodeWithText("Стоянка > 10 мин").assertExists()
@@ -636,6 +641,7 @@ class ScreenshotTest {
         compose.onNodeWithText(" · 23:30", substring = true, useUnmergedTree = true).assertIsDisplayed()
         org.junit.Assert.assertEquals(.5f, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, .001f)
         compose.onNodeWithText("Стоянка · 1 ч 00 мин").assertIsDisplayed()
+        capture("completed-review-mid-stop")
         compose.onRoot().performTouchInput { swipeUp(startY = height * .8f, endY = height * .65f, durationMillis = 450) }
         slider.performTouchInput {
             down(center)
@@ -661,7 +667,7 @@ class ScreenshotTest {
         val zoom = compose.onNode(detail and hasContentDescription("Приблизить график"))
         temperature.performScrollTo().assertIsSelected()
         compose.onNodeWithText("Замеры за поход").assertExists()
-        compose.onNodeWithText("Закат", substring = true).performScrollTo().assertIsDisplayed()
+        compose.onNode(measurements and androidx.compose.ui.test.hasText("Заряд")).performScrollTo().assertIsDisplayed()
         capture("completed-review-measurements")
 
         compose.onNode(measurements and androidx.compose.ui.test.hasText("Скорость"))
@@ -678,7 +684,7 @@ class ScreenshotTest {
         capture("completed-review-altitude")
         humidity.performScrollTo().performClick().assertIsSelected()
         compose.onNodeWithText("Влажность · %").assertIsDisplayed()
-        compose.onNodeWithText("Закат", substring = true).assertExists()
+        compose.onNodeWithText("Закат", substring = true).assertDoesNotExist()
     }
 
     @Test

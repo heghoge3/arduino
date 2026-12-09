@@ -23,7 +23,6 @@ import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Terrain
 import androidx.compose.material.icons.outlined.Thermostat
 import androidx.compose.material.icons.outlined.WaterDrop
-import androidx.compose.material.icons.outlined.WbTwilight
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -57,8 +56,6 @@ import com.vabugeode.app.ui.components.LineChart
 import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
-import java.time.Instant
-import java.time.ZoneId
 
 internal enum class HikeMeasurementKind(
     val title: String,
@@ -229,31 +226,6 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
                 if (index < data.measurements.lastIndex) {
                     HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = Palette.Outline)
                 }
-            }
-        }
-
-        val sunset = sun?.last(SunSchedule.Kind.SUNSET, review.endMs)?.takeIf { it.timeMs >= review.startMs }
-            ?: sun?.next(SunSchedule.Kind.SUNSET, review.endMs)
-        if (sunset != null) {
-            val zone = ZoneId.systemDefault()
-            val eventDate = Instant.ofEpochMilli(sunset.timeMs).atZone(zone).toLocalDate()
-            val endDate = Instant.ofEpochMilli(review.endMs).atZone(zone).toLocalDate()
-            val date = if (eventDate != endDate) " ${Fmt.dayMonth(sunset.timeMs, zone)}" else ""
-            val afterFinish = sunset.timeMs - review.endMs
-            val note = when {
-                afterFinish >= 60_000L -> " · через ${Fmt.duration(afterFinish)} после финиша"
-                afterFinish > 0L -> " · сразу после финиша"
-                else -> " · во время похода"
-            }
-            Row(
-                Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Outlined.WbTwilight, contentDescription = null, modifier = Modifier.size(20.dp), tint = Palette.SunsetSun)
-                Text(
-                    "Закат$date в ${Fmt.time(sunset.timeMs, zone)}$note",
-                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
-                )
             }
         }
     }

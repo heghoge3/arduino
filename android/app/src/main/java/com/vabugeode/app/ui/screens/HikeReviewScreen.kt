@@ -380,7 +380,6 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
     val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
-    val spoofCount = remember(track) { track.count { it.spoofLat != null && it.spoofLon != null } }
 
     val mapOverlay: @Composable BoxScope.() -> Unit = {
         if (route.lines.isNotEmpty()) {
@@ -421,7 +420,6 @@ private fun ReviewMap(track: List<TrackPoint>, marks: List<Mark>, review: HikeRe
                 val style = MaterialTheme.typography.labelSmall
                 if (bySteps) Text("Тонкая линия · по шагам", style = style, color = Palette.TextDim)
                 if (estimated) Text("Пунктир · оценка без GPS", style = style, color = Palette.TextDim)
-                if (spoofCount > 0) Text("● Непроверено $spoofCount", style = style, color = Palette.Bad)
                 if (hasMarks) Text("● Метки", style = style, color = Palette.TextDim)
             }
         }
@@ -506,13 +504,15 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
                     val left = thickness / 2
                     val right = size.width - left
                     if (right <= left) return@Canvas
+                    val progress = state.value
                     drawLine(Palette.Outline, Offset(left, y), Offset(right, y), thickness, cap = StrokeCap.Round)
-                    if (state.value > 0f) {
-                        drawLine(Palette.Geo, Offset(left, y), Offset(left + (right - left) * state.value, y), thickness, cap = StrokeCap.Round)
+                    if (progress > 0f) {
+                        drawLine(Palette.Geo, Offset(left, y), Offset(left + (right - left) * progress, y), thickness, cap = StrokeCap.Round)
                     }
                     for ((from, to) in stops) {
+                        if (from >= progress) continue
                         val start = left + (right - left) * from
-                        val end = left + (right - left) * to
+                        val end = left + (right - left) * minOf(to, progress)
                         drawLine(Palette.Warn, Offset(start, y), Offset(end, y), thickness)
                     }
                 }

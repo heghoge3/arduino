@@ -210,7 +210,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             }
             if (track.isNotEmpty() || marks.isNotEmpty()) {
                 Panel(padding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    MapLegend(track.count { it.spoof || it.uncertain })
+                    MapLegend()
                 }
             }
             if (canStart) {
@@ -242,11 +242,10 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MapLegend(spoofCount: Int) {
+fun MapLegend() {
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.padding(top = 4.dp)) {
         Text("━ GPS", color = Palette.Geo, fontSize = 11.sp)
         Text("┅ без GPS", color = Palette.Pdr, fontSize = 11.sp)
-        Text(if (spoofCount > 0) "● непроверено $spoofCount" else "● непроверено", color = Palette.Bad, fontSize = 11.sp)
         Text("● метки", color = Palette.Text, fontSize = 11.sp)
     }
 }
@@ -295,7 +294,7 @@ private fun ReviewMapHeader(
 }
 
 /**
- * Карта трека: GPS сплошной, по шагам пунктир, ложные точки подмены красным, метки.
+ * Карта трека: GPS сплошной, по шагам пунктир, пользовательские метки.
  * me — текущая позиция для кнопки «следовать» (null — кнопки нет, например у прошлого похода).
  * topInset — сколько dp сверху занято панелью поверх карты.
  */
@@ -498,12 +497,6 @@ internal fun TrackMap(
                         contentColor = if (mode != BaseMap.SCHEME) Palette.Bg else Palette.Text,
                     ) { Icon(if (mode == BaseMap.HYBRID) Icons.Filled.Layers else Icons.Filled.Satellite, "Подложка: ${mode.title}") }
                 }
-                if (track.any { it.spoofLat != null }) {
-                    SmallFloatingActionButton(
-                        onClick = { follow = false; fitSpoof(map, track, topPx) },
-                        containerColor = Palette.BadBg, contentColor = Palette.Bad,
-                    ) { Text("!", fontFamily = Fonts.Pixel, fontSize = 24.sp) }
-                }
                 if (onReviewExpand == null) {
                     SmallFloatingActionButton(onClick = fit, containerColor = Palette.SurfaceHigh, contentColor = Palette.Text) {
                         Icon(Icons.Filled.ZoomOutMap, "Весь трек")
@@ -560,7 +553,6 @@ private fun hex(c: androidx.compose.ui.graphics.Color) = String.format("#%06X", 
 
 private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int) {
     s.addSource(GeoJsonSource("track"))
-    s.addSource(GeoJsonSource("spoof"))
     s.addSource(GeoJsonSource("marks"))
     s.addSource(GeoJsonSource("me"))
     s.addSource(GeoJsonSource("starts"))
@@ -585,15 +577,6 @@ private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int) {
             PropertyFactory.lineWidth(if (reviewing) reviewRouteWidth(PositionSource.PDR).value else 3f),
             PropertyFactory.lineDasharray(arrayOf(1.5f, 1.5f)),
         ).apply { setFilter(Expression.eq(Expression.get("src"), "pdr")) }
-    )
-    s.addLayer(
-        CircleLayer("spoof-pts", "spoof").withProperties(
-            PropertyFactory.circleColor(hex(Palette.Bad)),
-            PropertyFactory.circleRadius(5f),
-            PropertyFactory.circleOpacity(0.7f),
-            PropertyFactory.circleStrokeColor("#000000"),
-            PropertyFactory.circleStrokeWidth(1f),
-        )
     )
     s.addLayer(
         CircleLayer("marks-pts", "marks").withProperties(
@@ -641,11 +624,6 @@ private fun updateLayers(s: Style, track: List<TrackPoint>, marks: List<Mark>, r
         }
         s.getSourceAs<GeoJsonSource>("track")?.setGeoJson(FeatureCollection.fromFeatures(segments))
     }
-
-    val spoof = track.mapNotNull { p ->
-        if (p.spoofLat != null && p.spoofLon != null) Feature.fromGeometry(Point.fromLngLat(p.spoofLon, p.spoofLat)) else null
-    }
-    s.getSourceAs<GeoJsonSource>("spoof")?.setGeoJson(FeatureCollection.fromFeatures(spoof))
 
     if (reviewing) return
     s.getSourceAs<GeoJsonSource>("marks")?.setGeoJson(FeatureCollection.fromFeatures(markFeatures(marks)))
@@ -917,11 +895,6 @@ private fun fitReviewTrack(map: MapLibreMap, points: List<LatLng>, inset: Int) {
     val camera = if (points.all { it == first }) CameraUpdateFactory.newLatLngZoom(first, 14.0)
     else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points).build(), inset)
     map.moveCamera(camera)
-}
-
-private fun fitSpoof(map: MapLibreMap?, track: List<TrackPoint>, top: Int) {
-    val pts = track.mapNotNull { p -> p.spoofLat?.let { la -> p.spoofLon?.let { lo -> if(la in -90.0..90.0 && lo in -180.0..180.0) LatLng(la,lo) else null } } }
-    fitPoints(map, pts, top)
 }
 
 private fun fitPoints(map: MapLibreMap?, pts: List<LatLng>, top: Int) {

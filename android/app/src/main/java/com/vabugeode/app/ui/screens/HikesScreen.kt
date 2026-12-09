@@ -414,7 +414,6 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             HikeField("Температура", "${Fmt.num(h.tempMin)} … ${Fmt.num(h.tempMax)} °C", Palette.Temp)
             HikeField("Метки", "${h.marks}")
             HikeField("Точек записано", "${h.points}")
-            if (h.spoofPoints > 0) HikeField("Подозрение на подмену", "${h.spoofPoints} точек", Palette.Warn)
         }
 
         if (!current && !protected) TermButton("✕ Удалить", Palette.Bad) { delete = true }
@@ -424,7 +423,6 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             if(!protected)Text("Последняя запись устройства защищена от удаления до следующего похода.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
         }
 
-        data?.first?.count {it.uncertain}?.takeIf{it>0}?.let { Text("Непроверенных GPS-точек: $it. Они сохранены отдельно и не входят в достоверную геометрию.",color=Palette.Warn) }
         val d = data
         if (d == null) {
             if (!completed) Text("Загрузка…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -433,7 +431,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             if (!completed) {
                 Panel(accent = Palette.Outline, title = "Трек", padding = PaddingValues(start = 0.dp, end = 0.dp, top = 6.dp, bottom = 8.dp)) {
                     TrackMap(track, marks, Modifier.fillMaxWidth().height(320.dp), insideScrollablePage = true)
-                    Row(Modifier.padding(horizontal = 12.dp)) { MapLegend(track.count { it.spoof }) }
+                    Row(Modifier.padding(horizontal = 12.dp)) { MapLegend() }
                 }
                 if (track.size >= 2) {
                     val sun = remember(h.hike, track.size) {
