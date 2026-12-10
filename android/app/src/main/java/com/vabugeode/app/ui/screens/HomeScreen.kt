@@ -61,6 +61,11 @@ internal fun HomeScreen(
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
+    val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
+    if (source == Source.GADGET && (selectedId == null || firstConnectionPending)) {
+        FirstConnectionScreen(vm, contentPadding)
+        return
+    }
     val scanner by vm.link.scanner.collectAsStateWithLifecycle()
     val scanError by scanner.error.collectAsStateWithLifecycle()
     val lifecycle by vm.repo.lifecycle.collectAsStateWithLifecycle()

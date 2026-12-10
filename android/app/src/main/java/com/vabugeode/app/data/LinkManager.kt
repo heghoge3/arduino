@@ -27,6 +27,7 @@ interface LinkPrefs {
     var source: Source
     var gadgetId: String?
     var gadgetName: String?
+    var firstConnectionPending: Boolean
 }
 
 class SharedLinkPrefs(context: Context) : LinkPrefs {
@@ -41,6 +42,9 @@ class SharedLinkPrefs(context: Context) : LinkPrefs {
     override var gadgetName: String?
         get() = sp.getString("gadgetName", null)
         set(v) = sp.edit().putString("gadgetName", v).apply()
+    override var firstConnectionPending: Boolean
+        get() = sp.getBoolean("firstConnectionPending", false)
+        set(v) = sp.edit().putBoolean("firstConnectionPending", v).apply()
 }
 
 /**
@@ -58,6 +62,9 @@ class LinkManager(
     val source = MutableStateFlow(prefs.source)
     val selectedId = MutableStateFlow(if (prefs.source == Source.EMULATOR) VIRTUAL_ID else prefs.gadgetId)
     val selectedName = MutableStateFlow(if (prefs.source == Source.EMULATOR) "Эмулятор" else prefs.gadgetName)
+
+    private val _firstConnectionPending = MutableStateFlow(prefs.firstConnectionPending)
+    val firstConnectionPending: StateFlow<Boolean> = _firstConnectionPending
 
     private val _scanner = MutableStateFlow(if (prefs.source == Source.EMULATOR) virtualScanner else bleScanner())
     val scanner: StateFlow<GadgetScanner> = _scanner
@@ -77,6 +84,13 @@ class LinkManager(
                 else -> NoTransport
             }
         )
+        scope.launch {
+            repo.statusFresh.collect { fresh ->
+                if (fresh && source.value == Source.GADGET && _firstConnectionPending.value) {
+                    setFirstConnectionPending(false)
+                }
+            }
+        }
         scope.launch {
             // Слушаем маячки текущего сканера и подключаемся к выбранному
             // collectLatest: сменили сканер или гаджет — старая подписка отменяется
@@ -165,6 +179,7 @@ class LinkManager(
     fun choose(g: FoundGadget) {
         if(repo.ota.busy)return
         AppLog.i("LINK", "выбрано устройство ${g.name} ${g.id}, сигнал ${g.rssi} дБм")
+        if (prefs.gadgetId == null) setFirstConnectionPending(true)
         prefs.gadgetId = g.id
         prefs.gadgetName = g.name
         selectedId.value = g.id
@@ -177,12 +192,18 @@ class LinkManager(
     fun forget() {
         if(repo.ota.busy)return
         AppLog.i("LINK", "устройство забыто")
+        setFirstConnectionPending(false)
         prefs.gadgetId = null
         prefs.gadgetName = null
         selectedId.value = null
         selectedName.value = null
         lastBeacon.value = null
         repo.use(NoTransport)
+    }
+
+    private fun setFirstConnectionPending(pending: Boolean) {
+        prefs.firstConnectionPending = pending
+        _firstConnectionPending.value = pending
     }
 
     fun connectNow() {

@@ -25,6 +25,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -310,6 +311,31 @@ class ScreenshotTest {
         compose.onNodeWithText("Главная").assertIsSelected()
         val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
         org.junit.Assert.assertEquals(permissions.toSet(), request.requestedPermissions.toSet())
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun homeBeforeFirstConnectionOffersSearchAndDemoWithoutWeather() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("link", 0).edit().clear().commit()
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+
+        compose.onNodeWithTag("first-connection").assertIsDisplayed()
+        compose.onNodeWithText("Ваш ПОЛИМЕР").assertIsDisplayed()
+        compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
+        compose.onNodeWithText("Найти устройство").assertIsDisplayed()
+        compose.onNodeWithText("Посмотреть демо").assertIsDisplayed()
+        capture("first-connection")
+        compose.onNodeWithContentDescription("Вращаемая 3D-модель устройства ПОЛИМЕР")
+            .performTouchInput { swipeLeft() }
+        capture("first-connection-rotated")
+        compose.onNodeWithText("Найти устройство").performClick()
+        compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Назад").performScrollTo().performClick()
+        compose.onNodeWithText("Посмотреть демо").performScrollTo().performClick()
+        compose.onNodeWithTag("first-connection").assertDoesNotExist()
+        org.junit.Assert.assertEquals("EMULATOR", vm.link.source.value.name)
     }
 
     @Test

@@ -36,6 +36,7 @@ class LinkManagerTest {
         override var source: Source = Source.EMULATOR,
         override var gadgetId: String? = null,
         override var gadgetName: String? = null,
+        override var firstConnectionPending: Boolean = false,
     ) : LinkPrefs
 
     private class FakeScanner : GadgetScanner {
@@ -200,6 +201,22 @@ class LinkManagerTest {
     }
 
     @Test
+    fun firstConnectionWaitsForLiveReadings() = runTest {
+        val prefs = MemPrefs(Source.GADGET, "AA:BB:CC:DD:EE:02", "vabuGEOde", firstConnectionPending = true)
+        val r = Rig(this, prefs)
+        assertTrue(r.link.firstConnectionPending.value)
+        val transport = r.transports.getValue("AA:BB:CC:DD:EE:02")
+        transport.state.value = LinkState.CONNECTED
+        advanceTimeBy(100)
+        assertTrue(r.link.firstConnectionPending.value)
+        transport.emit(r.dev.statusMsg(1))
+        advanceTimeBy(100)
+        assertTrue(r.repo.statusFresh.value)
+        assertTrue(!r.link.firstConnectionPending.value)
+        assertTrue(!prefs.firstConnectionPending)
+    }
+
+    @Test
     fun chooseAndForget() = runTest {
         val prefs = MemPrefs(Source.GADGET)
         val r = Rig(this, prefs)
@@ -208,10 +225,12 @@ class LinkManagerTest {
         r.ble.hear("AA:BB:CC:DD:EE:02")
         r.link.choose(r.ble.found.value.getValue("AA:BB:CC:DD:EE:02"))
         assertEquals("AA:BB:CC:DD:EE:02", prefs.gadgetId)
+        assertTrue(prefs.firstConnectionPending)
         assertEquals(1, r.transports.getValue("AA:BB:CC:DD:EE:02").connects)
         r.link.forget()
         assertSame(NoTransport, r.repo.currentTransport)
         assertEquals(null, prefs.gadgetId)
+        assertTrue(!r.link.firstConnectionPending.value)
         // Обратно на эмулятор
         r.link.setSource(Source.EMULATOR)
         assertSame(r.virtual, r.repo.currentTransport)

@@ -221,7 +221,7 @@ private fun Indicator(
 }
 
 @Composable
-private fun FoundRow(g: FoundGadget, selected: Boolean, onChoose: () -> Unit) {
+internal fun FoundRow(g: FoundGadget, selected: Boolean, onChoose: () -> Unit, caption: String = beaconReadingsCaption(g.beacon)) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -233,7 +233,7 @@ private fun FoundRow(g: FoundGadget, selected: Boolean, onChoose: () -> Unit) {
     ) {
         Column(Modifier.weight(1f)) {
             Text(gadgetDisplayName(g.name), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-            Text(beaconReadingsCaption(g.beacon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            Text(caption, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             Text(
                 "${g.id}${g.rssi?.let { " | $it дБм" } ?: ""}",
                 fontFamily = FontFamily.Monospace, fontSize = 11.sp, color = Palette.TextFaint,

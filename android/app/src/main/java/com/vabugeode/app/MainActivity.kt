@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.vabugeode.app.data.Source
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.GadgetIssue
@@ -117,6 +118,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
+    val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
+    val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
+    val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
     val issues = rememberGadgetIssues(vm.repo)
     val gadgetIssue = issues.firstOrNull()
     val gadgetColor = if (link == LinkState.CONNECTED && fresh) gadgetIssue?.color ?: Palette.Good else null
@@ -180,11 +184,15 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         Logo()
                     }
                 }
-                ConnectionIndicator(
-                    if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
-                    gadgetColor,
-                    Modifier.weight(1f),
-                )
+                if (!settings && !achievements && tab == Tab.HOME && firstConnection) {
+                    Spacer(Modifier.weight(1f))
+                } else {
+                    ConnectionIndicator(
+                        if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
+                        gadgetColor,
+                        Modifier.weight(1f),
+                    )
+                }
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
                         Icon(Icons.Filled.Settings, "Настройки", tint = Palette.TextDim)
