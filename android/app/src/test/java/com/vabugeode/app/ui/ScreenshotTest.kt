@@ -368,6 +368,11 @@ class ScreenshotTest {
             compose.mainClock.advanceTimeBy(500)
         }
         waitForState(HikeStateMsg.IDLE)
+        compose.onNodeWithText("Карта").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Цель похода").assertIsDisplayed()
+        compose.onNodeWithText("Главная").performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Начать поход").assertIsEnabled().performClick()
         waitForState(HikeStateMsg.ACTIVE)
         val hike = vm.repo.lifecycle.value!!.hike
@@ -385,6 +390,15 @@ class ScreenshotTest {
         compose.onNodeWithText("Идёт запись").assertIsDisplayed()
         compose.onNodeWithText("Завершить").assertIsEnabled()
         capture("active-hike-controls")
+        compose.onNodeWithText("Карта").performClick()
+        compose.runOnIdle {
+            val status = checkNotNull(vm.repo.status.value)
+            check(status.recording && vm.repo.link.value == LinkState.CONNECTED && vm.repo.supportsEconomy())
+            vm.repo.status.value = status.copy(lat = null, lon = null, positionSource = com.vabugeode.app.model.PositionSource.NONE)
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Нет текущей позиции").assertIsDisplayed()
+        compose.onNodeWithText("Задать старт без GPS").assertDoesNotExist()
         compose.onNodeWithText("Главная").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithContentDescription("Настройки").performClick()
@@ -1056,6 +1070,7 @@ class ScreenshotTest {
         } }
         shot("11_compass_settings")
         compose.onNodeWithText("GPS И ШАГИ").assertExists()
+        compose.onNodeWithText("Начало от телефона").assertDoesNotExist()
         compose.onNodeWithText("Сохранить калибровку").assertDoesNotExist()
         compose.onNodeWithText("ПОПРАВКА ТЕМПЕРАТУРЫ").assertDoesNotExist()
         compose.onNodeWithText("Дополнительные настройки").performClick()
@@ -1064,19 +1079,19 @@ class ScreenshotTest {
     }
 
     @Test
-    fun manualStartFormValidatesCoordinates() {
+    fun hikeTargetFormValidatesCoordinates() {
         compose.mainClock.autoAdvance=true
         var result:Pair<Double,Double>?=null
         compose.setContent { VabuTheme {
-            com.vabugeode.app.ui.screens.HikePointForm("", "", true, {}, {}, onConfirm = { lat, lon -> result = lat to lon })
+            com.vabugeode.app.ui.screens.HikeTargetForm("", "", true, {}, {}, onConfirm = { lat, lon -> result = lat to lon }, onClearTarget = {})
         } }
         compose.onNodeWithText("Широта").performSemanticsAction(SemanticsActions.SetText) {it(AnnotatedString("91"))}
         compose.onNodeWithText("Долгота").performSemanticsAction(SemanticsActions.SetText) {it(AnnotatedString("30.2"))}
-        compose.onNodeWithText("Задать старт").assertIsNotEnabled()
+        compose.onNodeWithText("Сохранить на устройстве").assertIsNotEnabled()
         compose.onNodeWithText("Широта").performSemanticsAction(SemanticsActions.SetText) {it(AnnotatedString("60.1"))}
-        compose.onNodeWithText("Задать старт").assertIsEnabled()
-        shot("13_manual_start_form")
-        compose.onNodeWithText("Задать старт").performClick()
+        compose.onNodeWithText("Сохранить на устройстве").assertIsEnabled()
+        capture("hike-target-coordinate-validation")
+        compose.onNodeWithText("Сохранить на устройстве").performClick()
         org.junit.Assert.assertEquals(60.1 to 30.2,result)
     }
 
@@ -1085,7 +1100,7 @@ class ScreenshotTest {
     fun hikeTargetFormConfirmsOrClearsThePoint() {
         var result: Pair<Double, Double>? = null
         compose.setContent { VabuTheme {
-            com.vabugeode.app.ui.screens.HikePointForm(
+            com.vabugeode.app.ui.screens.HikeTargetForm(
                 "60.1", "30.2", true, {}, {},
                 onConfirm = { lat, lon -> result = lat to lon },
                 onClearTarget = { result = null },

@@ -139,26 +139,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         pdrPrefs.edit().putInt("stride", strideCm).putInt("heading", heading10).putBoolean("inverted", inverted).apply()
     }
 
-    val pdrAnchorMessage = MutableStateFlow<String?>(null)
-    fun seedPdrFromPhone() {
-        if (repo.link.value != LinkState.CONNECTED) return
-        val transport = repo.currentTransport
-        pdrAnchorMessage.value = "Уточняю позицию телефона…"
-        viewModelScope.launch {
-            val fix = PhoneLocation.refresh(getApplication(), repo.blacklist.value)
-            if (repo.currentTransport !== transport || repo.link.value != LinkState.CONNECTED) return@launch
-            if (fix == null || fix.accuracyM > 1000) {
-                pdrAnchorMessage.value = "Нет свежей позиции телефона. Проверьте геолокацию и разрешение; начало маршрута пока неизвестно."
-            } else {
-                val ok=repo.setStart(fix.lat,fix.lon)
-                pdrAnchorMessage.value = if (ok) "Старт задан по телефону, точность ±${fix.accuracyM} м" else "Старт не подтверждён устройством"
-            }
-        }
-    }
-
-    fun setManualStart(lat: Double,lon: Double,onResult: (String)->Unit) {
-        viewModelScope.launch { onResult(if (repo.setStart(lat,lon)) "Старт задан вручную" else "Не удалось задать старт") }
-    }
     private var bleScanner: GadgetScanner? = null
 
     val link = LinkManager(

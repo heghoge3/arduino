@@ -130,8 +130,6 @@ import kotlin.math.ceil
 private const val STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
 
 /** Вкладка «Карта» занимает весь экран, список меток открывается по кнопке. */
-private enum class HikePoint { START, TARGET }
-
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String) -> Unit) {
@@ -144,16 +142,14 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val lifecycle by vm.repo.lifecycle.collectAsStateWithLifecycle()
     val lifecycleFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
     val selectedDevice = vm.repo.currentTransport
-    var choosing by remember(selectedDevice) { mutableStateOf<HikePoint?>(null) }
-    var pointForm by remember(selectedDevice) { mutableStateOf<HikePoint?>(null) }
+    var choosingTarget by remember(selectedDevice) { mutableStateOf(false) }
+    var showTargetForm by remember(selectedDevice) { mutableStateOf(false) }
     var targetFor by remember(selectedDevice) { mutableStateOf<HikeStateMsg?>(null) }
     val scope = rememberCoroutineScope()
     var latitude by remember { mutableStateOf("") }
     var longitude by remember { mutableStateOf("") }
     var showMarks by rememberSaveable { mutableStateOf(false) }
     var overlayHeight by remember { mutableIntStateOf(0) }
-    val canStart=link==com.vabugeode.app.model.LinkState.CONNECTED && vm.repo.supportsEconomy() &&
-        status?.recording==true && status?.positionSource!=PositionSource.GPS
     val canTarget = link == com.vabugeode.app.model.LinkState.CONNECTED && lifecycleFresh &&
         vm.repo.supportsHikeTarget() && (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
     fun saveTarget(position: Pair<Double, Double>?) {
@@ -161,7 +157,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         scope.launch {
             val saved = vm.repo.setHikeTarget(expected, position)
             if (saved) {
-                pointForm = null
+                showTargetForm = false
                 onAdded(if (position == null) "Цель убрана" else "Цель сохранена в устройстве")
             } else {
                 onAdded("Устройство не подтвердило цель следующего похода")
@@ -169,26 +165,22 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         }
     }
 
-    pointForm?.let { point ->
-        BackHandler { pointForm = null }
+    if (showTargetForm) {
+        BackHandler { showTargetForm = false }
         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding).padding(16.dp)) {
-            val target = point == HikePoint.TARGET
             val targetMatches = targetFor?.let { it.hike == lifecycle?.hike && it.revision == lifecycle?.revision } == true
-            HikePointForm(
-                latitude, longitude, !settingBusy && (if (target) canTarget && targetMatches else canStart),
-                onCancel = { pointForm = null },
-                onMap = { pointForm = null; choosing = point },
-                onConfirm = { lat, lon ->
-                    if (target) saveTarget(lat to lon)
-                    else { vm.setManualStart(lat, lon, onAdded); pointForm = null }
-                },
-                onClearTarget = if (target) { { saveTarget(null) } } else null,
+            HikeTargetForm(
+                latitude, longitude, !settingBusy && canTarget && targetMatches,
+                onCancel = { showTargetForm = false },
+                onMap = { showTargetForm = false; choosingTarget = true },
+                onConfirm = { lat, lon -> saveTarget(lat to lon) },
+                onClearTarget = { saveTarget(null) },
             )
         }
         return
     }
 
-    BackHandler(enabled = choosing != null) { choosing = null }
+    BackHandler(enabled = choosingTarget) { choosingTarget = false }
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
         val marksPanelHeight = maxHeight * 0.75f
         val st = status
@@ -197,14 +189,12 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             track, marks, Modifier.fillMaxSize().testTag("map-viewport"),
             me = st?.lat?.let { la -> st.lon?.let { lo -> la to lo } },
             topInset = with(LocalDensity.current) { overlayHeight.toDp().value.toInt() },
-            onPickPoint = choosing?.takeIf { if (it == HikePoint.TARGET) canTarget else canStart }?.let { point ->
-                { lat, lon ->
-                    latitude = lat.toString()
-                    longitude = lon.toString()
-                    pointForm = point
-                    choosing = null
-                }
-            },
+            onPickPoint = if (choosingTarget && canTarget) { lat, lon ->
+                latitude = lat.toString()
+                longitude = lon.toString()
+                showTargetForm = true
+                choosingTarget = false
+            } else null,
         )
         Column(
             Modifier.fillMaxWidth().onSizeChanged { overlayHeight = it.height }.padding(16.dp),
@@ -248,32 +238,20 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
                     MapLegend()
                 }
             }
-            if (canTarget || choosing == HikePoint.TARGET) {
+            if (canTarget || choosingTarget) {
                 OutlinedButton(
                     onClick = {
-                        if (choosing == HikePoint.TARGET) choosing = null
+                        if (choosingTarget) choosingTarget = false
                         else {
                             targetFor = lifecycle
                             latitude = ""; longitude = ""
-                            pointForm = HikePoint.TARGET
+                            showTargetForm = true
                         }
                     },
                     shape = RoundedCornerShape(2.dp),
                     colors = ButtonDefaults.outlinedButtonColors(containerColor = Palette.Bg, contentColor = Palette.Text),
                 ) {
-                    Text(if (choosing == HikePoint.TARGET) "Выберите цель · отмена" else "Цель похода")
-                }
-            }
-            if (canStart || choosing == HikePoint.START) {
-                OutlinedButton(
-                    onClick = {
-                        if (choosing == HikePoint.START) choosing = null
-                        else { latitude = ""; longitude = ""; pointForm = HikePoint.START }
-                    },
-                    shape = RoundedCornerShape(2.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Palette.Bg, contentColor = Palette.Text),
-                ) {
-                    Text(if (choosing == HikePoint.START) "Выберите точку · отмена" else "Задать старт без GPS")
+                    Text(if (choosingTarget) "Выберите цель · отмена" else "Цель похода")
                 }
             }
         }
