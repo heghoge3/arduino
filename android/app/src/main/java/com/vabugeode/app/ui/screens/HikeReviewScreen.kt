@@ -539,7 +539,7 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
 }
 
 @Composable
-private fun RoutePinLegend(pin: ReviewPin, label: String) {
+internal fun RoutePinLegend(pin: ReviewPin, label: String) {
     val icon = remember(pin) { reviewPinBitmap(pin).asImageBitmap() }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(icon, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -549,7 +549,7 @@ private fun RoutePinLegend(pin: ReviewPin, label: String) {
 
 /** Геометрия воспроизведения для снимков на JVM, где нативная подложка MapLibre недоступна. */
 @Composable
-internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier, liveMarker: MapPositionPin? = null) {
+internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier, liveMarker: MapPositionPin? = null, bottomOverlayPx: Int = 0) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
     val reference = remember(cursor.route, liveMarker?.point) {
         cursor.route.lines.flatMap { it.points }.ifEmpty {
@@ -567,12 +567,13 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier, liveMar
         val minY = reference.minOf(::y)
         val maxY = reference.maxOf(::y)
         val inset = reviewMapInset.toPx()
+        val visibleHeight = size.height - bottomOverlayPx
         val scale = minOf((size.width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
-            (size.height - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
+            (visibleHeight - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
         if (scale <= 0) return@Canvas
         fun position(p: ReplayPoint) = Offset(
             (size.width / 2 + (x(p) - (minX + maxX) / 2) * scale).toFloat(),
-            (size.height / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
+            (visibleHeight / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
         )
         fun path(points: List<ReplayPoint>) = Path().apply {
             points.forEachIndexed { i, point ->

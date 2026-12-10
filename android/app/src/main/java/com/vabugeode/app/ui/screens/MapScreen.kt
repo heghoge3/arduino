@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.hikeReplay
+import com.vabugeode.app.data.reviewHike
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.ReplayLine
 import com.vabugeode.app.data.isRoutePoint
@@ -60,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
@@ -74,6 +76,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
@@ -109,6 +112,7 @@ import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
 import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.AttributionDialogManager
@@ -207,22 +211,31 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val currentPoint = reportedPoint.takeIf { live }
     val position = currentPoint ?: listOfNotNull(reportedPoint, lastPoint).maxByOrNull { it.tsMs }
     val marker = position?.let { MapPositionPin(it, if (camping) ReviewPin.STOP else ReviewPin.LATEST) }
-    val route by key(selectedDevice, start) {
-        produceState(HikeReplay(emptyList(), emptyList()), track, stride.strideCm) {
-            value = withContext(Dispatchers.Default) { hikeReplay(track, emptyList(), stride.strideCm / 100.0) }
+    val trackReadings by key(selectedDevice, start) {
+        produceState(LiveMapTrack(HikeReplay(emptyList(), emptyList()), null), track, stride.strideCm) {
+            value = withContext(Dispatchers.Default) {
+                val strideMeters = stride.strideCm / 100.0
+                val speed = if (track.size > 1) {
+                    val activity = reviewHike(track, track.first().tsUtcMs, track.last().tsUtcMs, strideMeters).activity
+                    activity.speedKmh.takeIf { activity.movingMs > 0 && it.isFinite() }
+                } else null
+                LiveMapTrack(hikeReplay(track, emptyList(), strideMeters), speed)
+            }
         }
     }
+    val route = trackReadings.route
     val cursor = remember(route) { HikeMapCursor(route, Long.MAX_VALUE, completed = false, liveMap = true) }
+    var readoutHeight by remember { mutableIntStateOf(0) }
 
     BackHandler(enabled = choosingTarget) { choosingTarget = false }
-    Column(Modifier.fillMaxSize().padding(contentPadding)) {
+    Box(Modifier.fillMaxSize().padding(contentPadding)) {
         TrackMap(
             emptyList(), emptyList(),
-            Modifier.weight(1f).fillMaxWidth().testTag("map-viewport").semantics {
+            Modifier.matchParentSize().testTag("map-viewport").semantics {
                 if (marker?.kind == ReviewPin.STOP) contentDescription = "Стоянка на карте"
             },
             me = currentPoint?.let { it.lat to it.lon },
-            cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker,
+            cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
             onPickPoint = if (choosingTarget && canTarget) { lat, lon ->
                 latitude = lat.toString()
                 longitude = lon.toString()
@@ -237,9 +250,9 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             status = current,
             startMs = start,
             finishedAtMs = lifecycle?.endedAt?.takeIf { it > 0 }?.times(1_000),
-            position = position,
+            speedKmh = trackReadings.speedKmh,
+            modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { readoutHeight = it.height },
             live = live,
-            currentPosition = currentPoint != null,
             camping = camping,
             link = link,
             onAtlas = { showAtlas = true },
@@ -302,14 +315,17 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     }
 }
 
+private data class LiveMapTrack(val route: HikeReplay, val speedKmh: Double?)
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun LiveMapReadings(
     status: DeviceStatus?,
     startMs: Long?,
     finishedAtMs: Long?,
-    position: ReplayPoint?,
+    speedKmh: Double?,
+    modifier: Modifier,
     live: Boolean,
-    currentPosition: Boolean,
     camping: Boolean,
     link: LinkState,
     onAtlas: () -> Unit,
@@ -329,16 +345,13 @@ private fun LiveMapReadings(
         else -> "Нет связи"
     }
     Column(
-        Modifier.fillMaxWidth().background(Palette.Bg).padding(horizontal = 10.dp, vertical = 6.dp)
-            .testTag("live-map-readings").recessedDisplay().padding(horizontal = 12.dp, vertical = 8.dp),
+        modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("live-map-readings")
+            // Keep gestures on the panel from reaching the map underneath.
+            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
+            .recessedDisplay().padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                SignalLamp(lampColor, lit = live || status != null || link != LinkState.DISCONNECTED, pulsing = link == LinkState.CONNECTING)
-                Text(statusText, style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-            }
-            status?.let { Text(Fmt.time(it.timeUtcMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
-        }
         Row(
             Modifier.fillMaxWidth().drawBehind {
                 val x = size.width / 2
@@ -351,8 +364,9 @@ private fun LiveMapReadings(
                 HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, unit = if (distance != null) "км" else "")
             }
             Column(Modifier.weight(1f)) {
-                SectionLabel("Длительность")
-                HikeDisplayValue(elapsedLabel ?: "—", "00:00", animate = false)
+                SectionLabel("Средняя скорость")
+                HikeDisplayValue(speedKmh?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, unit = if (speedKmh != null) "км/ч" else "")
+                Text("Без стоянок", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
             }
         }
         HorizontalDivider(color = Palette.Outline)
@@ -361,18 +375,29 @@ private fun LiveMapReadings(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f)) {
-                if (position == null) {
-                    Text("Нет текущей позиции", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                } else {
-                    SectionLabel(if (currentPosition) "Координаты GPS" else "Последняя позиция")
-                    Text(Fmt.coord(position.lat, position.lon), style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (elapsedLabel != null) {
+                    Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    RoutePinLegend(ReviewPin.START, "Старт")
+                    RoutePinLegend(ReviewPin.LATEST, "Точка трека")
+                    RoutePinLegend(ReviewPin.STOP, "Стоянка")
+                    Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                 }
             }
             OutlinedButton(onClick = onAtlas, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Icon(Icons.Filled.Layers, null, modifier = Modifier.size(16.dp))
                 Text("Атлас", Modifier.padding(start = 4.dp))
             }
+        }
+        HorizontalDivider(color = Palette.Outline)
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                SignalLamp(lampColor, lit = live || status != null || link != LinkState.DISCONNECTED, pulsing = link == LinkState.CONNECTING)
+                Text(statusText, style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+            }
+            status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
         }
         if (targetLabel != null) {
             OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
@@ -448,6 +473,7 @@ internal fun TrackMap(
     expandedReview: Boolean = false,
     sharedBaseMap: MutableState<BaseMap>? = null,
     liveMarker: MapPositionPin? = null,
+    bottomOverlayPx: Int = 0,
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
 ) {
     if (!mapAvailable) {
@@ -455,7 +481,7 @@ internal fun TrackMap(
             Column(modifier) {
                 onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker)
+                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx)
                     reviewOverlay()
                 }
             }
@@ -481,6 +507,8 @@ internal fun TrackMap(
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val topPx = with(LocalDensity.current) { topInset.dp.roundToPx() }
     val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
+    val cameraBottomPx = bottomOverlayPx.coerceAtMost((mapSize.height - 2 * reviewInsetPx - 1).coerceAtLeast(0))
+    val controlsBottom = with(LocalDensity.current) { bottomOverlayPx.toDp() }
     val reviewing = cursor != null
     val replayTime by rememberUpdatedState(cursor?.timeMs)
     val completed = cursor?.completed == true
@@ -573,12 +601,13 @@ internal fun TrackMap(
             fitTrack(map, track, topPx)
         }
     }
-    LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx) {
+    LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx, cameraBottomPx) {
         val m = map ?: return@LaunchedEffect
+        if (liveMap && cameraBottomPx == 0) return@LaunchedEffect
         if (mapSize.width <= 2 * reviewInsetPx || mapSize.height <= 2 * reviewInsetPx || reviewFitPoints.isEmpty()) return@LaunchedEffect
         val fitFirstLiveRoute = liveMap && routeFitPoints.isNotEmpty() && !fittedRoute
         if (!completed && fitted && !fitFirstLiveRoute) return@LaunchedEffect
-        fitReviewTrack(m, reviewFitPoints, reviewInsetPx)
+        fitReviewTrack(m, reviewFitPoints, reviewInsetPx, cameraBottomPx)
         fitted = true
         if (routeFitPoints.isNotEmpty()) fittedRoute = true
     }
@@ -618,9 +647,9 @@ internal fun TrackMap(
         source.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(feature)))
     }
     // Следование за позицией
-    LaunchedEffect(map, follow, me) {
+    LaunchedEffect(map, follow, me, cameraBottomPx) {
         if (follow && me != null) {
-            map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(me.first, me.second), 15.5), 400)
+            map?.animateCamera(centerMapPosition(LatLng(me.first, me.second), 15.5, cameraBottomPx), 400)
         }
     }
 
@@ -633,7 +662,7 @@ internal fun TrackMap(
     }
     val fit: () -> Unit = {
         follow = false
-        if (reviewing) map?.let { fitReviewTrack(it, reviewFitPoints, reviewInsetPx) }
+        if (reviewing) map?.let { fitReviewTrack(it, reviewFitPoints, reviewInsetPx, cameraBottomPx) }
         else fitTrack(map, track, topPx)
     }
     Column(modifier) {
@@ -649,7 +678,7 @@ internal fun TrackMap(
             )
             reviewOverlay()
             Column(
-                Modifier.align(Alignment.BottomEnd).padding(12.dp),
+                Modifier.align(Alignment.BottomEnd).padding(bottom = controlsBottom).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 if (hasSat && onReviewExpand == null && !liveMap) {
@@ -673,7 +702,7 @@ internal fun TrackMap(
                 }
             }
             Row(
-                Modifier.align(Alignment.BottomStart).padding(start = 8.dp, end = 72.dp),
+                Modifier.align(Alignment.BottomStart).padding(start = 8.dp, end = 72.dp, bottom = controlsBottom),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
@@ -1065,10 +1094,15 @@ private fun fitTrack(map: MapLibreMap?, track: List<TrackPoint>, top: Int) {
     fitPoints(map, pts, top)
 }
 
-private fun fitReviewTrack(map: MapLibreMap, points: List<LatLng>, inset: Int) {
+private fun centerMapPosition(point: LatLng, zoom: Double, bottom: Int) =
+    CameraUpdateFactory.newCameraPosition(
+        CameraPosition.Builder().target(point).zoom(zoom).padding(0.0, 0.0, 0.0, bottom.toDouble()).build(),
+    )
+
+private fun fitReviewTrack(map: MapLibreMap, points: List<LatLng>, inset: Int, bottom: Int) {
     val first = points.firstOrNull() ?: return
-    val camera = if (points.all { it == first }) CameraUpdateFactory.newLatLngZoom(first, 14.0)
-    else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points).build(), inset)
+    val camera = if (points.all { it == first }) centerMapPosition(first, 14.0, bottom)
+    else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points).build(), inset, inset, inset, inset + bottom)
     map.moveCamera(camera)
 }
 

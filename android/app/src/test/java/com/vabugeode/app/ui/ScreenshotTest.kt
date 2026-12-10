@@ -194,7 +194,12 @@ class ScreenshotTest {
         val readout = compose.onNodeWithTag("live-map-readings")
         val mapBounds = map.fetchSemanticsNode().boundsInRoot
         val readoutBounds = readout.fetchSemanticsNode().boundsInRoot
-        org.junit.Assert.assertTrue("The glass panel belongs below the map", mapBounds.bottom <= readoutBounds.top)
+        org.junit.Assert.assertTrue("The map continues behind the whole readout",
+            mapBounds.top < readoutBounds.top && mapBounds.bottom >= readoutBounds.bottom)
+        compose.onNodeWithText("Средняя скорость", ignoreCase = true).assertIsDisplayed()
+        for (label in listOf("Старт", "Точка трека", "Стоянка", "Участок без GPS")) {
+            compose.onNodeWithText(label, substring = true).assertExists()
+        }
         compose.onNodeWithText("Метки", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Атлас").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
@@ -419,14 +424,16 @@ class ScreenshotTest {
         compose.onNodeWithText("Задать старт без GPS").assertDoesNotExist()
         compose.onNodeWithContentDescription("Стоянка на карте").assertDoesNotExist()
         val savedTrack = vm.repo.track.value
+        val savedStart = vm.repo.hikeStartMs.value
         val sample = vm.demo.recorded().first.first().toTrackPoint()
-        val route = listOf(0 to 0, 0 to 2, 1 to 3, 3 to 2, 4 to 0, 6 to -1)
+        val route = listOf(0 to 0, 0 to 2, 1 to 3, 3 to 2, 4 to 0, 6 to -1, 6 to -1, 6 to -1)
         compose.runOnIdle {
+            vm.repo.hikeStartMs.value = recordingStatus.timeUtcMs - (44 * 60 + 54) * 60_000L
             vm.repo.track.value = route.mapIndexed { i, (x, y) ->
                 sample.copy(
                     tsUtcMs = recordingStatus.timeUtcMs - (route.lastIndex - i) * 60_000L,
                     lat = 60.1 + y * .0005, lon = 30.5 + x * .001,
-                    steps = i * 70, speedKmh = 2.0 + i * .8,
+                    steps = minOf(i, 5) * 80, speedKmh = if (i <= 5) 2.0 + i * .8 else 0.0, hdop = -1.0,
                     src = com.vabugeode.app.model.PositionSource.GPS, spoof = false, uncertain = false,
                     breakBefore = false, measurementGap = false,
                 )
@@ -439,14 +446,20 @@ class ScreenshotTest {
         compose.waitUntil(5_000) {
             ShadowLooper.idleMainLooper()
             compose.mainClock.advanceTimeBy(100)
-            compose.onAllNodesWithText("Скорость, км/ч").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("3,6", substring = true).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("Скорость, км/ч").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Стоянка · сейчас").assertIsDisplayed()
-        compose.onNodeWithText("Последняя позиция", ignoreCase = true).assertIsDisplayed()
+        compose.onNodeWithText("Длительность · 1 д 20:54").assertIsDisplayed()
+        compose.onNodeWithText("3,6", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Без стоянок").assertIsDisplayed()
+        compose.onNodeWithText("Последняя позиция", ignoreCase = true).assertDoesNotExist()
+        compose.onNodeWithText("Координаты GPS", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
         capture("map-live-camp")
         compose.runOnIdle {
             vm.repo.track.value = savedTrack
+            vm.repo.hikeStartMs.value = savedStart
             vm.repo.status.value = recordingStatus
         }
         compose.onNodeWithText("Главная").performClick()
