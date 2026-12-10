@@ -13,6 +13,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
 import com.vabugeode.app.data.HikeReplay
+import com.vabugeode.app.data.hikeReplay
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.ReplayLine
 import com.vabugeode.app.data.isRoutePoint
@@ -27,7 +28,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -36,7 +36,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -45,6 +44,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ButtonDefaults
@@ -60,7 +60,8 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
@@ -73,8 +74,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntSize
@@ -84,13 +89,17 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.model.Mark
+import com.vabugeode.app.model.DeviceStatus
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.model.PowerMode
 import com.vabugeode.app.model.MarkType
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.Panel
-import com.vabugeode.app.ui.theme.Fonts
+import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.SignalLamp
+import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.protocol.HikeStateMsg
 import kotlinx.coroutines.Dispatchers
@@ -129,15 +138,16 @@ import kotlin.math.ceil
  */
 private const val STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
 
-/** Вкладка «Карта» занимает весь экран, список меток открывается по кнопке. */
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String) -> Unit) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
-    val marks by vm.repo.marks.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val stride by vm.pdrSettings.collectAsStateWithLifecycle()
     val settingBusy by vm.repo.settingBusy.collectAsStateWithLifecycle()
     val lifecycle by vm.repo.lifecycle.collectAsStateWithLifecycle()
     val lifecycleFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
@@ -148,9 +158,9 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val scope = rememberCoroutineScope()
     var latitude by remember { mutableStateOf("") }
     var longitude by remember { mutableStateOf("") }
-    var showMarks by rememberSaveable { mutableStateOf(false) }
-    var overlayHeight by remember { mutableIntStateOf(0) }
-    val canTarget = link == com.vabugeode.app.model.LinkState.CONNECTED && lifecycleFresh &&
+    var showAtlas by rememberSaveable { mutableStateOf(false) }
+    val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
+    val canTarget = link == LinkState.CONNECTED && lifecycleFresh &&
         vm.repo.supportsHikeTarget() && (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
     fun saveTarget(position: Pair<Double, Double>?) {
         val expected = targetFor ?: return
@@ -180,105 +190,195 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         return
     }
 
+    val live = link == LinkState.CONNECTED && fresh
+    val current = status
+    val camping = live && current?.recording == true && current.mode == PowerMode.CAMP
+    val reportedPoint = current?.let { sample ->
+        val lat = sample.lat
+        val lon = sample.lon
+        if (sample.positionSource == PositionSource.GPS && !sample.gps.spoof && !sample.gps.recovering &&
+            lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
+        ) ReplayPoint(sample.timeUtcMs, lat, lon) else null
+    }
+    val lastPoint = remember(track) {
+        track.lastOrNull { it.isRoutePoint() && it.src == PositionSource.GPS }
+            ?.let { ReplayPoint(it.tsUtcMs, it.lat, it.lon) }
+    }
+    val currentPoint = reportedPoint.takeIf { live }
+    val position = currentPoint ?: listOfNotNull(reportedPoint, lastPoint).maxByOrNull { it.tsMs }
+    val marker = position?.let { MapPositionPin(it, if (camping) ReviewPin.STOP else ReviewPin.LATEST) }
+    val route by key(selectedDevice, start) {
+        produceState(HikeReplay(emptyList(), emptyList()), track, stride.strideCm) {
+            value = withContext(Dispatchers.Default) { hikeReplay(track, emptyList(), stride.strideCm / 100.0) }
+        }
+    }
+    val cursor = remember(route) { HikeMapCursor(route, Long.MAX_VALUE, completed = false, liveMap = true) }
+
     BackHandler(enabled = choosingTarget) { choosingTarget = false }
-    BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
-        val marksPanelHeight = maxHeight * 0.75f
-        val st = status
-        val hikeStart = start
+    Column(Modifier.fillMaxSize().padding(contentPadding)) {
         TrackMap(
-            track, marks, Modifier.fillMaxSize().testTag("map-viewport"),
-            me = st?.lat?.let { la -> st.lon?.let { lo -> la to lo } },
-            topInset = with(LocalDensity.current) { overlayHeight.toDp().value.toInt() },
+            emptyList(), emptyList(),
+            Modifier.weight(1f).fillMaxWidth().testTag("map-viewport").semantics {
+                if (marker?.kind == ReviewPin.STOP) contentDescription = "Стоянка на карте"
+            },
+            me = currentPoint?.let { it.lat to it.lon },
+            cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker,
             onPickPoint = if (choosingTarget && canTarget) { lat, lon ->
                 latitude = lat.toString()
                 longitude = lon.toString()
                 showTargetForm = true
                 choosingTarget = false
             } else null,
+            reviewOverlay = {
+                if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(10.dp))
+            },
         )
-        Column(
-            Modifier.fillMaxWidth().onSizeChanged { overlayHeight = it.height }.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Panel(padding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (st != null) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text("${Fmt.num(st.distanceKm)} км", Modifier.alignByBaseline(), style = MaterialTheme.typography.titleSmall, color = Palette.Geo)
-                                if (hikeStart != null) {
-                                    Text(Fmt.duration(st.timeUtcMs - hikeStart), Modifier.alignByBaseline(), style = MaterialTheme.typography.labelSmall, color = Palette.Text)
-                                }
-                            }
-                        }
-                        if (st?.positionSource == PositionSource.GPS && st.lat != null && st.lon != null) {
-                            Text(Fmt.coord(st.lat, st.lon), style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                        } else {
-                            Text(
-                                if (st?.positionSource == PositionSource.START) "Старт задан · позиция неизвестна" else "Нет текущей позиции",
-                                style = MaterialTheme.typography.labelSmall, color = Palette.TextDim,
-                            )
-                        }
-                    }
-                    OutlinedButton(
-                        onClick = { showMarks = true },
-                        shape = RoundedCornerShape(2.dp),
-                        contentPadding = PaddingValues(horizontal = 10.dp),
-                    ) {
-                        Text(if (marks.isEmpty()) "Метки" else "Метки ${marks.size}")
-                    }
+        LiveMapReadings(
+            status = current,
+            startMs = start,
+            finishedAtMs = lifecycle?.endedAt?.takeIf { it > 0 }?.times(1_000),
+            position = position,
+            live = live,
+            currentPosition = currentPoint != null,
+            camping = camping,
+            link = link,
+            onAtlas = { showAtlas = true },
+            targetLabel = when {
+                choosingTarget -> "Выберите цель · отмена"
+                canTarget -> "Цель похода"
+                else -> null
+            },
+            onTarget = {
+                if (choosingTarget) choosingTarget = false
+                else {
+                    targetFor = lifecycle
+                    latitude = ""
+                    longitude = ""
+                    showTargetForm = true
                 }
-            }
-            if (track.isNotEmpty() || marks.isNotEmpty()) {
-                Panel(padding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)) {
-                    MapLegend()
-                }
-            }
-            if (canTarget || choosingTarget) {
-                OutlinedButton(
-                    onClick = {
-                        if (choosingTarget) choosingTarget = false
-                        else {
-                            targetFor = lifecycle
-                            latitude = ""; longitude = ""
-                            showTargetForm = true
-                        }
-                    },
-                    shape = RoundedCornerShape(2.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(containerColor = Palette.Bg, contentColor = Palette.Text),
-                ) {
-                    Text(if (choosingTarget) "Выберите цель · отмена" else "Цель похода")
-                }
-            }
-        }
+            },
+        )
+    }
 
-        if (showMarks) {
-            ModalBottomSheet(
-                onDismissRequest = { showMarks = false },
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-                containerColor = Palette.Bg,
-                contentColor = Palette.Text,
+    if (showAtlas) {
+        ModalBottomSheet(
+            onDismissRequest = { showAtlas = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Palette.Bg,
+            contentColor = Palette.Text,
+        ) {
+            val context = LocalContext.current
+            val scheme by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
+            val satellite by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
+            val hasScheme = scheme is OfflineMap.State.Ready || scheme == null && OfflineMap.available(context, OfflineMap.Kind.SCHEME)
+            val hasSatellite = satellite is OfflineMap.State.Ready || satellite == null && OfflineMap.available(context, OfflineMap.Kind.SATELLITE)
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                MarksPanel(
-                    vm, marks, start, onAdded, onClose = { showMarks = false },
-                    modifier = Modifier.fillMaxWidth().heightIn(max = marksPanelHeight),
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Атлас", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Geo)
+                    IconButton(onClick = { showAtlas = false }) {
+                        Icon(Icons.Filled.Close, "Закрыть атлас", tint = Palette.Text)
+                    }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    BaseMap.entries.forEach { mode ->
+                        FilterChip(
+                            selected = baseMap.value == mode,
+                            onClick = { baseMap.value = mode; showAtlas = false },
+                            enabled = when (mode) {
+                                BaseMap.SCHEME -> true
+                                BaseMap.SATELLITE -> hasSatellite
+                                BaseMap.HYBRID -> hasScheme && hasSatellite
+                            },
+                            label = { Text(mode.title) },
+                        )
+                    }
+                }
+                OfflineMapsPanel()
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MapLegend() {
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp), modifier = Modifier.padding(top = 4.dp)) {
-        Text("━ GPS", color = Palette.Geo, fontSize = 11.sp)
-        Text("┅ без GPS", color = Palette.Pdr, fontSize = 11.sp)
-        Text("● метки", color = Palette.Text, fontSize = 11.sp)
+private fun LiveMapReadings(
+    status: DeviceStatus?,
+    startMs: Long?,
+    finishedAtMs: Long?,
+    position: ReplayPoint?,
+    live: Boolean,
+    currentPosition: Boolean,
+    camping: Boolean,
+    link: LinkState,
+    onAtlas: () -> Unit,
+    targetLabel: String?,
+    onTarget: () -> Unit,
+) {
+    val distance = status?.distanceKm?.takeIf { it.isFinite() && it >= 0 }
+    val end = finishedAtMs ?: status?.timeUtcMs
+    val elapsed = if (startMs != null && end != null && end >= startMs) end - startMs else null
+    val elapsedLabel = elapsed?.let { if (it >= 86_400_000) "${it / 86_400_000} д ${Fmt.hikeClock(it % 86_400_000)}" else Fmt.hikeClock(it) }
+    val lampColor = if (live) Palette.Good else if (status != null || link != LinkState.DISCONNECTED) Palette.Warn else Palette.TextFaint
+    val statusText = when {
+        camping -> "Стоянка · сейчас"
+        live -> "Данные актуальны"
+        status != null -> "Последние данные"
+        link != LinkState.DISCONNECTED -> "Ожидаем данные"
+        else -> "Нет связи"
+    }
+    Column(
+        Modifier.fillMaxWidth().background(Palette.Bg).padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag("live-map-readings").recessedDisplay().padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                SignalLamp(lampColor, lit = live || status != null || link != LinkState.DISCONNECTED, pulsing = link == LinkState.CONNECTING)
+                Text(statusText, style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+            }
+            status?.let { Text(Fmt.time(it.timeUtcMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
+        }
+        Row(
+            Modifier.fillMaxWidth().drawBehind {
+                val x = size.width / 2
+                drawLine(Palette.Geo.copy(alpha = 0.22f), Offset(x, 6.dp.toPx()), Offset(x, size.height - 4.dp.toPx()))
+            },
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(Modifier.weight(1f)) {
+                SectionLabel("Пройдено")
+                HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, unit = if (distance != null) "км" else "")
+            }
+            Column(Modifier.weight(1f)) {
+                SectionLabel("Длительность")
+                HikeDisplayValue(elapsedLabel ?: "—", "00:00", animate = false)
+            }
+        }
+        HorizontalDivider(color = Palette.Outline)
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(Modifier.weight(1f)) {
+                if (position == null) {
+                    Text("Нет текущей позиции", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                } else {
+                    SectionLabel(if (currentPosition) "Координаты GPS" else "Последняя позиция")
+                    Text(Fmt.coord(position.lat, position.lon), style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+                }
+            }
+            OutlinedButton(onClick = onAtlas, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(Icons.Filled.Layers, null, modifier = Modifier.size(16.dp))
+                Text("Атлас", Modifier.padding(start = 4.dp))
+            }
+        }
+        if (targetLabel != null) {
+            OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Text(targetLabel)
+            }
+        }
     }
 }
 
@@ -288,7 +388,9 @@ internal enum class BaseMap(val title: String) { SCHEME("Схема"), SATELLITE
 /** На JVM-тестах (Robolectric) нативной карты нет — рисуем заглушку */
 private val mapAvailable = Build.FINGERPRINT != "robolectric"
 
-internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long, val completed: Boolean = true) {
+internal data class MapPositionPin(val point: ReplayPoint, val kind: ReviewPin)
+
+internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long, val completed: Boolean = true, val liveMap: Boolean = false) {
     val endPin get() = if (completed) ReviewPin.FINISH else ReviewPin.LATEST
 }
 
@@ -345,6 +447,7 @@ internal fun TrackMap(
     onReviewExpand: (() -> Unit)? = null,
     expandedReview: Boolean = false,
     sharedBaseMap: MutableState<BaseMap>? = null,
+    liveMarker: MapPositionPin? = null,
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
 ) {
     if (!mapAvailable) {
@@ -352,7 +455,7 @@ internal fun TrackMap(
             Column(modifier) {
                 onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ReplayMapPreview(cursor, Modifier.matchParentSize())
+                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker)
                     reviewOverlay()
                 }
             }
@@ -374,19 +477,24 @@ internal fun TrackMap(
     var style by remember { mutableStateOf<Style?>(null) }
     var follow by remember { mutableStateOf(false) }
     var fitted by remember { mutableStateOf(false) }
+    var fittedRoute by remember { mutableStateOf(false) }
     var mapSize by remember { mutableStateOf(IntSize.Zero) }
     val topPx = with(LocalDensity.current) { topInset.dp.roundToPx() }
     val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
     val reviewing = cursor != null
     val replayTime by rememberUpdatedState(cursor?.timeMs)
     val completed = cursor?.completed == true
-    val reviewFitPoints = remember(cursor?.route, marks) {
+    val liveMap = cursor?.liveMap == true
+    val routeFitPoints = remember(cursor?.route, marks) {
         cursor?.route?.let { route ->
             route.lines.flatMap { it.points }.map { LatLng(it.lat, it.lon) }.ifEmpty {
                 route.stops.mapNotNull { it.position?.let { point -> LatLng(point.lat, point.lon) } } +
                     marks.mapNotNull { mark -> mark.lat?.let { lat -> mark.lon?.let { lon -> LatLng(lat, lon) } } }
             }
         }.orEmpty()
+    }
+    val reviewFitPoints = remember(routeFitPoints, liveMarker?.point?.lat, liveMarker?.point?.lon) {
+        routeFitPoints.ifEmpty { listOfNotNull(liveMarker?.point?.let { LatLng(it.lat, it.lon) }) }
     }
     val gradientIndices = remember(cursor?.route) {
         cursor?.route?.lines?.let { lines ->
@@ -428,12 +536,17 @@ internal fun TrackMap(
     }
 
     // Подложка: спутник или схема (офлайн-файлы), без файлов — онлайн-схема
-    val hasSat = remember { OfflineMap.available(context, OfflineMap.Kind.SATELLITE) }
-    val hasScheme = remember { OfflineMap.available(context, OfflineMap.Kind.SCHEME) }
+    val schemeState by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
+    val satelliteState by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
+    val scheme = schemeState as? OfflineMap.State.Ready
+    val satellite = satelliteState as? OfflineMap.State.Ready
+    val hasSat = remember(satellite) { OfflineMap.available(context, OfflineMap.Kind.SATELLITE) }
+    val hasScheme = remember(scheme) { OfflineMap.available(context, OfflineMap.Kind.SCHEME) }
     val localBaseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     var mode by (sharedBaseMap ?: localBaseMap)
     if (!hasSat) mode = BaseMap.SCHEME
-    LaunchedEffect(map, mode, reviewing, gradientIndices.size) {
+    else if (!hasScheme && mode == BaseMap.HYBRID) mode = BaseMap.SATELLITE
+    LaunchedEffect(map, mode, reviewing, liveMap, gradientIndices.size, scheme, satellite) {
         val m = map ?: return@LaunchedEffect
         style = null
         val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -446,7 +559,7 @@ internal fun TrackMap(
         val builder = if (json != null) Style.Builder().fromJson(json) else Style.Builder().fromUri(STYLE_URL)
         m.setStyle(builder) { s ->
             if (reviewing && mode == BaseMap.SCHEME) applyReviewBasemap(s)
-            setupLayers(s, reviewing, gradientIndices.size)
+            setupLayers(s, reviewing, gradientIndices.size, liveMap)
             style = s
         }
     }
@@ -463,9 +576,11 @@ internal fun TrackMap(
     LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx) {
         val m = map ?: return@LaunchedEffect
         if (mapSize.width <= 2 * reviewInsetPx || mapSize.height <= 2 * reviewInsetPx || reviewFitPoints.isEmpty()) return@LaunchedEffect
-        if (!completed && fitted) return@LaunchedEffect
+        val fitFirstLiveRoute = liveMap && routeFitPoints.isNotEmpty() && !fittedRoute
+        if (!completed && fitted && !fitFirstLiveRoute) return@LaunchedEffect
         fitReviewTrack(m, reviewFitPoints, reviewInsetPx)
         fitted = true
+        if (routeFitPoints.isNotEmpty()) fittedRoute = true
     }
     LaunchedEffect(style, cursor?.route) {
         val source = style?.getSourceAs<GeoJsonSource>("track") ?: return@LaunchedEffect
@@ -479,7 +594,7 @@ internal fun TrackMap(
         }
         source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
-    LaunchedEffect(style, cursor?.route, marks, gradientIndices, completed) {
+    LaunchedEffect(style, cursor?.route, marks, gradientIndices, completed, liveMap) {
         val s = style ?: return@LaunchedEffect
         val route = cursor?.route ?: return@LaunchedEffect
         var previousCuts: List<Long>? = null
@@ -489,12 +604,21 @@ internal fun TrackMap(
                 val points = route.lines[index].points
                 timeMs.coerceIn(points.first().tsMs, points.last().tsMs)
             }
-            updateReviewLayers(s, HikeMapCursor(route, timeMs, completed), marks, gradientIndices, cuts, previousCuts)
+            updateReviewLayers(s, HikeMapCursor(route, timeMs, completed, liveMap), marks, gradientIndices, cuts, previousCuts)
             previousCuts = cuts
         }
     }
+    LaunchedEffect(style, liveMarker) {
+        val source = style?.getSourceAs<GeoJsonSource>("live-position") ?: return@LaunchedEffect
+        val feature = liveMarker?.let { (point, kind) ->
+            Feature.fromGeometry(Point.fromLngLat(point.lon, point.lat)).apply {
+                addStringProperty("icon", kind.image)
+            }
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(feature)))
+    }
     // Следование за позицией
-    LaunchedEffect(follow, track.size) {
+    LaunchedEffect(map, follow, me) {
         if (follow && me != null) {
             map?.animateCamera(CameraUpdateFactory.newLatLngZoom(LatLng(me.first, me.second), 15.5), 400)
         }
@@ -528,7 +652,7 @@ internal fun TrackMap(
                 Modifier.align(Alignment.BottomEnd).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (hasSat && onReviewExpand == null) {
+                if (hasSat && onReviewExpand == null && !liveMap) {
                     SmallFloatingActionButton(
                         onClick = changeBaseMap,
                         containerColor = if (mode != BaseMap.SCHEME) Palette.Geo else Palette.SurfaceHigh,
@@ -555,8 +679,8 @@ internal fun TrackMap(
                 Text(
                     when {
                         mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
-                        reviewing -> "© OpenStreetMap"
-                        OfflineMap.available(context) -> "© OpenStreetMap · офлайн"
+                        reviewing && !liveMap -> "© OpenStreetMap"
+                        hasScheme -> "© OpenStreetMap · офлайн"
                         else -> "© OpenStreetMap · онлайн"
                     },
                     fontSize = 10.sp, color = Palette.TextDim,
@@ -589,7 +713,7 @@ internal class TrackMapTouchContainer(context: Context, content: View) : FrameLa
 
 private fun hex(c: androidx.compose.ui.graphics.Color) = String.format("#%06X", 0xFFFFFF and c.toArgb())
 
-private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int) {
+private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int, liveMap: Boolean) {
     s.addSource(GeoJsonSource("track"))
     s.addSource(GeoJsonSource("marks"))
     s.addSource(GeoJsonSource("me"))
@@ -607,7 +731,7 @@ private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int) {
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
         ).apply { setFilter(Expression.eq(Expression.get("src"), "gps")) }
     )
-    if (reviewing) setupReviewLayers(s, gradientSlots)
+    if (reviewing) setupReviewLayers(s, gradientSlots, liveMap)
     s.addLayer(
         LineLayer("track-pdr", "track").withProperties(
             PropertyFactory.lineColor(hex(if (reviewing) Palette.TextFaint else Palette.Pdr)),
@@ -798,7 +922,7 @@ internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
     return icon
 }
 
-private fun setupReviewLayers(s: Style, gradientSlots: Int) {
+private fun setupReviewLayers(s: Style, gradientSlots: Int, liveMap: Boolean) {
     s.addSource(GeoJsonSource("review-route"))
     s.addSource(GeoJsonSource("review-stops"))
     val color = Expression.toColor(Expression.get("color"))
@@ -838,6 +962,12 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int) {
         PropertyFactory.iconImage(finish.image), PropertyFactory.iconAllowOverlap(true),
         PropertyFactory.iconOffset(arrayOf((0.5f - finish.anchorX) * finish.sizeDp, (0.5f - finish.anchorY) * finish.sizeDp)),
     ).apply { setFilter(isFinish) })
+    if (liveMap) {
+        s.addSource(GeoJsonSource("live-position"))
+        s.addLayer(SymbolLayer("live-position-pin", "live-position").withProperties(
+            PropertyFactory.iconImage(Expression.get("icon")), PropertyFactory.iconAllowOverlap(true),
+        ))
+    }
 }
 
 private fun reviewGapLayer(id: String, source: String) = LineLayer(id, source).withProperties(
@@ -911,7 +1041,7 @@ private suspend fun updateReviewLayers(
                 stop.position?.let { add(pin(ReplayPoint(stop.startMs, it.lat, it.lon), ReviewPin.STOP)) }
             }
             cursor.route.startPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, ReviewPin.START)) }
-            cursor.route.endPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, cursor.endPin)) }
+            if (!cursor.liveMap) cursor.route.endPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, cursor.endPin)) }
         }
         ReviewLayers(gradients, overflow, pins, markFeatures(marks.filter { it.tsUtcMs <= cursor.timeMs }))
     }

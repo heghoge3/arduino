@@ -262,7 +262,7 @@ private fun HikeDisplayLabel(icon: ImageVector, label: String) {
 }
 
 @Composable
-private fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, unit: String = "") {
+internal fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, unit: String = "") {
     val style = MaterialTheme.typography.displayLarge
     val unitStyle = MaterialTheme.typography.labelLarge.copy(color = Palette.TextDim)
     val unitText = if (unit.isNotEmpty()) "\u00A0$unit" else ""

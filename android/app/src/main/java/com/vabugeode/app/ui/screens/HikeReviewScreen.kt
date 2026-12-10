@@ -447,7 +447,7 @@ private fun ReviewMap(marks: List<Mark>, review: HikeReview, route: HikeReplay, 
 }
 
 @Composable
-private fun ReviewSpeedScale(modifier: Modifier) {
+internal fun ReviewSpeedScale(modifier: Modifier) {
     val style = MaterialTheme.typography.labelSmall
     Column(
         modifier.width(124.dp).readingPanelSurface(accent = Palette.TextFaint).padding(horizontal = 8.dp, vertical = 5.dp),
@@ -549,12 +549,12 @@ private fun RoutePinLegend(pin: ReviewPin, label: String) {
 
 /** Геометрия воспроизведения для снимков на JVM, где нативная подложка MapLibre недоступна. */
 @Composable
-internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
+internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier, liveMarker: MapPositionPin? = null) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
-    val reference = remember(cursor.route) {
+    val reference = remember(cursor.route, liveMarker?.point) {
         cursor.route.lines.flatMap { it.points }.ifEmpty {
             cursor.route.stops.mapNotNull { stop -> stop.position?.let { ReplayPoint(stop.startMs, it.lat, it.lon) } }
-        }
+        } + listOfNotNull(liveMarker?.point)
     }
     Canvas(modifier.background(reviewMapGround)) {
         if (reference.isEmpty()) return@Canvas
@@ -621,6 +621,7 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier) {
             pin(ReplayPoint(stop.startMs, point.lat, point.lon), ReviewPin.STOP)
         }
         cursor.route.startPoint?.let { pin(it, ReviewPin.START) }
-        cursor.route.endPoint?.let { pin(it, cursor.endPin) }
+        if (!cursor.liveMap) cursor.route.endPoint?.let { pin(it, cursor.endPin) }
+        liveMarker?.let { pin(it.point, it.kind) }
     }
 }
