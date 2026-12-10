@@ -1,0 +1,68 @@
+package com.vabugeode.app.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class HikeGoalsTest {
+    private val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hike-goals-test", 0)
+    private val key = HikeGoalKey("device", 123)
+
+    @Test
+    fun planPersistsOrderIconAndProgressForOnlyItsHike() {
+        val store = HikeGoals(prefs)
+        store.select(key)
+        store.add(key, 60.1, 30.5, GoalIcon.CIRCLE)
+        store.add(key, 60.2, 30.6, GoalIcon.CIRCLE)
+        store.move(key, 2, -1)
+        store.changeIcon(key, 2, GoalIcon.DIAMOND)
+        assertEquals(2, store.plan.value.activeId)
+        store.accept(GoalFix(1_000, 60.2, 30.6))
+        store.accept(GoalFix(2_000, 60.2, 30.6))
+        assertEquals(1, store.plan.value.activeId)
+
+        val restored = HikeGoals(prefs)
+        restored.select(key)
+        assertEquals(listOf(2, 1), restored.plan.value.goals.map { it.id })
+        assertEquals(GoalIcon.DIAMOND, restored.plan.value.goals.first().icon)
+        assertTrue(restored.plan.value.goals.first().reached)
+        restored.select(key.copy(hike = 124))
+        assertTrue(restored.plan.value.goals.isEmpty())
+        restored.select(key.copy(device = "other"))
+        assertTrue(restored.plan.value.goals.isEmpty())
+        restored.select(key)
+        assertEquals(1, restored.plan.value.activeId)
+    }
+
+    @Test
+    fun arrivalNeedsDistinctConsecutiveFixesAndAdvancesOneGoalAtATime() {
+        val store = HikeGoals(prefs)
+        store.select(key)
+        store.add(key, 60.1, 30.5, GoalIcon.CIRCLE)
+        store.add(key, 60.1, 30.5, GoalIcon.DIAMOND)
+
+        val first = GoalFix(1_000, 60.1, 30.5)
+        store.accept(first)
+        store.accept(first)
+        store.accept(null)
+        store.accept(first.copy(timeMs = 2_000))
+        store.accept(first.copy(timeMs = 3_000, lat = 60.11))
+        store.accept(first.copy(timeMs = 4_000))
+        assertFalse(store.plan.value.goals.first().reached)
+        store.accept(first.copy(timeMs = 5_000))
+        assertEquals(2, store.plan.value.activeId)
+        store.accept(first.copy(timeMs = 5_000))
+        store.accept(first.copy(timeMs = 6_000))
+        assertEquals(2, store.plan.value.activeId)
+        store.accept(first.copy(timeMs = 7_000))
+        assertNull(store.plan.value.activeId)
+    }
+}

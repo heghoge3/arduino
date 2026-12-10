@@ -6,6 +6,9 @@ import androidx.lifecycle.viewModelScope
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.LinkManager
 import com.vabugeode.app.data.BlacklistSettings
+import com.vabugeode.app.data.GoalFix
+import com.vabugeode.app.data.HikeGoalKey
+import com.vabugeode.app.data.HikeGoals
 import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.log.LogText
 import com.vabugeode.app.data.PhoneLocation
@@ -29,6 +32,8 @@ import com.vabugeode.app.demo.EmulatorRestMode
 import com.vabugeode.app.demo.EmulatorStorage
 import com.vabugeode.app.model.BlacklistPoint
 import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.model.PositionSource
+import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.transport.BleScanner
 import com.vabugeode.app.transport.BleTransport
 import com.vabugeode.app.transport.GadgetScanner
@@ -104,6 +109,29 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store = dao,
         elapsedMs = android.os.SystemClock::elapsedRealtime,
     )
+
+    internal val hikeGoals = HikeGoals(app.getSharedPreferences("hike-goals", 0))
+
+    init {
+        viewModelScope.launch {
+            combine(repo.hikeStartMs, repo.lifecycle, repo.status, repo.statusFresh, repo.link) { start, state, sample, fresh, link ->
+                val hike = start?.div(1000)?.takeIf { id ->
+                    id > 0 && (state?.let { it.hike == id && it.phase == HikeStateMsg.ACTIVE } ?: (sample?.recording == true))
+                }
+                val key = hike?.let { HikeGoalKey(repo.currentTransport.key, it) }
+                val lat = sample?.lat
+                val lon = sample?.lon
+                val fix = if (key != null && fresh && link == LinkState.CONNECTED && sample?.recording == true &&
+                    sample.positionSource == PositionSource.GPS && !sample.gps.spoof && !sample.gps.recovering &&
+                    lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
+                ) GoalFix(sample.timeUtcMs, lat, lon) else null
+                key to fix
+            }.collect { (key, fix) ->
+                hikeGoals.select(key)
+                hikeGoals.accept(fix)
+            }
+        }
+    }
 
     fun setBlacklistRadius(index: Int, radiusM: Int) {
         repo.setBlacklistRadius(index, radiusM)
@@ -313,6 +341,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 dao.deleteHike(h.device, h.hike)
                 hikeNumbers.forget(h.device, h.hike)
             }
+            hikeGoals.forget(HikeGoalKey(h.device, h.hike))
             onDeleted()
           }
         }

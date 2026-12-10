@@ -14,7 +14,9 @@ import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.hikeReplay
-import com.vabugeode.app.data.reviewHike
+import com.vabugeode.app.data.GoalIcon
+import com.vabugeode.app.data.HikeGoalKey
+import com.vabugeode.app.data.HikeGoalPlan
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.ReplayLine
 import com.vabugeode.app.data.isRoutePoint
@@ -45,17 +47,14 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SmallFloatingActionButton
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -162,7 +161,11 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val scope = rememberCoroutineScope()
     var latitude by remember { mutableStateOf("") }
     var longitude by remember { mutableStateOf("") }
-    var showAtlas by rememberSaveable { mutableStateOf(false) }
+    val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
+    val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
+    var showGoals by rememberSaveable { mutableStateOf(false) }
+    var chooseGoalFor by remember(selectedDevice, start) { mutableStateOf<HikeGoalKey?>(null) }
+    var goalIcon by rememberSaveable { mutableStateOf(GoalIcon.CIRCLE) }
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val canTarget = link == LinkState.CONNECTED && lifecycleFresh &&
         vm.repo.supportsHikeTarget() && (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
@@ -211,23 +214,31 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val currentPoint = reportedPoint.takeIf { live }
     val position = currentPoint ?: listOfNotNull(reportedPoint, lastPoint).maxByOrNull { it.tsMs }
     val marker = position?.let { MapPositionPin(it, if (camping) ReviewPin.STOP else ReviewPin.LATEST) }
-    val trackReadings by key(selectedDevice, start) {
-        produceState(LiveMapTrack(HikeReplay(emptyList(), emptyList()), null), track, stride.strideCm) {
-            value = withContext(Dispatchers.Default) {
-                val strideMeters = stride.strideCm / 100.0
-                val speed = if (track.size > 1) {
-                    val activity = reviewHike(track, track.first().tsUtcMs, track.last().tsUtcMs, strideMeters).activity
-                    activity.speedKmh.takeIf { activity.movingMs > 0 && it.isFinite() }
-                } else null
-                LiveMapTrack(hikeReplay(track, emptyList(), strideMeters), speed)
-            }
+    val route by key(selectedDevice, start) {
+        produceState(HikeReplay(emptyList(), emptyList()), track, stride.strideCm) {
+            value = withContext(Dispatchers.Default) { hikeReplay(track, emptyList(), stride.strideCm / 100.0) }
         }
     }
-    val route = trackReadings.route
+    val speedKmh = when {
+        !live -> null
+        camping -> 0.0
+        currentPoint != null -> current?.gps?.speedKmh?.takeIf { it.isFinite() && it >= 0.0 }
+        else -> null
+    }
+    val choosingGoal = chooseGoalFor?.let { it == goals.key } == true
+    LaunchedEffect(goals.key) {
+        if (chooseGoalFor != goals.key) chooseGoalFor = null
+    }
+    fun finishGoalPicking() {
+        chooseGoalFor = null
+        showGoals = true
+    }
     val cursor = remember(route) { HikeMapCursor(route, Long.MAX_VALUE, completed = false, liveMap = true) }
     var readoutHeight by remember { mutableIntStateOf(0) }
 
-    BackHandler(enabled = choosingTarget) { choosingTarget = false }
+    BackHandler(enabled = choosingTarget || choosingGoal) {
+        if (choosingGoal) finishGoalPicking() else choosingTarget = false
+    }
     Box(Modifier.fillMaxSize().padding(contentPadding)) {
         TrackMap(
             emptyList(), emptyList(),
@@ -236,12 +247,20 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             },
             me = currentPoint?.let { it.lat to it.lon },
             cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
-            onPickPoint = if (choosingTarget && canTarget) { lat, lon ->
-                latitude = lat.toString()
-                longitude = lon.toString()
-                showTargetForm = true
-                choosingTarget = false
-            } else null,
+            goalPlan = goals,
+            onPickPoint = when {
+                choosingGoal -> { lat, lon ->
+                    chooseGoalFor?.let { vm.hikeGoals.add(it, lat, lon, goalIcon) }
+                    finishGoalPicking()
+                }
+                choosingTarget && canTarget -> { lat, lon ->
+                    latitude = lat.toString()
+                    longitude = lon.toString()
+                    showTargetForm = true
+                    choosingTarget = false
+                }
+                else -> null
+            },
             reviewOverlay = {
                 if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(10.dp))
             },
@@ -250,19 +269,26 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             status = current,
             startMs = start,
             finishedAtMs = lifecycle?.endedAt?.takeIf { it > 0 }?.times(1_000),
-            speedKmh = trackReadings.speedKmh,
+            speedKmh = speedKmh,
             modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { readoutHeight = it.height },
             live = live,
             camping = camping,
             link = link,
-            onAtlas = { showAtlas = true },
+            onGoals = {
+                if (choosingGoal) finishGoalPicking() else {
+                    choosingTarget = false
+                    showGoals = true
+                }
+            },
             targetLabel = when {
+                choosingGoal -> "Укажите цель на карте · отмена"
                 choosingTarget -> "Выберите цель · отмена"
                 canTarget -> "Цель похода"
                 else -> null
             },
             onTarget = {
-                if (choosingTarget) choosingTarget = false
+                if (choosingGoal) finishGoalPicking()
+                else if (choosingTarget) choosingTarget = false
                 else {
                     targetFor = lifecycle
                     latitude = ""
@@ -273,49 +299,17 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         )
     }
 
-    if (showAtlas) {
-        ModalBottomSheet(
-            onDismissRequest = { showAtlas = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Palette.Bg,
-            contentColor = Palette.Text,
-        ) {
-            val context = LocalContext.current
-            val scheme by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
-            val satellite by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
-            val hasScheme = scheme is OfflineMap.State.Ready || scheme == null && OfflineMap.available(context, OfflineMap.Kind.SCHEME)
-            val hasSatellite = satellite is OfflineMap.State.Ready || satellite == null && OfflineMap.available(context, OfflineMap.Kind.SATELLITE)
-            Column(
-                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Атлас", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Geo)
-                    IconButton(onClick = { showAtlas = false }) {
-                        Icon(Icons.Filled.Close, "Закрыть атлас", tint = Palette.Text)
-                    }
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    BaseMap.entries.forEach { mode ->
-                        FilterChip(
-                            selected = baseMap.value == mode,
-                            onClick = { baseMap.value = mode; showAtlas = false },
-                            enabled = when (mode) {
-                                BaseMap.SCHEME -> true
-                                BaseMap.SATELLITE -> hasSatellite
-                                BaseMap.HYBRID -> hasScheme && hasSatellite
-                            },
-                            label = { Text(mode.title) },
-                        )
-                    }
-                }
-                OfflineMapsPanel()
-            }
-        }
+    if (showGoals) {
+        HikeGoalsSheet(
+            goals, goalIcon, onNewIcon = { goalIcon = it },
+            onAdd = { chooseGoalFor = goals.key; showGoals = false },
+            onMove = { id, offset -> goals.key?.let { vm.hikeGoals.move(it, id, offset) } },
+            onChangeIcon = { id, icon -> goals.key?.let { vm.hikeGoals.changeIcon(it, id, icon) } },
+            onRemove = { id -> goals.key?.let { vm.hikeGoals.remove(it, id) } },
+            onClose = { showGoals = false },
+        )
     }
 }
-
-private data class LiveMapTrack(val route: HikeReplay, val speedKmh: Double?)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -328,7 +322,7 @@ private fun LiveMapReadings(
     live: Boolean,
     camping: Boolean,
     link: LinkState,
-    onAtlas: () -> Unit,
+    onGoals: () -> Unit,
     targetLabel: String?,
     onTarget: () -> Unit,
 ) {
@@ -363,10 +357,10 @@ private fun LiveMapReadings(
                 SectionLabel("Пройдено")
                 HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, unit = if (distance != null) "км" else "")
             }
-            Column(Modifier.weight(1f)) {
-                SectionLabel("Средняя скорость")
-                HikeDisplayValue(speedKmh?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, unit = if (speedKmh != null) "км/ч" else "")
-                Text("Без стоянок", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+            Column(Modifier.weight(1f).testTag("map-current-speed")) {
+                SectionLabel("Скорость")
+                val speed = speedKmh?.let { if (it == 0.0) "0" else Fmt.num(it) } ?: "—"
+                HikeDisplayValue(speed, "00,0", animate = false, unit = if (speedKmh != null) "км/ч" else "")
             }
         }
         HorizontalDivider(color = Palette.Outline)
@@ -386,9 +380,8 @@ private fun LiveMapReadings(
                     Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                 }
             }
-            OutlinedButton(onClick = onAtlas, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Icon(Icons.Filled.Layers, null, modifier = Modifier.size(16.dp))
-                Text("Атлас", Modifier.padding(start = 4.dp))
+            OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Text("Метки")
             }
         }
         HorizontalDivider(color = Palette.Outline)
@@ -473,6 +466,7 @@ internal fun TrackMap(
     expandedReview: Boolean = false,
     sharedBaseMap: MutableState<BaseMap>? = null,
     liveMarker: MapPositionPin? = null,
+    goalPlan: HikeGoalPlan = HikeGoalPlan(),
     bottomOverlayPx: Int = 0,
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -481,7 +475,7 @@ internal fun TrackMap(
             Column(modifier) {
                 onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx)
+                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan)
                     reviewOverlay()
                 }
             }
@@ -521,8 +515,11 @@ internal fun TrackMap(
             }
         }.orEmpty()
     }
-    val reviewFitPoints = remember(routeFitPoints, liveMarker?.point?.lat, liveMarker?.point?.lon) {
-        routeFitPoints.ifEmpty { listOfNotNull(liveMarker?.point?.let { LatLng(it.lat, it.lon) }) }
+    val reviewFitPoints = remember(routeFitPoints, liveMarker?.point?.lat, liveMarker?.point?.lon, goalPlan.goals) {
+        routeFitPoints.ifEmpty {
+            listOfNotNull(liveMarker?.point?.let { LatLng(it.lat, it.lon) })
+                .ifEmpty { goalPlan.goals.map { LatLng(it.lat, it.lon) } }
+        }
     }
     val gradientIndices = remember(cursor?.route) {
         cursor?.route?.lines?.let { lines ->
@@ -646,6 +643,18 @@ internal fun TrackMap(
         }
         source.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(feature)))
     }
+    LaunchedEffect(style, goalPlan) {
+        val source = style?.getSourceAs<GeoJsonSource>("hike-goals") ?: return@LaunchedEffect
+        val activeId = goalPlan.activeId
+        val features = goalPlan.goals.map { goal ->
+            val active = goal.id == activeId
+            Feature.fromGeometry(Point.fromLngLat(goal.lon, goal.lat)).apply {
+                addStringProperty("icon", goalIconName(goal.icon, active))
+                addBooleanProperty("active", active)
+            }
+        }
+        source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
     // Следование за позицией
     LaunchedEffect(map, follow, me, cameraBottomPx) {
         if (follow && me != null) {
@@ -681,7 +690,7 @@ internal fun TrackMap(
                 Modifier.align(Alignment.BottomEnd).padding(bottom = controlsBottom).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                if (hasSat && onReviewExpand == null && !liveMap) {
+                if (hasSat && onReviewExpand == null) {
                     SmallFloatingActionButton(
                         onClick = changeBaseMap,
                         containerColor = if (mode != BaseMap.SCHEME) Palette.Geo else Palette.SurfaceHigh,
@@ -992,6 +1001,15 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int, liveMap: Boolean) {
         PropertyFactory.iconOffset(arrayOf((0.5f - finish.anchorX) * finish.sizeDp, (0.5f - finish.anchorY) * finish.sizeDp)),
     ).apply { setFilter(isFinish) })
     if (liveMap) {
+        s.addSource(GeoJsonSource("hike-goals"))
+        for (active in listOf(false, true)) {
+            for (icon in GoalIcon.entries) s.addImage(goalIconName(icon, active), goalIconBitmap(icon, active))
+            s.addLayer(SymbolLayer("hike-goals-$active", "hike-goals").withProperties(
+                PropertyFactory.iconImage(Expression.get("icon")),
+                PropertyFactory.iconAllowOverlap(true),
+                PropertyFactory.iconIgnorePlacement(true),
+            ).apply { setFilter(Expression.eq(Expression.get("active"), active)) })
+        }
         s.addSource(GeoJsonSource("live-position"))
         s.addLayer(SymbolLayer("live-position-pin", "live-position").withProperties(
             PropertyFactory.iconImage(Expression.get("icon")), PropertyFactory.iconAllowOverlap(true),

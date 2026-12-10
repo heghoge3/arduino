@@ -89,6 +89,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vabugeode.app.astro.SunSchedule
+import com.vabugeode.app.data.GoalIcon
+import com.vabugeode.app.data.HikeGoalPlan
 import com.vabugeode.app.data.HikeActivity
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.HikeReview
@@ -549,12 +551,27 @@ internal fun RoutePinLegend(pin: ReviewPin, label: String) {
 
 /** Геометрия воспроизведения для снимков на JVM, где нативная подложка MapLibre недоступна. */
 @Composable
-internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier, liveMarker: MapPositionPin? = null, bottomOverlayPx: Int = 0) {
+internal fun ReplayMapPreview(
+    cursor: HikeMapCursor,
+    modifier: Modifier,
+    liveMarker: MapPositionPin? = null,
+    bottomOverlayPx: Int = 0,
+    goalPlan: HikeGoalPlan = HikeGoalPlan(),
+) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
-    val reference = remember(cursor.route, liveMarker?.point) {
+    val goalIcons = remember(cursor.liveMap) {
+        if (cursor.liveMap) GoalIcon.entries.flatMap { icon ->
+            listOf(false, true).map { active -> (icon to active) to goalIconBitmap(icon, active).asImageBitmap() }
+        }.toMap() else emptyMap()
+    }
+    val reference = remember(cursor.route, liveMarker?.point, goalPlan.goals) {
         cursor.route.lines.flatMap { it.points }.ifEmpty {
             cursor.route.stops.mapNotNull { stop -> stop.position?.let { ReplayPoint(stop.startMs, it.lat, it.lon) } }
-        } + listOfNotNull(liveMarker?.point)
+        }.let { points ->
+            (points + listOfNotNull(liveMarker?.point)).ifEmpty {
+                goalPlan.goals.map { ReplayPoint(0, it.lat, it.lon) }
+            }
+        }
     }
     Canvas(modifier.background(reviewMapGround)) {
         if (reference.isEmpty()) return@Canvas
@@ -623,6 +640,16 @@ internal fun ReplayMapPreview(cursor: HikeMapCursor, modifier: Modifier, liveMar
         }
         cursor.route.startPoint?.let { pin(it, ReviewPin.START) }
         if (!cursor.liveMap) cursor.route.endPoint?.let { pin(it, cursor.endPin) }
+        val active = goalPlan.activeId
+        val iconSize = GOAL_ICON_DP.dp.roundToPx()
+        goalPlan.goals.sortedBy { it.id == active }.forEach { goal ->
+            val at = position(ReplayPoint(0, goal.lat, goal.lon))
+            drawImage(
+                goalIcons.getValue(goal.icon to (goal.id == active)),
+                dstOffset = IntOffset((at.x - iconSize / 2f).roundToInt(), (at.y - iconSize / 2f).roundToInt()),
+                dstSize = IntSize(iconSize, iconSize), filterQuality = FilterQuality.High,
+            )
+        }
         liveMarker?.let { pin(it.point, it.kind) }
     }
 }
