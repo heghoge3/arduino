@@ -42,6 +42,20 @@ class HikeReviewTest {
     }
 
     @Test
+    fun gpsMovementCountsBeforeStepCounterStartsReporting() {
+        val track = (0..5).map { minute ->
+            point(minute * 60, maxOf(0, minute - 3) * 100).copy(
+                lat = 60.0 + minute * .0007, lon = 30.0, src = PositionSource.GPS,
+                speedKmh = 4.7, hdop = .8,
+            )
+        }
+        val review = reviewHike(track, 0, 300_000, .75)
+        assertEquals(300_000L, review.activity.movingMs)
+        assertEquals(0L, review.activity.stoppedMs)
+        assertEquals(review.activity.meters, movingPace(track, .75)!!.distanceMeters, .001)
+    }
+
+    @Test
     fun measurementSummariesUseRecordedValuesAndExcludeUnknownSpeed() {
         val track = listOf(
             point(0, 0).copy(tempRaw = -0.2, battPercent = 80),

@@ -28,12 +28,12 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     private val current = MutableStateFlow(HikeGoalPlan())
     val plan = current.asStateFlow()
     private var nearbyFix: GoalFix? = null
-    private var lastReachedAt: Long? = null
+    private var lastFixTime: Long? = null
 
     fun select(key: HikeGoalKey?) {
         if (key == current.value.key) return
         nearbyFix = null
-        lastReachedAt = null
+        lastFixTime = null
         current.value = HikeGoalPlan(key, key?.let(::read).orEmpty())
     }
 
@@ -66,17 +66,19 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         val plan = current.value
         val key = plan.key ?: return
         val target = plan.goals.firstOrNull { !it.reached } ?: return
-        val inRange = fix != null && distanceM(fix.lat, fix.lon, target.lat, target.lon) <= 25.0
-        if (fix == null || !inRange) {
+        if (fix == null) {
             nearbyFix = null
             return
         }
-        if (fix.timeMs <= (lastReachedAt ?: Long.MIN_VALUE)) return
+        if (fix.timeMs <= (lastFixTime ?: Long.MIN_VALUE)) return
+        lastFixTime = fix.timeMs
+        if (distanceM(fix.lat, fix.lon, target.lat, target.lon) > 25.0) {
+            nearbyFix = null
+            return
+        }
         val previous = nearbyFix
-        if (previous?.timeMs == fix.timeMs) return
         nearbyFix = fix
         if (previous != null && fix.timeMs - previous.timeMs in 1..30_000) {
-            lastReachedAt = fix.timeMs
             edit(key) { goals -> goals.map { if (it.id == target.id) it.copy(reached = true) else it } }
         }
     }

@@ -196,7 +196,7 @@ ESP32-S3-Zero + PlatformIO (Arduino). Логика — [docs/gadget-logic.md](..
 ## Первый запуск — порядок проверки
 
 1. Только плата, окружение `s3_fake`: чип S3, `info`, телефон видит «vabuGEOde» (долгое B или `win`).
-2. По одному модулю, окружение `s3`: `i2c` после каждого подключения; DS1302 — время в `st`; GPS — `gps on` + `gps echo` на улице.
+2. По одному модулю, окружение `s3`: `i2c` после каждого подключения; DS3231 — время в `st`; GPS — `gps on` + `gps echo` на улице.
 3. Ток в сне и в пути — по INA219 (`st`), сверить с бюджетом в gadget-logic.md, раздел 6.
 
 ## Тесты на компьютере
@@ -205,12 +205,11 @@ ESP32-S3-Zero + PlatformIO (Arduino). Логика — [docs/gadget-logic.md](..
 pio test -e native
 ```
 
-Регрессионные проверки DS1302 (модель шины) и питания без платы:
+Календарные проверки DS3231 входят в набор `native:test_v2`.
+Проверка энергосбережения без платы:
 
 ```
 mkdir -p /tmp/vabugeode-tests
-g++ -std=gnu++17 -Wall -Wextra -Itest_host -Isrc -Iinclude -Ilib/core test_host/clock_test.cpp src/clock.cpp lib/core/nmea.cpp -Wl,--wrap=time,--wrap=settimeofday -o /tmp/vabugeode-tests/clock_test
-/tmp/vabugeode-tests/clock_test
 g++ -std=gnu++17 -Wall -Wextra -Isrc -Ilib/core test_host/power_test.cpp lib/core/logic.cpp -o /tmp/vabugeode-tests/power_test
 /tmp/vabugeode-tests/power_test
 ```

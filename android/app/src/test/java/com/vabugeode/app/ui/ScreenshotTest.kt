@@ -70,6 +70,7 @@ import com.vabugeode.app.store.StoreDb
 import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.ui.screens.ChartsBody
 import com.vabugeode.app.ui.screens.PaceHistory
+import com.vabugeode.app.ui.screens.WeatherPanel
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
 import kotlinx.coroutines.CoroutineScope
@@ -148,6 +149,21 @@ class ScreenshotTest {
                     """"precipitation_probability_max":[10,70],"wind_speed_10m_max":[4.0,7.5]}}""",
             )
             .putLong("at", System.currentTimeMillis()).putString("place", "Санкт-Петербург").commit()
+    }
+
+    @Test
+    fun cachedWeatherShowsTheRecordedDateAndHandlesMissingWind() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("weather", 0).edit().putString(
+            "json",
+            """{"daily":{"time":["2020-01-03"],"weather_code":[3],"temperature_2m_max":[4.2],
+                "temperature_2m_min":[-1.4],"precipitation_probability_max":[10],"wind_speed_10m_max":[null]}}""",
+        ).commit()
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { WeatherPanel(vm) } }
+        compose.onNodeWithText("3 янв", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("ветер —").assertIsDisplayed()
+        compose.onNodeWithText("СЕГОДНЯ").assertDoesNotExist()
     }
 
     @Test
@@ -480,6 +496,7 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeBy(500)
         val fix = recordingStatus.copy(
+            timeUtcMs = checkNotNull(vm.repo.status.value).timeUtcMs + 10_000,
             lat = 60.1008, lon = 30.507, positionSource = com.vabugeode.app.model.PositionSource.GPS,
             gps = recordingStatus.gps.copy(speedKmh = 7.4, spoof = false, uncertain = false),
             mode = PowerMode.MOVING,
@@ -495,7 +512,7 @@ class ScreenshotTest {
         val savedTrack = vm.repo.track.value
         val campTime = checkNotNull(vm.repo.hikeStartMs.value) + (44 * 60 + 54) * 60_000L
         val sample = vm.demo.recorded().first.first().toTrackPoint()
-        val route = listOf(0 to 0, 0 to 2, 1 to 3, 3 to 2, 4 to 0, 6 to -1, 6 to -1, 6 to -1)
+        val route = listOf(0 to 0, 0 to 2, 1 to 3, 3 to 2, 4 to 0, 6 to -1) + List(5) { 6 to -1 }
         compose.runOnIdle {
             vm.repo.track.value = route.mapIndexed { i, (x, y) ->
                 sample.copy(
@@ -507,7 +524,7 @@ class ScreenshotTest {
                 )
             }
             vm.repo.status.value = recordingStatus.copy(
-                timeUtcMs = campTime, lat = null, lon = null,
+                timeUtcMs = campTime, lat = null, lon = null, steps = 400,
                 positionSource = com.vabugeode.app.model.PositionSource.NONE, mode = PowerMode.CAMP,
             )
         }
@@ -524,6 +541,14 @@ class ScreenshotTest {
         compose.onNodeWithText("Координаты GPS", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
         capture("map-live-camp")
+        for (mode in listOf(PowerMode.ECONOMY, PowerMode.CRITICAL)) {
+            compose.runOnIdle { vm.repo.status.value = checkNotNull(vm.repo.status.value).copy(mode = mode) }
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onNodeWithText("Стоянка · сейчас").assertIsDisplayed()
+            compose.onNode(speedReadout and androidx.compose.ui.test.hasText("0 км/ч")).assertIsDisplayed()
+            compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
+        }
         compose.runOnIdle {
             vm.repo.track.value = savedTrack
             vm.repo.status.value = recordingStatus

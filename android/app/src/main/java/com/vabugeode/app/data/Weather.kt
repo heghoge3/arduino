@@ -8,6 +8,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.ZoneId
 import java.util.Locale
 
 /**
@@ -16,7 +17,12 @@ import java.util.Locale
  */
 object Weather {
     data class Day(val date: String, val code: Int, val tMin: Double, val tMax: Double, val precipProb: Int, val windMaxMs: Double)
-    data class Forecast(val fetchedMs: Long, val days: List<Day>, val place: String?)
+    data class Forecast(
+        val fetchedMs: Long,
+        val days: List<Day>,
+        val place: String?,
+        val zone: ZoneId = ZoneId.systemDefault(),
+    )
 
     private const val PREFS = "weather"
     private val coordinateLabel = Regex("""[+-]?\d+(?:[.,]\d+)?\s*[,;]\s*[+-]?\d+(?:[.,]\d+)?""")
@@ -71,7 +77,9 @@ object Weather {
     }
 
     private fun parse(json: String, at: Long, place: String?): Forecast {
-        val d = JSONObject(json).getJSONObject("daily")
+        val jsonBody = JSONObject(json)
+        val d = jsonBody.getJSONObject("daily")
+        val zone = runCatching { ZoneId.of(jsonBody.getString("timezone")) }.getOrElse { ZoneId.systemDefault() }
         fun arr(k: String): JSONArray = d.getJSONArray(k)
         val n = arr("time").length()
         return Forecast(at, (0 until n).map { i ->
@@ -83,7 +91,7 @@ object Weather {
                 precipProb = arr("precipitation_probability_max").optInt(i),
                 windMaxMs = arr("wind_speed_10m_max").optDouble(i),
             )
-        }, place)
+        }, place, zone)
     }
 
     /** Коды погоды WMO → коротко по-русски */

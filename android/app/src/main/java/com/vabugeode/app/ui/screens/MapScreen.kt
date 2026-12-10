@@ -14,6 +14,7 @@ import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.hikeReplay
+import com.vabugeode.app.data.stoppedDurationMs
 import com.vabugeode.app.data.GoalIcon
 import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.data.HikeGoalPlan
@@ -62,7 +63,6 @@ import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
@@ -199,7 +199,16 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
 
     val live = link == LinkState.CONNECTED && fresh
     val current = status
-    val camping = live && current?.recording == true && current.mode == PowerMode.CAMP
+    val camping = live && current?.recording == true && when (current.mode) {
+        PowerMode.CAMP -> true
+        PowerMode.ECONOMY, PowerMode.CRITICAL -> {
+            val stoppedMs = remember(track, current.steps, current.timeUtcMs) {
+                stoppedDurationMs(track, current.steps, current.timeUtcMs)
+            }
+            stoppedMs != null && stoppedMs >= 300_000L
+        }
+        PowerMode.MOVING -> false
+    }
     val reportedPoint = current?.let { sample ->
         val lat = sample.lat
         val lon = sample.lon
@@ -215,9 +224,11 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val position = currentPoint ?: listOfNotNull(reportedPoint, lastPoint).maxByOrNull { it.tsMs }
     val marker = position?.let { MapPositionPin(it, if (camping) ReviewPin.STOP else ReviewPin.LATEST) }
     val route by key(selectedDevice, start) {
-        produceState(HikeReplay(emptyList(), emptyList()), track, stride.strideCm) {
-            value = withContext(Dispatchers.Default) { hikeReplay(track, emptyList(), stride.strideCm / 100.0) }
+        val replay = remember { mutableStateOf(HikeReplay(emptyList(), emptyList())) }
+        LaunchedEffect(track, stride.strideCm) {
+            replay.value = withContext(Dispatchers.Default) { hikeReplay(track, emptyList(), stride.strideCm / 100.0) }
         }
+        replay
     }
     val speedKmh = when {
         !live -> null

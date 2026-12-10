@@ -158,7 +158,7 @@ internal fun reviewHike(
         val to = track[i]
         if (from.isRoutePoint()) lastPosition = from
         val continuous = continuousForPace(from, to)
-        val meters = if (continuous) movingSampleMeters(from, to, hasSteps, stride) else 0.0
+        val meters = if (continuous) movingSampleMeters(from, to, stride) else 0.0
         val stationary = continuous && meters == 0.0 &&
             (hasSteps || (from.src == PositionSource.GPS && to.src == PositionSource.GPS &&
                 from.isRoutePoint() && to.isRoutePoint() && from.speedKmh in 0.0..<1.0 && to.speedKmh in 0.0..<1.0))

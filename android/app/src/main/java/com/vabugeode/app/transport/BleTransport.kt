@@ -8,6 +8,7 @@ import android.bluetooth.BluetoothGattCharacteristic
 import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import android.bluetooth.BluetoothStatusCodes
 import android.content.Context
 import android.os.Build
 import com.vabugeode.app.model.LinkState
@@ -160,7 +161,7 @@ class BleTransport(
         val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
         val st = op {
             if (Build.VERSION.SDK_INT >= 33) {
-                g.writeDescriptor(cccd, value) == BluetoothGatt.GATT_SUCCESS
+                g.writeDescriptor(cccd, value) == BluetoothStatusCodes.SUCCESS
             } else {
                 @Suppress("DEPRECATION")
                 cccd.value = value
@@ -267,7 +268,7 @@ class BleTransport(
 
     private suspend fun write(g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray): Int = op {
         if (Build.VERSION.SDK_INT >= 33) {
-            g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+            g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
             c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT

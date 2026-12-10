@@ -43,6 +43,21 @@ class HikeGoalsTest {
     }
 
     @Test
+    fun olderFixAndReplayCannotConfirmArrival() {
+        val store = HikeGoals(prefs)
+        store.select(key)
+        store.add(key, 60.1, 30.5, GoalIcon.CIRCLE)
+
+        val first = GoalFix(2_000, 60.1, 30.5)
+        store.accept(first)
+        store.accept(first.copy(timeMs = 1_000))
+        store.accept(first)
+        assertFalse(store.plan.value.goals.single().reached)
+        store.accept(first.copy(timeMs = 3_000))
+        assertTrue(store.plan.value.goals.single().reached)
+    }
+
+    @Test
     fun arrivalNeedsDistinctConsecutiveFixesAndAdvancesOneGoalAtATime() {
         val store = HikeGoals(prefs)
         store.select(key)

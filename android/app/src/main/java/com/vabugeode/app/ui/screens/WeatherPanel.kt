@@ -24,7 +24,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -37,13 +41,32 @@ import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 /** Небольшое окошко погоды на Главной: сегодня и завтра для места телефона */
 @Composable
 internal fun WeatherPanel(vm: AppViewModel) {
     val f by vm.weather.collectAsStateWithLifecycle()
     val forecast = f
+    val zone = forecast?.zone ?: ZoneId.systemDefault()
+    var today by remember(zone) { mutableStateOf(LocalDate.now(zone)) }
+    LaunchedEffect(zone) {
+        while (true) {
+            today = LocalDate.now(zone)
+            delay(60_000)
+        }
+    }
+    val days = remember(forecast, today) {
+        val dated = forecast?.days.orEmpty().map { day ->
+            runCatching { LocalDate.parse(day.date) }.getOrNull() to day
+        }
+        dated.filter { (date, _) -> date != null && date >= today }.ifEmpty { dated }.take(2)
+    }
     val age = forecast?.let { System.currentTimeMillis() - it.fetchedMs }
     val updated = when {
         forecast == null -> null
@@ -62,7 +85,7 @@ internal fun WeatherPanel(vm: AppViewModel) {
             }
         }
         Spacer(Modifier.height(8.dp))
-        if (forecast == null || forecast.days.isEmpty()) {
+        if (forecast == null || days.isEmpty()) {
             Text(
                 "Прогноз появится, когда у телефона будут интернет и позиция",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
@@ -70,10 +93,16 @@ internal fun WeatherPanel(vm: AppViewModel) {
             return@Column
         }
         Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            forecast.days.take(2).forEachIndexed { i, d ->
+            days.forEachIndexed { i, (date, d) ->
                 if (i == 1) VerticalDivider(Modifier.fillMaxHeight(), color = Palette.Geo.copy(alpha = 0.22f))
                 Column(Modifier.weight(1f)) {
-                    Text(if (i == 0) "СЕГОДНЯ" else "ЗАВТРА", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                    val label = when (date) {
+                        today -> "СЕГОДНЯ"
+                        today.plusDays(1) -> "ЗАВТРА"
+                        null -> "Дата неизвестна"
+                        else -> dayLabel.format(date)
+                    }
+                    Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                     Spacer(Modifier.height(4.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(iconOf(d.code), null, tint = colorOf(d.code), modifier = Modifier.size(20.dp))
@@ -85,7 +114,11 @@ internal fun WeatherPanel(vm: AppViewModel) {
                     }
                     Text(Weather.describe(d.code), style = MaterialTheme.typography.labelMedium, color = colorOf(d.code))
                     Text("осадки ${d.precipProb}%", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    Text("ветер до ${d.windMaxMs.roundToInt()}\u00A0м/с", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    val wind = d.windMaxMs.takeIf { it.isFinite() && it >= 0.0 }
+                    Text(
+                        wind?.let { "ветер до ${it.roundToInt()}\u00A0м/с" } ?: "ветер —",
+                        style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
+                    )
                 }
             }
         }
@@ -100,6 +133,8 @@ internal fun WeatherPanel(vm: AppViewModel) {
         }
     }
 }
+
+private val dayLabel = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
 private fun temp(v: Double) = if (v.isNaN()) "—" else v.roundToInt().let { if (it > 0) "+$it" else "$it" }
 
