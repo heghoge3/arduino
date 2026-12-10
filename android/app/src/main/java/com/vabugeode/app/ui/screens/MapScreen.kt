@@ -419,6 +419,7 @@ internal fun TrackMap(
             m.uiSettings.isAttributionEnabled = false
         }
         onDispose {
+            mapView.visibility = View.INVISIBLE
             lifecycle.removeObserver(observer)
             mapView.onPause()
             mapView.onStop()

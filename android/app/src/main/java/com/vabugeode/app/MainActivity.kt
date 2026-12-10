@@ -204,13 +204,16 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 SettingsScreen(vm, padding)
             } else if (achievements) {
                 AchievementsScreen(vm, padding)
+            } else if (tab == Tab.MAP) {
+                // A native map surface must leave the composition before the next tab draws over it.
+                MapScreen(vm, padding, onAdded = ::toast)
             } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
                 when (currentTab) {
                     Tab.HOME -> HomeScreen(vm, padding, issues, onOpenGadget = {
                         gadgetRequest++
                         tab = Tab.DEVICE
                     })
-                    Tab.MAP -> MapScreen(vm, padding, onAdded = ::toast)
+                    Tab.MAP -> Unit
                     Tab.CHARTS -> ChartsScreen(vm, padding)
                     Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { openHikeId = it }) { achievements = true }
                     Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }

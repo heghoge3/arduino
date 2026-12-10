@@ -169,6 +169,17 @@ class ScreenshotTest {
         shot("1_home")
         compose.onNodeWithText("ПОЛИМЕР").assertExists()
         compose.onNodeWithText("Главная").assertIsSelected()
+        val weatherPrefs = RuntimeEnvironment.getApplication().getSharedPreferences("weather", 0)
+        val named = vm.weather.value
+        compose.onNodeWithText("Санкт-Петербург").assertExists()
+        val coordinates = "59.934, 30.335"
+        check(weatherPrefs.edit().putString("place", coordinates).commit())
+        compose.runOnIdle { vm.weather.value = com.vabugeode.app.data.Weather.cached(RuntimeEnvironment.getApplication()) }
+        compose.mainClock.advanceTimeByFrame()
+        compose.onNodeWithText(coordinates).assertDoesNotExist()
+        compose.onNodeWithText("Место прогноза не определено").assertExists()
+        check(weatherPrefs.edit().putString("place", "Санкт-Петербург").commit())
+        compose.runOnIdle { vm.weather.value = named }
         compose.onNodeWithText("Графики").performClick()
         compose.runOnIdle {
             vm.repo.lifecycle.value = HikeStateMsg(HikeStateMsg.IDLE, HikeStateMsg.SNAPSHOT, 1, 0, 0, 0)
@@ -191,6 +202,8 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Метки похода", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Походы").performClick()
+        compose.mainClock.advanceTimeBy(32)
+        compose.onNodeWithTag("map-viewport").assertDoesNotExist()
         // Room читает в своих потоках — ждём настоящее время, пока список не появится
         compose.waitUntil(10_000) {
             ShadowLooper.idleMainLooper()

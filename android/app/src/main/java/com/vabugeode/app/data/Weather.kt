@@ -19,32 +19,35 @@ object Weather {
     data class Forecast(val fetchedMs: Long, val days: List<Day>, val place: String?)
 
     private const val PREFS = "weather"
+    private val coordinateLabel = Regex("""[+-]?\d+(?:[.,]\d+)?\s*[,;]\s*[+-]?\d+(?:[.,]\d+)?""")
+
+    private fun readablePlace(place: String?): String? =
+        place?.trim()?.takeIf { it.isNotEmpty() && !coordinateLabel.matches(it) }
 
     fun cached(ctx: Context): Forecast? {
         val p = ctx.getSharedPreferences(PREFS, 0)
         val json = p.getString("json", null) ?: return null
-        return runCatching { parse(json, p.getLong("at", 0), p.getString("place", null)) }.getOrNull()
+        return runCatching { parse(json, p.getLong("at", 0), readablePlace(p.getString("place", null))) }.getOrNull()
     }
 
-    /** Название места по координатам (нужен интернет — он и так есть, раз прогноз скачался); нет — координаты */
     @Suppress("DEPRECATION")
-    private fun placeName(ctx: Context, lat: Double, lon: Double): String {
-        val name = runCatching {
-            android.location.Geocoder(ctx, Locale("ru")).getFromLocation(lat, lon, 1)?.firstOrNull()?.let {
-                it.locality ?: it.subAdminArea ?: it.adminArea
-            }
-        }.getOrNull()
-        return name ?: String.format(Locale.US, "%.3f, %.3f", lat, lon)
+    private fun placeName(ctx: Context, lat: Double, lon: Double): String? {
+        val addresses = runCatching {
+            android.location.Geocoder(ctx, Locale("ru")).getFromLocation(lat, lon, 3)
+        }.getOrNull().orEmpty()
+        return sequenceOf(
+            addresses.asSequence().map { it.locality },
+            addresses.asSequence().map { it.subLocality },
+            addresses.asSequence().map { it.subAdminArea },
+            addresses.asSequence().map { it.adminArea },
+        ).flatten().mapNotNull(::readablePlace).firstOrNull()
     }
 
     suspend fun refresh(ctx: Context, lat: Double, lon: Double): Forecast? = withContext(Dispatchers.IO) {
-        val url = String.format(
-            Locale.US,
-            "https://api.open-meteo.com/v1/forecast?latitude=%.3f&longitude=%.3f" +
-                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
-                "&wind_speed_unit=ms&timezone=auto&forecast_days=2",
-            lat, lon,
-        )
+        val location = String.format(Locale.US, "latitude=%.3f&longitude=%.3f", lat, lon)
+        val url = "https://api.open-meteo.com/v1/forecast?$location" +
+            "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
+            "&wind_speed_unit=ms&timezone=auto&forecast_days=2"
         try {
             val c = URL(url).openConnection() as HttpURLConnection
             c.connectTimeout = 8000
@@ -52,9 +55,12 @@ object Weather {
             val body = c.inputStream.bufferedReader().use { it.readText() }
             c.disconnect()
             val now = System.currentTimeMillis()
-            val place = placeName(ctx, lat, lon)
+            val prefs = ctx.getSharedPreferences(PREFS, 0)
+            val place = placeName(ctx, lat, lon) ?: readablePlace(prefs.getString("place", null))
+                .takeIf { prefs.getString("forecast_location", null) == location }
             val f = parse(body, now, place)
-            ctx.getSharedPreferences(PREFS, 0).edit().putString("json", body).putLong("at", now).putString("place", place).apply()
+            prefs.edit().putString("json", body).putLong("at", now)
+                .putString("place", place).putString("forecast_location", location).apply()
             AppLog.d("WEATHER", "прогноз обновлён")
             f
         } catch (e: Exception) {

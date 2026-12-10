@@ -89,14 +89,14 @@ internal fun WeatherPanel(vm: AppViewModel) {
                 }
             }
         }
-        // Где брался прогноз: пишет «Санкт-Петербург», а мы уже в Сланцах — значит, ещё не обновился
-        forecast.place?.let { place ->
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Filled.Place, null, tint = Palette.TextFaint, modifier = Modifier.size(14.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(place, style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
-            }
+        Spacer(Modifier.height(8.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Place, null, tint = Palette.TextFaint, modifier = Modifier.size(14.dp))
+            Spacer(Modifier.width(4.dp))
+            Text(
+                forecast.place ?: "Место прогноза не определено",
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+            )
         }
     }
 }
