@@ -72,7 +72,7 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
             )
             PolimerModel(Modifier.fillMaxWidth().height(modelHeight))
             Text(
-                "Проведите по модели, чтобы повернуть",
+                "Смахните вбок, чтобы сменить ракурс",
                 color = Palette.TextDim, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(22.dp))

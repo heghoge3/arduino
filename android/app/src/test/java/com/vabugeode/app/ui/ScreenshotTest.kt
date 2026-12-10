@@ -26,6 +26,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -327,9 +328,15 @@ class ScreenshotTest {
         compose.onNodeWithText("Найти устройство").assertIsDisplayed()
         compose.onNodeWithText("Посмотреть демо").assertIsDisplayed()
         capture("first-connection")
-        compose.onNodeWithContentDescription("Вращаемая 3D-модель устройства ПОЛИМЕР")
-            .performTouchInput { swipeLeft() }
-        capture("first-connection-rotated")
+        val views = compose.onNodeWithTag("polimer-views")
+        compose.onNodeWithContentDescription("Спереди").assertIsSelected()
+        views.performTouchInput { swipeLeft() }
+        compose.onNodeWithContentDescription("Справа").assertIsSelected()
+        capture("first-connection-right")
+        views.performTouchInput { swipeRight() }
+        views.performTouchInput { swipeRight() }
+        compose.onNodeWithContentDescription("Слева").assertIsSelected()
+        capture("first-connection-left")
         compose.onNodeWithText("Найти устройство").performClick()
         compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Назад").performScrollTo().performClick()
