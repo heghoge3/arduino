@@ -115,7 +115,7 @@ private class PolimerRenderer(
     }
 
     private fun loadMesh(): List<MeshBatch> {
-        val mesh = GZIPInputStream(assets.open("polimer/model.bin.gz")).use { it.readBytes() }
+        val mesh = GZIPInputStream(assets.open("polimer/model.plm")).use { it.readBytes() }
         val input = ByteBuffer.wrap(mesh).order(ByteOrder.LITTLE_ENDIAN)
         val header = ByteArray(4).also { input.get(it) }
         check(header.contentEquals("PLM1".encodeToByteArray()))

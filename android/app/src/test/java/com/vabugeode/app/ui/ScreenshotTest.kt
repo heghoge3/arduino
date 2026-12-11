@@ -87,12 +87,14 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 import org.robolectric.shadows.ShadowDialog
 import org.robolectric.shadows.ShadowLooper
+import java.io.DataInputStream
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.TimeZone
 import java.util.concurrent.TimeUnit
+import java.util.zip.GZIPInputStream
 import kotlin.math.sin
 
 /** Снимки экранов в PNG. Геометрия воспроизведения рисуется без нативной подложки MapLibre. */
@@ -334,6 +336,10 @@ class ScreenshotTest {
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
     fun homeBeforeFirstConnectionOffersSearchAndDemoWithoutWeather() {
         val app = RuntimeEnvironment.getApplication()
+        GZIPInputStream(app.assets.open("polimer/model.plm")).use { model ->
+            val header = ByteArray(4).also { DataInputStream(model).readFully(it) }
+            org.junit.Assert.assertArrayEquals("PLM1".encodeToByteArray(), header)
+        }
         app.getSharedPreferences("link", 0).edit().clear().commit()
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
