@@ -20,13 +20,16 @@ internal data class PolimerOrbit(val yaw: Float = 25f, val pitch: Float = 12f) {
         pitch = (pitch + vertical).coerceIn(-89f, 89f),
     )
 
-    val viewName: String get() = when {
-        pitch > 60f -> "Вид сверху"
-        pitch < -60f -> "Вид снизу"
-        yaw < 45f || yaw >= 315f -> "Вид спереди"
-        yaw < 135f -> "Вид слева"
-        yaw < 225f -> "Вид сзади"
-        else -> "Вид справа"
+    val viewName: String get() {
+        val heading = (yaw % 360f + 360f) % 360f
+        return when {
+            pitch > 60f -> "Вид сверху"
+            pitch < -60f -> "Вид снизу"
+            heading < 45f || heading >= 315f -> "Вид спереди"
+            heading < 135f -> "Вид слева"
+            heading < 225f -> "Вид сзади"
+            else -> "Вид справа"
+        }
     }
 }
 
@@ -44,7 +47,13 @@ internal class PolimerSurface(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun display(orbit: PolimerOrbit, reveal: Float) {
+    fun drift(phase: Float) {
+        scene.phase = phase
+        requestRender()
+    }
+
+    fun display(orbit: PolimerOrbit, reveal: Float, guided: Boolean) {
+        scene.guided = guided
         scene.reveal = reveal
         scene.orbit = orbit
         requestRender()
@@ -72,6 +81,10 @@ private class PolimerRenderer(
     private var backdropVbo = 0
     private var revealUniform = 0
     private var glassUniform = 0
+    private var phaseUniform = 0
+    private var guideUniform = 0
+    @Volatile var guided = false
+    @Volatile var phase = 0f
     @Volatile var reveal = 1f
     @Volatile var orbit = PolimerOrbit()
 
@@ -91,6 +104,8 @@ private class PolimerRenderer(
             shadowUniform = glGetUniformLocation(program, "uShadowY")
             revealUniform = glGetUniformLocation(program, "uReveal")
             glassUniform = glGetUniformLocation(program, "uGlass")
+            phaseUniform = glGetUniformLocation(program, "uPhase")
+            guideUniform = glGetUniformLocation(program, "uGuide")
             backdropVbo = loadBackdrop()
             batches = loadMesh()
         } catch (e: Exception) {
@@ -113,12 +128,15 @@ private class PolimerRenderer(
         val angles = orbit
         val time = reveal
         val enter = (1f - time) * (1f - time) * (1f - time)
+        val sway = if (guided) sin(phase * 9f) else 0f
         val scale = minOf(width * .60f, height * .48f) * (1f - .1f * enter)
-        Matrix.setRotateM(rotation, 0, -10f + 8f * enter, 0f, 0f, 1f)
+        Matrix.setRotateM(rotation, 0, -10f + 8f * enter + .65f * sway, 0f, 0f, 1f)
         Matrix.rotateM(rotation, 0, angles.pitch + 9f * enter, 1f, 0f, 0f)
         Matrix.rotateM(rotation, 0, angles.yaw + 34f * enter, 0f, 1f, 0f)
         glUseProgram(program)
         glUniform1f(revealUniform, time)
+        glUniform1f(phaseUniform, phase)
+        glUniform1f(guideUniform, if (guided) time else 0f)
         glUniformMatrix4fv(rotationUniform, 1, false, rotation, 0)
         glUniform2f(extentUniform, width / (2 * scale), height / (2 * scale))
         glEnableVertexAttribArray(positionAttribute)

@@ -25,7 +25,6 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
-import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
@@ -331,7 +330,7 @@ class ScreenshotTest {
         compose.setContent { VabuTheme { App(vm) } }
 
         org.junit.Assert.assertNull(Shadows.shadowOf(compose.activity).lastRequestedPermission)
-        compose.onNodeWithText("Подключить устройство").performClick()
+        compose.onNodeWithTag("polimer-model").performClick()
         compose.onNodeWithText("Главная").assertIsSelected()
         val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
         org.junit.Assert.assertEquals(permissions.toSet(), request.requestedPermissions.toSet())
@@ -354,29 +353,28 @@ class ScreenshotTest {
         compose.onNodeWithText("Главная").assertDoesNotExist()
         compose.onNodeWithContentDescription("Настройки").assertDoesNotExist()
         compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
-        compose.onNodeWithText("Подключить устройство").assertIsDisplayed()
+        compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
         compose.onAllNodes(hasAnyAncestor(hasTestTag("first-connection")) and hasClickAction()).assertCountEquals(1)
         compose.onNodeWithText("Посмотреть демо").assertDoesNotExist()
         compose.onNodeWithText("Проведите по модели, чтобы повернуть").assertDoesNotExist()
         capture("first-connection")
         val model = compose.onNodeWithTag("polimer-model")
-        fun resetModel() {
-            val reset = model.fetchSemanticsNode().config[SemanticsActions.CustomActions]
-                .single { it.label == "Вернуть начальный ракурс" }
-            compose.runOnIdle { check(reset.action()) }
+        compose.onNodeWithText("Подключить устройство").assertDoesNotExist()
+        val resting = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид справа")
+        model.assert(resting)
+        model.performTouchInput {
+            down(center)
+            moveTo(Offset(width * .98f, center.y))
         }
         model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
-        model.performTouchInput { swipeLeft() }
-        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид сзади"))
-        resetModel()
-        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
+        model.performTouchInput { up() }
+        model.assert(resting)
         model.performTouchInput { swipeUp() }
-        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид сверху"))
-        resetModel()
-        compose.onNodeWithText("Подключить устройство").performClick()
+        model.assert(resting)
+        compose.onNodeWithTag("polimer-model").performClick()
         compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Назад").performScrollTo().performClick()
-        compose.onNodeWithText("Подключить устройство").assertIsDisplayed()
+        compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
     }
 
     @Test
@@ -387,7 +385,7 @@ class ScreenshotTest {
         compose.setContent { VabuTheme { ConnectionIntro { pressed = true } } }
         compose.mainClock.advanceTimeBy(144)
         compose.onNodeWithTag("polimer-model").assertIsDisplayed()
-        compose.onNodeWithText("Подключить устройство").assertIsDisplayed().performClick()
+        compose.onNodeWithTag("polimer-model").performClick()
         compose.runOnIdle { org.junit.Assert.assertTrue(pressed) }
     }
 

@@ -10,6 +10,8 @@ uniform bool uBackdrop;
 uniform bool uGlass;
 uniform float uShadowY;
 uniform float uReveal;
+uniform float uPhase;
+uniform float uGuide;
 varying mediump vec3 vNormal;
 varying mediump vec3 vSurface;
 varying mediump vec3 vPosition;
@@ -53,6 +55,57 @@ vec3 display(vec2 uv) {
     return col * (.95 + .05*sin(uv.y*402.0));
 }
 
+float roundedBox(vec2 p, vec2 extent, float radius) {
+    vec2 d = abs(p) - extent + radius;
+    return length(max(d, 0.0)) + min(max(d.x, d.y), 0.0) - radius;
+}
+
+float stroke(float d, float halfWidth) {
+    return 1.0 - smoothstep(halfWidth, halfWidth+.003, abs(d));
+}
+
+// Detail in the local YZ plane follows the actual PLM1 hardware at every angle.
+vec3 sideHardware(vec3 color) {
+    vec2 port = vSurface.yz - vec2(.4975,-.015);
+    float seal = roundedBox(port,vec2(.105,.059),.034);
+    if (seal < .018) {
+        color *= .48 + .52*smoothstep(.0,.017,seal);
+        if (vSurface.x > .521 && seal < .0) {
+            float edge = stroke(seal+.009,.0015);
+            float lip = roundedBox(port+vec2(.074,0.0), vec2(.008,.025), .007);
+            float socket = roundedBox(port-vec2(.012,0.0), vec2(.044,.018), .017);
+            color = vec3(.105,.13,.16) + .045*sin(port.y*45.0);
+            color += edge * (.17 + .09*sin(port.x*28.0));
+            color += .37*stroke(socket,.0015);
+            color += .14*stroke(lip,.001) - .08*step(lip,0.0);
+        }
+    }
+    vec2 knob = vSurface.yz - vec2(-.2305,.1495);
+    float slot = roundedBox(knob + vec2(.013,0.0), vec2(.066,.038), .03);
+    if (slot < .02) {
+        color *= .42+.58*smoothstep(.0,.02,slot);
+        if (vSurface.x < .504 && slot < .0) {
+            color = vec3(.034,.042,.054) + .19*stroke(slot+.005,.001);
+        } else if (vSurface.x > .534) {
+            float cap = roundedBox(knob,vec2(.034,.033),.009);
+            float ridges = cos(410.0*knob.x) * (1.0-smoothstep(.018,.026,abs(knob.y)));
+            color = vec3(.19,.22,.25) + .095*ridges + .2*stroke(cap+.004,.001);
+            color += vec3(.55,.79,.92)*stroke(knob.x-.023,.001)*step(abs(knob.y),.016);
+        }
+    }
+    // Guide alongside the switch, clear of the engraved ВКЛ / ВЫКЛ legends.
+    vec2 arrow = knob - vec2(.0,-.116);
+    float pulse = .5-.5*cos(31.0*uPhase);
+    float tip = .044+.033*pulse;
+    float chevron = abs(arrow.x-tip+abs(arrow.y)) + max(abs(arrow.y)-.032,0.0)*3.0;
+    float shaft = roundedBox(arrow-vec2(.5*tip-.025,0.0),vec2(.5*tip+.025,.004),.004);
+    float ink = min(shaft,chevron-.005);
+    float guide = uGuide * smoothstep(.5,.95,uGuide);
+    color *= 1.0 - guide*.52*exp(-65.0*abs(ink));
+    color = mix(color,vec3(.85,.98,1.0),guide*(1.0-smoothstep(.0,.004,ink)));
+    return color;
+}
+
 void main() {
     vec3 blue = vec3(.15,.66,1.0);
     if (uBackdrop) {
@@ -63,11 +116,14 @@ void main() {
         float shadow = exp(-1.6 * dot(ground, ground));
         vec3 dark = vec3(6.0, 10.0, 18.0) / 255.0;
         vec3 light = halo * vec3(.065,.24,.39);
-        // Faint elevation contours dissolve into the edge of the stage.
-        vec2 q = p + vec2(.06 * uReveal, .04);
-        float level = length(q) + .062*sin(6.0*q.x+3.0*q.y) + .038*sin(10.0*q.y-3.0*q.x);
-        float isoline = 1.0 - smoothstep(.0,.043,abs(fract(level*14.0)-.5));
-        light += blue * (.085 * isoline + .63 * stars(q*14.0)) * exp(-1.2*dot(p,p));
+        // A slow, seamless orbit gives the two layers different apparent depths.
+        vec2 drift = vec2(sin(uPhase), cos(uPhase));
+        vec2 q = p + .08 * drift;
+        float dust = stars(q * 22.0);
+        float bright = stars((p + .18 * drift.yx) * 11.0);
+        float band = q.y - .62*q.x + .21*sin(3.0*q.x + drift.x);
+        light += vec3(.07,.08,.23) * exp(-6.0*band*band) * (.44+.22*sin(8.0*q.x));
+        light += vec3(.56,.78,1.0) * (.48*dust + .9*bright);
         light += blue * .055 * exp(-.28*dot(ground,ground));
         gl_FragColor = vec4((dark + light * fade) * (1.0 - .88*shadow*fade), 1.0);
         return;
@@ -129,6 +185,7 @@ void main() {
         }
     }
     vec3 color = sqrt(clamp(lighting,0.0,1.0));
+    if (vSurface.x > .425) color = sideHardware(color);
     color += grain * (.016 + .022*plastic);
     gl_FragColor = vec4(color,1.0);
 }
