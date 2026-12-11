@@ -37,6 +37,7 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -334,7 +335,7 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
-    fun homeBeforeFirstConnectionOffersSearchAndDemoWithoutWeather() {
+    fun homeBeforeFirstConnectionOffersOnlyPairing() {
         val app = RuntimeEnvironment.getApplication()
         GZIPInputStream(app.assets.open("polimer/model.plm")).use { model ->
             val header = ByteArray(4).also { DataInputStream(model).readFully(it) }
@@ -345,26 +346,31 @@ class ScreenshotTest {
         compose.setContent { VabuTheme { App(vm) } }
 
         compose.onNodeWithTag("first-connection").assertIsDisplayed()
-        compose.onNodeWithText("Ваш ПОЛИМЕР").assertIsDisplayed()
+        compose.onNodeWithText("Подключите устройство").assertIsDisplayed()
         compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
-        compose.onNodeWithText("Найти устройство").assertIsDisplayed()
-        compose.onNodeWithText("Посмотреть демо").assertIsDisplayed()
+        compose.onNodeWithText("Подключить устройство").assertIsDisplayed()
+        compose.onAllNodes(hasAnyAncestor(hasTestTag("first-connection")) and hasClickAction()).assertCountEquals(1)
+        compose.onNodeWithText("Посмотреть демо").assertDoesNotExist()
+        compose.onNodeWithText("Проведите по модели, чтобы повернуть").assertDoesNotExist()
         capture("first-connection")
         val model = compose.onNodeWithTag("polimer-model")
+        fun resetModel() {
+            val reset = model.fetchSemanticsNode().config[SemanticsActions.CustomActions]
+                .single { it.label == "Вернуть начальный ракурс" }
+            compose.runOnIdle { check(reset.action()) }
+        }
         model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
         model.performTouchInput { swipeLeft() }
         model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид сзади"))
-        compose.onNodeWithContentDescription("Вернуть начальный ракурс").performClick()
+        resetModel()
         model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
         model.performTouchInput { swipeUp() }
         model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид сверху"))
-        compose.onNodeWithContentDescription("Вернуть начальный ракурс").performClick()
-        compose.onNodeWithText("Найти устройство").performClick()
+        resetModel()
+        compose.onNodeWithText("Подключить устройство").performClick()
         compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Назад").performScrollTo().performClick()
-        compose.onNodeWithText("Посмотреть демо").performScrollTo().performClick()
-        compose.onNodeWithTag("first-connection").assertDoesNotExist()
-        org.junit.Assert.assertEquals("EMULATOR", vm.link.source.value.name)
+        compose.onNodeWithText("Подключить устройство").assertIsDisplayed()
     }
 
     @Test

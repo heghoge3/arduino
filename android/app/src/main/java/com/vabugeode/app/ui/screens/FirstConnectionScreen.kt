@@ -21,11 +21,11 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.vabugeode.app.data.Source
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.transport.BleTransport
@@ -49,7 +49,7 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
     val scanError by scanner.error.collectAsStateWithLifecycle()
     val bleError = (vm.repo.currentTransport as? BleTransport)?.lastError?.collectAsStateWithLifecycle()?.value
     var search by rememberSaveable { mutableStateOf(false) }
-    val shape = RoundedCornerShape(10.dp)
+    val shape = RoundedCornerShape(13.dp)
     val context = LocalContext.current
     val permissions = LocalAppPermissions.current
     val canScan = permissions?.let { it.bluetooth && (Build.VERSION.SDK_INT >= 31 || it.location) }
@@ -58,18 +58,26 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
     BackHandler(enabled = search && selectedId == null) { search = false }
 
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
-        val modelHeight = (maxHeight * if (!search && selectedId == null) .52f else .38f)
-            .coerceIn(150.dp, 380.dp)
+        val waiting = !search && selectedId == null
+        val modelHeight = (maxHeight * if (waiting) .58f else .38f).coerceIn(150.dp, 420.dp)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("first-connection").padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
         ) {
             Spacer(Modifier.height(20.dp))
             Text(
-                "Ваш ПОЛИМЕР", color = Palette.Text,
+                "Подключите устройство", Modifier.fillMaxWidth(), color = Palette.Text,
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
-                textAlign = TextAlign.Center,
+                fontFamily = FontFamily.SansSerif,
             )
+            if (waiting) {
+                Text(
+                    "Включите «Полимер» и положите его рядом.",
+                    Modifier.fillMaxWidth().padding(top = 8.dp),
+                    color = Palette.TextDim, style = MaterialTheme.typography.bodyLarge,
+                    fontFamily = FontFamily.SansSerif,
+                )
+            }
             PolimerModel(Modifier.fillMaxWidth().height(modelHeight))
             Spacer(Modifier.height(22.dp))
             if (selectedId != null) {
@@ -97,24 +105,18 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
                 }
                 TextButton(onClick = { search = true; vm.link.forget() }) { Text("Выбрать другое устройство") }
             } else if (!search) {
-                Text(
-                    "Включите устройство и положите его рядом.",
-                    color = Palette.TextDim, style = MaterialTheme.typography.bodyLarge, textAlign = TextAlign.Center,
-                )
-                Spacer(Modifier.height(20.dp))
                 Button(
                     onClick = { search = true },
                     shape = shape,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp),
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = Palette.Geo, contentColor = Palette.Bg),
                 ) {
                     Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text("Найти устройство", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                }
-                Spacer(Modifier.height(8.dp))
-                TextButton(onClick = { vm.link.setSource(Source.EMULATOR) }) {
-                    Text("Посмотреть демо", color = Palette.Geo, style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        "Подключить устройство", style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif,
+                    )
                 }
             } else if (!canScan) {
                 Text("Разрешите поиск устройств по Bluetooth в настройках приложения.", textAlign = TextAlign.Center, color = Palette.TextDim)

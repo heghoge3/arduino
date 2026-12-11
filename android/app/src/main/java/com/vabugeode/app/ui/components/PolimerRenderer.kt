@@ -10,6 +10,9 @@ import javax.microedition.khronos.opengles.GL10
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.zip.GZIPInputStream
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 internal data class PolimerOrbit(val yaw: Float = 25f, val pitch: Float = 12f) {
     fun turn(horizontal: Float, vertical: Float) = PolimerOrbit(
@@ -63,6 +66,9 @@ private class PolimerRenderer(
     private var extentUniform = 0
     private var colorUniform = 0
     private var finishUniform = 0
+    private var backdropUniform = 0
+    private var shadowUniform = 0
+    private var backdropVbo = 0
     @Volatile var orbit = PolimerOrbit()
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -77,6 +83,9 @@ private class PolimerRenderer(
             extentUniform = glGetUniformLocation(program, "uExtent")
             colorUniform = glGetUniformLocation(program, "uColor")
             finishUniform = glGetUniformLocation(program, "uFinish")
+            backdropUniform = glGetUniformLocation(program, "uBackdrop")
+            shadowUniform = glGetUniformLocation(program, "uShadowY")
+            backdropVbo = loadBackdrop()
             batches = loadMesh()
         } catch (e: Exception) {
             program = 0
@@ -103,6 +112,16 @@ private class PolimerRenderer(
         glUniformMatrix4fv(rotationUniform, 1, false, rotation, 0)
         glUniform2f(extentUniform, width / (2 * scale), height / (2 * scale))
         glEnableVertexAttribArray(positionAttribute)
+        val pitch = Math.toRadians(angles.pitch.toDouble())
+        val shadowY = (-0.84 * cos(pitch) - 0.22 * abs(sin(pitch))).toFloat()
+        glUniform1f(shadowUniform, shadowY)
+        glUniform1i(backdropUniform, 1)
+        glDisableVertexAttribArray(normalAttribute)
+        glBindBuffer(GL_ARRAY_BUFFER, backdropVbo)
+        glVertexAttribPointer(positionAttribute, 3, GL_FLOAT, false, 0, 0)
+        glDrawArrays(GL_TRIANGLE_STRIP, 0, 4)
+
+        glUniform1i(backdropUniform, 0)
         glEnableVertexAttribArray(normalAttribute)
         for (batch in batches) {
             glUniform3fv(colorUniform, 1, batch.material, 0)
@@ -112,6 +131,17 @@ private class PolimerRenderer(
             glVertexAttribPointer(normalAttribute, 3, GL_FLOAT, false, BYTES_PER_VERTEX, 3 * Float.SIZE_BYTES)
             glDrawArrays(GL_TRIANGLES, 0, batch.vertices)
         }
+    }
+
+    private fun loadBackdrop(): Int {
+        val corners = floatArrayOf(-1f, -1f, 0f, 1f, -1f, 0f, -1f, 1f, 0f, 1f, 1f, 0f)
+        val data = ByteBuffer.allocateDirect(corners.size * Float.SIZE_BYTES)
+            .order(ByteOrder.nativeOrder()).asFloatBuffer().apply { put(corners); flip() }
+        val buffers = IntArray(1)
+        glGenBuffers(1, buffers, 0)
+        glBindBuffer(GL_ARRAY_BUFFER, buffers[0])
+        glBufferData(GL_ARRAY_BUFFER, corners.size * Float.SIZE_BYTES, data, GL_STATIC_DRAW)
+        return buffers[0]
     }
 
     private fun loadMesh(): List<MeshBatch> {
