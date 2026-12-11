@@ -15,11 +15,6 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 internal data class PolimerOrbit(val yaw: Float = 25f, val pitch: Float = 12f) {
-    fun turn(horizontal: Float, vertical: Float) = PolimerOrbit(
-        yaw = ((yaw + horizontal) % 360f + 360f) % 360f,
-        pitch = (pitch + vertical).coerceIn(-89f, 89f),
-    )
-
     val viewName: String get() {
         val heading = (yaw % 360f + 360f) % 360f
         return when {
@@ -52,8 +47,8 @@ internal class PolimerSurface(
         requestRender()
     }
 
-    fun display(orbit: PolimerOrbit, reveal: Float, guided: Boolean) {
-        scene.guided = guided
+    fun display(orbit: PolimerOrbit, reveal: Float, boot: Float) {
+        scene.boot = boot
         scene.reveal = reveal
         scene.orbit = orbit
         requestRender()
@@ -81,9 +76,11 @@ private class PolimerRenderer(
     private var backdropVbo = 0
     private var revealUniform = 0
     private var glassUniform = 0
+    private var bootUniform = 0
+    private var hardwareUniform = 0
+    @Volatile var boot = 0f
     private var phaseUniform = 0
     private var guideUniform = 0
-    @Volatile var guided = false
     @Volatile var phase = 0f
     @Volatile var reveal = 1f
     @Volatile var orbit = PolimerOrbit()
@@ -104,6 +101,8 @@ private class PolimerRenderer(
             shadowUniform = glGetUniformLocation(program, "uShadowY")
             revealUniform = glGetUniformLocation(program, "uReveal")
             glassUniform = glGetUniformLocation(program, "uGlass")
+            bootUniform = glGetUniformLocation(program, "uBoot")
+            hardwareUniform = glGetUniformLocation(program, "uHardware")
             phaseUniform = glGetUniformLocation(program, "uPhase")
             guideUniform = glGetUniformLocation(program, "uGuide")
             backdropVbo = loadBackdrop()
@@ -125,18 +124,15 @@ private class PolimerRenderer(
     override fun onDrawFrame(gl: GL10?) {
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
+        val progress = boot
         val angles = orbit
         val time = reveal
-        val enter = (1f - time) * (1f - time) * (1f - time)
-        val sway = if (guided) sin(phase * 9f) else 0f
-        val scale = minOf(width * .60f, height * .48f) * (1f - .1f * enter)
-        Matrix.setRotateM(rotation, 0, -10f + 8f * enter + .65f * sway, 0f, 0f, 1f)
-        Matrix.rotateM(rotation, 0, angles.pitch + 9f * enter, 1f, 0f, 0f)
-        Matrix.rotateM(rotation, 0, angles.yaw + 34f * enter, 0f, 1f, 0f)
+        val scale = modelCamera(rotation, width, height, angles, time, progress, phase)
         glUseProgram(program)
+        glUniform1f(bootUniform, progress)
         glUniform1f(revealUniform, time)
         glUniform1f(phaseUniform, phase)
-        glUniform1f(guideUniform, if (guided) time else 0f)
+        glUniform1f(guideUniform, time)
         glUniformMatrix4fv(rotationUniform, 1, false, rotation, 0)
         glUniform2f(extentUniform, width / (2 * scale), height / (2 * scale))
         glEnableVertexAttribArray(positionAttribute)
@@ -153,6 +149,7 @@ private class PolimerRenderer(
         glEnableVertexAttribArray(normalAttribute)
         for ((index, batch) in batches.withIndex()) {
             // lcd_glass is the third material in export_polimer_mesh.py.
+            glUniform1i(hardwareUniform, if (index == 5) 1 else 0)
             glUniform1i(glassUniform, if (index == 2) 1 else 0)
             glUniform3fv(colorUniform, 1, batch.material, 0)
             glUniform2fv(finishUniform, 1, batch.material, 3)
@@ -229,4 +226,21 @@ private class PolimerRenderer(
     private companion object {
         const val BYTES_PER_VERTEX = 6 * Float.SIZE_BYTES
     }
+}
+
+
+// The touch target and GL scene use the same orthographic projection and PLM1 coordinates.
+internal fun modelCamera(
+    rotation: FloatArray, width: Int, height: Int, orbit: PolimerOrbit, reveal: Float, boot: Float, phase: Float,
+): Float {
+    val enter = (1f - reveal) * (1f - reveal) * (1f - reveal)
+    val t = ((boot - .10f) / .32f).coerceIn(0f, 1f)
+    val turn = t * t * (3f - 2f * t)
+    val roll = -10f + 8f * enter + .65f * sin(phase * 9f)
+    Matrix.setRotateM(rotation, 0, roll + (-4f - roll) * turn, 0f, 0f, 1f)
+    val pitch = orbit.pitch + 9f * enter
+    val yaw = orbit.yaw + 34f * enter
+    Matrix.rotateM(rotation, 0, pitch + (7f - pitch) * turn, 1f, 0f, 0f)
+    Matrix.rotateM(rotation, 0, yaw + (-19f - yaw) * turn, 0f, 1f, 0f)
+    return minOf(width * .60f, height * .48f) * (1f - .1f * enter)
 }

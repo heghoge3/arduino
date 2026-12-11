@@ -12,6 +12,7 @@ uniform float uShadowY;
 uniform float uReveal;
 uniform float uPhase;
 uniform float uGuide;
+uniform mediump float uBoot;
 varying mediump vec3 vNormal;
 varying mediump vec3 vSurface;
 varying mediump vec3 vPosition;
@@ -29,30 +30,41 @@ float stars(vec2 p) {
     return smoothstep(.83, 1.0, seed) * (1.0 - smoothstep(.0, .065, length(offset)));
 }
 
-// Illustration in the local coordinates of the LCD. It never represents live telemetry.
+// Five columns per glyph, low bit at the top. П О Л И М Е Р.
+float columnBits(float letter, float x) {
+    vec4 bits;
+    float last = 127.0;
+    if (letter < 1.0) bits = vec4(127,1,1,1);
+    else if (letter < 2.0) { bits = vec4(62,65,65,65); last = 62.0; }
+    else if (letter < 3.0) bits = vec4(64,62,1,1);
+    else if (letter < 4.0) bits = vec4(127,32,16,8);
+    else if (letter < 5.0) bits = vec4(127,2,4,2);
+    else if (letter < 6.0) { bits = vec4(127,73,73,73); last = 65.0; }
+    else { bits = vec4(127,9,9,9); last = 6.0; }
+    return x < 1.0 ? bits.x : x < 2.0 ? bits.y : x < 3.0 ? bits.z : x < 4.0 ? bits.w : last;
+}
+
 vec3 display(vec2 uv) {
-    vec2 p = (uv - .5) * vec2(2.0, 1.0);
-    float x = p.x;
-    float y = p.y;
-    float d = length(p - vec2(.31, .135));
-    vec3 ice = vec3(.34, .87, 1.0);
-    vec3 sky = vec3(.015, .07, .13) + ice * (.48 * exp(-4.0*d) + .17 * (1.0-uv.y));
-    sky += ice * stars(p * 12.0);
-    sky += vec3(.84, 1.0, 1.0) * (1.0 - smoothstep(.162, .170, d));
-    float tooth = .024*sin(x*39.0) + .012*sin(x*86.0) + .006*sin(x*173.0);
-    float far = .04 - .15 * abs(sin(6.0*x)) + tooth;
-    vec3 col = mix(sky, ice * .46, 1.0 - smoothstep(far, far+.009, y));
-    float ridge = max(.243 - .98*abs(x+.21), max(.094-.78*abs(x+.65), .12-.86*abs(x-.64))) + tooth;
-    float snow = smoothstep(.0, .024, ridge-y);
-    float facet = step(.0, sin(18.0*x+9.0*y) + .5*sin(38.0*x-28.0*y));
-    vec3 rock = mix(vec3(.02,.13,.23), ice*.45, facet * smoothstep(-.23, .21, y));
-    col = mix(col, mix(vec3(.70,1.0,1.0), rock, snow), step(y, ridge));
-    float nearEdge = -.30 + .16 * abs(x) + .055*sin(9.0*x) + tooth*.49;
-    col = mix(col, vec3(.01,.06,.12) + ice*.7*exp(-90.0*abs(y-nearEdge)), step(y,nearEdge));
-    float scan = 1.36*smoothstep(.04,.62,uReveal) - .16;
-    col *= 1.0 - smoothstep(scan-.04, scan, uv.x);
-    col += ice * .55 * exp(-52.0 * abs(scan-uv.x));
-    return col * (.95 + .05*sin(uv.y*402.0));
+    vec2 px = clamp(floor(uv * vec2(128.0,64.0)), vec2(0.0), vec2(127.0,63.0));
+    vec3 dark = vec3(.022,.048,.061);
+    float x = px.x;
+    float y = px.y;
+    float ridge = floor(max(41.0-.82*abs(x-40.0),max(35.0-.8*abs(x-92.0),
+        30.0-.9*abs(x-6.0))) + 1.4*sin(.39*x)+.7*sin(x));
+    float sun = floor(mix(17.0,46.0,smoothstep(.35,.60,uBoot)));
+    float light = step(length(px-vec2(75.0,sun)),10.0) * step(ridge+1.0,y);
+    float snow = 2.0 + 2.0*sin(.6*x) + 1.5*sin(1.3*x);
+    if (y >= 19.0 && y <= ridge && (y >= ridge-snow || y == ridge)) light = 1.0;
+    if (y == 18.0 && x > 6.0 && x < 121.0) light = 1.0;
+    light *= step(x, 128.0*smoothstep(.28,.49,uBoot));
+    vec2 glyph = floor((vec2(x,15.0-y)-vec2(23.0,0.0))/2.0);
+    if (glyph.x >= 0.0 && glyph.x < 41.0 && glyph.y >= 0.0 && glyph.y < 7.0) {
+        float col = mod(glyph.x,6.0);
+        float letter = floor(glyph.x/6.0);
+        if (col < 5.0 && uBoot >= .535+.022*letter)
+            light = mod(floor(columnBits(letter,col)/exp2(glyph.y)),2.0);
+    }
+    return mix(dark,vec3(.68,.95,1.0),light);
 }
 
 float roundedBox(vec2 p, vec2 extent, float radius) {
@@ -66,22 +78,29 @@ float stroke(float d, float halfWidth) {
 
 // Detail in the local YZ plane follows the actual PLM1 hardware at every angle.
 vec3 sideHardware(vec3 color) {
-    vec2 port = vSurface.yz - vec2(.4975,-.015);
-    float seal = roundedBox(port,vec2(.105,.059),.034);
-    if (seal < .018) {
-        color *= .48 + .52*smoothstep(.0,.017,seal);
-        if (vSurface.x > .521 && seal < .0) {
-            float edge = stroke(seal+.009,.0015);
-            float lip = roundedBox(port+vec2(.074,0.0), vec2(.008,.025), .007);
-            float socket = roundedBox(port-vec2(.012,0.0), vec2(.044,.018), .017);
-            color = vec3(.105,.13,.16) + .045*sin(port.y*45.0);
-            color += edge * (.17 + .09*sin(port.x*28.0));
-            color += .37*stroke(socket,.0015);
-            color += .14*stroke(lip,.001) - .08*step(lip,0.0);
+    vec2 port = vSurface.yz - vec2(.485,-.015);
+    float socket = roundedBox(port,vec2(.079,.031),.028);
+    if (vSurface.x > .5027 && vSurface.x < .50298 && socket < .002) discard;
+    float collar = roundedBox(port,vec2(.094,.046),.042);
+    if (collar < .0 && vSurface.x < .503) color = vec3(.064,.074,.09);
+    if (socket < .024 && vSurface.x > .48) {
+        color *= .38 + .62*smoothstep(.0,.022,socket);
+        if (socket < .009) {
+            float glint = .5+.5*cos(port.y*104.0 + port.x*28.0);
+            color = vec3(.48,.53,.58) + .36*glint;
+            if (socket < .0) {
+                color = vec3(.015,.021,.032) + .13*exp(200.0*socket);
+                float tongue = roundedBox(port,vec2(.056,.008),.004);
+                if (tongue < .0) {
+                    color = vec3(.28,.31,.34) + port.y*11.0;
+                    if (abs(port.x)<.047 && abs(port.y)>.003 && fract(port.x*125.0)<.5)
+                        color = vec3(.96,.72,.36);
+                }
+            }
         }
     }
     vec2 knob = vSurface.yz - vec2(-.2305,.1495);
-    float slot = roundedBox(knob + vec2(.013,0.0), vec2(.066,.038), .03);
+    float slot = roundedBox(knob + vec2(.010,0.0), vec2(.073,.038), .03);
     if (slot < .02) {
         color *= .42+.58*smoothstep(.0,.02,slot);
         if (vSurface.x < .504 && slot < .0) {
@@ -100,7 +119,7 @@ vec3 sideHardware(vec3 color) {
     float chevron = abs(arrow.x-tip+abs(arrow.y)) + max(abs(arrow.y)-.032,0.0)*3.0;
     float shaft = roundedBox(arrow-vec2(.5*tip-.025,0.0),vec2(.5*tip+.025,.004),.004);
     float ink = min(shaft,chevron-.005);
-    float guide = uGuide * smoothstep(.5,.95,uGuide);
+    float guide = uGuide * smoothstep(.5,.95,uGuide) * (1.0-smoothstep(.0,.08,uBoot));
     color *= 1.0 - guide*.52*exp(-65.0*abs(ink));
     color = mix(color,vec3(.85,.98,1.0),guide*(1.0-smoothstep(.0,.004,ink)));
     return color;
@@ -136,8 +155,9 @@ void main() {
     if (uGlass) {
         vec2 uv = (vSurface.xy-vec2(.00027,.25928))/vec2(.6801,.3482) + .5;
         vec3 oled = display(uv);
-        float reflection = .085*exp(-15.0*stripe*stripe) + .07*pow(1.0-abs(n.z),2.0);
-        gl_FragColor = vec4(oled + reflection, 1.0);
+        float reflection = .06*exp(-15.0*stripe*stripe) + .07*pow(1.0-abs(n.z),2.0);
+        float exitFade = smoothstep(.955,1.0,uBoot);
+        gl_FragColor = vec4(mix(oled + reflection,vec3(.024,.039,.071),exitFade), 1.0);
         return;
     }
     vec3 key = normalize(vec3(.64, 1.16, 1.42) - .68*vPosition);

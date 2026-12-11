@@ -72,7 +72,6 @@ import com.vabugeode.app.ui.components.Logo
 import com.vabugeode.app.ui.components.rememberAppPermissions
 import com.vabugeode.app.ui.screens.ChartsScreen
 import com.vabugeode.app.ui.screens.DeviceScreen
-import com.vabugeode.app.ui.screens.ConnectionIntro
 import com.vabugeode.app.ui.screens.FirstConnectionScreen
 import com.vabugeode.app.ui.screens.HomeScreen
 import com.vabugeode.app.ui.screens.MapScreen
@@ -123,10 +122,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
-    var pairing by rememberSaveable { mutableStateOf(false) }
-    if (firstConnection && selectedId == null && !pairing && !settings && !achievements && tab == Tab.HOME) {
-        ConnectionIntro { pairing = true }
-        return
+    // Keep the scene mounted while the selected transport changes and live data arrives.
+    var intro by rememberSaveable { mutableStateOf(firstConnection) }
+    LaunchedEffect(source, selectedId) {
+        if (source == Source.GADGET && selectedId == null) intro = true
     }
     val issues = rememberGadgetIssues(vm.repo)
     val gadgetIssue = issues.firstOrNull()
@@ -164,6 +163,12 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         }
     }
 
+    if ((intro || (source == Source.GADGET && selectedId == null)) &&
+        !settings && !achievements && tab == Tab.HOME) {
+        FirstConnectionScreen(vm, permissions) { intro = false }
+        return
+    }
+
     BackHandler(enabled = settings) { settings = false }
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
     BackHandler(enabled = !settings && achievements) {achievements=false;tab=Tab.HIKES}
@@ -196,15 +201,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         Logo()
                     }
                 }
-                if (!settings && !achievements && tab == Tab.HOME && firstConnection) {
-                    Spacer(Modifier.weight(1f))
-                } else {
-                    ConnectionIndicator(
-                        if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
-                        gadgetColor,
-                        Modifier.weight(1f),
-                    )
-                }
+                ConnectionIndicator(
+                    if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
+                    gadgetColor,
+                    Modifier.weight(1f),
+                )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
                         Icon(Icons.Filled.Settings, "Настройки", tint = Palette.TextDim)
@@ -229,9 +230,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 MapScreen(vm, padding, onAdded = ::toast)
             } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
                 when (currentTab) {
-                    Tab.HOME -> if (firstConnection) {
-                        FirstConnectionScreen(vm, padding) { pairing = false }
-                    } else {
+                    Tab.HOME -> {
                         HomeScreen(vm, padding, issues, onOpenGadget = {
                             gadgetRequest++
                             tab = Tab.DEVICE

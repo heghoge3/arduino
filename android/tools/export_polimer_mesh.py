@@ -40,6 +40,57 @@ def triangles_with_normals(shape):
     return vertices[indices].reshape(-1, 3), smooth[indices].reshape(-1, 3)
 
 
+def side_inserts():
+    """Fill the dust-cover recess around the smaller open socket and back the switch."""
+    # The front of the insert is flush with the right side, below the indicator.
+    frame = np.array([[.5029, y, z, 1, 0, 0] for y, z in
+                      [(.383, -.08), (.606, -.08), (.606, .05), (.383, .05)]], dtype="<f4")
+    return np.concatenate((frame[[0, 1, 2, 0, 2, 3]], slider_backing()))
+
+
+def slider_backing():
+    """Dark recessed backing behind the moving switch, inside the existing slot."""
+    corners = np.array([[.483, y, z, 1, 0, 0] for y, z in
+                        [(-.315, .11), (-.165, .11), (-.165, .189), (-.315, .189)]], dtype="<f4")
+    return corners[[0, 1, 2, 0, 2, 3]]
+
+
+def usb_socket():
+    """Open USB-C shell, recessed back and centre tongue in normalized PLM1 coordinates."""
+    triangles = []
+
+    def ring(x, half_length, radius):
+        angles = np.linspace(-np.pi / 2, np.pi / 2, 17)
+        y = half_length - radius + radius * np.cos(angles)
+        z = radius * np.sin(angles)
+        return np.column_stack((np.full(34, x), .485 + np.r_[y, -y], -.015 + np.r_[z, -z]))
+
+    def join(a, b):
+        for i in range(len(a)):
+            triangles.extend(((a[i-1], a[i], b[i]), (a[i-1], b[i], b[i-1])))
+
+    def close(edge):
+        centre = edge.mean(axis=0)
+        for i in range(len(edge)):
+            triangles.append((edge[i-1], edge[i], centre))
+
+    outer = ring(.508, .087, .039)
+    inner = ring(.508, .078, .030)
+    back = ring(.494, .077, .029)
+    join(ring(.492, .087, .039), outer)
+    join(outer, inner)
+    join(inner, back)
+    close(back)
+    tongue = ring(.503, .056, .008)
+    join(ring(.494, .056, .008), tongue)
+    close(tongue)
+    positions = np.asarray(triangles)
+    a, b, c = positions.transpose(1, 0, 2)
+    normals = np.cross(b - a, c - a)
+    normals /= np.linalg.norm(normals, axis=1)[:, None]
+    return np.column_stack((positions.reshape(-1, 3), normals.repeat(3, axis=0))).astype("<f4")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("step", type=Path)
@@ -65,9 +116,14 @@ def main():
         out.write(struct.pack("<4sI", b"PLM1", len(batches)))
         for material, positions, normals in batches:
             vertices = np.concatenate(((positions - center) / radius, normals), axis=1)
+            if "base" in names:
+                vertices = np.concatenate((vertices, side_inserts()))
+            if "usb_cover" in names:
+                # The STEP preview includes a closed dust cover above the cutout.
+                vertices = np.concatenate((vertices[vertices[:, 1] < 0], usb_socket()))
             out.write(struct.pack("<5fI", *material, len(vertices)))
             out.write(vertices.astype("<f4").tobytes())
-    print(f"{sum(len(p) for _, p, _ in batches) // 3:,} triangles in {len(batches)} materials")
+    print(f"Exported {len(batches)} materials")
 
 
 if __name__ == "__main__":

@@ -36,7 +36,6 @@ import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.hasAnyAncestor
-import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
@@ -314,7 +313,7 @@ class ScreenshotTest {
     }
 
     @Test
-    fun firstOpenRequestsRuntimePermissionsOnlyAfterConnect() {
+    fun firstOpenRequestsScanPermissionsBeforePairing() {
         val app = RuntimeEnvironment.getApplication()
         val permissions = arrayOf(
             Manifest.permission.BLUETOOTH_SCAN,
@@ -329,16 +328,15 @@ class ScreenshotTest {
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
 
-        org.junit.Assert.assertNull(Shadows.shadowOf(compose.activity).lastRequestedPermission)
-        compose.onNodeWithTag("polimer-model").performClick()
-        compose.onNodeWithText("Главная").assertIsSelected()
+        compose.onNodeWithTag("first-connection").assertIsDisplayed()
+        compose.onNodeWithText("Главная").assertDoesNotExist()
         val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
         org.junit.Assert.assertEquals(permissions.toSet(), request.requestedPermissions.toSet())
     }
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
-    fun homeBeforeFirstConnectionOffersOnlyPairing() {
+    fun firstConnectionRotatesAndOnlyTheSwitchStartsTheEmulator() {
         val app = RuntimeEnvironment.getApplication()
         GZIPInputStream(app.assets.open("polimer/model.plm")).use { model ->
             val header = ByteArray(4).also { DataInputStream(model).readFully(it) }
@@ -354,7 +352,7 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Настройки").assertDoesNotExist()
         compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
-        compose.onAllNodes(hasAnyAncestor(hasTestTag("first-connection")) and hasClickAction()).assertCountEquals(1)
+        compose.onNodeWithTag("power-switch").assertIsDisplayed()
         compose.onNodeWithText("Посмотреть демо").assertDoesNotExist()
         compose.onNodeWithText("Проведите по модели, чтобы повернуть").assertDoesNotExist()
         capture("first-connection")
@@ -371,22 +369,33 @@ class ScreenshotTest {
         model.assert(resting)
         model.performTouchInput { swipeUp() }
         model.assert(resting)
-        compose.onNodeWithTag("polimer-model").performClick()
-        compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText("Назад").performScrollTo().performClick()
-        compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
+        model.performTouchInput { click(Offset(width * .2f, height * .35f)) }
+        compose.onNodeWithTag("first-connection").assertIsDisplayed()
+        compose.onNodeWithTag("power-switch").performTouchInput { click() }
+        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
+        org.junit.Assert.assertEquals(com.vabugeode.app.model.LinkState.CONNECTED, vm.repo.link.value)
+        compose.mainClock.advanceTimeBy(4500)
+        compose.onNodeWithText("Главная").assertIsSelected()
+        org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.EMULATOR, vm.link.source.value)
     }
 
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
-    fun pairingCanStartDuringTheIntroOnASmallPhone() {
+    fun introWaitsForConnectionAndFinishesAfterBoot() {
         compose.mainClock.autoAdvance = false
-        var pressed = false
-        compose.setContent { VabuTheme { ConnectionIntro { pressed = true } } }
-        compose.mainClock.advanceTimeBy(144)
-        compose.onNodeWithTag("polimer-model").assertIsDisplayed()
-        compose.onNodeWithTag("polimer-model").performClick()
-        compose.runOnIdle { org.junit.Assert.assertTrue(pressed) }
+        val connected = androidx.compose.runtime.mutableStateOf(false)
+        var finished = false
+        compose.setContent {
+            VabuTheme { ConnectionIntro(connected.value, { finished = true }, { connected.value = true }) {} }
+        }
+        compose.mainClock.advanceTimeBy(3000)
+        compose.onNodeWithTag("power-switch").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(900)
+        compose.onNodeWithText("Включите ПОЛИМЕР").assertDoesNotExist()
+        compose.onNodeWithTag("power-switch").assertDoesNotExist()
+        org.junit.Assert.assertFalse(finished)
+        compose.mainClock.advanceTimeBy(3300)
+        compose.runOnIdle { org.junit.Assert.assertTrue(finished) }
     }
 
     @Test
