@@ -3,10 +3,11 @@
 ### Android после восстановления 0.10.36
 
 Рабочая ветка исходников — [`recovery/polimer-0.10.36`](https://github.com/heghoge3/arduino/tree/recovery/polimer-0.10.36).
-На 12.12.2026 последний опубликованный подписанный APK — 0.10.45, versionCode 68.
-Новый экран первого подключения проверен в исходниках `b6d0fef` после этого выпуска.
+Android 0.10.46 (versionCode 69) включает интерактивный 3D-экран первого подключения,
+исправления прогноза погоды, определения прибытия к цели по GPS и учёта остановок в походе.
+[Скачать подписанный APK 0.10.46](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.46/polymer-0.10.46.apk).
+[Предыдущий APK 0.10.45](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.45/polymer-0.10.45.apk).
 Строки о версиях Android ниже относятся к более ранним этапам.
-[APK 0.10.45](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.45/polymer-0.10.45.apk)
 
 Из корня репозитория с JDK 17 и Android SDK:
 
