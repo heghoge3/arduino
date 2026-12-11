@@ -44,7 +44,8 @@ internal class PolimerSurface(
         renderMode = RENDERMODE_WHEN_DIRTY
     }
 
-    fun display(orbit: PolimerOrbit) {
+    fun display(orbit: PolimerOrbit, reveal: Float) {
+        scene.reveal = reveal
         scene.orbit = orbit
         requestRender()
     }
@@ -69,6 +70,9 @@ private class PolimerRenderer(
     private var backdropUniform = 0
     private var shadowUniform = 0
     private var backdropVbo = 0
+    private var revealUniform = 0
+    private var glassUniform = 0
+    @Volatile var reveal = 1f
     @Volatile var orbit = PolimerOrbit()
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
@@ -85,6 +89,8 @@ private class PolimerRenderer(
             finishUniform = glGetUniformLocation(program, "uFinish")
             backdropUniform = glGetUniformLocation(program, "uBackdrop")
             shadowUniform = glGetUniformLocation(program, "uShadowY")
+            revealUniform = glGetUniformLocation(program, "uReveal")
+            glassUniform = glGetUniformLocation(program, "uGlass")
             backdropVbo = loadBackdrop()
             batches = loadMesh()
         } catch (e: Exception) {
@@ -105,10 +111,14 @@ private class PolimerRenderer(
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
         val angles = orbit
-        val scale = minOf(width, height) * 0.49f
-        Matrix.setRotateM(rotation, 0, angles.pitch, 1f, 0f, 0f)
-        Matrix.rotateM(rotation, 0, angles.yaw, 0f, 1f, 0f)
+        val time = reveal
+        val enter = (1f - time) * (1f - time) * (1f - time)
+        val scale = minOf(width * .60f, height * .48f) * (1f - .1f * enter)
+        Matrix.setRotateM(rotation, 0, -10f + 8f * enter, 0f, 0f, 1f)
+        Matrix.rotateM(rotation, 0, angles.pitch + 9f * enter, 1f, 0f, 0f)
+        Matrix.rotateM(rotation, 0, angles.yaw + 34f * enter, 0f, 1f, 0f)
         glUseProgram(program)
+        glUniform1f(revealUniform, time)
         glUniformMatrix4fv(rotationUniform, 1, false, rotation, 0)
         glUniform2f(extentUniform, width / (2 * scale), height / (2 * scale))
         glEnableVertexAttribArray(positionAttribute)
@@ -123,7 +133,9 @@ private class PolimerRenderer(
 
         glUniform1i(backdropUniform, 0)
         glEnableVertexAttribArray(normalAttribute)
-        for (batch in batches) {
+        for ((index, batch) in batches.withIndex()) {
+            // lcd_glass is the third material in export_polimer_mesh.py.
+            glUniform1i(glassUniform, if (index == 2) 1 else 0)
             glUniform3fv(colorUniform, 1, batch.material, 0)
             glUniform2fv(finishUniform, 1, batch.material, 3)
             glBindBuffer(GL_ARRAY_BUFFER, batch.vbo)

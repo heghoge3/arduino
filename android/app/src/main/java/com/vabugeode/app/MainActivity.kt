@@ -72,6 +72,8 @@ import com.vabugeode.app.ui.components.Logo
 import com.vabugeode.app.ui.components.rememberAppPermissions
 import com.vabugeode.app.ui.screens.ChartsScreen
 import com.vabugeode.app.ui.screens.DeviceScreen
+import com.vabugeode.app.ui.screens.ConnectionIntro
+import com.vabugeode.app.ui.screens.FirstConnectionScreen
 import com.vabugeode.app.ui.screens.HomeScreen
 import com.vabugeode.app.ui.screens.MapScreen
 import com.vabugeode.app.ui.screens.HikesScreen
@@ -121,6 +123,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
+    var pairing by rememberSaveable { mutableStateOf(false) }
+    if (firstConnection && selectedId == null && !pairing && !settings && !achievements && tab == Tab.HOME) {
+        ConnectionIntro { pairing = true }
+        return
+    }
     val issues = rememberGadgetIssues(vm.repo)
     val gadgetIssue = issues.firstOrNull()
     val gadgetColor = if (link == LinkState.CONNECTED && fresh) gadgetIssue?.color ?: Palette.Good else null
@@ -149,7 +156,12 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
             }
         }
         lifecycle.addObserver(obs)
-        onDispose { lifecycle.removeObserver(obs) }
+        onDispose {
+            lifecycle.removeObserver(obs)
+            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
+                vm.link.setForeground(false)
+            }
+        }
     }
 
     BackHandler(enabled = settings) { settings = false }
@@ -217,10 +229,14 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 MapScreen(vm, padding, onAdded = ::toast)
             } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
                 when (currentTab) {
-                    Tab.HOME -> HomeScreen(vm, padding, issues, onOpenGadget = {
-                        gadgetRequest++
-                        tab = Tab.DEVICE
-                    })
+                    Tab.HOME -> if (firstConnection) {
+                        FirstConnectionScreen(vm, padding) { pairing = false }
+                    } else {
+                        HomeScreen(vm, padding, issues, onOpenGadget = {
+                            gadgetRequest++
+                            tab = Tab.DEVICE
+                        })
+                    }
                     Tab.MAP -> Unit
                     Tab.CHARTS -> ChartsScreen(vm, padding)
                     Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { openHikeId = it }) { achievements = true }

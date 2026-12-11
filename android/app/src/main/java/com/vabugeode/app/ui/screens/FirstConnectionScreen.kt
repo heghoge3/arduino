@@ -9,11 +9,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -39,7 +36,7 @@ import com.vabugeode.app.ui.gadgetDisplayName
 import com.vabugeode.app.ui.theme.Palette
 
 @Composable
-internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValues) {
+internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValues, onBack: () -> Unit) {
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val selectedName by vm.link.selectedName.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
@@ -48,18 +45,16 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
     val scanning by scanner.scanning.collectAsStateWithLifecycle()
     val scanError by scanner.error.collectAsStateWithLifecycle()
     val bleError = (vm.repo.currentTransport as? BleTransport)?.lastError?.collectAsStateWithLifecycle()?.value
-    var search by rememberSaveable { mutableStateOf(false) }
     val shape = RoundedCornerShape(13.dp)
     val context = LocalContext.current
     val permissions = LocalAppPermissions.current
     val canScan = permissions?.let { it.bluetooth && (Build.VERSION.SDK_INT >= 31 || it.location) }
         ?: hasBlePermissions(context)
 
-    BackHandler(enabled = search && selectedId == null) { search = false }
+    BackHandler(enabled = selectedId == null, onBack = onBack)
 
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
-        val waiting = !search && selectedId == null
-        val modelHeight = (maxHeight * if (waiting) .58f else .38f).coerceIn(150.dp, 420.dp)
+        val modelHeight = (maxHeight * .38f).coerceIn(150.dp, 420.dp)
         Column(
             Modifier.fillMaxSize().verticalScroll(rememberScrollState()).testTag("first-connection").padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -70,14 +65,6 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
                 style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.SansSerif,
             )
-            if (waiting) {
-                Text(
-                    "Включите «Полимер» и положите его рядом.",
-                    Modifier.fillMaxWidth().padding(top = 8.dp),
-                    color = Palette.TextDim, style = MaterialTheme.typography.bodyLarge,
-                    fontFamily = FontFamily.SansSerif,
-                )
-            }
             PolimerModel(Modifier.fillMaxWidth().height(modelHeight))
             Spacer(Modifier.height(22.dp))
             if (selectedId != null) {
@@ -103,27 +90,13 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
                     PairingInstructions()
                     Button(onClick = vm.link::connectNow, shape = shape) { Text("Подключить снова") }
                 }
-                TextButton(onClick = { search = true; vm.link.forget() }) { Text("Выбрать другое устройство") }
-            } else if (!search) {
-                Button(
-                    onClick = { search = true },
-                    shape = shape,
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 58.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Palette.Geo, contentColor = Palette.Bg),
-                ) {
-                    Icon(Icons.Filled.Bluetooth, contentDescription = null, modifier = Modifier.size(22.dp))
-                    Spacer(Modifier.width(10.dp))
-                    Text(
-                        "Подключить устройство", style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold, fontFamily = FontFamily.SansSerif,
-                    )
-                }
+                TextButton(onClick = { vm.link.forget() }) { Text("Выбрать другое устройство") }
             } else if (!canScan) {
                 Text("Разрешите поиск устройств по Bluetooth в настройках приложения.", textAlign = TextAlign.Center, color = Palette.TextDim)
                 TextButton(onClick = {
                     context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null)))
                 }) { Text("Открыть настройки приложения") }
-                TextButton(onClick = { search = false }) { Text("Назад") }
+                TextButton(onClick = onBack) { Text("Назад") }
             } else {
                 BluetoothGate(onReady = vm.link::restartScan) {
                     LaunchedEffect(scanner) { scanner.start() }
@@ -152,7 +125,7 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
                     PairingInstructions()
                     if (!scanning) TextButton(onClick = vm.link::restartScan) { Text("Повторить поиск") }
                 }
-                TextButton(onClick = { search = false }) { Text("Назад") }
+                TextButton(onClick = onBack) { Text("Назад") }
             }
             Spacer(Modifier.height(20.dp))
         }

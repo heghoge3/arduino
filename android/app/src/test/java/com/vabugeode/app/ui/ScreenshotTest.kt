@@ -70,6 +70,7 @@ import com.vabugeode.app.store.PointRow
 import com.vabugeode.app.store.StoreDb
 import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.ui.screens.ChartsBody
+import com.vabugeode.app.ui.screens.ConnectionIntro
 import com.vabugeode.app.ui.screens.PaceHistory
 import com.vabugeode.app.ui.screens.WeatherPanel
 import com.vabugeode.app.ui.theme.Palette
@@ -314,7 +315,7 @@ class ScreenshotTest {
     }
 
     @Test
-    fun firstOpenRequestsRuntimePermissionsBeforeDeviceTab() {
+    fun firstOpenRequestsRuntimePermissionsOnlyAfterConnect() {
         val app = RuntimeEnvironment.getApplication()
         val permissions = arrayOf(
             Manifest.permission.BLUETOOTH_SCAN,
@@ -323,11 +324,14 @@ class ScreenshotTest {
             Manifest.permission.ACCESS_FINE_LOCATION,
             Manifest.permission.POST_NOTIFICATIONS,
         )
+        app.getSharedPreferences("link", 0).edit().clear().commit()
         app.getSharedPreferences("app-permissions", 0).edit().clear().commit()
         Shadows.shadowOf(app).denyPermissions(*permissions)
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
 
+        org.junit.Assert.assertNull(Shadows.shadowOf(compose.activity).lastRequestedPermission)
+        compose.onNodeWithText("Подключить устройство").performClick()
         compose.onNodeWithText("Главная").assertIsSelected()
         val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
         org.junit.Assert.assertEquals(permissions.toSet(), request.requestedPermissions.toSet())
@@ -346,7 +350,9 @@ class ScreenshotTest {
         compose.setContent { VabuTheme { App(vm) } }
 
         compose.onNodeWithTag("first-connection").assertIsDisplayed()
-        compose.onNodeWithText("Подключите устройство").assertIsDisplayed()
+        compose.onNodeWithText("Подключите устройство").assertDoesNotExist()
+        compose.onNodeWithText("Главная").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Настройки").assertDoesNotExist()
         compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Подключить устройство").assertIsDisplayed()
         compose.onAllNodes(hasAnyAncestor(hasTestTag("first-connection")) and hasClickAction()).assertCountEquals(1)
@@ -371,6 +377,18 @@ class ScreenshotTest {
         compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Назад").performScrollTo().performClick()
         compose.onNodeWithText("Подключить устройство").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun pairingCanStartDuringTheIntroOnASmallPhone() {
+        compose.mainClock.autoAdvance = false
+        var pressed = false
+        compose.setContent { VabuTheme { ConnectionIntro { pressed = true } } }
+        compose.mainClock.advanceTimeBy(144)
+        compose.onNodeWithTag("polimer-model").assertIsDisplayed()
+        compose.onNodeWithText("Подключить устройство").assertIsDisplayed().performClick()
+        compose.runOnIdle { org.junit.Assert.assertTrue(pressed) }
     }
 
     @Test

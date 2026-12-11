@@ -32,7 +32,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.vabugeode.app.R
 
 @Composable
-internal fun PolimerModel(modifier: Modifier = Modifier) {
+internal fun PolimerModel(modifier: Modifier = Modifier, reveal: () -> Float = { 1f }) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val initial = PolimerOrbit()
@@ -76,7 +76,7 @@ internal fun PolimerModel(modifier: Modifier = Modifier) {
                 lifecycle.addObserver(observer)
                 onDispose { lifecycle.removeObserver(observer) }
             }
-            AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize(), update = { it.display(orbit) })
+            AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize(), update = { it.display(orbit, reveal()) })
         } else {
             Image(
                 painterResource(R.drawable.polimer_v2_preview), contentDescription = null,
