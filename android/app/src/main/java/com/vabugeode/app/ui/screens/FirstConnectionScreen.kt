@@ -71,10 +71,6 @@ internal fun FirstConnectionScreen(vm: AppViewModel, contentPadding: PaddingValu
                 textAlign = TextAlign.Center,
             )
             PolimerModel(Modifier.fillMaxWidth().height(modelHeight))
-            Text(
-                "Смахните вбок, чтобы сменить ракурс",
-                color = Palette.TextDim, style = MaterialTheme.typography.labelMedium, textAlign = TextAlign.Center,
-            )
             Spacer(Modifier.height(22.dp))
             if (selectedId != null) {
                 val caption = when (link) {

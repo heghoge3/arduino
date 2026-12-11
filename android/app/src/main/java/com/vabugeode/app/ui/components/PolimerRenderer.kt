@@ -1,0 +1,172 @@
+package com.vabugeode.app.ui.components
+
+import android.content.Context
+import android.opengl.GLES20.*
+import android.opengl.GLSurfaceView
+import android.opengl.Matrix
+import android.util.Log
+import javax.microedition.khronos.egl.EGLConfig
+import javax.microedition.khronos.opengles.GL10
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.zip.GZIPInputStream
+
+internal data class PolimerOrbit(val yaw: Float = 25f, val pitch: Float = 12f) {
+    fun turn(horizontal: Float, vertical: Float) = PolimerOrbit(
+        yaw = ((yaw + horizontal) % 360f + 360f) % 360f,
+        pitch = (pitch + vertical).coerceIn(-89f, 89f),
+    )
+
+    val viewName: String get() = when {
+        pitch > 60f -> "Вид сверху"
+        pitch < -60f -> "Вид снизу"
+        yaw < 45f || yaw >= 315f -> "Вид спереди"
+        yaw < 135f -> "Вид слева"
+        yaw < 225f -> "Вид сзади"
+        else -> "Вид справа"
+    }
+}
+
+internal class PolimerSurface(
+    context: Context,
+    onUnavailable: () -> Unit,
+) : GLSurfaceView(context) {
+    private val scene = PolimerRenderer(context) { post { onUnavailable() } }
+
+    init {
+        setEGLContextClientVersion(2)
+        setEGLConfigChooser(8, 8, 8, 0, 16, 0)
+        preserveEGLContextOnPause = true
+        setRenderer(scene)
+        renderMode = RENDERMODE_WHEN_DIRTY
+    }
+
+    fun display(orbit: PolimerOrbit) {
+        scene.orbit = orbit
+        requestRender()
+    }
+}
+
+private class PolimerRenderer(
+    context: Context,
+    private val onUnavailable: () -> Unit,
+) : GLSurfaceView.Renderer {
+    private val assets = context.assets
+    private var batches = emptyList<MeshBatch>()
+    private var program = 0
+    private val rotation = FloatArray(16)
+    private var width = 1
+    private var height = 1
+    private var positionAttribute = 0
+    private var normalAttribute = 0
+    private var rotationUniform = 0
+    private var extentUniform = 0
+    private var colorUniform = 0
+    private var finishUniform = 0
+    @Volatile var orbit = PolimerOrbit()
+
+    override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
+        glClearColor(6f / 255, 10f / 255, 18f / 255, 1f)
+        glEnable(GL_DEPTH_TEST)
+        glEnable(GL_CULL_FACE)
+        try {
+            program = makeProgram()
+            positionAttribute = glGetAttribLocation(program, "aPosition")
+            normalAttribute = glGetAttribLocation(program, "aNormal")
+            rotationUniform = glGetUniformLocation(program, "uRotation")
+            extentUniform = glGetUniformLocation(program, "uExtent")
+            colorUniform = glGetUniformLocation(program, "uColor")
+            finishUniform = glGetUniformLocation(program, "uFinish")
+            batches = loadMesh()
+        } catch (e: Exception) {
+            program = 0
+            batches = emptyList()
+            Log.w("Polimer3D", "Model preview unavailable", e)
+            onUnavailable()
+        }
+    }
+
+    override fun onSurfaceChanged(gl: GL10?, w: Int, h: Int) {
+        width = w.coerceAtLeast(1)
+        height = h.coerceAtLeast(1)
+        glViewport(0, 0, width, height)
+    }
+
+    override fun onDrawFrame(gl: GL10?) {
+        glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
+        if (program == 0) return
+        val angles = orbit
+        val scale = minOf(width, height) * 0.49f
+        Matrix.setRotateM(rotation, 0, angles.pitch, 1f, 0f, 0f)
+        Matrix.rotateM(rotation, 0, angles.yaw, 0f, 1f, 0f)
+        glUseProgram(program)
+        glUniformMatrix4fv(rotationUniform, 1, false, rotation, 0)
+        glUniform2f(extentUniform, width / (2 * scale), height / (2 * scale))
+        glEnableVertexAttribArray(positionAttribute)
+        glEnableVertexAttribArray(normalAttribute)
+        for (batch in batches) {
+            glUniform3fv(colorUniform, 1, batch.material, 0)
+            glUniform2fv(finishUniform, 1, batch.material, 3)
+            glBindBuffer(GL_ARRAY_BUFFER, batch.vbo)
+            glVertexAttribPointer(positionAttribute, 3, GL_FLOAT, false, BYTES_PER_VERTEX, 0)
+            glVertexAttribPointer(normalAttribute, 3, GL_FLOAT, false, BYTES_PER_VERTEX, 3 * Float.SIZE_BYTES)
+            glDrawArrays(GL_TRIANGLES, 0, batch.vertices)
+        }
+    }
+
+    private fun loadMesh(): List<MeshBatch> {
+        val mesh = GZIPInputStream(assets.open("polimer/model.bin.gz")).use { it.readBytes() }
+        val input = ByteBuffer.wrap(mesh).order(ByteOrder.LITTLE_ENDIAN)
+        val header = ByteArray(4).also { input.get(it) }
+        check(header.contentEquals("PLM1".encodeToByteArray()))
+        val batchCount = input.int
+        check(batchCount in 1..16)
+        val buffers = IntArray(batchCount)
+        glGenBuffers(batchCount, buffers, 0)
+        return List(batchCount) { index ->
+            val material = FloatArray(5) { input.float }
+            val vertices = input.int
+            check(vertices > 0 && vertices % 3 == 0 && vertices <= input.remaining() / BYTES_PER_VERTEX)
+            val bytes = vertices * BYTES_PER_VERTEX
+            val window = input.slice().apply { limit(bytes) }
+            val data = ByteBuffer.allocateDirect(bytes).apply { put(window); flip() }
+            input.position(input.position() + bytes)
+            glBindBuffer(GL_ARRAY_BUFFER, buffers[index])
+            glBufferData(GL_ARRAY_BUFFER, bytes, data, GL_STATIC_DRAW)
+            check(glGetError() == GL_NO_ERROR)
+            MeshBatch(buffers[index], vertices, material)
+        }
+    }
+
+    private fun makeProgram(): Int {
+        val vertex = compileShader(GL_VERTEX_SHADER, "model.vert")
+        val fragment = compileShader(GL_FRAGMENT_SHADER, "model.frag")
+        val result = glCreateProgram()
+        glAttachShader(result, vertex)
+        glAttachShader(result, fragment)
+        glLinkProgram(result)
+        glDeleteShader(vertex)
+        glDeleteShader(fragment)
+        val status = IntArray(1)
+        glGetProgramiv(result, GL_LINK_STATUS, status, 0)
+        check(status[0] == GL_TRUE) { glGetProgramInfoLog(result) }
+        return result
+    }
+
+    private fun compileShader(type: Int, file: String): Int {
+        val source = assets.open("polimer/$file").bufferedReader().use { it.readText() }
+        val shader = glCreateShader(type)
+        glShaderSource(shader, source)
+        glCompileShader(shader)
+        val status = IntArray(1)
+        glGetShaderiv(shader, GL_COMPILE_STATUS, status, 0)
+        check(status[0] == GL_TRUE) { glGetShaderInfoLog(shader) }
+        return shader
+    }
+
+    private data class MeshBatch(val vbo: Int, val vertices: Int, val material: FloatArray)
+
+    private companion object {
+        const val BYTES_PER_VERTEX = 6 * Float.SIZE_BYTES
+    }
+}

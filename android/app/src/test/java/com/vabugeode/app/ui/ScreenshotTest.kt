@@ -26,8 +26,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeLeft
-import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
@@ -344,15 +344,15 @@ class ScreenshotTest {
         compose.onNodeWithText("Найти устройство").assertIsDisplayed()
         compose.onNodeWithText("Посмотреть демо").assertIsDisplayed()
         capture("first-connection")
-        val views = compose.onNodeWithTag("polimer-views")
-        compose.onNodeWithContentDescription("Спереди").assertIsSelected()
-        views.performTouchInput { swipeLeft() }
-        compose.onNodeWithContentDescription("Справа").assertIsSelected()
-        capture("first-connection-right")
-        views.performTouchInput { swipeRight() }
-        views.performTouchInput { swipeRight() }
-        compose.onNodeWithContentDescription("Слева").assertIsSelected()
-        capture("first-connection-left")
+        val model = compose.onNodeWithTag("polimer-model")
+        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
+        model.performTouchInput { swipeLeft() }
+        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид сзади"))
+        compose.onNodeWithContentDescription("Вернуть начальный ракурс").performClick()
+        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
+        model.performTouchInput { swipeUp() }
+        model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид сверху"))
+        compose.onNodeWithContentDescription("Вернуть начальный ракурс").performClick()
         compose.onNodeWithText("Найти устройство").performClick()
         compose.onNodeWithText("Открыть настройки приложения").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Назад").performScrollTo().performClick()
