@@ -16,7 +16,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -87,7 +86,11 @@ internal fun rememberAppPermissions(onGranted: () -> Unit): AppPermissions {
         val prefs = ctx.getSharedPreferences("app-permissions", Context.MODE_PRIVATE)
         if (prefs.getBoolean("initial-request", false)) return@LaunchedEffect
         prefs.edit().putBoolean("initial-request", true).apply()
-        val missing = current.requests(Build.VERSION.SDK_INT)
+        // Only permissions required for discovery belong in the first system prompt.
+        val missing = current.requests(Build.VERSION.SDK_INT).filter {
+            if (Build.VERSION.SDK_INT >= 31) it == Manifest.permission.BLUETOOTH_SCAN || it == Manifest.permission.BLUETOOTH_CONNECT
+            else true
+        }
         if (missing.isNotEmpty()) launcher.launch(missing.toTypedArray())
     }
     return current
@@ -98,8 +101,9 @@ internal fun PermissionWarning() {
     val ctx = LocalContext.current
     val state = LocalAppPermissions.current ?: readPermissions(ctx)
     if (state.bluetooth && state.location && state.notifications) return
-    Panel(accent = Palette.Warn, fill = Palette.Surface) {
-        SectionLabel("Нужны разрешения", color = Palette.Warn)
+    val required = !state.bluetooth || (Build.VERSION.SDK_INT < 31 && !state.location)
+    Panel(accent = if (required) Palette.Warn else Palette.Outline, fill = Palette.Surface) {
+        SectionLabel(if (required) "Нужны разрешения" else "Дополнительные функции", color = if (required) Palette.Warn else Palette.Geo)
         Spacer(Modifier.height(6.dp))
         val style = MaterialTheme.typography.bodyMedium
         if (!state.bluetooth) Text("Устройства поблизости — поиск и подключение по Bluetooth.", style = style, color = Palette.Text)

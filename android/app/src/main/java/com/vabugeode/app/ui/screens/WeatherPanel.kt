@@ -22,6 +22,10 @@ import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import com.vabugeode.app.ui.components.LocalAppPermissions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -75,6 +79,12 @@ internal fun WeatherPanel(vm: AppViewModel) {
                 "Прогноз появится, когда у телефона будут интернет и позиция",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
             )
+            if (LocalAppPermissions.current?.location == false) {
+                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
+                TextButton(onClick = {
+                    ask.launch(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION))
+                }) { Text("Разрешить геолокацию") }
+            }
             return@Column
         }
         val fresh = System.currentTimeMillis() - forecast.fetchedMs < 3 * 60 * 60_000L

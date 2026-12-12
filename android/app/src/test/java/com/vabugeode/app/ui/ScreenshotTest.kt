@@ -378,7 +378,7 @@ class ScreenshotTest {
         compose.onNodeWithTag("first-connection").assertIsDisplayed()
         compose.onNodeWithText("Главная").assertDoesNotExist()
         val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
-        org.junit.Assert.assertEquals(permissions.toSet(), request.requestedPermissions.toSet())
+        org.junit.Assert.assertEquals(permissions.take(2).toSet(), request.requestedPermissions.toSet())
     }
 
     @Test
