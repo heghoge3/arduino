@@ -24,6 +24,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -353,6 +356,8 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val data by produceState<Pair<List<TrackPoint>, List<Mark>>?>(null, h.device, h.hike, h.points, h.endMs, h.marks) {
         value = vm.loadHike(h.device, h.hike)
     }
+    var menu by remember { mutableStateOf(false) }
+    var info by rememberSaveable { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
     var fromSd by remember(h.device, h.hike) { mutableStateOf(!h.demo) }
@@ -368,22 +373,30 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         fresh && status?.recording == false
     } else false
     val headerButtonSize = 48.dp
-    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, lineHeight = 26.sp)
+    val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 29.sp)
     val titleInset = with(LocalDensity.current) { ((headerButtonSize - titleStyle.lineHeight.toDp()) / 2).coerceAtLeast(0.dp) }
 
     Column(
         Modifier
             .fillMaxSize()
             .padding(contentPadding)
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(key(completed) { rememberScrollState() })
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
             Row(verticalAlignment = Alignment.Top) {
-                Text(h.title(), Modifier.weight(1f, fill = false).padding(top = titleInset), style = titleStyle, color = Palette.Geo)
-                IconButton(onClick = { rename = true }, modifier = Modifier.size(headerButtonSize)) {
-                    Icon(Icons.Filled.Edit, "Переименовать поход", Modifier.size(20.dp), tint = Palette.Geo)
+                Text(h.title(), Modifier.weight(1f).padding(top = titleInset), style = titleStyle, color = Palette.Text)
+                Box {
+                    IconButton(onClick = { menu = true }, modifier = Modifier.size(headerButtonSize)) {
+                        Icon(Icons.Filled.MoreVert, "Действия с походом", tint = Palette.TextDim)
+                    }
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                        DropdownMenuItem(text = { Text("Переименовать поход") }, onClick = { menu = false; rename = true })
+                        if (!current && !protected) DropdownMenuItem(
+                            text = { Text("Удалить поход", color = Palette.Bad) }, onClick = { menu = false; delete = true },
+                        )
+                    }
                 }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -402,23 +415,28 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             }
         }
 
-        HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed) {
-            if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
-            if (completed) JournalPanorama(h, data?.first)
-            if (!h.demo || completed) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    if (note != null && photo != null) {
+        HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed,
+            afterSummary = {
+                if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
+            },
+            compare = { if (protected && completed) ComparePanel(vm, h) },
+            journal = {
+                if (note != null && photo != null) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         JournalNoteButton(note, Modifier.weight(1f))
                         JournalPhotoButton(photo)
-                    } else {
-                        Text("Демо-поход", Modifier.weight(1f), color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
                     }
-                    if (completed) HikePostcardButton(h, data?.first)
                 }
-            }
+            },
+        )
+        if (LocalFinishStage.current != FinishStage.DONE) return@Column
+        if (protected && completed) HikeBadges(vm, h)
+        if (completed) HikePostcardButton(h, data?.first)
+        if (!h.demo) HikeStatisticsControl(vm, h)
+        TextButton(onClick = { info = !info }) {
+            Text(if (info) "Скрыть сведения" else "Сведения о записи")
         }
-
-        Panel(title = "Запись", fill = Palette.Surface) {
+        if (info) Panel(title = "Запись", fill = Palette.Surface) {
             if (completed || h.demo) h.label(current)?.let { HikeStatus(it) }
             HikeTimes(h)
             h.completedAtMs?.let { HikeField("Завершение", Fmt.dateTime(it)) }
@@ -428,17 +446,11 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             HikeField("Точек записано", "${h.points}")
         }
 
-        if (!current && !protected) TermButton("✕ Удалить", Palette.Bad) { delete = true }
-        if (!h.demo) HikeStatisticsControl(vm, h)
         if (current) {
             if (completed) HikeControls(vm.repo)
             if(!protected)Text("Последняя запись устройства защищена от удаления до следующего похода.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
         }
 
-        data?.second?.let { marks ->
-            SectionLabel("Метки | ${marks.size}", Modifier.padding(top = 4.dp))
-            Column { marks.forEach { MarkLine(it, h.startMs) } }
-        }
         Spacer(Modifier.height(8.dp))
     }
 

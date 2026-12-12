@@ -18,6 +18,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
@@ -320,9 +321,10 @@ class ScreenshotTest {
         compose.onNodeWithText("Завершён").assertExists()
         compose.onNodeWithText("CapCut", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Учитывать в статистике").assertExists()
-        val rename = compose.onNodeWithContentDescription("Переименовать поход")
+        val rename = compose.onNodeWithContentDescription("Действия с походом")
         compose.mainClock.autoAdvance = true
         rename.assertIsDisplayed().performClick()
+        compose.onNodeWithText("Переименовать поход").performClick()
         shot("hike-title-rename-dialog", withDialog = true)
         compose.onNodeWithText("Название похода").assertIsDisplayed()
         val longName = "Прогулка у озера и вдоль северного берега"
@@ -740,6 +742,52 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun finishOpensSavedReviewOnce() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("emulator-v2", 0)
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false, storage = object : EmulatorStorage {
+            override fun load(): ByteArray? = null
+            override fun save(bytes: ByteArray): Boolean =
+                preferences.edit().putString("checkpoint", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
+        })
+        demo.restart(historyMin = 88, live = false)
+        org.junit.Assert.assertTrue(demo.checkpoint())
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.link.value == LinkState.CONNECTED && vm.repo.statusFresh.value && vm.repo.lifecycleFresh.value &&
+                vm.repo.track.value.isNotEmpty() && !vm.repo.stats.value.syncing
+        }
+        org.junit.Assert.assertEquals(demo.hikeStartUtcSec * 1_000, vm.repo.hikeStartMs.value)
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.onNodeWithText("Идёт запись").assertExists()
+        compose.onNodeWithContentDescription("Завершить поход").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithTag("finish-hike-confirm").performClick()
+        compose.waitUntil(15000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(50)
+            compose.onAllNodesWithTag("finish-eyes").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(350)
+        capture("finish-companion")
+        compose.onNodeWithTag("logo-eyes").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(4000)
+        compose.onNodeWithTag("logo-eyes").assertExists()
+        compose.onNodeWithTag("finish-eyes").assertDoesNotExist()
+        compose.onNodeWithTag("review-glass").assertIsDisplayed()
+        capture("finish-review")
+        compose.onNodeWithContentDescription("Назад к походам").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithTag("review-glass").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun opensWithSavedActiveEmulatorHike() {
         val app = RuntimeEnvironment.getApplication()
         val preferences = app.getSharedPreferences("emulator-v2", 0)
@@ -952,7 +1000,14 @@ class ScreenshotTest {
         compose.onNode(glass and androidx.compose.ui.test.hasText("33%")).assertIsDisplayed()
         capture("completed-review-summary")
 
-        val chart = compose.onNodeWithContentDescription("График темпа по километрам").assertIsDisplayed()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Моменты похода").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Самый долгий привал").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithContentDescription("Закрыть карту").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        val chart = compose.onNodeWithContentDescription("График темпа по километрам").performScrollTo().assertIsDisplayed()
+        capture("review-moments")
         compose.onNodeWithText("По часам").assertDoesNotExist()
         compose.onNodeWithText("Километр 1").assertDoesNotExist()
         capture("hike-review-kilometer-points")
@@ -960,9 +1015,9 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(250)
         chart.assertIsDisplayed()
         capture("hike-review-kilometer-selection")
-        compose.onNodeWithText("Все интервалы (8)").performClick()
+        compose.onNodeWithText("Все интервалы (8)").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithText("Километр 1").assertIsDisplayed()
+        compose.onNodeWithText("Километр 1").performScrollTo().assertIsDisplayed()
 
         compose.mainClock.autoAdvance = true
         val mapButton = compose.onNodeWithContentDescription("Развернуть карту")
@@ -971,7 +1026,11 @@ class ScreenshotTest {
         compose.onNode(
             hasAnyAncestor(androidx.compose.ui.test.isDialog()) and androidx.compose.ui.test.hasText("Скорость, км/ч"),
         ).assertIsDisplayed()
+        compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and hasContentDescription("Время на треке"))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
         capture("completed-review-map-expanded", withDialog = true)
+        compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and hasContentDescription("Время на треке"))
+            .performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
         compose.onNodeWithContentDescription("Закрыть карту").assertDoesNotExist()
         val slider = compose.onNodeWithContentDescription("Время на треке")
@@ -1242,7 +1301,7 @@ class ScreenshotTest {
         capture("hike-header-narrow")
         val title = compose.onNodeWithText(name).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val date = compose.onNodeWithText(dateLabel).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val edit = compose.onNodeWithContentDescription("Переименовать поход")
+        val edit = compose.onNodeWithContentDescription("Действия с походом")
             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot
         val back = compose.onNodeWithContentDescription("Назад к походам")
             .assertWidthIsEqualTo(48.dp).assertHeightIsEqualTo(48.dp).fetchSemanticsNode().boundsInRoot

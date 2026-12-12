@@ -165,7 +165,7 @@ internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): H
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun: SunSchedule?) {
+internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun: SunSchedule?, player: Playback? = null) {
     var selected by rememberSaveable(review.startMs) { mutableStateOf(HikeMeasurementKind.TEMPERATURE) }
     val requester = remember { BringIntoViewRequester() }
     var scrollToChart by remember { mutableStateOf(false) }
@@ -211,6 +211,11 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
                         series = current.series, modifier = Modifier.fillMaxWidth().height(222.dp),
                         unit = selected.unit, digits = selected.digits, sun = sun, bands = data.bands,
                         compactHeader = header, timeBounds = timeBounds, sampleBreaks = current.breaks,
+                        cursorTime = { player?.time },
+                        onTimeTap = player?.let { p -> { time ->
+                            val point = com.vabugeode.app.ui.components.chartPointAt(current.points, time, current.breaks)
+                            if (point != null) p.open(point.first)
+                        } },
                         holdLevel = selected == HikeMeasurementKind.BATTERY,
                     )
                 }

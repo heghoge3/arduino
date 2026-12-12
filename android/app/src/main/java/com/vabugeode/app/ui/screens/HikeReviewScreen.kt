@@ -1,6 +1,14 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.IconButton
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.statusBarsPadding
+import com.vabugeode.app.data.MAX_SAMPLE_GAP_MS
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -126,6 +134,7 @@ private data class HikeReviewContent(
     val route: HikeReplay,
     val sun: SunSchedule?,
     val measurements: HikeMeasurementData,
+    val moments: List<HikeMoment>,
 )
 
 @Composable
@@ -135,17 +144,21 @@ internal fun HikeDetailsReview(
     strideMeters: Double,
     completed: Boolean,
     afterSummary: @Composable () -> Unit,
+    compare: @Composable () -> Unit,
+    journal: @Composable () -> Unit,
 ) {
     val track = data?.first
     val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
-    val result by produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters) {
+    val result by produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters, completed) {
         value = withContext(Dispatchers.Default) {
             track?.let {
                 val review = reviewHike(track, hike.startMs, end, strideMeters)
                 val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
                     SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
                 }
-                HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, hikeMeasurementData(track, review))
+                val measurements = hikeMeasurementData(track, review)
+                HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
+                    if (completed) hikeMoments(review, measurements, sun) else emptyList())
             }
         }
     }
@@ -157,9 +170,28 @@ internal fun HikeDetailsReview(
         return
     }
     val review = content.review
+    val stage = LocalFinishStage.current
+    val playback = rememberPlayback(review.startMs)
+    val route = content.route
+    val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || data.second.any { it.lat != null && it.lon != null }
+    if (stage < FinishStage.ROUTE) return
+    ReviewMap(data.second, review, route, completed, playback, content)
+    if (stage == FinishStage.ROUTE) return
+    MomentsPanel(content.moments, hasMap, playback::open)
+    compare()
     PaceHistory(review)
-    ReviewMap(data.second, review, content.route, completed)
-    HikeMeasurements(content.measurements, review, content.sun)
+    HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
+    if (data.second.isNotEmpty()) {
+        SectionLabel("Метки · ${data.second.size}")
+        Column {
+            data.second.forEach { mark ->
+                Box(Modifier.clickable(enabled = hasMap, onClickLabel = "На карте") { playback.open(mark.tsUtcMs) }) {
+                    MarkLine(mark, hike.startMs)
+                }
+            }
+        }
+    }
+    journal()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -378,9 +410,53 @@ internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope
     }
 }
 
+internal class Playback(
+    private val savedTime: androidx.compose.runtime.MutableState<Long?>,
+    private val fullscreen: androidx.compose.runtime.MutableState<Boolean>,
+) {
+    var time by savedTime
+    var expanded by fullscreen
+    var playing by mutableStateOf(false)
+    var speed by mutableStateOf(300)
+    var effects by mutableStateOf(true)
+    var interrupted by mutableStateOf(savedTime.value != null)
+
+    fun seek(t: Long?) {
+        interrupted = true
+        playing = false
+        time = t
+    }
+
+    fun open(t: Long) {
+        seek(t)
+        expanded = true
+    }
+}
+
+@Composable
+private fun rememberPlayback(start: Long): Playback {
+    val time = rememberSaveable(start) { mutableStateOf<Long?>(null) }
+    val fullscreen = rememberSaveable(start) { mutableStateOf(false) }
+    return remember(start) { Playback(time, fullscreen) }
+}
+
+private fun HikeMeasurement.near(time: Long): Double? {
+    val index = points.binarySearchBy(time) { it.first }
+    if (index >= 0) return points[index].second
+    val i = -index - 1
+    val a = points.getOrNull(i - 1)
+    val b = points.getOrNull(i)
+    if (a != null && b != null && (b.first - a.first > MAX_SAMPLE_GAP_MS || b.first in breaks)) return null
+    val nearest = listOfNotNull(a,b).minByOrNull { kotlin.math.abs(it.first - time) }
+    return nearest?.takeIf { kotlin.math.abs(it.first - time) <= MAX_SAMPLE_GAP_MS / 2 }?.second
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewMap(marks: List<Mark>, review: HikeReview, route: HikeReplay, completed: Boolean) {
+private fun ReviewMap(
+    marks: List<Mark>, review: HikeReview, route: HikeReplay, completed: Boolean,
+    player: Playback, content: HikeReviewContent,
+) {
     val hasMarks = marks.any { it.lat != null && it.lon != null }
     if (route.lines.isEmpty() && route.stops.isEmpty() && !hasMarks) {
         Column(Modifier.fillMaxWidth().readingPanelSurface()) {
@@ -390,17 +466,79 @@ private fun ReviewMap(marks: List<Mark>, review: HikeReview, route: HikeReplay, 
         return
     }
 
-    var replayTime by rememberSaveable(review.startMs) { mutableStateOf<Long?>(null) }
-    var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
+    val intro = LocalFinishStage.current == FinishStage.ROUTE && !player.interrupted
+    val expanded = player.expanded
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
-    val selectedMs = replayTime?.coerceIn(review.startMs, review.endMs) ?: review.endMs
+    val selectedMs = player.time?.coerceIn(review.startMs, review.endMs) ?: if (intro) review.startMs else review.endMs
+    LaunchedEffect(intro, player.playing, player.speed, review.endMs) {
+        if (intro) {
+            val start = withFrameNanos { it }
+            while (true) {
+                val fraction = ((withFrameNanos { it } - start) / 1_800_000_000.0).coerceIn(0.0, 1.0)
+                player.time = review.startMs + (review.durationMs * fraction).toLong()
+                if (fraction >= 1.0) break
+                kotlinx.coroutines.delay(42)
+            }
+        } else if (player.playing) {
+            var last = withFrameNanos { it }
+            while (player.playing) {
+                kotlinx.coroutines.delay(64)
+                val now = withFrameNanos { it }
+                val next = (player.time ?: review.startMs) + (now - last) / 1_000_000 * player.speed
+                last = now
+                if (next >= review.endMs) { player.seek(null); break }
+                player.time = next
+            }
+        } else if (!player.interrupted) player.time = null
+    }
     val progress = if (review.durationMs > 0) ((selectedMs - review.startMs).toDouble() / review.durationMs).toFloat() else 1f
     val cursor = HikeMapCursor(route, selectedMs, completed)
     val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
 
+    val readings = content.measurements.measurements
+    val temp = readings.first { it.kind == HikeMeasurementKind.TEMPERATURE }.near(selectedMs)
+    val controls: @Composable () -> Unit = {
+        if (review.durationMs > 0) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = {
+                    player.interrupted = true
+                    if (selectedMs >= review.endMs) player.time = review.startMs
+                    player.playing = !player.playing
+                }) {
+                    Icon(if (player.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                        if (player.playing) "Остановить воспроизведение" else "Воспроизвести маршрут", tint = Palette.Geo)
+                }
+                TextButton(onClick = {
+                    player.speed = when (player.speed) { 60 -> 300; 300 -> 900; else -> 60 }
+                }) { Text("×${player.speed}", color = Palette.Geo) }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { player.effects = !player.effects }) {
+                    Text(if (player.effects) "Эффекты вкл" else "Эффекты выкл", color = Palette.TextDim)
+                }
+            }
+            ReviewTimeline(review, route, progress, selectedMs) {
+                player.seek(if (it >= 1f) null else review.startMs + (it.toDouble() * review.durationMs).roundToLong())
+            }
+        }
+    }
     val mapOverlay: @Composable BoxScope.() -> Unit = {
+        if (player.effects && player.time != null) {
+            Box(Modifier.matchParentSize().then(homeGlass(content.sun, selectedMs, temp ?: Double.NaN,
+                true, null, 0.0, null)))
+        }
+        if (player.time != null || expanded) {
+            FlowRow(Modifier.align(Alignment.BottomCenter).padding(8.dp).readingPanelSurface().padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                for (m in readings) {
+                    if (m.kind == HikeMeasurementKind.PRESSURE || m.kind == HikeMeasurementKind.HUMIDITY) continue
+                    m.near(selectedMs)?.let {
+                        Text("${Fmt.num(it, m.kind.digits)} ${m.kind.unit}", style = MaterialTheme.typography.labelMedium, color = m.kind.color)
+                    }
+                }
+            }
+        }
         if (route.lines.isNotEmpty()) {
             ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(8.dp))
         }
@@ -416,15 +554,13 @@ private fun ReviewMap(marks: List<Mark>, review: HikeReview, route: HikeReplay, 
     Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
         TrackMap(
             emptyList(), marks, Modifier.fillMaxWidth().height(354.dp),
-            cursor = cursor, insideScrollablePage = true, onReviewExpand = { expanded = true },
+            cursor = cursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
             sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
         )
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             if (review.durationMs > 0) {
                 HorizontalDivider(color = Palette.Outline)
-                ReviewTimeline(review, route, progress, selectedMs) {
-                    replayTime = if (it >= 1f) null else review.startMs + (it.toDouble() * review.durationMs).roundToLong()
-                }
+                controls()
             }
 
             HorizontalDivider(color = Palette.Outline)
@@ -448,12 +584,15 @@ private fun ReviewMap(marks: List<Mark>, review: HikeReview, route: HikeReplay, 
     }
 
     if (expanded) {
-        Dialog(onDismissRequest = { expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-            TrackMap(
-                emptyList(), marks, Modifier.fillMaxSize().padding(10.dp).readingPanelSurface(accent = Palette.TextFaint),
-                cursor = cursor, onReviewExpand = { expanded = false }, expandedReview = true,
-                sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
-            )
+        Dialog(onDismissRequest = { player.expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+            Column(Modifier.fillMaxSize().background(Palette.Bg).statusBarsPadding().navigationBarsPadding().padding(10.dp)) {
+                TrackMap(
+                    emptyList(), marks, Modifier.fillMaxWidth().weight(1f).readingPanelSurface(accent = Palette.TextFaint),
+                    cursor = cursor, onStopTap = player::seek, onReviewExpand = { player.expanded = false }, expandedReview = true,
+                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
+                )
+                controls()
+            }
         }
     }
 }
