@@ -147,24 +147,76 @@ internal class GlassWeather(private val w: Float, private val h: Float, private 
         }
     }
 
+    // Each crystal is a single cached path. The smaller background snow needs
+    // fewer branches and a heavier relative stroke to survive downsampling.
+    private val crystals by lazy {
+        List(4) { kind ->
+            Path().apply {
+                for (i in 0..5) {
+                    val a = i * PI.toFloat() / 3
+                    val axis = Offset(cos(a),sin(a))
+                    val normal = Offset(-axis.y,axis.x)
+                    fun line(from: Offset, to: Offset) {
+                        moveTo(from.x,from.y)
+                        lineTo(to.x,to.y)
+                    }
+                    line(Offset.Zero,axis)
+                    if (kind == 0) continue
+                    for (sign in listOf(-1f,1f)) {
+                        val side = normal*sign
+                        when (kind) {
+                            1 -> line(axis*.5f,axis*.78f + side*.26f)
+                            2 -> {
+                                line(axis*.39f,axis*.6f + side*.25f)
+                                line(axis*.67f,axis*.87f + side*.16f)
+                            }
+                            else -> {
+                                line(axis*.52f,axis*.76f + side*.18f)
+                                line(axis*.35f,axis*.175f + side*.303f)
+                                line(axis*.88f,axis*.97f + side*.09f)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    private val iceStrokes = listOf(.39f,.21f,.145f,.12f).map { Stroke(it,cap=StrokeCap.Round) }
+
+    private fun DrawScope.crystal(at: Offset, radius: Float, turn: Float, variant: Int, alpha: Float) {
+        if (alpha < .01f || radius <= 0f) return
+        translate(at.x,at.y) {
+            rotate(turn,Offset.Zero) {
+                scale(radius,radius,Offset.Zero) {
+                    drawPath(crystals[variant],Color(0xffe6f8ff),alpha=alpha,style=iceStrokes[variant])
+                }
+            }
+        }
+    }
+
     fun snowfall(scope: DrawScope, seconds: Float, amount: Float, wind: Float, cold: Float) = with(scope) {
         if (amount <= 0f) return@with
-        val white = Color(0xffdef5ff)
         flecks.forEachIndexed { i,p ->
-            val alpha = (amount*128-i).coerceIn(0f,1f)
+            val alpha = (amount*108-i).coerceIn(0f,1f)
             if (alpha <= 0f) return@forEachIndexed
-            val near = i%4/3f
-            val phase = seconds*(.08f+.16f*near)
-            val x = ((p.x + phase*wind*1.7f + .022f*sin(phase*7+i)+1)%1f)*w
+            val level = i%9
+            val near = level/8f
+            val phase = seconds*(.064f+.13f*near)
+            val sway = sin(phase*8+i)
+            val x = ((p.x + phase*wind*1.52f + .024f*sway + 1)%1f)*w
             val y = ((p.y+phase)%1f)*h
-            val r = (.52f+near*1.3f)*d
-            val at = Offset(x,y)
-            if (near > .9f) drawCircle(white,2*r,at,alpha=.12f*alpha)
-            drawCircle(white,r,at,alpha=alpha*(.25f+near*.43f))
-            if (i%6 == 0) {
-                val melt = (p.y+seconds*.09f)%1f
-                drawCircle(white,r*(1.5f-melt),Offset(w*p.x, (if (i%12==0) h-12*d else 12*d)),
-                    alpha=alpha*.48f*sin(PI.toFloat()*melt))
+            val radius = (1.05f + near*near*4.85f)*d
+            val variant = when (level) {
+                in 0..3 -> 0
+                in 4..6 -> 1
+                else -> 2 + i%2
+            }
+            val angle = 360f*p.x + (if (i%2 == 0) 1 else -1)*phase*135f + 12*sway
+            crystal(Offset(x,y),radius,angle,variant,alpha*(.27f+.5f*near))
+            if (i%8 == 3) {
+                val melt = (p.y+seconds*.072f)%1f
+                val at = Offset(w*p.x, if (i%16==3) h-12*d else 12*d)
+                crystal(at,(6.8f-3f*melt)*d,360f*p.y,2+(i/8)%2,alpha*.67f*sin(PI.toFloat()*melt))
             }
         }
         if (cold > 0f) drawRect(snowBank,alpha=amount*cold*.64f)
