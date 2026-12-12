@@ -38,6 +38,7 @@ internal fun ExpeditionSettings(vm: AppViewModel) {
         CueSettings()
         Panel(title = "Журнал путешествий") {
             JournalSettings()
+
             PatchSwitch()
         }
     }

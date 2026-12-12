@@ -211,7 +211,10 @@ private fun HikeDisplay(
             if (nextEvent != null) {
                 DaylightReadout(
                     sun, now, nextEvent, pace, live && st.recording && !paused,
-                    reliable = live && !st.gps.spoof && !st.gps.uncertain && !st.gps.recovering,
+                    reliable = live && st.positionSource == PositionSource.GPS &&
+                        !st.gps.spoof && !st.gps.recovering &&
+                        st.gps.fix in listOf(GpsFix.FIX_2D, GpsFix.FIX_3D) &&
+                        st.gps.hdop > 0 && st.gps.hdop <= 5,
                 )
             }
             Spacer(Modifier.height(4.dp))
