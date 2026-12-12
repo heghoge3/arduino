@@ -13,6 +13,23 @@ import org.junit.Test
 
 class HikeReviewTest {
     @Test
+    fun highlightsSkipIncompleteKilometersAndSplitMovementAtGaps() {
+        val track = listOf(point(0,0), point(300,600), point(900,650), point(1200,1200))
+        val review = reviewHike(track, 0, 1200000, 1.0)
+        val moments = com.vabugeode.app.ui.screens.hikeMoments(review, hikeMeasurementData(track, review), null)
+        assertTrue(moments.none { it.label.startsWith("Лучший") })
+        assertEquals(300000L, moments.single { it.label == "Без остановок" }.time)
+    }
+
+    @Test
+    fun longestAscentUsesTimestampOfSummitAndIgnoresMissingInterval() {
+        val track = listOf(0, 4, 8, 3, 10).mapIndexed { i, h -> point(i * 60, i * 10).copy(relativeAltitudeM = h.toDouble()) }
+        val climb = reviewAltitude(track, 0, 240000).longestClimb!!
+        assertEquals(120000L, climb.endMs)
+        assertEquals(8.0, climb.gain, 0.001)
+    }
+
+    @Test
     fun kilometerPaceSplitsSamplesAndExcludesStopsAndGaps() {
         val track = listOf(
             point(0, 0), point(300, 600), point(600, 600), point(900, 1_500),

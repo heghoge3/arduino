@@ -71,6 +71,20 @@ class AchievementTracker(private val dao: StoreDao, scope: CoroutineScope,
                 }
             }
     }
+    // Reconstruct thresholds crossed in chronological order, irrespective of when the user opted in.
+    suspend fun crossedBy(id: Pair<String, Long>, earlier: Set<Pair<String, Long>>): List<String> {
+        val (prior, current) = lock.withLock {
+            earlier.mapNotNull { cache[it]?.facts } to (cache[id]?.facts ?: return emptyList())
+        }
+        val before = TrailAnalyzer.aggregate(prior)
+        val after = TrailAnalyzer.aggregate(prior + current)
+        return progress.value.filter {
+            val badge = it.badge
+            it.unlocked && (before[badge.metric] ?: 0.0) + 1e-8 < badge.target &&
+                (after[badge.metric] ?: 0.0) + 1e-8 >= badge.target
+        }.map { it.badge.title }
+    }
+
     suspend fun see(id:String)=lock.withLock {
         seenNow+=id;dao.seeAchievement(id,now())
         progress.value=progress.value.map{if(it.badge.id==id)it.copy(new=false)else it}

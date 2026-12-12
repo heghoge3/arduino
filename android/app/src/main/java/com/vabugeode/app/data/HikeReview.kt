@@ -25,10 +25,13 @@ internal data class HikeHour(val startMs: Long, val endMs: Long, val activity: H
 
 internal data class HikeStop(val startMs: Long, val endMs: Long, val position: TrackPoint?)
 
+internal data class Climb(val endMs: Long, val durationMs: Long, val gain: Double)
+
 internal data class AltitudeReview(
     val samples: List<Pair<Long, Double>>,
     val ascentM: Double?,
     val descentM: Double?,
+    val longestClimb: Climb? = null,
 )
 
 internal data class ActivitySample(val startMs: Long, val endMs: Long, val meters: Double)
@@ -194,8 +197,16 @@ internal fun reviewAltitude(
     var direction = 0
     var compared = false
 
+    var anchorTime = 0L
+    var extremeTime = 0L
+    var longest: Climb? = null
+    fun finishClimb() {
+        val duration = extremeTime - anchorTime
+        if (duration > (longest?.durationMs ?: 0L)) longest = Climb(extremeTime, duration, extreme - anchor)
+        ascent += extreme - anchor
+    }
     fun endSegment() {
-        if (direction > 0) ascent += extreme - anchor
+        if (direction > 0) finishClimb()
         if (direction < 0) descent += anchor - extreme
         anchor = Double.NaN
         direction = 0
@@ -209,7 +220,9 @@ internal fun reviewAltitude(
         if (!altitude.isFinite()) continue
         if (includeSamples) samples += point.tsUtcMs to altitude
         if (anchor.isNaN()) {
+            anchorTime = point.tsUtcMs
             anchor = altitude
+            extremeTime = point.tsUtcMs
             extreme = altitude
             continue
         }
@@ -218,23 +231,30 @@ internal fun reviewAltitude(
         when {
             direction == 0 && abs(altitude - anchor) >= 3.0 -> {
                 direction = if (altitude > anchor) 1 else -1
+                extremeTime = point.tsUtcMs
                 extreme = altitude
             }
-            direction > 0 && altitude > extreme || direction < 0 && altitude < extreme -> extreme = altitude
+            direction > 0 && altitude > extreme || direction < 0 && altitude < extreme -> {
+                extremeTime = point.tsUtcMs
+                extreme = altitude
+            }
             direction > 0 && extreme - altitude >= 3.0 -> {
-                ascent += extreme - anchor
+                finishClimb()
                 anchor = extreme
+                extremeTime = point.tsUtcMs
                 extreme = altitude
                 direction = -1
             }
             direction < 0 && altitude - extreme >= 3.0 -> {
+                anchorTime = extremeTime
                 descent += anchor - extreme
                 anchor = extreme
+                extremeTime = point.tsUtcMs
                 extreme = altitude
                 direction = 1
             }
         }
     }
     endSegment()
-    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared })
+    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared }, longest)
 }
