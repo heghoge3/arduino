@@ -1,6 +1,19 @@
 package com.vabugeode.app.ui.screens
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.*
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -22,7 +35,18 @@ import java.time.Instant
 import java.time.ZoneId
 import kotlin.math.roundToLong
 
-internal data class HikeMoment(val time: Long, val label: String, val value: String)
+internal enum class MomentKind(val icon: ImageVector, val color: Color) {
+    PACE(Icons.Filled.Timer, Palette.Good),
+    WALK(Icons.AutoMirrored.Filled.DirectionsWalk, Palette.Geo),
+    REST(Icons.Filled.LocalCafe, Palette.Warn),
+    PEAK(Icons.Filled.Terrain, Palette.Altitude),
+    COLD(Icons.Filled.AcUnit, Palette.Geo),
+    ASCENT(Icons.Filled.Hiking, Palette.Altitude),
+    SUNRISE(Icons.Filled.WbTwilight, Palette.Warn),
+    SUNSET(Icons.Filled.WbTwilight, Palette.Temp),
+}
+
+internal data class HikeMoment(val time: Long, val label: String, val value: String, val kind: MomentKind)
 
 internal fun HikeReview.timeAtDistance(distance: Double): Long? {
     var covered = 0.0
@@ -54,23 +78,26 @@ internal fun hikeMoments(review: HikeReview, data: HikeMeasurementData, sun: Sun
     }
     review.fastestKilometer?.let { (i, pace) ->
         review.timeAtDistance((i + 1) * 1000.0)?.let {
-            add(HikeMoment(it, "Лучший км · №${i + 1}", "${Fmt.pace(pace)} мин/км"))
+            add(HikeMoment(it, "Лучший км · №${i + 1}", "${Fmt.pace(pace)} мин/км", MomentKind.PACE))
         }
     }
-    if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км"))
+    if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км", MomentKind.WALK))
     review.stops.maxByOrNull { it.endMs - it.startMs }?.let {
-        add(HikeMoment(it.startMs, "Самый долгий привал", Fmt.duration(it.endMs - it.startMs)))
+        add(HikeMoment(it.startMs, "Самый долгий привал", Fmt.duration(it.endMs - it.startMs).removeSuffix(" 00 мин"), MomentKind.REST))
     }
     review.altitude.samples.maxByOrNull { it.second }?.takeIf { it.second >= 3 }?.let {
-        add(HikeMoment(it.first, "Высшая точка", "${Fmt.signed(it.second, 0)} м"))
+        add(HikeMoment(it.first, "Высшая точка", "${Fmt.signed(it.second, 0)} м", MomentKind.PEAK))
     }
     data.measurements.firstOrNull { it.kind == HikeMeasurementKind.TEMPERATURE }?.points?.minByOrNull { it.second }?.let {
-        add(HikeMoment(it.first, "Холоднее всего", "${Fmt.num(it.second)} °C"))
+        add(HikeMoment(it.first, "Холоднее всего", "${Fmt.num(it.second)} °C", MomentKind.COLD))
     }
-    review.altitude.longestClimb?.let { add(HikeMoment(it.endMs, "Самый долгий подъём", "+${Fmt.num(it.gain, 0)} м")) }
+    review.altitude.longestClimb?.let { add(HikeMoment(it.endMs, "Самый долгий подъём", "+${Fmt.num(it.gain, 0)} м", MomentKind.ASCENT)) }
     sun?.events?.filter { it.timeMs in review.startMs..review.endMs }?.forEach {
-        if (it.kind == SunSchedule.Kind.SUNSET || it.kind == SunSchedule.Kind.SUNRISE)
-            add(HikeMoment(it.timeMs, if (it.kind == SunSchedule.Kind.SUNSET) "Закат" else "Восход", "≈ ${Fmt.time(it.timeMs)}"))
+        when (it.kind) {
+            SunSchedule.Kind.SUNSET -> add(HikeMoment(it.timeMs, "Закат", "≈ ${Fmt.time(it.timeMs)}", MomentKind.SUNSET))
+            SunSchedule.Kind.SUNRISE -> add(HikeMoment(it.timeMs, "Восход", "≈ ${Fmt.time(it.timeMs)}", MomentKind.SUNRISE))
+            else -> Unit
+        }
     }
 }
 
@@ -78,19 +105,52 @@ internal fun hikeMoments(review: HikeReview, data: HikeMeasurementData, sun: Sun
 internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Long) -> Unit) {
     if (moments.isEmpty()) return
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val shown = remember(moments, expanded) {
+        moments.take(if (expanded) moments.size else 4).sortedBy { it.time }
+    }
+    val zone = ZoneId.systemDefault()
+    fun day(m: HikeMoment) = Instant.ofEpochMilli(m.time).atZone(zone).toLocalDate()
+    val severalDays = day(shown.first()) != day(shown.last())
     Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Text("Моменты похода", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
-        moments.take(if (expanded) moments.size else 4).sortedBy { it.time }.forEach { m ->
-            Row(Modifier.fillMaxWidth().heightIn(min = 46.dp).clickable(enabled = hasMap, onClickLabel = "На карте") { seek(m.time) },
-                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                Text(Fmt.time(m.time), color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
-                Text(m.label, Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
-                Text(m.value, color = Palette.Geo, style = MaterialTheme.typography.labelLarge)
-                if (hasMap) Text("›", color = Palette.TextDim)
+        shown.forEachIndexed { index, m ->
+            val accent = m.kind.color
+            val sun = m.kind == MomentKind.SUNSET || m.kind == MomentKind.SUNRISE
+            val caption = when {
+                sun -> Fmt.dayMonth(m.time)
+                severalDays -> "${Fmt.dayMonth(m.time)} · ${Fmt.time(m.time)}"
+                else -> Fmt.time(m.time)
+            }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 60.dp)
+                    .then(if (hasMap) Modifier.clickable(role = Role.Button, onClickLabel = "Показать на карте") { seek(m.time) } else Modifier)
+                    .drawBehind {
+                        val x = 17.dp.toPx()
+                        val gap = 17.dp.toPx()
+                        if (index > 0) drawLine(Palette.Outline, Offset(x, 0f), Offset(x, center.y - gap), 1.dp.toPx())
+                        if (index < shown.lastIndex) drawLine(Palette.Outline, Offset(x, center.y + gap), Offset(x, size.height), 1.dp.toPx())
+                    },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(Modifier.size(34.dp).background(accent.copy(alpha = .09f), CircleShape)
+                    .border(1.dp, accent.copy(alpha = .38f), CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(m.kind.icon, null, Modifier.size(19.dp), tint = accent)
+                }
+                Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text(m.label, color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
+                    Text(caption, color = Palette.TextDim, style = MaterialTheme.typography.labelSmall)
+                }
+                Text(m.value, Modifier.widthIn(max = 112.dp), color = accent, textAlign = TextAlign.End,
+                    style = MaterialTheme.typography.titleSmall)
+                if (hasMap) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
             }
         }
-        if (moments.size > 4) TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "Свернуть" else "Все моменты (${moments.size})")
+        if (moments.size > 4) {
+            HorizontalDivider(color = Palette.Outline)
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (expanded) "Свернуть" else "Все моменты (${moments.size})", color = Palette.Geo)
+                Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = Palette.Geo)
+            }
         }
     }
 }
