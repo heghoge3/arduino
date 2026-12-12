@@ -475,6 +475,7 @@ internal fun TrackMap(
     insideScrollablePage: Boolean = false,
     onReviewExpand: (() -> Unit)? = null,
     expandedReview: Boolean = false,
+    onStopTap: ((Long) -> Unit)? = null,
     sharedBaseMap: MutableState<BaseMap>? = null,
     liveMarker: MapPositionPin? = null,
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
@@ -498,6 +499,9 @@ internal fun TrackMap(
         return
     }
     val pickPoint by rememberUpdatedState(onPickPoint)
+    val chooseStop by rememberUpdatedState(onStopTap)
+    val latestCursor by rememberUpdatedState(cursor)
+    val hitRadius = with(LocalDensity.current) { 24.dp.toPx() }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val mapView = remember {
@@ -555,6 +559,20 @@ internal fun TrackMap(
         mapView.getMapAsync { m ->
             map = m
             m.addOnMapClickListener { point ->
+                val replay = latestCursor
+                if (chooseStop != null && replay != null) {
+                    val tap = m.projection.toScreenLocation(point)
+                    val nearest = replay.route.stops.mapNotNull { stop ->
+                        val pin = stop.position ?: return@mapNotNull null
+                        if (stop.startMs > replay.timeMs) return@mapNotNull null
+                        val xy = m.projection.toScreenLocation(LatLng(pin.lat, pin.lon))
+                        stop to kotlin.math.hypot(xy.x - tap.x, xy.y - tap.y)
+                    }.minByOrNull { it.second }
+                    if (nearest != null && nearest.second <= hitRadius) {
+                        chooseStop?.invoke(nearest.first.startMs)
+                        return@addOnMapClickListener true
+                    }
+                }
                 val pick=pickPoint
                 if(pick!=null) { pick(point.latitude,point.longitude); true } else false
             }

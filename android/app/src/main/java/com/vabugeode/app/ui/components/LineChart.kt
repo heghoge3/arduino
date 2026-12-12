@@ -109,6 +109,8 @@ internal fun LineChart(
     timeBounds: LongRange? = null,
     sampleBreaks: List<Long> = emptyList(),
     holdLevel: Boolean = false,
+    cursorTime: (() -> Long?)? = null,
+    onTimeTap: ((Long) -> Unit)? = null,
 ) {
     val measurer = rememberTextMeasurer()
     val restarts = remember(bands, sampleBreaks) { (bands.filter { it.restart }.map { it.endMs } + sampleBreaks).sorted() }
@@ -158,6 +160,8 @@ internal fun LineChart(
     val currentAxisWidth by rememberUpdatedState(axisWidth)
     val recentSpan = (t1 - t0).takeIf { recentScale != null }
     val recentLabelStyle = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, fontSize = 10.sp, letterSpacing = 0.sp)
+    val tap by rememberUpdatedState(onTimeTap)
+    val range by rememberUpdatedState(t0..t1)
     val gestureMod = if (interactive) Modifier.pointerInput(fullStart, showAxes) {
         awaitEachGesture {
             val down = awaitFirstDown()
@@ -169,7 +173,14 @@ internal fun LineChart(
             while (true) {
                 val ev = awaitPointerEvent()
                 val pressed = ev.changes.filter { it.pressed }
-                if (pressed.isEmpty()) break
+                if (pressed.isEmpty()) {
+                    if (!multiple && !horizontal && !vertical && !ev.changes.any { it.isConsumed }) {
+                        val fraction = (down.position.x - currentAxisWidth) /
+                            (size.width - currentAxisWidth - 6.dp.toPx()).coerceAtLeast(1f)
+                        if (fraction in 0f..1f) tap?.invoke(range.first + ((range.last - range.first) * fraction.toDouble()).toLong())
+                    }
+                    break
+                }
                 if (!multiple && !horizontal && ev.changes.any { it.isConsumed }) break
                 val left = currentAxisWidth
                 val width = (size.width - left - 6.dp.toPx()).coerceAtLeast(1f)
@@ -426,6 +437,9 @@ internal fun LineChart(
         }
 
         // Ползунок
+        cursorTime?.invoke()?.takeIf { it in t0..t1 }?.let {
+            drawLine(Palette.Geo, Offset(x(it), top), Offset(x(it), top + h), 1.dp.toPx())
+        }
         val tx = touchX
         if (tx != null && tx in left..(left + w)) {
             val t = t0 + ((tx - left) / w * (t1 - t0)).toLong()
