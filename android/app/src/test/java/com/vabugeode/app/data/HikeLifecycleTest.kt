@@ -30,6 +30,7 @@ class HikeLifecycleTest {
         var failSave=false
         var loseReply=false
         var actions=0
+        var trackRequests=0
         var endedAt=200L
         override fun connect() { state.value=LinkState.CONNECTED }
         override fun disconnect() { state.value=LinkState.DISCONNECTED }
@@ -44,7 +45,10 @@ class HikeLifecycleTest {
         override suspend fun send(data: ByteArray): Boolean {
             when (val c=Codec.decodeCmd(data)) {
                 Cmd.GetInfo -> snapshot()
-                is Cmd.SyncTrack -> emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK,0))
+                is Cmd.SyncTrack -> {
+                    trackRequests++
+                    emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK,0))
+                }
                 is Cmd.SyncMarks -> emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS,0))
                 is Cmd.SyncLog -> emit(SyncDoneMsg(Proto.CMD_SYNC_LOG,0))
                 is Cmd.HikeAction -> {
@@ -76,6 +80,38 @@ class HikeLifecycleTest {
         assertEquals(1,g.actions)
         assertTrue(r.changeHike(HikeStateMsg.START)); runCurrent()
         assertEquals(101L,r.lifecycle.value!!.hike)
+    }
+
+    @Test fun deviceFinishIsSavedWhileConnected() = checkDeviceFinish(offline = false)
+
+    @Test fun deviceFinishIsSavedAfterReconnect() = checkDeviceFinish(offline = true)
+
+    private fun checkDeviceFinish(offline: Boolean) = runTest {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), StoreDb::class.java)
+            .allowMainThreadQueries().setQueryExecutor { it.run() }.setTransactionExecutor { it.run() }.build()
+        try {
+            val gadget = Gadget()
+            val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), db.dao(),
+                elapsedMs = { testScheduler.currentTime })
+            runCurrent()
+            repo.connect()
+            runCurrent()
+            val before = gadget.trackRequests
+            if (offline) {
+                repo.disconnect()
+                runCurrent()
+            }
+            gadget.life = gadget.life.copy(phase = HikeStateMsg.ENDED, endedAt = 200, revision = 8, operation = 44)
+            if (offline) repo.connect() else gadget.snapshot()
+            runCurrent()
+            assertEquals(gadget.life, repo.lifecycle.value)
+            assertTrue(repo.lifecycleFresh.value)
+            assertEquals(gadget.life, Codec.decodeMsg(db.dao().latestHikeState(gadget.key)!!.data))
+            assertTrue(gadget.trackRequests > before)
+            assertEquals(0, gadget.actions)
+            repo.disconnect()
+            runCurrent()
+        } finally { db.close() }
     }
 
     @Test fun saveFailureAndStaleDialogNeverReportCompletion()=runTest {
