@@ -23,7 +23,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -187,7 +186,7 @@ internal fun HikeControls(
                 HikeActionButton("Начать поход", Icons.Filled.PlayArrow, Palette.Good, enabled,
                     Modifier.fillMaxWidth().padding(top = 10.dp)) { sendAction(HikeStateMsg.START) }
             if (phase==HikeStateMsg.RECOVERY)
-                HikeActionButton("Продолжить поход", Icons.Filled.PlayArrow, Palette.Good, enabled,
+                HikeActionButton("Продолжить поход", Icons.Filled.PlayArrow, Palette.Geo, enabled,
                     Modifier.fillMaxWidth().padding(top = 10.dp)) { sendAction(HikeStateMsg.RESUME) }
             if (phase == HikeStateMsg.ACTIVE || phase == HikeStateMsg.RECOVERY)
                 HikeActionButton(
@@ -302,35 +301,52 @@ private fun Modifier.controlSurface(enabled: Boolean) = drawBehind {
     )
 }
 
+private val RecordingStopTint = Color(0xFFFF998B)
+
 @Composable
 private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> Unit, onFinish: () -> Unit) {
-    val color = when {
-        !enabled -> Palette.TextDim
-        paused -> Palette.Good
-        else -> Palette.Geo
-    }
     Row(
         Modifier.controlSurface(enabled),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Row(
-            Modifier.heightIn(min = 48.dp).widthIn(min = 92.dp)
-                .clickable(enabled = enabled, role = Role.Button, onClick = onPause)
-                .padding(horizontal = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, Modifier.size(18.dp), tint = color)
-            Text(if (paused) "Продолжить" else "Пауза", color = color, style = MaterialTheme.typography.labelLarge)
-        }
+        RecordingAction(
+            text = if (paused) "Продолжить" else "Пауза",
+            icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+            color = Palette.Geo,
+            enabled = enabled,
+            modifier = Modifier.widthIn(min = 92.dp),
+            onClick = onPause,
+        )
         Spacer(Modifier.width(1.dp).height(20.dp).background(Color(0xFF354D64)))
         Box(
             Modifier.size(48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onFinish),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Stop, "Завершить поход", Modifier.size(22.dp),
-                tint = if (enabled) Color(0xFFFF998B) else Palette.TextDim)
+                tint = if (enabled) RecordingStopTint else Palette.TextDim)
         }
+    }
+}
+
+@Composable
+private fun RecordingAction(
+    text: String,
+    icon: ImageVector,
+    color: Color,
+    enabled: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    val tint = if (enabled) color else Palette.TextDim
+    Row(
+        modifier.heightIn(min = 48.dp)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, Modifier.size(18.dp), tint = tint)
+        Text(text, color = tint, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
     }
 }
 
@@ -396,7 +412,6 @@ private fun FinishHikeSheet(
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
 ) {
-    val narrow = LocalConfiguration.current.screenWidthDp < 348
     val columnGap = 16.dp
     HikeConfirmationSheet(onDismiss) {
         Text(
@@ -412,22 +427,20 @@ private fun FinishHikeSheet(
             horizontalArrangement = Arrangement.spacedBy(columnGap),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CompactHikeButton(
+            RecordingAction(
                 text = if (recording) "Продолжить" else "Отмена",
                 icon = if (recording) Icons.Filled.PlayArrow else Icons.Filled.Close,
-                color = if (recording) Palette.Good else Palette.Geo,
+                color = Palette.Geo,
                 enabled = true,
-                narrow = narrow,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.weight(1f).controlSurface(enabled = true),
                 onClick = onDismiss,
             )
-            CompactHikeButton(
+            RecordingAction(
                 text = "Завершить",
                 icon = Icons.Filled.Stop,
-                color = Palette.Bad,
+                color = RecordingStopTint,
                 enabled = enabled,
-                narrow = narrow,
-                modifier = Modifier.weight(1f).testTag("finish-hike-confirm"),
+                modifier = Modifier.weight(1f).controlSurface(enabled).testTag("finish-hike-confirm"),
                 onClick = onConfirm,
             )
         }
