@@ -82,7 +82,7 @@ class ReadingsNoticeTest {
         val reading = compose.onNodeWithText("−0,1°").getUnclippedBoundsInRoot()
         assertEquals(sunsetPosition, sunset.getUnclippedBoundsInRoot())
         assertTrue(sunsetPosition.top >= reading.bottom)
-        for ((left, right) in listOf("ДАВЛЕНИЕ" to "ВЛАЖНОСТЬ", "ВЫСОТА" to "ЗАРЯД", "ШАГИ" to "СКОРОСТЬ")) {
+        for ((left, right) in listOf("ДАВЛЕНИЕ" to "ВЛАЖНОСТЬ", "ВЫСОТА" to "НАБОР", "ШАГИ" to "СКОРОСТЬ")) {
             val leftCard = compose.onNodeWithText(left).getUnclippedBoundsInRoot()
             val rightCard = compose.onNodeWithText(right).getUnclippedBoundsInRoot()
             assertEquals(leftCard.bottom, rightCard.bottom)
