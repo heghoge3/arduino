@@ -105,7 +105,8 @@ internal fun HomeScreen(
             Text("Для новой фильтрации GPS нужна прошивка 0.1.25 или новее.", color = Palette.Warn,
                 style = MaterialTheme.typography.labelMedium)
         }
-        HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0)
+        val forecast by vm.weather.collectAsStateWithLifecycle()
+        HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast)
         GpsSummary(st, live, paused, lifecycle?.phase)
         WeatherPanel(vm)
         SensorReadouts(st, startPressure)
@@ -123,6 +124,7 @@ private fun HikeDisplay(
     live: Boolean,
     paused: Boolean,
     strideMeters: Double,
+    forecast: Weather.Forecast?,
 ) {
     val now = st.timeUtcMs
     val temp = st.env.tempRaw
@@ -166,7 +168,9 @@ private fun HikeDisplay(
     val gutter = 20.dp
     val rule = Palette.Geo.copy(alpha = 0.17f)
     Row(
-        Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 14.dp, vertical = 12.dp)
+        Modifier.fillMaxWidth().recessedDisplay()
+            .then(homeGlass(sun, now, temp, live, forecast))
+            .padding(horizontal = 14.dp, vertical = 12.dp)
             .drawBehind {
                 val x = (size.width - gutter.toPx()) * distanceWidth + gutter.toPx() / 2
                 drawLine(rule, Offset(x, 3.dp.toPx()), Offset(x, size.height - 3.dp.toPx()))
