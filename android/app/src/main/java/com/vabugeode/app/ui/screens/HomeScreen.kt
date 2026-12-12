@@ -12,6 +12,7 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -119,7 +120,7 @@ internal fun HomeScreen(
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate)
         GpsSummary(st, live, paused, lifecycle?.phase)
         WeatherPanel(vm)
-        SensorReadouts(st, startPressure)
+        SensorReadouts(st, startPressure, live)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -425,7 +426,8 @@ private fun trendArrow(trend: Double): String = when {
 }
 
 @Composable
-private fun SensorReadouts(status: DeviceStatus, startPressure: Double?) {
+private fun SensorReadouts(status: DeviceStatus, startPressure: Double?, live: Boolean) {
+    var details by rememberSaveable { mutableStateOf(false) }
     val env = status.env
     val gps = status.gps
     val trend = env.pressureTrend3h
@@ -435,55 +437,70 @@ private fun SensorReadouts(status: DeviceStatus, startPressure: Double?) {
     val batteryColor = if (power.batteryKnown && power.percent < 20) Palette.Bad else Palette.Battery
     val moving = status.mode == PowerMode.MOVING
     val row = Modifier.height(IntrinsicSize.Min)
-    val spacing = Arrangement.spacedBy(12.dp)
+    val spacing = Arrangement.spacedBy(8.dp)
 
-    Row(row, horizontalArrangement = spacing) {
-        StatTile(
-            Icons.Filled.Speed, "Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure,
-            Modifier.weight(1f).fillMaxHeight(),
-            sub = "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч",
-            sub2 = if (trend <= -3.0) "к непогоде" else "",
-            subColor = Palette.Pressure,
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            if (live) "Показания" else "Последний замер",
+            Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
+            color = if (live) Palette.Text else Palette.Warn,
         )
-        StatTile(
-            Icons.Filled.WaterDrop, "Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity,
-            Modifier.weight(1f).fillMaxHeight(),
-            sub = "относительная",
-            sub2 = if (env.humidity > 90) "туман или роса" else "",
-        )
+        TextButton(onClick = { details = !details }) {
+            Text(if (details) "Свернуть" else "Подробнее", color = Palette.Geo)
+            Icon(if (details) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                null, Modifier.size(18.dp), tint = Palette.Geo)
+        }
     }
-    Row(row, horizontalArrangement = spacing) {
-        StatTile(
-            Icons.Filled.Landscape, "Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
-            Modifier.weight(1f).fillMaxHeight(),
-            sub = "от старта",
-            sub2 = gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м над ур. моря" } ?: "GPS —",
-        )
-        StatTile(
-            Icons.Filled.BatteryChargingFull, "Заряд",
-            if (power.batteryKnown) power.percent.toString() else "—",
-            if (power.batteryKnown) "%" else "", batteryColor,
-            Modifier.weight(1f).fillMaxHeight(),
-            sub = Fmt.batteryRunTime(power),
-            sub2 = if (power.batteryKnown) "${Fmt.num(power.voltage, 2)} В | ${Fmt.num(power.currentMa, 0)} мА" else "",
-            valueAccessory = if (power.batteryKnown) ({
-                Meter(power.percent / 100f, batteryColor, height = 6.dp, segments = 6)
-            }) else null,
-        )
-    }
-    Row(row, horizontalArrangement = spacing) {
-        StatTile(
-            Icons.AutoMirrored.Filled.DirectionsWalk, "Шаги", status.steps.toString(), "", Palette.Geo,
-            Modifier.weight(1f).fillMaxHeight(), sub = "позиция: ${status.positionSource.title.lowercase()}",
-        )
-        StatTile(
-            Icons.Filled.Speed, "Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
-            Modifier.weight(1f).fillMaxHeight(),
-            sub = if (status.positionSource == PositionSource.GPS && gps.speedKmh >= 1) {
-                "курс GPS ${Fmt.compass(gps.courseDeg)} ${gps.courseDeg.toInt()}°"
-            } else "курс GPS неизвестен",
-            sub2 = if (moving) "в движении" else "стоим",
-        )
+    Column(
+        Modifier.fillMaxWidth().alpha(if (live) 1f else .72f),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(row, horizontalArrangement = spacing) {
+            StatTile(
+                Icons.Filled.Landscape, "Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
+                Modifier.weight(1f).fillMaxHeight(),
+                sub = "от старта",
+                sub2 = if (!details) "" else gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м над ур. моря" } ?: "GPS —",
+            )
+            StatTile(
+                Icons.Filled.BatteryChargingFull, "Заряд",
+                if (power.batteryKnown) power.percent.toString() else "—",
+                if (power.batteryKnown) "%" else "", batteryColor,
+                Modifier.weight(1f).fillMaxHeight(),
+                sub = Fmt.batteryRunTime(power),
+                sub2 = if (details && power.batteryKnown) "${Fmt.num(power.voltage, 2)} В | ${Fmt.num(power.currentMa, 0)} мА" else "",
+                valueAccessory = if (power.batteryKnown) ({
+                    Meter(power.percent / 100f, batteryColor, height = 6.dp, segments = 6)
+                }) else null,
+            )
+        }
+        Row(row, horizontalArrangement = spacing) {
+            StatTile(
+                Icons.Filled.Speed, "Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure,
+                Modifier.weight(1f).fillMaxHeight(),
+                sub = "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч",
+                sub2 = if (trend <= -3.0) "к непогоде" else "",
+                subColor = Palette.Pressure,
+            )
+            StatTile(
+                Icons.Filled.WaterDrop, "Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity,
+                Modifier.weight(1f).fillMaxHeight(),
+                sub = if (env.humidity > 90) "Возможна роса" else "",
+            )
+        }
+        Row(row, horizontalArrangement = spacing) {
+            StatTile(
+                Icons.AutoMirrored.Filled.DirectionsWalk, "Шаги", status.steps.toString(), "", Palette.Geo,
+                Modifier.weight(1f).fillMaxHeight(), sub = if (details) "Позиция · ${status.positionSource.title}" else "",
+            )
+            StatTile(
+                Icons.Filled.Speed, "Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
+                Modifier.weight(1f).fillMaxHeight(),
+                sub = if (moving && status.positionSource == PositionSource.GPS && gps.speedKmh >= 1 && gps.courseDeg.isFinite() && !gps.spoof && !gps.uncertain) {
+                    "курс GPS ${Fmt.compass(gps.courseDeg)} ${gps.courseDeg.toInt()}°"
+                } else if (details) "Курс GPS —" else "",
+            )
+        }
     }
 }
 
