@@ -1042,6 +1042,14 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = false
         runBlocking(Dispatchers.IO) { dao.putPoints((61..70).map(::sample)) }
         waitForText("11:10")
+        // The summary and the loaded track are independent Room queries. Wait for
+        // the slider itself to reflect 30 min selected on the updated 70 min track.
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            val fraction = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+            kotlin.math.abs(fraction - 30f / 70f) < .001f
+        }
         compose.mainClock.autoAdvance = true
         humidity.assertIsSelected()
         compose.onNode(selectedTime("10:30")).assertExists()
@@ -1274,7 +1282,16 @@ class ScreenshotTest {
         compose.onNodeWithText("SD недоступна").assertDoesNotExist()
         capture(name)
         compose.onNodeWithText("Устройство →").performClick()
-        shot("device-sd-unavailable-$name")
+        // shot() advances the demo by six seconds, which can expire the status
+        // snapshot while its replacement is still in the transport queue.
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            vm.repo.statusFresh.value && vm.repo.status.value?.sdOk == false &&
+                compose.onAllNodesWithText("SD недоступна").fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithText("Сбой SD").fetchSemanticsNodes().isNotEmpty()
+        }
+        capture("device-sd-unavailable-$name")
         compose.onNodeWithText("Устройство").assertIsSelected()
         compose.onNodeWithText("SD недоступна").assertIsDisplayed()
         compose.onNodeWithText("Сбой SD").assertExists()
