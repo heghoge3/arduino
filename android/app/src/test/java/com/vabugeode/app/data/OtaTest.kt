@@ -23,11 +23,13 @@ class OtaTest {
  @Test fun ao3401AssetRequiresMatchingWiringRevision(){
   val folder=File("src/main/assets/firmware")
   val b=OtaBundle(File(folder,"manifest.bin").readBytes(),File(folder,"app.bin").readBytes(),File(folder,"public.der").readBytes())
-  assertEquals(2,b.manifest[6].toInt())
+  assertEquals(3,b.manifest[6].toInt())
   val old=OtaWire.decode(vectors[3]).copy(keyId=b.manifest.copyOfRange(64,72))
   assertFalse(old.compatible(b))
   val ao=old.copy(metadata=old.metadata.copyOf().also{it[9]=2})
-  assertTrue(ao.compatible(b))
+  assertFalse(ao.compatible(b))
+  val fullLcd=old.copy(metadata=old.metadata.copyOf().also{it[9]=3})
+  assertTrue(fullLcd.compatible(b))
   val previous=bundle()
   assertFalse(ao.copy(keyId=previous.manifest.copyOfRange(64,72)).compatible(previous))
  }
