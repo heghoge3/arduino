@@ -29,7 +29,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.scale
@@ -269,6 +268,7 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
     val fog = layer(Effect.FOG, air.fog)
     val dew = layer(Effect.FOG, if (humidity.isFinite()) ((humidity.toFloat()-85)/15).coerceIn(0f,1f) else 0f)
     val clock = remember { mutableFloatStateOf(0f) }
+    val rainTime = remember { mutableFloatStateOf(0f) }
     val animated by remember { derivedStateOf {
         rain.value + clouds.value + snow.value + storm.value + heat.value + fog.value > 0f || wind.value > .35f
     } }
@@ -279,7 +279,10 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
         val start = SystemClock.elapsedRealtime() - (clock.floatValue * 1000).toLong()
         while (true) {
             delay(50)
-            clock.floatValue = (SystemClock.elapsedRealtime() - start) / 1000f
+            val next = (SystemClock.elapsedRealtime() - start) / 1000f
+            // Integrate velocity so a change in rain strength cannot teleport drops.
+            if (rain.value > 0f) rainTime.floatValue += (next - clock.floatValue) * (.55f + rain.value)
+            clock.floatValue = next
         }
     }
     return Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
@@ -321,7 +324,7 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
                 List(82) { Offset(r.nextFloat() * w, r.nextFloat() * h) }
             }
             val frost = lazy { frostPaths(w, h, d) }
-            val beads = lazy { rainDrops(w, h, d) }
+            val drops = lazy { GlassRain(w, h, d) }
             val shadeLabels = Brush.verticalGradient(
                 0f to Color.Transparent, .12f to Color(0x63030a11), .26f to Color.Transparent,
                 .79f to Color.Transparent, .91f to Color(0x50030a11), 1f to Color.Transparent
@@ -395,10 +398,7 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
                     val haze = maxOf(growth, fog.value, dew.value, dawn.value, dusk.value, snow.value)
                     if (haze > 0) drawRect(shadeLabels, alpha = haze)
                     val intensity = rain.value
-                    if (intensity > 0f) beads.value.forEachIndexed { i, bead ->
-                        val opacity = (intensity*1.9f - (i%10)*.10f).coerceIn(0f,1f)
-                        if (opacity > 0f) drawBead(bead, seconds, offset, opacity, intensity, wind.value, crystal)
-                    }
+                    if (intensity > 0f) drops.value.draw(this, rainTime.floatValue, offset, intensity, wind.value, crystal)
                 }
             }
         }
@@ -442,41 +442,4 @@ private fun frostPaths(w: Float, h: Float, d: Float): List<Path> {
         }
     }
     return paths
-}
-
-private data class Bead(val start: Offset, val radius: Float, val phase: Float, val period: Float)
-
-private fun rainDrops(w: Float, h: Float, d: Float): List<Bead> {
-    val random = Random(727)
-    return List(64) { index ->
-        val side = index % 2
-        val lane = if (side == 0) 1 else -1
-        val x = side * w + lane * (6 + random.nextFloat() * 12) * d
-        val movable = index < 12
-        val center = when {
-            movable -> Offset(if (index < 6) x else random.nextFloat()*w, 6*d)
-            index < 32 -> Offset(x, random.nextFloat()*h)
-            else -> Offset(random.nextFloat()*w, side * h + lane * (5 + random.nextFloat()*9)*d)
-        }
-        Bead(center, d * (if (movable) 2.5f + random.nextFloat() else .72f + random.nextFloat() * 1.65f),
-            random.nextFloat(), if (movable) 7f + random.nextFloat() * 11f else 0f)
-    }
-}
-
-private fun DrawScope.drawBead(bead: Bead, seconds: Float, tilt: Offset, opacity: Float, intensity: Float, wind: Float, tint: Color) {
-    val radius = bead.radius * (.45f + .7f*intensity)
-    val sliding = bead.period > 0
-    // A droplet hangs, then accelerates under gravity, leaving a thinning meniscus.
-    val progress = if (sliding) ((seconds * (.55f + intensity) / bead.period + bead.phase) % 1f - .28f).coerceAtLeast(0f) / .72f else 0f
-    val point = bead.start + Offset(
-        if (sliding) (sin(progress * 9f) - tilt.x) * radius + wind*progress*size.height*.45f else 0f,
-        progress * progress * size.height,
-    )
-    if (progress > .04f) {
-        drawLine(Palette.Geo.copy(alpha = .16f * opacity), point - Offset(0f, radius*progress*9), point, radius*.7f)
-    }
-    drawCircle(Color(0x9e040b17), radius, point, alpha = opacity)
-    drawCircle(Color(0x686198bd), radius, point, alpha = opacity, style = Stroke(radius * .2f))
-    drawCircle(Color(0x994b95ba), radius * .62f, point + Offset(.14f, .29f)*radius, alpha = opacity)
-    drawCircle(tint, radius * .27f, point - Offset(.28f + tilt.x*.17f, .34f)*radius, alpha = opacity)
 }
