@@ -365,10 +365,14 @@ class ProtocolDeviceRepository(
         var marksDone = false
         var marksVerified = false
         val markIds = mutableSetOf<Int>()
+        var marksThrough = 0L
     }
     private var historySync: HistorySync? = null
     private var historyTimeout: Job? = null
     private var inMemoryTrackSync: TrackSyncRow? = null
+    // Scoped to the loaded markMap. After a process restart replay from zero
+    // because a live mark in Room does not prove receipt of older marks.
+    private var verifiedMarkTime = 0L
 
     init {
         attach(initialTransport)
@@ -442,6 +446,7 @@ class ProtocolDeviceRepository(
         transportJobs.forEach { it.cancel() }
         points.clear()
         markMap.clear()
+        verifiedMarkTime = 0L
         lastSats = null
         lastInfo = null
         compassState.value = null
@@ -842,7 +847,7 @@ class ProtocolDeviceRepository(
         send(Cmd.Session(live = false))
         send(Cmd.SyncTrack(since))
         // A live mark can arrive beyond a hole in the previous batch.
-        send(Cmd.SyncMarks(0))
+        send(Cmd.SyncMarks(verifiedMarkTime))
         historyTimeout = scope.launch {
             while (historySync === sync) {
                 delay(HISTORY_IDLE_TIMEOUT_MS)
@@ -885,6 +890,7 @@ class ProtocolDeviceRepository(
             Proto.CMD_SYNC_MARKS -> {
                 sync.marksDone = true
                 sync.marksVerified = msg.count == sync.markIds.size.toLong()
+                if (sync.marksVerified) verifiedMarkTime = maxOf(verifiedMarkTime, sync.marksThrough)
             }
         }
         if (historySync !== sync || !sync.trackDone || !sync.marksDone) return
@@ -975,7 +981,13 @@ class ProtocolDeviceRepository(
                 onInfo(msg)
             }
             is MarkMsg -> {
-                historySync?.let { if (!it.marksDone) it.markIds.add(msg.id); it.activityAt = elapsedMs() }
+                historySync?.let { sync ->
+                    if (!sync.marksDone && msg.timeUtc >= verifiedMarkTime) {
+                        sync.markIds.add(msg.id)
+                        sync.marksThrough = maxOf(sync.marksThrough, msg.timeUtc)
+                        sync.activityAt = elapsedMs()
+                    }
+                }
                 markMap[msg.id] = msg.toMark()
                 dirty = true
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingMarks += MarkRow(transport.key, h, msg.id, p.data) } }
@@ -1061,6 +1073,7 @@ class ProtocolDeviceRepository(
             if (!firstInfo) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
             points.clear()
             markMap.clear()
+            verifiedMarkTime = 0L
             dirty = true
         }
         // После подключения или смены похода догружаем только недостающее — с последней известной записи
