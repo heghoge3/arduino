@@ -133,6 +133,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
             )
         }
+        ExpeditionSettings(vm)
         if (source == Source.GADGET) {
             LinkPanel(vm)
         } else {
