@@ -97,7 +97,7 @@ internal fun GlassSettings() {
             var preview by rememberSaveable { mutableStateOf(Preview.SUNSET) }
             Box(
                 Modifier.fillMaxWidth().height(104.dp).recessedDisplay()
-                    .then(glass(preview.scene, effects)), contentAlignment = Alignment.Center,
+                    .then(glass(preview.scene, effects, preview = true)), contentAlignment = Alignment.Center,
             ) {
                 Text("Образец · ${preview.title}", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
             }
@@ -134,7 +134,10 @@ internal fun homeGlass(
 ): Modifier {
     val effects = rememberEffects()
     val scene = glassScene(sun, deviceTime, temperature, live, forecast, System.currentTimeMillis())
-    return glass(scene, effects)
+    var frozen by rememberSaveable { mutableStateOf(false) }
+    val ice = if (live) iceLevel(temperature, frozen) else 0f
+    SideEffect { if (live && temperature.isFinite()) frozen = ice > 0f }
+    return glass(scene, effects, cold = ice)
 }
 
 @Composable
@@ -171,14 +174,40 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
     return tilt
 }
 
+// Update the drawing layer only. Hold a melting edge through brief telemetry gaps.
 @Composable
-private fun glass(source: GlassScene, effects: Set<Effect>): Modifier {
-    val light = if (Effect.LIGHT in effects) source.light else GlassLight.DAY
-    val surface = when (source.surface) {
-        GlassSurface.RAIN -> if (Effect.RAIN in effects) source.surface else GlassSurface.CLEAR
-        GlassSurface.FROST -> if (Effect.FROST in effects) source.surface else GlassSurface.CLEAR
-        GlassSurface.CLEAR -> GlassSurface.CLEAR
+private fun layerOpacity(
+    target: Float, motion: Boolean, instant: Boolean, rise: Long, fall: Long, hold: Long = 0,
+): State<Float> {
+    val value = remember { mutableFloatStateOf(if (instant) target else 0f) }
+    LaunchedEffect(target, motion, instant) {
+        if (instant) {
+            value.floatValue = target
+            return@LaunchedEffect
+        }
+        if (!motion || value.floatValue == target) return@LaunchedEffect
+        if (target == 0f && hold > 0) delay(hold)
+        var previous = SystemClock.elapsedRealtime()
+        while (value.floatValue != target) {
+            delay(50)
+            val now = SystemClock.elapsedRealtime()
+            val old = value.floatValue
+            value.floatValue = approachGlass(old, target, now - previous, if (target > old) rise else fall)
+            previous = now
+        }
     }
+    return value
+}
+
+@Composable
+private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, preview: Boolean = false): Modifier {
+    val light = if (Effect.LIGHT in effects) source.light else GlassLight.DAY
+    val iceTarget = when {
+        Effect.FROST !in effects -> 0f
+        preview && source.surface == GlassSurface.FROST -> 1f
+        else -> cold
+    }
+    val raining = Effect.RAIN in effects && source.surface == GlassSurface.RAIN && iceTarget == 0f
     if (effects.none { it != Effect.STATIC }) return Modifier
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var visible by remember { mutableStateOf(false) }
@@ -201,23 +230,21 @@ private fun glass(source: GlassScene, effects: Set<Effect>): Modifier {
     }
     val motion = active && !saving && ValueAnimator.areAnimatorsEnabled()
     val tilt = rememberTilt(motion && Effect.TILT in effects)
-    val clock = remember(surface) { mutableFloatStateOf(0f) }
-    LaunchedEffect(surface, motion) {
-        if (!motion || surface == GlassSurface.CLEAR) return@LaunchedEffect
+    val instant = preview || saving || Effect.STATIC in effects || !ValueAnimator.areAnimatorsEnabled()
+    val ice = layerOpacity(iceTarget, motion, instant, 48_000, 76_000, 12_000)
+    val rain = layerOpacity(if (raining) 1f else 0f, motion, instant, 4200, 6200, 2000)
+    val night = layerOpacity(if (light == GlassLight.NIGHT) 1f else 0f, motion, instant, 5200, 5200)
+    val dawn = layerOpacity(if (light == GlassLight.DAWN) source.strength else 0f, motion, instant, 3800, 3800)
+    val dusk = layerOpacity(if (light == GlassLight.SUNSET) source.strength else 0f, motion, instant, 3800, 3800)
+    val clock = remember { mutableFloatStateOf(0f) }
+    val wet by remember { derivedStateOf { rain.value > 0f } }
+    LaunchedEffect(wet, motion) {
+        if (!motion || !wet) return@LaunchedEffect
         val start = SystemClock.elapsedRealtime() - (clock.floatValue * 1000).toLong()
-        while (surface == GlassSurface.RAIN || clock.floatValue < 3f) {
+        while (true) {
             delay(50)
             clock.floatValue = (SystemClock.elapsedRealtime() - start) / 1000f
         }
-    }
-    val warm = light == GlassLight.DAWN || light == GlassLight.SUNSET
-    val night = light == GlassLight.NIGHT
-    val brightness = if (warm) source.strength else 1f
-    val tint = when (light) {
-        GlassLight.SUNSET -> Palette.Sunset
-        GlassLight.DAWN -> Palette.Sunrise
-        GlassLight.NIGHT -> Color(0xff939eff)
-        else -> Palette.Geo
     }
     return Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
         .drawWithCache {
@@ -236,38 +263,52 @@ private fun glass(source: GlassScene, effects: Set<Effect>): Modifier {
                 quadraticTo(7*d, 7*d, 19*d, 7*d)
                 close()
             }
-            val glow = Brush.radialGradient(
+            fun glow(tint: Color, warm: Boolean) = Brush.radialGradient(
                 0f to tint.copy(alpha = if (warm) .46f else .24f),
                 .34f to tint.copy(alpha = if (warm) .2f else .1f),
                 1f to tint.copy(alpha = 0f),
                 center = Offset.Zero, radius = w * .67f,
             )
+            val daylight = glow(Palette.Geo, false)
+            val sunrise = glow(Palette.Sunrise, true)
+            val sunset = glow(Palette.Sunset, true)
+            val moonlight = glow(Color(0xff889aff), true)
+            val tint = Palette.Geo
             val streak = Brush.radialGradient(
                 listOf(Color.White.copy(alpha = .46f), tint.copy(alpha = .17f), tint.copy(alpha = 0f)),
                 center = Offset.Zero, radius = w * .21f,
             )
-            val stars = if (night) {
+            val stars = lazy {
                 val r = Random(737)
-                List(58) { Offset(r.nextFloat() * w, r.nextFloat() * h) }
-            } else emptyList()
-            val frost = if (surface == GlassSurface.FROST) frostPath(w, h, d) else null
-            val beads = if (surface == GlassSurface.RAIN) rainDrops(w, h, d) else emptyList()
+                List(82) { Offset(r.nextFloat() * w, r.nextFloat() * h) }
+            }
+            val frost = lazy { frostPaths(w, h, d) }
+            val beads = lazy { rainDrops(w, h, d) }
             onDrawBehind {
                 val offset = tilt.value
                 clipPath(rim) {
-                    if (night) {
-                        drawRect(Color(0x75030820))
-                        stars.forEachIndexed { index, point ->
+                    val dark = night.value
+                    if (dark > 0f) {
+                        drawRect(Color(0xff030724), alpha = .62f * dark)
+                        stars.value.forEachIndexed { index, point ->
                             val strong = index % 8 == 0
-                            drawCircle(Palette.Geo, d * if (strong) .98f else .57f, point + offset * (index % 4 * d),
-                                alpha = if (strong) .65f else .32f)
+                            val at = point + offset * (index % 4 * d)
+                            if (strong) drawCircle(Palette.Geo, 2.3f * d, at, alpha = .075f * dark)
+                            drawCircle(Palette.Geo, d * if (strong) 1.06f else .62f, at,
+                                alpha = dark * if (strong) .82f else .4f)
                         }
                     }
-                    if (warm || night || Effect.LIGHT in effects) {
-                        val side = if (light == GlassLight.SUNSET) .84f else .23f
-                        translate(w * side - offset.x * w * .24f, offset.y * 4*d) {
-                            scale(1f, .34f, Offset.Zero) { drawCircle(glow, w * .67f, Offset.Zero, brightness) }
+                    if (Effect.LIGHT in effects) {
+                        fun shine(brush: Brush, side: Float, alpha: Float) {
+                            if (alpha <= 0f) return
+                            translate(w * side - offset.x * w * .24f, offset.y * 4*d) {
+                                scale(1f, .34f, Offset.Zero) { drawCircle(brush, w * .67f, Offset.Zero, alpha) }
+                            }
                         }
+                        shine(daylight, .23f, 1f - dark - dawn.value - dusk.value)
+                        shine(moonlight, .23f, dark)
+                        shine(sunrise, .23f, dawn.value)
+                        shine(sunset, .84f, dusk.value)
                     }
                     if (Effect.TILT in effects) {
                         val x = (.38f - offset.x * .35f) * w
@@ -278,50 +319,64 @@ private fun glass(source: GlassScene, effects: Set<Effect>): Modifier {
                             scale(.8f, .06f, Offset.Zero) { drawCircle(streak, w * .21f, Offset.Zero, .52f) }
                         }
                     }
-                    if (frost != null) {
-                        val growth = if (motion) .32f + .68f * (clock.floatValue / 3).coerceIn(0f,1f) else 1f
-                        drawPath(frost, Palette.Cold, alpha = .18f * growth, style = Stroke(2.4f*d))
-                        drawPath(frost, Color(0xffbdecff), alpha = .84f * growth, style = Stroke(.67f*d))
+                    val growth = ice.value
+                    if (growth > 0f) {
+                        drawPath(rim, Palette.Cold, alpha = .04f * growth, style = Stroke(15*d))
+                        drawPath(rim, Color(0xffccedff), alpha = .09f * growth, style = Stroke(6*d))
+                        frost.value.forEachIndexed { i, path ->
+                            val opacity = ((growth - i * .12f) / .52f).coerceIn(0f, 1f)
+                            if (opacity > 0f) {
+                                translate(.48f*d, .55f*d) {
+                                    drawPath(path, Color(0xff326296), alpha = opacity * .24f, style = Stroke(.76f*d))
+                                }
+                                drawPath(path, Color(0xffcff3ff), alpha = opacity * (.44f - i*.037f),
+                                    style = Stroke((.47f - i*.038f)*d))
+                            }
+                        }
                     }
-                    for (bead in beads) drawBead(bead, clock.floatValue, offset)
+                    if (rain.value > 0f) for (bead in beads.value) drawBead(bead, clock.floatValue, offset, rain.value)
                 }
             }
         }
 }
 
-/** Thin fern branches growing from the physical perimeter only. */
-private fun frostPath(w: Float, h: Float, density: Float): Path {
+// Stagger the outer needles and fine side crystals. Geometry stays fixed while ice grows.
+private fun frostPaths(w: Float, h: Float, d: Float): List<Path> {
     val r = Random(134)
-    val path = Path()
-    fun branch(root: Offset, angle: Float, length: Float, depth: Int) {
+    val paths = List(6) { Path() }
+    fun fern(root: Offset, angle: Float, length: Float, layer: Int, depth: Int) {
         val delta = Offset(cos(angle), sin(angle)) * length
-        path.moveTo(root.x, root.y)
-        path.lineTo(root.x + delta.x, root.y + delta.y)
-        if (depth == 0) return
-        for (i in 1..3) {
-            val node = root + delta * (i * .23f)
-            for (sign in listOf(-1, 1)) {
-                branch(node, angle + sign * .94f, length * (.45f - i * .058f) * (.7f + r.nextFloat() * .3f), depth - 1)
-            }
+        paths[layer].apply {
+            moveTo(root.x, root.y)
+            lineTo(root.x + delta.x, root.y + delta.y)
+        }
+        if (depth == 0 || layer == paths.lastIndex) return
+        val n = if (depth == 2) 8 else 4
+        repeat(n) { i ->
+            val t = (i + r.nextFloat()) / n
+            val sign = if (i % 2 == 0) 1 else -1
+            fern(root + delta*t, angle + sign*(.56f + .46f*r.nextFloat()),
+                length*(.48f - .29f*t)*(.6f + .6f*r.nextFloat()), layer+1, depth-1)
         }
     }
     for (side in 0..3) {
         val length = if (side % 2 == 0) w else h
-        val count = (length / (7*density)).toInt()
-        repeat(count) {
-            val t = (it + r.nextFloat()) / count
+        repeat((length / (5*d)).toInt()) {
+            val t = r.nextFloat()
+            val edge = abs(2*t-1)
+            val pad = (4 + 3*edge*edge)*d
             val point = when (side) {
-                0 -> Offset(t*w, 4*density)
-                1 -> Offset(w - 4*density, t*h)
-                2 -> Offset(t*w, h - 4*density)
-                else -> Offset(4*density, t*h)
+                0 -> Offset(t*w, pad)
+                1 -> Offset(w-pad, t*h)
+                2 -> Offset(t*w, h-pad)
+                else -> Offset(pad, t*h)
             }
-            val extent = 4f + 9f * r.nextFloat() + 10f * abs(2*t - 1).pow(4)
-            branch(point, (side + 1) * (PI.toFloat()/2) + (r.nextFloat() - .5f) * 1.24f,
-                extent * density, if (it % 3 == 0) 2 else 1)
+            val extent = 2f + r.nextFloat()*(7f + 16f*edge.pow(3))
+            val tilt = .72f*sin(t*19f + side) + (r.nextFloat()-.5f)*.9f
+            fern(point, (side+1)*PI.toFloat()/2 + tilt, extent*d, r.nextInt(4), if (extent > 6) 2 else 1)
         }
     }
-    return path
+    return paths
 }
 
 private data class Bead(val start: Offset, val radius: Float, val phase: Float, val period: Float)
@@ -343,7 +398,7 @@ private fun rainDrops(w: Float, h: Float, d: Float): List<Bead> {
     }
 }
 
-private fun DrawScope.drawBead(bead: Bead, seconds: Float, tilt: Offset) {
+private fun DrawScope.drawBead(bead: Bead, seconds: Float, tilt: Offset, opacity: Float) {
     val radius = bead.radius
     val sliding = bead.period > 0
     // A droplet hangs, then accelerates under gravity, leaving a thinning meniscus.
@@ -353,10 +408,10 @@ private fun DrawScope.drawBead(bead: Bead, seconds: Float, tilt: Offset) {
         progress * progress * size.height,
     )
     if (progress > .04f) {
-        drawLine(Palette.Geo.copy(alpha = .16f), point - Offset(0f, radius*progress*9), point, radius*.7f)
+        drawLine(Palette.Geo.copy(alpha = .16f * opacity), point - Offset(0f, radius*progress*9), point, radius*.7f)
     }
-    drawCircle(Color(0x9e040b17), radius, point)
-    drawCircle(Color(0x686198bd), radius, point, style = Stroke(radius * .2f))
-    drawCircle(Color(0x994b95ba), radius * .62f, point + Offset(.14f, .29f)*radius)
-    drawCircle(Color(0xdeebfaff), radius * .27f, point - Offset(.28f + tilt.x*.17f, .34f)*radius)
+    drawCircle(Color(0x9e040b17), radius, point, alpha = opacity)
+    drawCircle(Color(0x686198bd), radius, point, alpha = opacity, style = Stroke(radius * .2f))
+    drawCircle(Color(0x994b95ba), radius * .62f, point + Offset(.14f, .29f)*radius, alpha = opacity)
+    drawCircle(Color(0xdeebfaff), radius * .27f, point - Offset(.28f + tilt.x*.17f, .34f)*radius, alpha = opacity)
 }

@@ -45,3 +45,14 @@ internal fun glassScene(
         else -> light
     }
 }
+
+// Separate freeze and thaw thresholds keep a noisy zero crossing from switching surfaces.
+internal fun iceLevel(temp: Double, frozen: Boolean): Float = when {
+    !temp.isFinite() || temp >= .6 || (!frozen && temp >= 0) -> 0f
+    else -> (.34f - temp.toFloat() * .075f).coerceIn(.34f, 1f)
+}
+
+internal fun approachGlass(value: Float, target: Float, millis: Long, duration: Long): Float {
+    val step = millis.coerceIn(0, 250).toFloat() / duration
+    return value + (target - value).coerceIn(-step, step)
+}
