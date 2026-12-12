@@ -3,6 +3,13 @@ package com.vabugeode.app
 import android.os.Bundle
 import androidx.compose.ui.platform.LocalConfiguration
 import com.vabugeode.app.ui.screens.PocketLogo
+import com.vabugeode.app.ui.screens.FinishStage
+import com.vabugeode.app.ui.screens.LocalFinishStage
+import com.vabugeode.app.ui.screens.LocalFinished
+import com.vabugeode.app.ui.screens.companionVisible
+import com.vabugeode.app.ui.screens.finishMotion
+import com.vabugeode.app.protocol.HikeStateMsg
+import kotlinx.coroutines.flow.first
 import com.vabugeode.app.ui.screens.ExpeditionCues
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -177,6 +184,46 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
     BackHandler(enabled = !settings && achievements) {achievements=false;tab=Tab.HIKES}
 
+    var celebration by remember { mutableStateOf<String?>(null) }
+    var stage by remember { mutableStateOf(FinishStage.DONE) }
+    val motion = finishMotion()
+    val eyes = companionVisible()
+    val finish: (String, Long) -> Unit = { device, hike ->
+        scope.launch {
+            val id = "$device|$hike"
+            val saved = kotlinx.coroutines.withTimeoutOrNull(10000L) {
+                vm.hikes.first { list -> list?.any {
+                    it.device == device && it.hike == hike && it.phase == HikeStateMsg.ENDED
+                } == true }
+            }
+            if (saved != null && vm.repo.currentTransport.key == device &&
+                vm.repo.lifecycle.value?.phase == HikeStateMsg.ENDED && vm.repo.lifecycle.value?.hike == hike &&
+                !settings && !achievements && (tab == Tab.HOME || tab == Tab.HIKES && openHikeId == id)) {
+                openHikeId = id
+                tab = Tab.HIKES
+                if (motion) {
+                    stage = if (eyes) FinishStage.JOY else FinishStage.TOTALS
+                    celebration = id
+                }
+            }
+        }
+    }
+    LaunchedEffect(celebration, tab, openHikeId, settings, achievements) {
+        if (celebration == null) return@LaunchedEffect
+        if (tab == Tab.HIKES && celebration == openHikeId && !settings && !achievements) {
+            if (stage == FinishStage.JOY) {
+                kotlinx.coroutines.delay(1120)
+                stage = FinishStage.BLINK
+                kotlinx.coroutines.delay(160)
+            }
+            stage = FinishStage.TOTALS
+            kotlinx.coroutines.delay(460)
+            stage = FinishStage.ROUTE
+            kotlinx.coroutines.delay(2050)
+        }
+        stage = FinishStage.DONE
+        celebration = null
+    }
     Scaffold(
         containerColor = Palette.Bg,
         snackbarHost = { SnackbarHost(snackbar) },
@@ -199,7 +246,8 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         IconButton(onClick = { openHikeId = null }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
                         }
-                        Logo(size = 17.sp)
+                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = 17.sp)
+                        else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, 17.sp) }
                     } else {
                         Spacer(Modifier.width(8.dp))
                         val narrow = LocalConfiguration.current.screenWidthDp < 350
@@ -225,7 +273,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         },
         modifier = Modifier.fillMaxSize().scanlines(),
     ) { padding ->
-        CompositionLocalProvider(LocalAppPermissions provides permissions) {
+        CompositionLocalProvider(LocalAppPermissions provides permissions, LocalFinished provides finish, LocalFinishStage provides stage) {
             if (settings) {
                 SettingsScreen(vm, padding)
             } else if (achievements) {

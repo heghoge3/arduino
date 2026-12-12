@@ -76,11 +76,17 @@ internal fun HikeControls(
         pending -> "Результат команды неизвестен. Проверьте состояние после подключения. Автоматического повтора не будет."
         else -> null
     }
+    val finished = LocalFinished.current
     fun sendAction(command: Int) {
         if (!enabled) return
         val expected = state
         showFinish = false
-        scope.launch { repo.changeHike(command, expected) }
+        val device = repo.currentTransport.key
+        scope.launch {
+            if (repo.changeHike(command, expected) && command == HikeStateMsg.FINISH && expected != null) {
+                finished(device, expected.hike)
+            }
+        }
     }
     if (phase == null && !legacyRecording && !busy && !pending && !unsupported) return
     val idle = phase == HikeStateMsg.IDLE

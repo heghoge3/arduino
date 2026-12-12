@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -170,7 +171,15 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
     val distance = reviewReading(Fmt.num(hike.km) to "км")
     val duration = if (days > 0) reviewReading("$days" to "д", hours.trimStart('0').ifEmpty { "0" } to "ч", minutes to "мин")
     else reviewReading(hours.trimStart('0').ifEmpty { "0" } to "ч", minutes to "мин")
-    Column(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay().padding(horizontal = 18.dp, vertical = 16.dp)) {
+    val stage = LocalFinishStage.current
+    val showingEyes = stage == FinishStage.JOY || stage == FinishStage.BLINK
+    val reveal = animateFloatAsState(if (showingEyes) 0f else 1f, androidx.compose.animation.core.tween(420), label = "Итоги")
+    Box(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay().padding(horizontal = 18.dp, vertical = 23.dp)) {
+        if (showingEyes) FinishEyes(Modifier.matchParentSize())
+        Column(Modifier.fillMaxWidth().graphicsLayer {
+            alpha = reveal.value
+            translationY = (1 - alpha) * 10.dp.toPx()
+        }) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val gap = 18.dp
             val measurer = rememberTextMeasurer()
@@ -208,6 +217,7 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
             )
         }
+    }
     }
 }
 

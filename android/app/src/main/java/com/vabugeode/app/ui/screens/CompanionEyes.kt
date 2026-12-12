@@ -127,7 +127,7 @@ internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
         val wake = remember(phase) { previous == HikeStateMsg.IDLE && phase == HikeStateMsg.ACTIVE }
         val motion = pocketPreferences().observe(MOTION)
         Logo(size) { modifier ->
-            EyeWindow(vm, motion, modifier.testTag("logo-eyes"), wake = wake)
+            EyeWindow(vm, motion, modifier.testTag("logo-eyes"), wake = wake || LocalFinishStage.current == FinishStage.TOTALS)
         }
     } else Logo(size)
 }
@@ -135,6 +135,22 @@ internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
 @Composable
 internal fun StandbyEyes(vm: AppViewModel, modifier: Modifier) {
     EyeWindow(vm, pocketPreferences().observe(MOTION), modifier.testTag("standby-eyes"), large = true)
+}
+
+internal enum class FinishStage { JOY, BLINK, TOTALS, ROUTE, DONE }
+internal val LocalFinishStage = androidx.compose.runtime.compositionLocalOf { FinishStage.DONE }
+internal val LocalFinished = androidx.compose.runtime.staticCompositionLocalOf<(String, Long) -> Unit> { { _, _ -> } }
+
+@Composable
+internal fun finishMotion() = pocketPreferences().observe(MOTION)
+
+@Composable
+internal fun FinishEyes(modifier: Modifier) {
+    val closed = LocalFinishStage.current == FinishStage.BLINK
+    Canvas(modifier) {
+        val step = minOf(size.width / 17f, size.height / 10f)
+        drawEyes(if (closed) Look.CLOSED else Look.SMILE, step, step * 1.28f, center)
+    }
 }
 
 private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS, SQUINT, STARTLED }
@@ -242,6 +258,13 @@ private fun EyeWindow(
                 Size(screen.width - 2.dp.toPx(), screen.height - 2.dp.toPx()), shape,
             )
         }
+        drawEyes(look, step, rowHeight, center)
+    }
+}
+
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEyes(
+    look: Look, step: Float, rowHeight: Float, center: Offset,
+) {
         val light = if (look == Look.CLOSED || look == Look.DOZE) Color(0xFFCD8045) else Color(0xFFFFA74D)
         val glance = when (look) {
             Look.LEFT -> -step
@@ -272,7 +295,6 @@ private fun EyeWindow(
                 }
             }
         }
-    }
 }
 
 // Five-bit scanlines for each 5 × 5 eye.
