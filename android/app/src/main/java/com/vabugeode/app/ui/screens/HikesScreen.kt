@@ -403,6 +403,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
 
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed) {
             if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
+            if (completed) JournalPanorama(h, data?.first)
             if (note != null) JournalNoteButton(note, Modifier.fillMaxWidth())
         }
 
