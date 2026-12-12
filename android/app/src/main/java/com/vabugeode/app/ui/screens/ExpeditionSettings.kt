@@ -1,0 +1,14 @@
+package com.vabugeode.app.ui.screens
+
+import androidx.compose.runtime.Composable
+import com.vabugeode.app.ui.AppViewModel
+import com.vabugeode.app.ui.components.Panel
+
+@Composable
+internal fun ExpeditionSettings(vm: AppViewModel) {
+    GlassSettings()
+    PocketSettings(vm)
+    Panel(title = "Журнал путешествий") {
+        JournalSettings()
+    }
+}
