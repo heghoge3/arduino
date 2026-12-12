@@ -193,6 +193,7 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
     Canvas((embedded ?: Modifier.size(38.dp, 24.dp)).then(touch)) {
         val look = if (animate) frame ?: resting else resting
         val step = if (embedded != null) size.width / 14f else (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
+        val rowHeight = if (embedded != null) step * 1.28f else step
         val center = Offset(size.width / 2, size.height / 2)
         if (embedded == null) {
             val shape = CornerRadius(8.dp.toPx())
@@ -227,8 +228,8 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
             }
             glyph.forEachIndexed { y, row ->
                 for (x in 0..4) if (row and (16 shr x) != 0) {
-                    val pixel = eye + Offset((x - 2.5f) * step, (y - 2.5f) * step)
-                    drawRect(light, pixel, Size(step * .9f, step * .9f))
+                    val pixel = eye + Offset((x - 2.5f) * step, (y - 2.5f) * rowHeight)
+                    drawRect(light, pixel, Size(step * .9f, rowHeight * .9f))
                 }
             }
         }

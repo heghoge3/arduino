@@ -111,8 +111,8 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composab
                     // Press Start 2P uses seven of eight rows and columns for the cap.
                     val box = layout.getBoundingBox(index)
                     origin = IntOffset(
-                        (box.center.x - .097f * em - .27f * em).toInt(),
-                        (layout.firstBaseline - .4375f * em - .25f * em).toInt(),
+                        (box.center.x - .05f * em - .29f * em).toInt(),
+                        (layout.firstBaseline - .55f * em - .25f * em).toInt(),
                     )
                 } else origin = null
             },
@@ -138,7 +138,7 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composab
         )
         origin?.let { pos ->
             with(density) {
-                eyes?.invoke(Modifier.offset(x = jitter).offset { pos }.size((.54f * em).toDp(), (.5f * em).toDp()))
+                eyes?.invoke(Modifier.offset(x = jitter).offset { pos }.size((.58f * em).toDp(), (.5f * em).toDp()))
             }
         }
     }
