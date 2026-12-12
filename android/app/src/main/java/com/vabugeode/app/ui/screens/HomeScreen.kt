@@ -12,7 +12,6 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -118,9 +117,21 @@ internal fun HomeScreen(
             }
         }
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate)
-        GpsSummary(st, live, paused, lifecycle?.phase)
+        Column {
+            GpsSummary(st, live, paused, lifecycle?.phase)
+            BatterySummary(st.power, live)
+        }
         WeatherPanel(vm)
-        SensorReadouts(st, startPressure, live)
+        val hike = lifecycle
+        val totals = remember(track, start, hike?.phase, hike?.endedAt) {
+            start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
+                ?.let { from ->
+                    val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
+                        ?.times(1000L) ?: Long.MAX_VALUE
+                    reviewAltitude(track, from, end, includeSamples = false)
+                }
+        }
+        SensorReadouts(st, startPressure, live, totals)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -358,7 +369,7 @@ private fun GpsSummary(st: DeviceStatus, live: Boolean, paused: Boolean, phase: 
         g.fix == GpsFix.OFF -> {
             val reason = when {
                 phase == HikeStateMsg.ENDED -> "поход завершён"
-                phase == HikeStateMsg.IDLE -> "поход не начат"
+                phase == HikeStateMsg.IDLE -> null
                 phase == HikeStateMsg.RECOVERY -> "запись прервана"
                 st.mode == PowerMode.CRITICAL -> "критический заряд"
                 !st.recording -> "запись не идёт"
@@ -425,32 +436,54 @@ private fun trendArrow(trend: Double): String = when {
     else -> "→"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SensorReadouts(status: DeviceStatus, startPressure: Double?, live: Boolean) {
-    var details by rememberSaveable { mutableStateOf(false) }
+private fun BatterySummary(power: PowerState, live: Boolean) {
+    val known = power.batteryKnown && power.percent in 0..100
+    val color = when {
+        !live || !known -> Palette.TextDim
+        power.charging -> Palette.Battery
+        power.percent < 5 -> Palette.Bad
+        power.percent < 20 -> Palette.Warn
+        else -> Palette.Battery
+    }
+    FlowRow(
+        Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(horizontal = 5.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Row(
+            Modifier.heightIn(min = 30.dp).padding(end = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (power.charging) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryStd,
+                null, Modifier.size(18.dp), tint = color)
+            Text(if (known) "Заряд: ${power.percent} %" else "Заряд: —",
+                style = MaterialTheme.typography.labelLarge, color = if (live) Palette.Text else Palette.TextDim)
+            if (known) Meter(power.percent / 100f, color, Modifier.width(48.dp), height = 6.dp, segments = 6)
+        }
+        if (known) {
+            Text(if (live) Fmt.batteryRunTime(power) else "Последний замер",
+                Modifier.align(Alignment.CenterVertically),
+                style = MaterialTheme.typography.labelMedium, color = if (live) Palette.TextDim else Palette.Warn)
+        }
+    }
+}
+
+@Composable
+private fun SensorReadouts(
+    status: DeviceStatus, startPressure: Double?, live: Boolean, totals: AltitudeReview?,
+) {
     val env = status.env
     val gps = status.gps
     val trend = env.pressureTrend3h
     val altitude = env.relativeAltitudeM ?: altitudeFromStart(env.pressureHpa, startPressure)
     val gpsAltitude = gps.altGps?.takeIf { it.isFinite() && !gps.spoof && !gps.uncertain }
-    val power = status.power
-    val batteryColor = if (power.batteryKnown && power.percent < 20) Palette.Bad else Palette.Battery
     val moving = status.mode == PowerMode.MOVING
     val row = Modifier.height(IntrinsicSize.Min)
     val spacing = Arrangement.spacedBy(8.dp)
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            if (live) "Показания" else "Последний замер",
-            Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-            color = if (live) Palette.Text else Palette.Warn,
-        )
-        TextButton(onClick = { details = !details }) {
-            Text(if (details) "Свернуть" else "Подробнее", color = Palette.Geo)
-            Icon(if (details) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                null, Modifier.size(18.dp), tint = Palette.Geo)
-        }
-    }
     Column(
         Modifier.fillMaxWidth().alpha(if (live) 1f else .72f),
         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -459,26 +492,21 @@ private fun SensorReadouts(status: DeviceStatus, startPressure: Double?, live: B
             StatTile(
                 Icons.Filled.Landscape, "Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
                 Modifier.weight(1f).fillMaxHeight(),
-                sub = "от старта",
-                sub2 = if (!details) "" else gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м над ур. моря" } ?: "GPS —",
+                sub = if (altitude.isFinite()) "от старта" else "",
+                sub2 = gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" }.orEmpty(),
             )
             StatTile(
-                Icons.Filled.BatteryChargingFull, "Заряд",
-                if (power.batteryKnown) power.percent.toString() else "—",
-                if (power.batteryKnown) "%" else "", batteryColor,
+                Icons.Filled.TrendingUp, "Набор", totals?.ascentM?.let { Fmt.num(it, 0) } ?: "—",
+                if (totals?.ascentM != null) "м" else "", Palette.Sunrise,
                 Modifier.weight(1f).fillMaxHeight(),
-                sub = Fmt.batteryRunTime(power),
-                sub2 = if (details && power.batteryKnown) "${Fmt.num(power.voltage, 2)} В | ${Fmt.num(power.currentMa, 0)} мА" else "",
-                valueAccessory = if (power.batteryKnown) ({
-                    Meter(power.percent / 100f, batteryColor, height = 6.dp, segments = 6)
-                }) else null,
+                sub = totals?.descentM?.let { "Спуск ${Fmt.num(it, 0)} м" }.orEmpty(),
             )
         }
         Row(row, horizontalArrangement = spacing) {
             StatTile(
                 Icons.Filled.Speed, "Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure,
                 Modifier.weight(1f).fillMaxHeight(),
-                sub = "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч",
+                sub = if (trend.isFinite()) "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч" else "",
                 sub2 = if (trend <= -3.0) "к непогоде" else "",
                 subColor = Palette.Pressure,
             )
@@ -491,14 +519,14 @@ private fun SensorReadouts(status: DeviceStatus, startPressure: Double?, live: B
         Row(row, horizontalArrangement = spacing) {
             StatTile(
                 Icons.AutoMirrored.Filled.DirectionsWalk, "Шаги", status.steps.toString(), "", Palette.Geo,
-                Modifier.weight(1f).fillMaxHeight(), sub = if (details) "Позиция · ${status.positionSource.title}" else "",
+                Modifier.weight(1f).fillMaxHeight(), sub = "Позиция · ${status.positionSource.title}",
             )
             StatTile(
                 Icons.Filled.Speed, "Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
                 Modifier.weight(1f).fillMaxHeight(),
                 sub = if (moving && status.positionSource == PositionSource.GPS && gps.speedKmh >= 1 && gps.courseDeg.isFinite() && !gps.spoof && !gps.uncertain) {
-                    "курс GPS ${Fmt.compass(gps.courseDeg)} ${gps.courseDeg.toInt()}°"
-                } else if (details) "Курс GPS —" else "",
+                    "Курс ${Fmt.compass(gps.courseDeg)} ${gps.courseDeg.toInt()}°"
+                } else "",
             )
         }
     }

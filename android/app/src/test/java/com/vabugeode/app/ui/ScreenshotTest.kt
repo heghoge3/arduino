@@ -797,19 +797,13 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(13_000)
         compose.onNodeWithText("Заряд 12 % →").assertIsDisplayed()
         compose.onNodeWithContentDescription("Предупреждение устройства").assertExists()
+        compose.onNodeWithText("Заряд: 12 %").assertIsDisplayed()
         capture("home-gadget-warning")
         compose.runOnIdle { vm.repo.status.value = healthy }
         compose.mainClock.advanceTimeBy(250)
-        compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("Подробнее").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Позиция · ", substring = true).performScrollTo().assertIsDisplayed()
-        capture("home-sensors-expanded")
-        compose.onNodeWithText("Свернуть").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Позиция · ", substring = true).assertDoesNotExist()
-        compose.mainClock.autoAdvance = false
-        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Подробнее").assertDoesNotExist()
+        compose.onNodeWithText("НАБОР").assertExists()
+        compose.onNodeWithText("Позиция · ", substring = true).assertExists()
         compose.onNodeWithText("Устройство").performClick()
         shot("device-indicators")
         compose.onNodeWithText("На связи").assertExists()

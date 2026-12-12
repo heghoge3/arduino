@@ -182,7 +182,9 @@ internal fun reviewHike(
     )
 }
 
-private fun reviewAltitude(track: List<TrackPoint>, startMs: Long, endMs: Long): AltitudeReview {
+internal fun reviewAltitude(
+    track: List<TrackPoint>, startMs: Long, endMs: Long, includeSamples: Boolean = true,
+): AltitudeReview {
     val pressure = hikeStartPressure(track, startMs)
     val samples = ArrayList<Pair<Long, Double>>()
     var ascent = 0.0
@@ -205,7 +207,7 @@ private fun reviewAltitude(track: List<TrackPoint>, startMs: Long, endMs: Long):
             point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)
         if (gap || !altitude.isFinite()) endSegment()
         if (!altitude.isFinite()) continue
-        samples += point.tsUtcMs to altitude
+        if (includeSamples) samples += point.tsUtcMs to altitude
         if (anchor.isNaN()) {
             anchor = altitude
             extreme = altitude
