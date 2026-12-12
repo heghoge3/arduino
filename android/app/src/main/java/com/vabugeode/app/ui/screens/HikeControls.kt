@@ -95,6 +95,11 @@ internal fun HikeControls(
     } else if (compactOnHome && (phase == HikeStateMsg.ACTIVE || legacyRecording)) {
         val online = fresh && link == LinkState.CONNECTED && (confirmed || legacyRecording)
         val issue = issues.firstOrNull().takeIf { online }
+        val battery = status?.power?.takeIf { it.batteryKnown }
+        val warning = when (issue?.key) {
+            "battery-low", "battery-critical" -> battery?.let { "Заряд ${it.percent} %" } ?: issue.title
+            else -> issue?.title
+        }
         val recordingUncertain = issues.any { it.recordingUncertain }
         val recording = online && status?.recording == true && !recordingUncertain
         Column {
@@ -107,7 +112,7 @@ internal fun HikeControls(
                     recording -> "Идёт запись"
                     else -> "Запись не подтверждена"
                 },
-                subtitle = null,
+                subtitle = warning,
                 lamp = issue?.color ?: when {
                     recording -> Palette.Good
                     online && paused -> Palette.Warn
@@ -229,9 +234,10 @@ private fun CompactHikeHeader(
                     Text(title, style = if (tight) titleStyle.copy(fontSize = compactTitle) else titleStyle, color = Palette.Text)
                     val subtitleStyle = if (narrow || onPause != null) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (subtitle != null) Text(subtitle, style = subtitleStyle, color = Palette.TextDim)
-                        if (onOpenGadget != null) {
-                            Text("Устройство →", style = MaterialTheme.typography.labelMedium, color = lamp)
+                        if (subtitle != null) {
+                            val link = onOpenGadget != null
+                            Text(if (link) "$subtitle →" else subtitle, style = subtitleStyle,
+                                color = if (link) lamp else Palette.TextDim)
                         }
                     }
                 }

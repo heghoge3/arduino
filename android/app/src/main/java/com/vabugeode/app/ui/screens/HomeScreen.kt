@@ -15,6 +15,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -191,7 +192,7 @@ private fun HikeDisplay(
             HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, "Пройдено")
             HikeDisplayValue(
                 distance?.let { Fmt.num(it) } ?: "—",
-                reserve = "00,0", animate = false, unit = if (distance != null) "км" else "",
+                reserve = "00,0", stale = !live, animate = false, unit = if (distance != null) "км" else "",
             )
             HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
             Row(
@@ -205,9 +206,9 @@ private fun HikeDisplay(
                     maxLines = 1, softWrap = false,
                 )
             }
-            if (!live && now > 0) {
+            if (!live) {
                 Text(
-                    "Замер в ${Fmt.time(now)}", Modifier.padding(top = 5.dp),
+                    if (now > 0) "Было в ${Fmt.time(now)}" else "Нет свежих данных", Modifier.padding(top = 5.dp),
                     style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
                 )
             }
@@ -216,7 +217,7 @@ private fun HikeDisplay(
             HikeDisplayLabel(Icons.Filled.Thermostat, if (climate == null) "Температура" else "В камере")
             HikeDisplayValue(
                 temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
-                reserve = "−00,0°", animate = live && !paused,
+                reserve = "−00,0°", stale = !live, animate = live && !paused,
             )
             if (climate != null) {
                 Text("Замеры похода ↓", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
@@ -234,7 +235,7 @@ private fun HikeDisplay(
             Spacer(Modifier.height(4.dp))
             LineChart(
                 series = listOf(ChartSeries(recent, tempColor, "t")),
-                modifier = Modifier.fillMaxWidth().height(88.dp),
+                modifier = Modifier.fillMaxWidth().height(88.dp).alpha(if (live) 1f else .62f),
                 sun = sun, showAxes = false, interactive = false, showBackground = false,
                 bands = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } },
                 recentScale = RecentChartScale(
@@ -288,7 +289,7 @@ private fun HikeDisplayLabel(icon: ImageVector, label: String) {
 }
 
 @Composable
-internal fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, unit: String = "") {
+internal fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, unit: String = "", stale: Boolean = false) {
     val style = MaterialTheme.typography.displayLarge
     val unitStyle = MaterialTheme.typography.labelLarge.copy(color = Palette.TextDim)
     val unitText = if (unit.isNotEmpty()) "\u00A0$unit" else ""
@@ -327,7 +328,7 @@ internal fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, 
         Text(
             digits,
             style = style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale),
-            color = lerp(Palette.Text, Palette.Geo, 0.55f),
+            color = if (stale) Palette.TextDim else lerp(Palette.Text, Palette.Geo, 0.55f),
             maxLines = 1,
             softWrap = false,
         )
@@ -515,7 +516,7 @@ internal fun HomeConnectionStatus(
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-            if (statusTimeMs != null) {
+            if (statusTimeMs != null && statusTimeMs > 0) {
                 Text(
                     "Последние данные · ${Fmt.dayMonth(statusTimeMs)}, ${Fmt.time(statusTimeMs)}",
                     style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,

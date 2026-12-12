@@ -780,15 +780,15 @@ class ScreenshotTest {
             vm.repo.status.value = healthy.copy(power = healthy.power.copy(percent = 12), lowBattery = true)
         }
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Устройство →").assertDoesNotExist()
+        compose.onNodeWithText("Заряд 12 % →").assertDoesNotExist()
         compose.runOnIdle { vm.repo.status.value = healthy }
         compose.mainClock.advanceTimeBy(13_000)
-        compose.onNodeWithText("Устройство →").assertDoesNotExist()
+        compose.onNodeWithText("Заряд 12 % →").assertDoesNotExist()
         compose.runOnIdle {
             vm.repo.status.value = healthy.copy(power = healthy.power.copy(percent = 12), lowBattery = true)
         }
         compose.mainClock.advanceTimeBy(13_000)
-        compose.onNodeWithText("Устройство →").assertIsDisplayed()
+        compose.onNodeWithText("Заряд 12 % →").assertIsDisplayed()
         compose.onNodeWithContentDescription("Предупреждение устройства").assertExists()
         capture("home-gadget-warning")
         compose.runOnIdle { vm.repo.status.value = healthy }
@@ -813,10 +813,12 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Критическая проблема устройства").assertDoesNotExist()
         compose.onNodeWithText("Главная").performClick()
         shot("home-gadget-offline")
+        compose.onNodeWithText("Было в ", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("SD недоступна →").assertDoesNotExist()
         compose.onNodeWithText("Переподключаемся…").assertIsDisplayed()
         compose.onNodeWithText("НЕТ СВЯЗИ").assertIsDisplayed()
         compose.onNodeWithText("GPS: нет связи").assertIsDisplayed()
-        compose.onNodeWithText("Устройство →").assertDoesNotExist()
+        compose.onNodeWithText("Заряд 12 % →").assertDoesNotExist()
     }
 
     private fun captureMotionReadout(vm: AppViewModel, minutes: Int, mode: PowerMode, name: String) {
@@ -1312,9 +1314,9 @@ class ScreenshotTest {
         compose.onNodeWithText("Запись не подтверждена").assertIsDisplayed()
         compose.onNodeWithText("Состояние похода сохранено").assertDoesNotExist()
         compose.onNodeWithContentDescription("Критическая проблема устройства").assertExists()
-        compose.onNodeWithText("SD недоступна").assertDoesNotExist()
+        compose.onNodeWithText("SD недоступна →").assertIsDisplayed()
         capture(name)
-        compose.onNodeWithText("Устройство →").performClick()
+        compose.onNodeWithText("SD недоступна →").performClick()
         // shot() advances the demo by six seconds, which can expire the status
         // snapshot while its replacement is still in the transport queue.
         compose.waitUntil(5_000) {
