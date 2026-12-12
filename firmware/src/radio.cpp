@@ -281,9 +281,12 @@ bool sendEvent(const uint8_t* data, size_t len) {
   if (!secured() || !g_event || g_conn == 0xFFFF) return false;
   // Уведомление напрямую через стек, чтобы знать, ушло ли оно: при выгрузке пачкой буферы NimBLE
   // кончаются, и notify() молча теряет пакеты. Несколько коротких попыток, потом — false
+  const uint32_t epoch = g_clientEpoch;
+  const uint16_t conn = g_conn;
   for (int attempt = 0; attempt < 5; attempt++) {
+    if (g_clientEpoch != epoch || !secured()) return false;
     os_mbuf* om = ble_hs_mbuf_from_flat(data, len);
-    if (om && ble_gatts_notify_custom(g_conn, g_event->getHandle(), om) == 0) return true;
+    if (om && ble_gatts_notify_custom(conn, g_event->getHandle(), om) == 0) return true;
     // om при ошибке стек освобождает сам
     delay(10);
   }

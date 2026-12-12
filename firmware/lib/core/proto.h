@@ -30,6 +30,7 @@ enum Msg : uint8_t {
   MSG_LOG = 0x09,
   MSG_HIKE_RESULT = 0x0A,
   MSG_HIKE_STATE = 0x0B,
+  MSG_ARCHIVE = 0x0C,
 };
 
 // Команды телефона
@@ -65,6 +66,7 @@ enum CmdCode : uint8_t {
   CMD_GET_HIKE_END=0x1D,
   CMD_PHONE_POS_V2=0x1E,
   CMD_HIKE_TARGET=0x1F,
+  CMD_ARCHIVE = 0x20,  // archive_sync.h handles the tokenized request before decodeCommand
 };
 
 enum AckResult : uint8_t {

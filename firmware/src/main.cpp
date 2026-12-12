@@ -12,10 +12,12 @@
 #include <math.h>
 
 #include "app.h"
+#include "archive_sync.h"
 #include "backlight.h"
 #include "blacklist_defaults.h"
 #include "clock.h"
 #include "config.h"
+#include "current_sync.h"
 #include "dlog.h"
 #include "gps.h"
 #include "gps_override.h"
@@ -88,11 +90,7 @@ bool g_sliderHoldReleased=false;
 bool measurementsPaused() { return H.phase==hike::ACTIVE && !P.recording; }
 
 // Синхронизация: идёт порциями в цикле, чтобы не блокировать остальное
-struct SyncJob {
-  bool active = false;
-  uint8_t what = 0;
-  uint32_t idx = 0, end = 0, sent = 0;
-};
+archivesync::Job g_archive;
 SyncJob g_sync;
 // Ожидающие — по одной на вид (точки, метки, журнал): повторный запрос того же вида заменяет старый,
 // другие виды не вытесняет (раньше запрос журнала мог вытеснить метки, пока шёл длинный трек)
@@ -251,7 +249,7 @@ void onClockJump(int32_t d) {
   P.spoof.shiftTime(d);
   // Записанное с включения по неверным часам — туда же (иначе в приложении данные «из будущего»,
   // а докачка «с последней точки» пропускает новые). Телефон шлёт время первой командой, до докачки
-  if ((d > 60 || d < -60) && g_shiftFromPoint != NO_SHIFT) {
+  if (H.phase != hike::ENDED && (d > 60 || d < -60) && g_shiftFromPoint != NO_SHIFT) {
     ensureStorage();  // после сна SD ещё может быть не открыта: иначе старые точки не сдвинутся
     storage::shiftTimes(g_shiftFromPoint, g_shiftFromMark, d);
     proto::Point p;
@@ -933,6 +931,10 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
   ensureStorage();
   if (!storage::sdOk() || g_sdError) return proto::ACK_BUSY;
   if (action==hike::START) {
+    if (!storage::ensureArchiveReserve()) {
+      LOGW(M_SD,"Недостаточно места для нового похода");
+      return proto::ACK_BUSY;
+    }
     // Preserve the previous completion before moving on to a new ID.
     if (H.phase==hike::ENDED && !storage::saveCompletion(H.id,&H,sizeof(H))) return proto::ACK_BUSY;
     if (!storage::prepareHike(newId)) { storage::openHike(H.id); return proto::ACK_BUSY; }
@@ -950,6 +952,7 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     if (action==hike::RESUME) logPoint(false,true);
     flushCamp();
     if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
+    if (action == hike::FINISH && !storage::verifyClosedCheckpoint()) return proto::ACK_BUSY;
   }
   if (!saveLifecycle(next)) return proto::ACK_BUSY;
   if (action==hike::START) {
@@ -984,6 +987,7 @@ void startSync(uint8_t what, uint32_t since) {
   SyncJob j;
   j.active = true;
   j.what = what;
+  j.epoch = radio::clientEpoch();
   if (what == proto::CMD_SYNC_TRACK) {
     j.idx = storage::firstPointSince(since);
     j.end = storage::pointCount();
@@ -995,15 +999,31 @@ void startSync(uint8_t what, uint32_t since) {
     j.idx = storage::firstMarkSince(since);
     j.end = storage::markCount();
   }
+  if (what != proto::CMD_SYNC_LOG) {
+    // Still deliver available PSRAM data, but never certify a partial SD snapshot.
+    j.checkSnapshot(!g_sdError && !P.campN && (!P.hikeStart || storage::verifyClosedCheckpoint()));
+  }
   if (g_sync.active) g_syncWait[syncSlot(what)] = j;
   else g_sync = j;
 }
 
-void pumpSync() {
-  if (!g_sync.active) return;
-  if (!radio::secured()) {
+void discardStaleTransfers() {
+  const uint32_t epoch = radio::clientEpoch();
+  if (!radio::secured() || !g_archive.belongsTo(epoch)) g_archive.cancel();
+  if (!radio::secured() || g_sync.epoch != epoch) {
     g_sync.active = false;
     for (SyncJob& w : g_syncWait) w.active = false;
+  }
+}
+
+void pumpSync() {
+  if (!g_sync.active) {
+    if (g_archive.active()) {
+      ensureStorage();
+      g_archive.pump(H, [](const uint8_t* bytes, size_t length) {
+        return g_archive.belongsTo(radio::clientEpoch()) && radio::sendEvent(bytes, length);
+      });
+    }
     return;
   }
   uint8_t b[96];
@@ -1020,15 +1040,13 @@ void pumpSync() {
       proto::Mark m;
       if (storage::readMark(g_sync.idx, m)) n = proto::encodeMark(m, b, sizeof(b));
     }
-    if (n) {
-      if (!radio::sendEvent(b, n)) break;  // буферы BLE заняты — эту же запись в следующий раз
-      g_sync.sent++;
-    }
-    g_sync.idx++;
+    if (g_sync.epoch != radio::clientEpoch() || !g_sync.push(b, n, radio::sendEvent)) break;
   }
   if (g_sync.idx >= g_sync.end) {
     // SYNC_DONE тоже не терять: без него приложение считает, что выгрузка ещё идёт
-    if (!radio::sendEvent(b, proto::encodeSyncDone(g_sync.what, g_sync.sent, b, sizeof(b)))) return;
+    if (g_sync.epoch != radio::clientEpoch() ||
+        !radio::sendEvent(b, proto::encodeSyncDone(g_sync.what, g_sync.doneCount(), b, sizeof(b)))) return;
+    if (g_sync.failed) LOGW(M_SD,"Неполная выгрузка 0x%02X",g_sync.what);
     if (g_sync.what != proto::CMD_SYNC_LOG || g_sync.sent) LOGD(M_BLE, "выгрузка 0x%02X: %lu записей", g_sync.what, (unsigned long)g_sync.sent);
     g_sync.active = false;
     for (SyncJob& w : g_syncWait) {
@@ -1048,7 +1066,7 @@ void pumpSync() {
 // ---------------------------------------------------------------------------
 
 ota::Conditions otaConditions(){
- bool syncing=g_sync.active;for(const auto& job:g_syncWait)syncing|=job.active;
+ bool syncing=g_sync.active || g_archive.active();for(const auto& job:g_syncWait)syncing|=job.active;
  ota::Conditions c;c.idle=(H.phase==hike::IDLE||H.phase==hike::ENDED)&&!P.recording&&!syncing;
  c.storage=storage::sdOk()&&!g_sdError&&!P.campN;c.on=powergate::switchOn()&&!g_sliderOff.busy();
  c.powerKnown=N.pwr.batteryKnown()&&isfinite(N.pwr.voltage);c.voltage=N.pwr.voltage;c.percent=N.pwr.pct;return c;
@@ -1056,6 +1074,12 @@ ota::Conditions otaConditions(){
 
 void handleCommand(const uint8_t* data, size_t len) {
   radio::touch();
+  if (len >= 2 && data[0] == proto::VERSION && data[1] == proto::CMD_ARCHIVE) {
+    if (radio::secured() && !ota::exclusive() && !g_sliderOff.busy() &&
+        (!powergate::sliderProfile() || powergate::switchOn()))
+      g_archive.accept(data, len, radio::clientEpoch());
+    return;  // Tokenized archive replies replace the generic ACK.
+  }
   if(!powergate::sliderProfile()||powergate::switchOn()){
     if(ota::handle(data,len,otaConditions()))return;
   }
@@ -1141,7 +1165,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       break;
     case proto::CMD_DELETE_HIKE:
       if (!c.time) { res = proto::ACK_BAD_ARGS; break; }
-      if (g_sync.active || c.time == P.hikeStart) { res = proto::ACK_BUSY; break; }
+      if (!hike::valid(H) || g_sync.active || g_archive.active() || c.time == P.hikeStart || c.time == H.id) { res = proto::ACK_BUSY; break; }
       ensureStorage();
       if (!storage::deleteHike(c.time)) res = proto::ACK_BUSY;
       break;
@@ -1294,6 +1318,7 @@ void handleButton(ui::Button e) {
       if(!powergate::available() || powergate::sliderProfile())break;
       if(e==ui::Button::POWER_FINISH && (H.phase==hike::ACTIVE||H.phase==hike::RECOVERY)){
         if(changeHike(hike::FINISH,H.id,H.revision,esp_random()|1u)!=proto::ACK_OK){ui::hikeResult(false);break;}
+        sendInfo();  // Best effort now. The durable end remains discoverable after power-up.
       }else{
         bool syncing=g_sync.active;
         for(const auto& job:g_syncWait)syncing|=job.active;
@@ -1302,6 +1327,7 @@ void handleButton(ui::Button e) {
         flushCamp();
         if(g_sdError||P.campN){ui::hikeResult(false);break;}
       }
+      g_archive.cancel();
       P.recording=false;flushLog();
       ui::splash("Отпустите кнопки");
       uint32_t releasedAt=millis();
@@ -1912,6 +1938,7 @@ bool serviceSliderOff(uint32_t ms){
   }
   if(!g_sliderQuiesced){
     g_sliderQuiesced=true;
+    g_archive.cancel();
     g_sync.active=false;for(auto& job:g_syncWait)job.active=false;
     radio::disconnect();radio::shutdown();
     ui::splash("Сохранение перед OFF");
@@ -1958,8 +1985,10 @@ uint8_t buildChecks(proto::Check* c) {
   else if (!pr.bmeIdOk) c[n++] = {5, 2, 2, pr.bmeAddr};
   else c[n++] = {5, 0, 0, pr.bmeAddr};
   if (!storage::sdOk() || g_sdError) c[n++] = {6, 2, 9, 0};
-  else if (storage::freeMb() < 100) c[n++] = {6, 1, 10, 0};
-  else c[n++] = {6, 0, 0, 0};
+  else {
+    uint8_t pressure = storage::archivePressure();
+    c[n++] = {6, pressure, (uint8_t)(pressure ? 10 : 0), 0};
+  }
   if (!gps::isOn()) c[n++] = {7, 0, 7, 0};
   else if (gps::onSeconds() > 5 && !gps::alive()) c[n++] = {7, 2, 4, 0};
   else if (N.spoof) c[n++] = {7, 1, 5, 0};
@@ -2168,6 +2197,7 @@ void setup() {
 void loop() {
   uint32_t ms = millis();
   if(serviceSliderOff(ms))return;
+  discardStaleTransfers();
   // Долгие итерации цикла: SD, BLE или датчик подвисли
   static uint32_t prevLoop = 0;
   if (prevLoop) {
@@ -2226,7 +2256,17 @@ void loop() {
   uint8_t cmd[247];
   size_t len;
   while (radio::popCommand(cmd, len)) handleCommand(cmd, len);
-  if(!ota::exclusive())pumpSync();
+  discardStaleTransfers();
+  if(!ota::exclusive()) {
+    pumpSync();
+    static uint32_t checkedAt = 0;
+    if (H.phase == hike::ACTIVE && g_storageReady && !g_sync.active && !g_archive.active() &&
+        ms - checkedAt >= 60000) {
+      checkedAt = ms;
+      if (storage::sdOk() && storage::archivePressure() == 2 && !storage::ensureArchiveReserve())
+        LOGW(M_SD,"Мало места на SD, нет подтверждённых копий для очистки");
+    }
+  }
   radio::poll();
   console();
 
