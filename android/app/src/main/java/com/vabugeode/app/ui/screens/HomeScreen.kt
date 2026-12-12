@@ -106,7 +106,14 @@ internal fun HomeScreen(
                 style = MaterialTheme.typography.labelMedium)
         }
         val forecast by vm.weather.collectAsStateWithLifecycle()
-        HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast)
+        val simulation by vm.climate.collectAsStateWithLifecycle()
+        val climate = simulation.takeIf { source == Source.EMULATOR }
+        if (climate != null) {
+            TextButton(onClick = { vm.climate.value = null }) {
+                Text("Камера · ${climate.temperature} °C   ×   Выключить", color = Palette.Warn)
+            }
+        }
+        HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate)
         GpsSummary(st, live, paused, lifecycle?.phase)
         WeatherPanel(vm)
         SensorReadouts(st, startPressure)
@@ -125,6 +132,7 @@ private fun HikeDisplay(
     paused: Boolean,
     strideMeters: Double,
     forecast: Weather.Forecast?,
+    climate: Climate?,
 ) {
     val now = st.timeUtcMs
     val temp = st.env.tempRaw
@@ -169,7 +177,7 @@ private fun HikeDisplay(
     val rule = Palette.Geo.copy(alpha = 0.17f)
     Row(
         Modifier.fillMaxWidth().recessedDisplay()
-            .then(homeGlass(sun, now, temp, live, forecast))
+            .then(homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate))
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .drawBehind {
                 val x = (size.width - gutter.toPx()) * distanceWidth + gutter.toPx() / 2

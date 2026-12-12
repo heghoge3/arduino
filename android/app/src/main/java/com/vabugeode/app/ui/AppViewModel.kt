@@ -221,6 +221,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Прогноз погоды для места телефона: последний скачанный (в походе интернета может не быть) */
     val weather = MutableStateFlow(com.vabugeode.app.data.Weather.cached(app))
+    internal val climate = MutableStateFlow<com.vabugeode.app.ui.screens.Climate?>(null)
+    internal var lastClimate = com.vabugeode.app.ui.screens.Climate()
 
     init {
         viewModelScope.launch {

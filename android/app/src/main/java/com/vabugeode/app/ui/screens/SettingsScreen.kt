@@ -137,6 +137,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
         if (source == Source.GADGET) {
             LinkPanel(vm)
         } else {
+            ClimateChamber(vm)
             EmulatorPanel(vm)
         }
         OfflineMapsPanel()
