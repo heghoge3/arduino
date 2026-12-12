@@ -12,6 +12,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.TextButton
@@ -30,7 +36,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -73,7 +82,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             isError = radius == null,
                             supportingText = { Text("От 0,2 до 100 км. Радиус — половина диаметра.") })
-                        Text("В прошивке 0.1.25 и новее это диагностическая область, а не запрет координат. Старые прошивки продолжают её блокировать.")
+                        Text("С версии 0.1.25 прибор помечает координаты в этой области для проверки. Старые прошивки их блокируют.")
                     }
                 },
                 confirmButton = { TextButton(enabled = radius != null, onClick = {
@@ -100,7 +109,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
     ) {
         Spacer(Modifier.height(4.dp))
         val source by vm.link.source.collectAsStateWithLifecycle()
-        if(source==Source.GADGET)OtaPanel(vm)
+        val ota by vm.repo.ota.state.collectAsStateWithLifecycle()
         Panel {
             SectionLabel("Источник данных")
             Spacer(Modifier.height(8.dp))
@@ -108,6 +117,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
                 Source.entries.forEachIndexed { index, s ->
                     SegmentedButton(
                         selected = source == s,
+                        enabled = !ota.busy,
                         onClick = { vm.link.setSource(s) },
                         shape = SegmentedButtonDefaults.itemShape(index, Source.entries.size),
                     ) { Text(s.title) }
@@ -115,25 +125,34 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             }
             Spacer(Modifier.height(6.dp))
             Text(
-                if (source == Source.GADGET) "Подключение к устройству по Bluetooth."
-                else "Виртуальное устройство внутри приложения — для проверки без железа.",
+                when {
+                    ota.busy -> "Дождитесь окончания обновления прошивки."
+                    source == Source.GADGET -> "Связь с прибором по Bluetooth."
+                    else -> "Учебный поход без прибора. Достижения не начисляются."
+                },
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
             )
         }
-        // Только то, что относится к выбранному источнику
         if (source == Source.GADGET) {
             LinkPanel(vm)
-            WatchPanel(vm) { guide = true }
         } else {
             EmulatorPanel(vm)
         }
         OfflineMapsPanel()
 
+        if (source == Source.GADGET) {
+            WatchPanel(vm) { guide = true }
+            CompassPanel(vm)
+            OtaPanel(vm)
+        }
+
         Panel {
-            SectionLabel("Известные области аномалий GPS")
+            var showAreas by rememberSaveable { mutableStateOf(false) }
+            Disclosure("Аномалии GPS", showAreas) { showAreas = !showAreas }
+            if (!showAreas) return@Panel
             Spacer(Modifier.height(4.dp))
             Text(
-                "Области вокруг ложных точек GPS. Позиции внутри круга помечаются как подозрительные. Диаметр — полная ширина круга.",
+                "В этих областях прибор проверяет координаты на возможную подмену.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
             )
             Spacer(Modifier.height(6.dp))
@@ -152,10 +171,8 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
                     }) { Text("Изменить диаметр") }
                 }
             }
-            Text("Сохраняется на телефоне. Передаётся подключённому устройству или при следующем подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
+            Text("Изменения сохраняются в телефоне и передаются прибору при подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
         }
-
-        if (source == Source.GADGET) CompassPanel(vm)
 
         if (source == Source.GADGET) Panel {
             SectionLabel("Запись")
@@ -183,12 +200,7 @@ internal fun EmulatorPanel(vm: AppViewModel) {
     val restMode by vm.demo.restMode.collectAsStateWithLifecycle()
     Panel(accent = Palette.Geo) {
         SectionLabel("Эмулятор V2", color = Palette.Geo)
-        Spacer(Modifier.height(6.dp))
-        Text(
-            "Шлёт байты по тому же протоколу, что и прошивка, а приложение их разбирает. Сценарий: поход под Петербургом, закат, стоянки, потеря сигнала в здании, подмена GPS.",
-            style = MaterialTheme.typography.bodyMedium, color = Palette.Text,
-        )
-        Spacer(Modifier.height(12.dp))
+        Spacer(Modifier.height(8.dp))
         Text("Скорость времени", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         Spacer(Modifier.height(6.dp))
         val options = listOf(1, 10, 30, 120)
@@ -236,13 +248,85 @@ internal fun EmulatorPanel(vm: AppViewModel) {
         val sdFailed by vm.demo.sdFailed.collectAsStateWithLifecycle()
         val powered by vm.demo.powered.collectAsStateWithLifecycle()
         val lost by vm.demo.loseNextReply.collectAsStateWithLifecycle()
-        Text("Это виртуальный прибор. Начало и завершение — обычными кнопками приложения. Сценарии ниже влияют только на эмулятор.",color=Palette.TextDim)
-        OutlinedButton(onClick={ vm.demo.reboot();vm.repo.connect() },modifier=Modifier.fillMaxWidth()) { Text(if(powered)"Сбой и перезапуск прибора" else "Включить виртуальный прибор") }
-        OutlinedButton(onClick={ vm.demo.setSdFailure(!sdFailed);vm.repo.refreshInfo() },modifier=Modifier.fillMaxWidth()) { Text(if(sdFailed)"Восстановить SD" else "Смоделировать ошибку SD") }
-        OutlinedButton(onClick={vm.demo.loseNextReply.value=!lost},modifier=Modifier.fillMaxWidth()) { Text(if(lost)"Потеря ответа включена — отменить" else "Потерять ответ следующей команды похода") }
-        OutlinedButton(onClick={vm.repo.disconnect()},modifier=Modifier.fillMaxWidth()) { Text("Разорвать связь с телефоном") }
-        OutlinedButton(onClick={vm.demo.losePower()},modifier=Modifier.fillMaxWidth()) { Text("Внезапное отключение / разрядка") }
-        OutlinedButton(onClick={vm.demo.shutdown(false)},modifier=Modifier.fillMaxWidth()) { Text("Выключить, оставив поход незавершённым") }
-        OutlinedButton(onClick={vm.demo.shutdown(true)},modifier=Modifier.fillMaxWidth()) { Text("Завершить поход и выключить") }
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        HorizontalDivider(color = Palette.Outline)
+        Disclosure("Проверка сбоев", expanded) { expanded = !expanded }
+        if (!powered || sdFailed || lost) {
+            val active = listOfNotNull(
+                "прибор выключен".takeIf { !powered },
+                "ошибка SD".takeIf { sdFailed },
+                "потеря ответа".takeIf { lost },
+            )
+            Text(active.joinToString(" · "), style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
+        }
+        if (!expanded) return@Panel
+        Text(
+            "Только для эмулятора. При отключении запись учебного похода прервётся.",
+            style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
+        )
+        var confirmFinish by rememberSaveable { mutableStateOf(false) }
+        var failed by rememberSaveable { mutableStateOf(false) }
+        if (confirmFinish) {
+            AlertDialog(
+                onDismissRequest = { confirmFinish = false },
+                title = { Text("Завершить учебный поход?") },
+                text = { Text("Эмулятор сохранит поход и выключится.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        confirmFinish = false
+                        failed = !vm.demo.shutdown(true)
+                    }) { Text("Завершить и выключить") }
+                },
+                dismissButton = { TextButton(onClick = { confirmFinish = false }) { Text("Отмена") } },
+            )
+        }
+        OutlinedButton(
+            onClick = {
+                failed = false
+                vm.demo.reboot()
+                vm.repo.connect()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (powered) "Сбой и перезапуск прибора" else "Включить виртуальный прибор") }
+        OutlinedButton(
+            onClick = {
+                failed = false
+                vm.demo.setSdFailure(!sdFailed)
+                vm.repo.refreshInfo()
+            },
+            modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (sdFailed) "Восстановить SD" else "Смоделировать ошибку SD") }
+        OutlinedButton(
+            onClick = { vm.demo.loseNextReply.value = !lost }, modifier = Modifier.fillMaxWidth(),
+        ) { Text(if (lost) "Потеря ответа включена — отменить" else "Потерять ответ следующей команды похода") }
+        OutlinedButton(onClick = { vm.repo.disconnect() }, enabled = powered, modifier = Modifier.fillMaxWidth()) {
+            Text("Разорвать связь с телефоном")
+        }
+        OutlinedButton(onClick = { vm.demo.losePower() }, enabled = powered, modifier = Modifier.fillMaxWidth()) {
+            Text("Внезапное отключение / разрядка")
+        }
+        OutlinedButton(
+            onClick = { failed = !vm.demo.shutdown(false) }, enabled = powered, modifier = Modifier.fillMaxWidth(),
+        ) { Text("Выключить, оставив поход незавершённым") }
+        OutlinedButton(
+            onClick = { confirmFinish = true }, enabled = powered, modifier = Modifier.fillMaxWidth(),
+        ) { Text("Завершить поход и выключить") }
+        if (failed) {
+            Text("Не удалось сохранить поход. Проверьте SD эмулятора.", color = Palette.Warn)
+        }
+    }
+}
+
+/** Один переключатель на всю строку, включая стрелку. */
+@Composable
+private fun Disclosure(title: String, expanded: Boolean, onToggle: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
+            .clickable(role = Role.Button, onClick = onToggle),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(title, Modifier.weight(1f), color = Palette.Geo, style = MaterialTheme.typography.titleMedium)
+        Icon(if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore, null, tint = Palette.Geo)
     }
 }

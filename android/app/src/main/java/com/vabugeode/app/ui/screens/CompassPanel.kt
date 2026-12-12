@@ -24,15 +24,23 @@ fun CompassPanel(vm: AppViewModel) {
     val strideM = stride.replace(',', '.').toDoubleOrNull()?.takeIf { it.isFinite() && it in 0.30..1.50 }
     Panel(accent = Palette.Pdr) {
         SectionLabel("GPS и шаги", color = Palette.Pdr)
-        Text("Экономный режим: гироскоп и компас выключены. Шаги считаются при любом положении корпуса, обучение не требуется.", color=Palette.Text)
-        Text("Без GPS сохраняются шаги и датчики. Когда достоверная позиция вернётся, привязки соединятся пунктиром. Пунктир не показывает повороты внутри здания; расстояние оценивается по шагам.", color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
-        if (nav!=19) Text("Обновите устройство до прошивки 0.1.16",color=Palette.Pdr)
+        Spacer(Modifier.height(6.dp))
+        Text(
+            "Без GPS прибор оценивает путь по шагам. Пунктир соединяет известные позиции и не показывает повороты.",
+            color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium,
+        )
+        if (nav != null && nav != 19) Text("Для этого режима нужна прошивка 0.1.16 или новее.", color = Palette.Pdr)
         TextButton(onClick={advanced=!advanced}) { Text(if(advanced) "Скрыть дополнительные настройки" else "Дополнительные настройки") }
         if (advanced) {
+            Text(
+                "В экономном режиме гироскоп и компас выключены. Шаги считаются в любом положении прибора.",
+                color = Palette.TextDim, style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(value=stride,onValueChange={stride=it},label={Text("Длина одного шага, м (0,30–1,50)")},
                 keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),singleLine=true,isError=strideM==null,modifier=Modifier.fillMaxWidth())
             OutlinedButton(enabled=strideM!=null,onClick={vm.setPdrSettings((strideM!!*100).roundToInt(),settings.headingOffset10,settings.inverted)}) { Text("Сохранить длину шага") }
-            Text("Сохраняется на телефоне и передаётся при подключении. Километраж по шагам приблизительный.",color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
+            Text("Телефон передаст длину шага при подключении.",color=Palette.TextDim,style=MaterialTheme.typography.labelMedium)
         }
     }
 }

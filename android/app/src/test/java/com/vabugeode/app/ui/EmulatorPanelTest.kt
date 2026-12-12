@@ -29,12 +29,18 @@ class EmulatorPanelTest {
    val vm=AppViewModel(RuntimeEnvironment.getApplication())
    compose.setContent { VabuTheme { Column(Modifier.verticalScroll(rememberScrollState())) {EmulatorPanel(vm)} } }
    compose.onNodeWithText("ЭМУЛЯТОР V2").assertExists()
+   compose.onNodeWithText("Смоделировать ошибку SD").assertDoesNotExist()
+   compose.onNodeWithText("Проверка сбоев").performScrollTo().performClick()
    compose.onNodeWithText("Смоделировать ошибку SD").performScrollTo().performClick()
    compose.onNodeWithText("Восстановить SD").assertExists().performClick()
    compose.onNodeWithText("Потерять ответ следующей команды похода").performScrollTo().performClick()
    compose.onNodeWithText("Потеря ответа включена — отменить").assertExists().performClick()
    compose.onNodeWithText("Внезапное отключение / разрядка").assertExists()
-   compose.onNodeWithText("Завершить поход и выключить").assertExists()
+   compose.onNodeWithText("Завершить поход и выключить").performScrollTo().performClick()
+   compose.onNodeWithText("Завершить учебный поход?").assertIsDisplayed()
+   compose.onNodeWithText("Отмена").performClick()
+   compose.waitForIdle()
+   org.junit.Assert.assertTrue(vm.demo.powered.value)
    val view=compose.activity.window.decorView
    val image=Bitmap.createBitmap(view.width,view.height,Bitmap.Config.ARGB_8888)
    compose.runOnUiThread {view.draw(Canvas(image))}
