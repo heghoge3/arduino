@@ -90,8 +90,118 @@ class GadgetRow(
     val phoneAcc: Int? = null,
 )
 
+@Entity(tableName = "archive_sync", primaryKeys = ["device", "hike"])
+data class ArchiveRow(
+    val device: String,
+    val hike: Long,
+    val revision: Long,
+    val ended: Long,
+    val points: Int,
+    val marks: Int,
+    val received: Int,
+    val complete: Boolean,
+    val acknowledged: Boolean,
+)
+
+@Entity(tableName = "archive_stage", primaryKeys = ["device", "hike", "seq"])
+data class ArchiveRecord(
+    val device: String,
+    val hike: Long,
+    val seq: Int,
+    val kind: Int,
+    val recordKey: Long,
+    val anchor: Boolean,
+    val data: ByteArray,
+)
+
+@Entity(tableName = "archive_deletes", primaryKeys = ["device", "hike"])
+data class DeletionRow(
+    val device: String,
+    val hike: Long,
+    val sending: Boolean,
+    val deleted: Boolean,
+)
+
 @Dao
 interface StoreDao {
+    @Query("SELECT * FROM archive_deletes WHERE deleted=0")
+    fun pendingDeletions(): kotlinx.coroutines.flow.Flow<List<DeletionRow>>
+
+    @Query("SELECT * FROM archive_deletes WHERE device=:device AND hike=:hike")
+    suspend fun deletion(device: String, hike: Long): DeletionRow?
+
+    @Query("SELECT EXISTS(SELECT 1 FROM archive_deletes WHERE device=:device AND hike=:hike)")
+    suspend fun deletedForBackup(device: String, hike: Long): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun queueDeletion(row: DeletionRow)
+
+    @Query("DELETE FROM archive_deletes WHERE device=:device AND hike=:hike AND sending=0 AND deleted=0")
+    suspend fun cancelDeletion(device: String, hike: Long)
+
+    @Query("UPDATE archive_deletes SET sending=1 WHERE device=:device AND hike=:hike AND deleted=0 AND NOT EXISTS (SELECT 1 FROM achievement_selections WHERE device=:device AND hike=:hike AND enabled=1)")
+    suspend fun claimDeletion(device: String, hike: Long): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveDeletion(row: DeletionRow)
+
+    @Query("DELETE FROM achievement_selections WHERE device=:device AND hike=:hike")
+    suspend fun removeSelection(device: String, hike: Long)
+
+    @Transaction
+    suspend fun confirmDeletion(device: String, hike: Long) {
+        saveDeletion(DeletionRow(device, hike, sending=false, deleted=true))
+        removeSelection(device, hike)
+        deleteHike(device, hike)
+    }
+
+    @Query("SELECT * FROM archive_sync WHERE device=:device AND hike=:hike")
+    suspend fun archive(device: String, hike: Long): ArchiveRow?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveArchive(row: ArchiveRow)
+
+    @Insert
+    suspend fun stageRecords(rows: List<ArchiveRecord>)
+
+    @Query("DELETE FROM archive_stage WHERE device=:device AND hike=:hike")
+    suspend fun clearStage(device: String, hike: Long)
+
+    @Query("DELETE FROM archive_sync WHERE device=:device AND hike=:hike")
+    suspend fun clearArchive(device: String, hike: Long)
+
+    @Transaction
+    suspend fun savePage(row: ArchiveRow, records: List<ArchiveRecord>) {
+        if (row.received == records.size) clearStage(row.device, row.hike)
+        stageRecords(records)
+        saveArchive(row)
+    }
+
+    // Same-second manual anchors win over ordinary samples.
+    @Query("INSERT OR REPLACE INTO points(device,hike,ts,data) SELECT device,hike,recordKey,data FROM archive_stage WHERE device=:device AND hike=:hike AND kind=0 ORDER BY anchor,seq")
+    suspend fun publishPoints(device: String, hike: Long)
+
+    @Query("INSERT OR REPLACE INTO marks(device,hike,id,data) SELECT device,hike,recordKey,data FROM archive_stage WHERE device=:device AND hike=:hike AND kind=1 ORDER BY seq")
+    suspend fun publishMarks(device: String, hike: Long)
+
+    @Query("SELECT COUNT(*) FROM archive_stage WHERE device=:device AND hike=:hike")
+    suspend fun stagedCount(device: String, hike: Long): Int
+
+    @Query("SELECT COUNT(DISTINCT recordKey) FROM archive_stage WHERE device=:device AND hike=:hike AND kind=1")
+    suspend fun stagedMarks(device: String, hike: Long): Int
+
+    @Transaction
+    suspend fun publishArchive(row: ArchiveRow, state: HikeStateRow) {
+        check(row.received == row.points + row.marks && stagedCount(row.device, row.hike) == row.received)
+        check(stagedMarks(row.device, row.hike) == row.marks)
+        check(!deletedForBackup(row.device, row.hike))
+        publishPoints(row.device, row.hike)
+        publishMarks(row.device, row.hike)
+        putHikeState(state)
+        saveArchive(row.copy(complete=true))
+        clearStage(row.device, row.hike)
+    }
+
     @Query("INSERT OR IGNORE INTO achievement_selections(device,hike,enabled) SELECT :device,:hike,1 WHERE :device != 'virtual' AND EXISTS(SELECT 1 FROM points WHERE device=:device AND hike=:hike)")
     suspend fun includeAchievementHike(device: String, hike: Long)
 
@@ -176,6 +286,8 @@ interface StoreDao {
     @Transaction
     suspend fun deleteHike(device: String, hike: Long) {
         if (isAchievementHike(device, hike)) return
+        clearStage(device, hike)
+        clearArchive(device, hike)
         deletePoints(device, hike)
         deleteMarks(device, hike)
         deleteHikeName(device, hike)
@@ -292,9 +404,17 @@ val MIGRATION_5_6 = object : Migration(5, 6) {
     }
 }
 
+val MIGRATION_6_7 = object : Migration(6, 7) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS archive_sync (device TEXT NOT NULL, hike INTEGER NOT NULL, revision INTEGER NOT NULL, ended INTEGER NOT NULL, points INTEGER NOT NULL, marks INTEGER NOT NULL, received INTEGER NOT NULL, complete INTEGER NOT NULL, acknowledged INTEGER NOT NULL, PRIMARY KEY(device,hike))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS archive_stage (device TEXT NOT NULL, hike INTEGER NOT NULL, seq INTEGER NOT NULL, kind INTEGER NOT NULL, recordKey INTEGER NOT NULL, anchor INTEGER NOT NULL, data BLOB NOT NULL, PRIMARY KEY(device,hike,seq))")
+        db.execSQL("CREATE TABLE IF NOT EXISTS archive_deletes (device TEXT NOT NULL, hike INTEGER NOT NULL, sending INTEGER NOT NULL, deleted INTEGER NOT NULL, PRIMARY KEY(device,hike))")
+    }
+}
+
 @Database(
-    entities = [PointRow::class, MarkRow::class, GadgetRow::class, HikeRow::class, GadgetLogRow::class, AppLogRow::class, AchievementSelection::class, AchievementUnlock::class, HikeStateRow::class, HikePendingRow::class, TrackSyncRow::class],
-    version = 6,
+    entities = [PointRow::class, MarkRow::class, GadgetRow::class, HikeRow::class, GadgetLogRow::class, AppLogRow::class, AchievementSelection::class, AchievementUnlock::class, HikeStateRow::class, HikePendingRow::class, TrackSyncRow::class, ArchiveRow::class, ArchiveRecord::class, DeletionRow::class],
+    version = 7,
     exportSchema = false,
 )
 abstract class StoreDb : RoomDatabase() {
@@ -306,7 +426,7 @@ abstract class StoreDb : RoomDatabase() {
         /** Одна база на процесс: её пишут и экраны, и фоновое наблюдение */
         fun get(context: Context): StoreDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, StoreDb::class.java, "vabugeode.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                 .build().also { instance = it }
         }
     }
