@@ -141,6 +141,7 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             EmulatorPanel(vm)
         }
         OfflineMapsPanel()
+        BackupPanel()
 
         if (source == Source.GADGET) {
             WatchPanel(vm) { guide = true }
@@ -321,7 +322,7 @@ internal fun EmulatorPanel(vm: AppViewModel) {
 
 /** Один переключатель на всю строку, включая стрелку. */
 @Composable
-private fun Disclosure(title: String, expanded: Boolean, onToggle: () -> Unit) {
+internal fun Disclosure(title: String, expanded: Boolean, onToggle: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
             .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }

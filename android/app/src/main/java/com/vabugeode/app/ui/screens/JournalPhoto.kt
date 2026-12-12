@@ -24,14 +24,20 @@ import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-/** Store one user-selected document reference per personal hike, never the original bytes. */
-internal class JournalPhoto(context: Context, h: HikeSummary) {
+/** Gallery references belong to the user. Imported copies belong to the app. */
+internal class JournalPhoto(context: Context, device: String, hike: Long) {
+    constructor(context: Context, h: HikeSummary) : this(context, h.device, h.hike) {
+        require(!h.demo)
+    }
     private val prefs = context.getSharedPreferences("journal-photos", Context.MODE_PRIVATE)
     private val resolver = context.contentResolver
-    private val key = "${h.device}/${h.hike}"
-    init { require(!h.demo) }
+    private val contextPackage = context.packageName
+    private val key = "$device/$hike"
 
     fun read(): Uri? = prefs.getString(key, null)?.let(Uri::parse)
+
+    fun isImported(uri: Uri?) = uri != null && uri.authority == contextPackage + ".files" &&
+        uri.pathSegments.firstOrNull() == "restored-photos"
 
     // Serialized on the main thread. Acquire first so that a failed replacement leaves the old link intact.
     fun replace(uri: Uri?): Boolean {
@@ -46,6 +52,10 @@ internal class JournalPhoto(context: Context, h: HikeSummary) {
         }
         prefs.edit().putString(key, uri?.toString()).apply()
         if (old != null && old != uri && old.toString() !in prefs.all.values) {
+            if (isImported(old)) {
+                runCatching { resolver.delete(old, null, null) }
+                return true
+            }
             try {
                 resolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             } catch (_: SecurityException) {
@@ -91,7 +101,7 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
         AlertDialog(
             onDismissRequest = { detach = false },
             title = { Text("Убрать фото из похода?") },
-            text = { Text("Исходный файл останется на месте.") },
+            text = { Text(if (store.isImported(current)) "Фотография из копии будет удалена с телефона." else "Исходный файл останется на месте.") },
             confirmButton = {
                 TextButton(onClick = {
                     store.replace(null)
@@ -134,7 +144,7 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
                         } catch (_: RuntimeException) {
                             error = "Фото недоступно или нет приложения для просмотра."
                         }
-                    }) { Text("Открыть оригинал") }
+                    }) { Text(if (store.isImported(current)) "Открыть фото" else "Открыть оригинал") }
                     TextButton(onClick = { detach = true }) { Text("Убрать фото", color = Palette.BadText) }
                 }
             }
