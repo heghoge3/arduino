@@ -83,11 +83,18 @@ internal fun HikeControls(
         scope.launch { repo.changeHike(command, expected) }
     }
     if (phase == null && !legacyRecording && !busy && !pending && !unsupported) return
-    if (compactOnHome && phase == HikeStateMsg.ENDED && confirmed && !busy && !pending) {
+    val idle = phase == HikeStateMsg.IDLE
+    if (compactOnHome && (idle || phase == HikeStateMsg.ENDED) && confirmed && !busy && !pending && !unsupported) {
+        val issue = issues.firstOrNull().takeIf { idle && fresh && link == LinkState.CONNECTED }
         CompactHikeHeader(
-            title = "Поход завершён",
-            subtitle = state?.endedAt?.takeIf { it > 0 }?.let { Fmt.dateTime(it * 1000) },
-            lamp = Palette.Geo,
+            title = when {
+                !idle -> "Поход завершён"
+                stats.syncing -> "Синхронизация"
+                else -> "Ожидание"
+            },
+            subtitle = if (idle) issue?.title else state?.endedAt?.takeIf { it > 0 }?.let { Fmt.dateTime(it * 1000) },
+            lamp = issue?.color ?: Palette.Geo,
+            onOpenGadget = onOpenGadget?.takeIf { issue != null },
             starting = true,
             enabled = enabled,
             onAction = { sendAction(HikeStateMsg.START) },
@@ -244,11 +251,24 @@ private fun CompactHikeHeader(
             }
             if (onPause != null && onAction != null) {
                 RecordingControls(paused, enabled, onPause, onAction)
+            } else if (starting && onAction != null) {
+                val tint = if (enabled) Palette.Geo else Palette.TextDim
+                Row(
+                    Modifier.widthIn(max = buttonMaxWidth).heightIn(min = 48.dp)
+                        .controlSurface(enabled)
+                        .clickable(enabled = enabled, role = Role.Button, onClick = onAction)
+                        .padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp), tint = tint)
+                    Text("Начать поход", style = MaterialTheme.typography.labelLarge, color = tint)
+                }
             } else if (onAction != null) {
                 CompactHikeButton(
-                    text = if (starting) "Начать поход" else "Завершить",
-                    icon = if (starting) Icons.Filled.PlayArrow else Icons.Filled.Stop,
-                    color = if (starting) Palette.Good else Palette.Bad,
+                    text = "Завершить",
+                    icon = Icons.Filled.Stop,
+                    color = Palette.Bad,
                     enabled = enabled,
                     narrow = narrow,
                     modifier = Modifier.widthIn(max = buttonMaxWidth),
@@ -259,6 +279,21 @@ private fun CompactHikeHeader(
     }
 }
 
+private fun Modifier.controlSurface(enabled: Boolean) = drawBehind {
+    val inset = 5.dp.toPx()
+    val bounds = androidx.compose.ui.geometry.Size(size.width, size.height - 2 * inset)
+    val radius = androidx.compose.ui.geometry.CornerRadius(7.dp.toPx())
+    drawRoundRect(
+        Brush.verticalGradient(listOf(Color(0xFF142336), Color(0xFF0C1624))),
+        Offset(0f, inset), bounds, radius,
+    )
+    drawRoundRect(
+        if (enabled) Color(0xFF3D5973) else Palette.Outline,
+        Offset(0f, inset), bounds, radius,
+        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
+    )
+}
+
 @Composable
 private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> Unit, onFinish: () -> Unit) {
     val color = when {
@@ -267,20 +302,7 @@ private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> 
         else -> Palette.Geo
     }
     Row(
-        Modifier.drawBehind {
-            val inset = 5.dp.toPx()
-            val bounds = androidx.compose.ui.geometry.Size(size.width, size.height - 2 * inset)
-            val radius = androidx.compose.ui.geometry.CornerRadius(7.dp.toPx())
-            drawRoundRect(
-                Brush.verticalGradient(listOf(Color(0xFF142336), Color(0xFF0C1624))),
-                Offset(0f, inset), bounds, radius,
-            )
-            drawRoundRect(
-                if (enabled) Color(0xFF3D5973) else Palette.Outline,
-                Offset(0f, inset), bounds, radius,
-                style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-            )
-        },
+        Modifier.controlSurface(enabled),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Row(
