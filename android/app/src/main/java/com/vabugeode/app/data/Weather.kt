@@ -17,11 +17,13 @@ import java.util.Locale
  */
 object Weather {
     data class Day(val date: String, val code: Int, val tMin: Double, val tMax: Double, val precipProb: Int, val windMaxMs: Double)
+    data class Current(val timeMs: Long, val code: Int, val windMs: Double, val cloudPercent: Int)
     data class Forecast(
         val fetchedMs: Long,
         val days: List<Day>,
         val place: String?,
         val zone: ZoneId = ZoneId.systemDefault(),
+        val current: Current? = null,
     )
 
     private const val PREFS = "weather"
@@ -52,6 +54,7 @@ object Weather {
     suspend fun refresh(ctx: Context, lat: Double, lon: Double): Forecast? = withContext(Dispatchers.IO) {
         val location = String.format(Locale.US, "latitude=%.3f&longitude=%.3f", lat, lon)
         val url = "https://api.open-meteo.com/v1/forecast?$location" +
+            "&current=weather_code,wind_speed_10m,cloud_cover" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
             "&wind_speed_unit=ms&timezone=auto&forecast_days=2"
         try {
@@ -76,10 +79,18 @@ object Weather {
         }
     }
 
-    private fun parse(json: String, at: Long, place: String?): Forecast {
+    internal fun parse(json: String, at: Long, place: String?): Forecast {
         val jsonBody = JSONObject(json)
         val d = jsonBody.getJSONObject("daily")
         val zone = runCatching { ZoneId.of(jsonBody.getString("timezone")) }.getOrElse { ZoneId.systemDefault() }
+        val current = jsonBody.optJSONObject("current")?.let { c ->
+            runCatching {
+                val time = java.time.LocalDateTime.parse(c.getString("time")).atZone(zone).toInstant().toEpochMilli()
+                Current(time, c.optInt("weather_code", -1),
+                    c.optDouble("wind_speed_10m").takeIf { it.isFinite() && it >= 0 } ?: 0.0,
+                    c.optInt("cloud_cover").coerceIn(0, 100))
+            }.getOrNull()
+        }
         fun arr(k: String): JSONArray = d.getJSONArray(k)
         val n = arr("time").length()
         return Forecast(at, (0 until n).map { i ->
@@ -91,7 +102,7 @@ object Weather {
                 precipProb = arr("precipitation_probability_max").optInt(i),
                 windMaxMs = arr("wind_speed_10m_max").optDouble(i),
             )
-        }, place, zone)
+        }, place, zone, current)
     }
 
     /** Коды погоды WMO → коротко по-русски */

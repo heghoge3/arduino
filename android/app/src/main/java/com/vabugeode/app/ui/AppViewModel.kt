@@ -239,11 +239,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.debugLog = debugLog.value
         repo.pdrSettings = pdrSettings.value
         AppLog.i("APP", "запуск приложения ${com.vabugeode.app.BuildConfig.VERSION_NAME}")
-        // Прогноз: раз в 10 мин проверяем, не старше ли он часа; обновляем, если есть интернет и позиция
+        // Прогноз: раз в 10 мин проверяем, не старше ли он получаса; обновляем, если есть интернет и позиция
         viewModelScope.launch {
             while (true) {
                 val age = System.currentTimeMillis() - (weather.value?.fetchedMs ?: 0)
-                if (age > 60 * 60_000) {
+                if (age > 30 * 60_000) {
                     PhoneLocation.last(app, maxAgeMs = 6 * 60 * 60_000)?.let { pos ->
                         com.vabugeode.app.data.Weather.refresh(app, pos.lat, pos.lon)?.let { weather.value = it }
                     }
