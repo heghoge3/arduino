@@ -123,15 +123,18 @@ internal fun HomeScreen(
         }
         WeatherPanel(vm)
         val hike = lifecycle
-        val totals = remember(track, start, hike?.phase, hike?.endedAt) {
-            start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
-                ?.let { from ->
-                    val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
-                        ?.times(1000L) ?: Long.MAX_VALUE
-                    reviewAltitude(track, from, end, includeSamples = false)
-                }
+        val from = start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
+        val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
+            ?.times(1000L) ?: Long.MAX_VALUE
+        val totals = remember(track, from, end) {
+            from?.let { reviewAltitude(track, it, end, includeSamples = false) }
         }
-        SensorReadouts(st, startPressure, live, totals)
+        val average = remember(track, from, end, pdrSettings.strideCm) {
+            from?.let { averageMovingKmh(track, it, end, pdrSettings.strideCm / 100.0) }
+        }
+        val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
+            cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
+        SensorReadouts(st, startPressure, live, totals, average, cadence)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -474,10 +477,12 @@ private fun BatterySummary(power: PowerState, live: Boolean) {
 @Composable
 private fun SensorReadouts(
     status: DeviceStatus, startPressure: Double?, live: Boolean, totals: AltitudeReview?,
+    average: Double?, cadence: Int?,
 ) {
     val env = status.env
     val gps = status.gps
     val trend = env.pressureTrend3h
+    val dew = dewPointC(env.tempRaw, env.humidity)
     val altitude = env.relativeAltitudeM ?: altitudeFromStart(env.pressureHpa, startPressure)
     val gpsAltitude = gps.altGps?.takeIf { it.isFinite() && !gps.spoof && !gps.uncertain }
     val moving = status.mode == PowerMode.MOVING
@@ -493,13 +498,13 @@ private fun SensorReadouts(
                 Icons.Filled.Landscape, "Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
                 Modifier.weight(1f).fillMaxHeight(),
                 sub = if (altitude.isFinite()) "от старта" else "",
-                sub2 = gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" }.orEmpty(),
+                sub2 = gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" } ?: "GPS —",
             )
             StatTile(
                 Icons.Filled.TrendingUp, "Набор", totals?.ascentM?.let { Fmt.num(it, 0) } ?: "—",
                 if (totals?.ascentM != null) "м" else "", Palette.Sunrise,
                 Modifier.weight(1f).fillMaxHeight(),
-                sub = totals?.descentM?.let { "Спуск ${Fmt.num(it, 0)} м" }.orEmpty(),
+                sub = totals?.descentM?.let { "Спуск ${Fmt.num(it, 0)} м" } ?: "Спуск —",
             )
         }
         Row(row, horizontalArrangement = spacing) {
@@ -513,20 +518,18 @@ private fun SensorReadouts(
             StatTile(
                 Icons.Filled.WaterDrop, "Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity,
                 Modifier.weight(1f).fillMaxHeight(),
-                sub = if (env.humidity > 90) "Возможна роса" else "",
+                sub = dew?.let { "Точка росы ${Fmt.signed(it)}°" } ?: "Точка росы —",
             )
         }
         Row(row, horizontalArrangement = spacing) {
             StatTile(
                 Icons.AutoMirrored.Filled.DirectionsWalk, "Шаги", status.steps.toString(), "", Palette.Geo,
-                Modifier.weight(1f).fillMaxHeight(), sub = "Позиция · ${status.positionSource.title}",
+                Modifier.weight(1f).fillMaxHeight(), sub = cadence?.let { "$it шаг/мин" } ?: "— шаг/мин",
             )
             StatTile(
                 Icons.Filled.Speed, "Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
                 Modifier.weight(1f).fillMaxHeight(),
-                sub = if (moving && status.positionSource == PositionSource.GPS && gps.speedKmh >= 1 && gps.courseDeg.isFinite() && !gps.spoof && !gps.uncertain) {
-                    "Курс ${Fmt.compass(gps.courseDeg)} ${gps.courseDeg.toInt()}°"
-                } else "",
+                sub = average?.let { "Средняя ${Fmt.num(it)} км/ч" } ?: "Средняя —",
             )
         }
     }

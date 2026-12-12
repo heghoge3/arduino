@@ -803,7 +803,13 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(250)
         compose.onNodeWithText("Подробнее").assertDoesNotExist()
         compose.onNodeWithText("НАБОР").assertExists()
-        compose.onNodeWithText("Позиция · ", substring = true).assertExists()
+        compose.onNodeWithText("шаг/мин", substring = true).assertExists()
+        compose.onNodeWithText("Точка росы ", substring = true).assertExists()
+        compose.onNodeWithText("Средняя ", substring = true).assertExists()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("СКОРОСТЬ").performScrollTo().assertIsDisplayed()
+        capture("home-six-sensors")
+        compose.mainClock.autoAdvance = false
         compose.onNodeWithText("Устройство").performClick()
         shot("device-indicators")
         compose.onNodeWithText("На связи").assertExists()

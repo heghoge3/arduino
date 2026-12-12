@@ -48,6 +48,24 @@ class HikePaceTest {
         assertNull(stoppedDurationMs(track, 85, 600_000))
     }
 
+    @Test fun homeMetricsIgnoreMissingIntervalsAndRest() {
+        val track = listOf(point(0, 0), point(30, 60), point(90, 60), point(120, 120))
+        assertEquals(7.2, checkNotNull(averageMovingKmh(track, 0, 120000, 1.0)), .001)
+        assertEquals(60, cadencePerMinute(track, 0, 120000, 120))
+        assertEquals(90, cadencePerMinute(track, 0, 135000, 150))
+        assertNull(cadencePerMinute(track, 0, 210000, 120))
+        val gap = listOf(point(0, 0), point(30, 60).copy(measurementGap = true))
+        assertNull(averageMovingKmh(gap, 0, 30000, 1.0))
+        assertNull(cadencePerMinute(gap, 0, 30000, 60))
+    }
+
+    @Test fun dewPointNeedsValidHumidity() {
+        assertEquals(9.26, checkNotNull(dewPointC(20.0, 50.0)), .02)
+        assertEquals(-8.0, checkNotNull(dewPointC(-8.0, 100.0)), .01)
+        assertNull(dewPointC(12.0, 0.0))
+        assertNull(dewPointC(Double.NaN, 50.0))
+    }
+
     private fun point(seconds: Long, steps: Int) = TrackPoint(
         tsUtcMs = seconds * 1000, lat = Double.NaN, lon = Double.NaN, altGps = null, sats = 0, hdop = 1.0,
         speedKmh = 0.0, spoof = false, spoofMask = 0, spoofLat = null, spoofLon = null,

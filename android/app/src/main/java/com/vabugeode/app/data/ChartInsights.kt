@@ -98,7 +98,10 @@ fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint)
 }
 
 private data class Trend(val first: Double, val last: Double, val range: Double) { val delta get() = last - first }
-private fun dewGap(temp: Double, humidity: Double): Double {
+internal fun dewPointC(temp: Double, humidity: Double): Double? {
+    if (temp !in -80.0..80.0 || humidity !in 1.0..100.0) return null
     val gamma = ln(humidity / 100) + 17.62 * temp / (243.12 + temp)
-    return temp - 243.12 * gamma / (17.62 - gamma)
+    return 243.12 * gamma / (17.62 - gamma)
 }
+
+private fun dewGap(temp: Double, humidity: Double) = temp - (dewPointC(temp, humidity) ?: Double.NaN)

@@ -62,3 +62,39 @@ private fun gpsDistance(from: TrackPoint, to: TrackPoint): Double? {
     val meters = distanceM(from.lat, from.lon, to.lat, to.lon)
     return meters.takeIf { hdop in 0.0..25.4 && it > maxOf(5.0, hdop * 3) }
 }
+
+/** Average over measured motion, including GPS segments without step data. */
+internal fun averageMovingKmh(track: List<TrackPoint>, start: Long, end: Long, strideMeters: Double): Double? {
+    val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
+    var distance = 0.0
+    var movingMs = 0L
+    for (i in 1 until track.size) {
+        val a = track[i - 1]
+        val b = track[i]
+        if (a.tsUtcMs < start || b.tsUtcMs > end || !continuousForPace(a, b)) continue
+        val meters = movingSampleMeters(a, b, stride)
+        if (meters <= 0) continue
+        distance += meters
+        movingMs += b.tsUtcMs - a.tsUtcMs
+    }
+    return if (movingMs > 0) distance * 3600 / movingMs else null
+}
+
+/** Latest continuous minute, with at least fifteen seconds of samples. */
+internal fun cadencePerMinute(track: List<TrackPoint>, start: Long, now: Long, steps: Int): Int? {
+    val last = track.lastOrNull() ?: return null
+    if (last.tsUtcMs < start || last.src == PositionSource.PAUSE ||
+        now - last.tsUtcMs !in 0L..60_000L || steps < last.steps) return null
+    var elapsed = now - last.tsUtcMs
+    var count = (steps - last.steps).toDouble()
+    for (i in track.lastIndex downTo 1) {
+        val a = track[i - 1]
+        val b = track[i]
+        val dt = b.tsUtcMs - a.tsUtcMs
+        if (elapsed >= 60_000L || a.tsUtcMs < start || dt > 60_000L || !continuousForPace(a, b)) break
+        val part = minOf(dt, 60_000L - elapsed)
+        count += (b.steps - a.steps) * (part.toDouble() / dt)
+        elapsed += part
+    }
+    return if (elapsed >= 15_000L) (count * 60_000 / elapsed).roundToInt() else null
+}
