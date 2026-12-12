@@ -20,15 +20,20 @@ class GlassSceneTest {
         Weather.Day("2026-10-29", 61, 0.0, 4.0, 80, 4.0),
     ), "Санкт-Петербург", ZoneOffset.ofHours(3))
 
-    @Test fun precipitationUsesLocalForecastDayAndRequiresFreshData() {
-        fun surface(time: Long, temp: Double = 3.0, live: Boolean = true) =
-            glassScene(null, 0, temp, live, rain, time).surface
-        assertEquals(GlassSurface.RAIN, surface(now))
-        assertEquals(GlassSurface.CLEAR, surface(now + 7 * 3_600_000))
-        assertEquals(GlassSurface.CLEAR, surface(now + 24 * 3_600_000))
-        assertEquals(GlassSurface.FROST, surface(now, -5.0))
-        assertEquals(GlassSurface.CLEAR, surface(now, -5.0, live = false))
-        assertEquals(GlassSurface.CLEAR, glassScene(null, 0, 0.0, true, rain.copy(zone = ZoneOffset.UTC), now).surface)
+    @Test fun onlyFreshCurrentObservationsDriveWeather() {
+        fun scene(time: Long, code: Int, temp: Double = 8.0) =
+            glassScene(null, 0, temp, true, rain.copy(current = Weather.Current(now, code, 12.0, 65)), time)
+        assertEquals(GlassSurface.CLEAR, glassScene(null, 0, 10.0, true, rain, now).surface)
+        assertEquals(GlassSurface.RAIN, scene(now, 61).surface)
+        assertEquals(GlassSurface.CLEAR, scene(now + 46 * 60_000L, 61).surface)
+        assertEquals(GlassSurface.CLEAR, scene(now - 1, 61).surface)
+        assertEquals(1f, scene(now, 75, -15.0).air.snow, 0f)
+        assertEquals(GlassSurface.FROST, scene(now, 75, -15.0).surface)
+        assertTrue(scene(now, 95).air.storm)
+        assertTrue(scene(now, 45).air.fog > .8f)
+        assertTrue(scene(now, 51).air.rain < scene(now, 82).air.rain)
+        assertEquals(.65f, scene(now, 2).air.clouds, 0f)
+        assertEquals(1f, scene(now, 0, 40.0).air.heat, 0f)
     }
 
     @Test fun solarLightUsesDeviceClockWithoutInventingCoordinates() {
@@ -45,11 +50,13 @@ class GlassSceneTest {
         assertEquals(GlassLight.DAY, glassScene(null, now, 0.0, true, null, now).light)
     }
 
-    @Test fun smallFluctuationsNearFreezingKeepAnExistingFrostLayer() {
-        assertEquals(0f, iceLevel(.2, false), 0f)
-        assertTrue(iceLevel(.2, true) > 0f)
-        assertEquals(0f, iceLevel(.6, true), 0f)
-        assertTrue(iceLevel(-6.0, false) > iceLevel(-.1, false))
+    @Test fun iceIncreasesFromFiveToMinusTwenty() {
+        assertEquals(0f, iceLevel(5.2, false), 0f)
+        assertTrue(iceLevel(5.2, true) > 0f)
+        assertEquals(0f, iceLevel(5.6, true), 0f)
+        assertTrue(iceLevel(5.0, false) > 0f)
+        for (t in -19..5) assertTrue(iceLevel(t.toDouble(), false) < iceLevel(t - 1.0, false))
+        assertEquals(1f, iceLevel(-20.0, false), .00001f)
         assertEquals(1f, iceLevel(-40.0, true), 0f)
     }
 

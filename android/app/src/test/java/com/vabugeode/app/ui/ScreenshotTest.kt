@@ -26,6 +26,8 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.swipeUp
+import androidx.compose.ui.test.swipe
+import com.vabugeode.app.ui.screens.climates
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
@@ -670,6 +672,52 @@ class ScreenshotTest {
         compose.onNodeWithText("Идёт запись").assertIsDisplayed()
         compose.onNodeWithText("Продолжить поход?").assertDoesNotExist()
         org.junit.Assert.assertEquals(hike, vm.repo.lifecycle.value!!.hike)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun climateChamberRendersAndClearsWithoutChangingMeasurements() {
+        val app = RuntimeEnvironment.getApplication()
+        val preferences = app.getSharedPreferences("emulator-v2", 0)
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false, storage = object : EmulatorStorage {
+            override fun load(): ByteArray? = null
+            override fun save(bytes: ByteArray): Boolean =
+                preferences.edit().putString("checkpoint", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
+        })
+        demo.restart(historyMin = 88, live = false)
+        org.junit.Assert.assertTrue(demo.checkpoint())
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.waitUntil(timeoutMillis = 15_000) {
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            vm.repo.link.value == LinkState.CONNECTED && vm.repo.statusFresh.value && vm.repo.lifecycleFresh.value &&
+                vm.repo.track.value.isNotEmpty() && !vm.repo.stats.value.syncing
+        }
+        org.junit.Assert.assertEquals(demo.hikeStartUtcSec * 1_000, vm.repo.hikeStartMs.value)
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("ПОЛИМЕР").assertExists()
+        compose.onNodeWithText("Идёт запись").assertExists()
+        val actual = vm.repo.status.value?.env?.tempRaw
+        climates.values.forEachIndexed { index, climate ->
+            compose.runOnIdle { vm.climate.value = climate }
+            compose.mainClock.advanceTimeBy(300)
+            compose.onNodeWithText("Камера ·", substring = true).assertIsDisplayed()
+            capture("climate-$index")
+            if (index == 3) {
+                compose.onNodeWithTag("climate-glass").performTouchInput {
+                    swipe(androidx.compose.ui.geometry.Offset(width*.09f, height*.18f),
+                        androidx.compose.ui.geometry.Offset(width*.90f, height*.38f), 400)
+                }
+                compose.mainClock.advanceTimeBy(200)
+                capture("climate-wipe")
+            }
+        }
+        compose.onNodeWithText("Камера ·", substring = true).performClick()
+        compose.mainClock.advanceTimeBy(300)
+        org.junit.Assert.assertNull(vm.climate.value)
+        org.junit.Assert.assertEquals(actual, vm.repo.status.value?.env?.tempRaw)
     }
 
     @Test

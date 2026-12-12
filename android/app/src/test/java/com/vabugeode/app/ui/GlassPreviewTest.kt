@@ -3,6 +3,15 @@ package com.vabugeode.app.ui
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.test.performScrollTo
+import com.vabugeode.app.ui.screens.ClimateChamber
+import com.vabugeode.app.data.Weather
+import org.junit.Assert.assertEquals
+import org.robolectric.RuntimeEnvironment
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
@@ -42,5 +51,33 @@ class GlassPreviewTest {
         compose.onNodeWithText("Свет по солнцу").performClick()
         compose.waitForIdle()
         assertFalse(prefs.getBoolean("LIGHT", true))
+    }
+
+    @Test fun currentWeatherUsesForecastTimeZoneAndAllowsOlderCaches() {
+        val daily = """"daily":{"time":[]},"timezone":"Asia/Tokyo""""
+        val current = """"current":{"time":"2026-12-12T09:00","weather_code":75,"wind_speed_10m":9.2,"cloud_cover":80}"""
+        val now = java.time.Instant.parse("2026-12-12T00:00:00Z").toEpochMilli()
+        assertEquals(Weather.Current(now,75,9.2,80), Weather.parse("{$daily,$current}", now, null).current)
+        assertEquals(null, Weather.parse("{$daily}", now, null).current)
+    }
+
+    @Test fun chamberPresetsAreEditableWithoutTouchingTheDevice() {
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        compose.setContent {
+            VabuTheme { Column(Modifier.verticalScroll(rememberScrollState())) { ClimateChamber(vm) } }
+        }
+        compose.onNodeWithText("Климатическая камера").performClick()
+        compose.onNodeWithText("Метель").performClick()
+        compose.onNodeWithText("Интенсивность").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Климатическая камера").performScrollTo()
+        compose.waitForIdle()
+        assertEquals(null, vm.climate.value)
+        assertEquals(-20, vm.lastClimate.temperature)
+        val view = compose.activity.window.decorView
+        val image = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(Canvas(image)) }
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir,"climate-controls.png").outputStream().use { image.compress(Bitmap.CompressFormat.PNG,100,it) }
+        image.recycle()
     }
 }

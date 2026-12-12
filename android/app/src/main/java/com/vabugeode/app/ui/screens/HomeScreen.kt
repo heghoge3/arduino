@@ -14,6 +14,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -176,7 +177,7 @@ private fun HikeDisplay(
     val gutter = 20.dp
     val rule = Palette.Geo.copy(alpha = 0.17f)
     Row(
-        Modifier.fillMaxWidth().recessedDisplay()
+        Modifier.fillMaxWidth().testTag("climate-glass").recessedDisplay()
             .then(homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate))
             .padding(horizontal = 14.dp, vertical = 12.dp)
             .drawBehind {
