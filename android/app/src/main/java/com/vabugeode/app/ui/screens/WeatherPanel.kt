@@ -1,5 +1,10 @@
 package com.vabugeode.app.ui.screens
 
+import androidx.compose.foundation.clickable
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -71,7 +76,12 @@ internal fun WeatherPanel(vm: AppViewModel) {
         }
         dated.filter { (date, _) -> date != null && date >= today }.ifEmpty { dated }.take(2)
     }
-    Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 11.dp, vertical = 7.dp)) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val toggle = if (days.isEmpty()) Modifier else Modifier.clickable(
+        role = Role.Button,
+        onClickLabel = if (expanded) "Свернуть прогноз" else "Показать осадки и ветер",
+    ) { expanded = !expanded }
+    Column(Modifier.fillMaxWidth().readingPanelSurface().then(toggle).padding(horizontal = 11.dp, vertical = 7.dp)) {
         if (forecast == null || days.isEmpty()) {
             SectionLabel("Погода")
             Spacer(Modifier.height(8.dp))
@@ -109,6 +119,8 @@ internal fun WeatherPanel(vm: AppViewModel) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Refresh, "Обновление прогноза", Modifier.size(13.dp), tint = Palette.TextDim)
                 Text(updated, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                    null, Modifier.size(16.dp), tint = Palette.Geo)
             }
         }
         days.forEachIndexed { index, (date, day) ->
@@ -119,7 +131,7 @@ internal fun WeatherPanel(vm: AppViewModel) {
                 null -> "Дата неизвестна"
                 else -> dayLabel.format(date)
             }
-            ForecastRow(label, day)
+            ForecastRow(label, day, expanded)
             if (index < days.lastIndex) Spacer(Modifier.height(6.dp))
         }
     }
@@ -127,7 +139,7 @@ internal fun WeatherPanel(vm: AppViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ForecastRow(label: String, day: Weather.Day) {
+private fun ForecastRow(label: String, day: Weather.Day, expanded: Boolean) {
     val color = colorOf(day.code)
     val style = MaterialTheme.typography.labelMedium
     FlowRow(
@@ -148,6 +160,7 @@ private fun ForecastRow(label: String, day: Weather.Day) {
             Modifier.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text,
         )
     }
+    if (!expanded) return
     FlowRow(
         Modifier.fillMaxWidth().padding(top = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,

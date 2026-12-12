@@ -209,12 +209,17 @@ class ScreenshotTest {
         compose.setContent { VabuTheme { WeatherPanel(vm) } }
         compose.onNodeWithText(place).assertIsDisplayed()
         compose.onNodeWithText("Переменная облачность").assertIsDisplayed()
+        compose.onNodeWithText("Дождь").assertIsDisplayed()
+        compose.onNodeWithText("Осадки 10%").assertDoesNotExist()
+        compose.onNodeWithText(place).performClick()
         val first = compose.onNodeWithText("Осадки 10%").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         val second = compose.onNodeWithText("Дождь").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(first.bottom <= second.top)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Ветер до 8 м/с").assertIsDisplayed()
         capture("weather-long-place")
+        compose.onNodeWithText(place).performClick()
+        compose.onNodeWithText("Осадки 70%").assertDoesNotExist()
     }
 
     @Test
