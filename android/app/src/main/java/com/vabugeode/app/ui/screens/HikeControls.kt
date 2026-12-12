@@ -77,12 +77,14 @@ internal fun HikeControls(
         else -> null
     }
     val finished = LocalFinished.current
+    val finishScope = LocalFinishScope.current ?: scope
     fun sendAction(command: Int) {
         if (!enabled) return
         val expected = state
         showFinish = false
         val device = repo.currentTransport.key
-        scope.launch {
+        val owner = if (command == HikeStateMsg.FINISH) finishScope else scope
+        owner.launch {
             if (repo.changeHike(command, expected) && command == HikeStateMsg.FINISH && expected != null) {
                 finished(device, expected.hike)
             }

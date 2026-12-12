@@ -139,15 +139,17 @@ internal fun StandbyEyes(vm: AppViewModel, modifier: Modifier) {
 
 internal enum class FinishStage { JOY, BLINK, TOTALS, ROUTE, DONE }
 internal val LocalFinishStage = androidx.compose.runtime.compositionLocalOf { FinishStage.DONE }
+internal val LocalFinishScope = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.coroutines.CoroutineScope?> { null }
 internal val LocalFinished = androidx.compose.runtime.staticCompositionLocalOf<(String, Long) -> Unit> { { _, _ -> } }
 
 @Composable
-internal fun finishMotion() = pocketPreferences().observe(MOTION)
+internal fun finishMotion() = pocketPreferences().observe(MOTION) && ValueAnimator.areAnimatorsEnabled() &&
+    LocalContext.current.getSystemService(PowerManager::class.java)?.isPowerSaveMode != true
 
 @Composable
 internal fun FinishEyes(modifier: Modifier) {
     val closed = LocalFinishStage.current == FinishStage.BLINK
-    Canvas(modifier) {
+    Canvas(modifier.testTag("finish-eyes")) {
         val step = minOf(size.width / 17f, size.height / 10f)
         drawEyes(if (closed) Look.CLOSED else Look.SMILE, step, step * 1.28f, center)
     }

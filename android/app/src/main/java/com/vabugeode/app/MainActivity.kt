@@ -5,6 +5,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import com.vabugeode.app.ui.screens.PocketLogo
 import com.vabugeode.app.ui.screens.FinishStage
 import com.vabugeode.app.ui.screens.LocalFinishStage
+import com.vabugeode.app.ui.screens.LocalFinishScope
 import com.vabugeode.app.ui.screens.LocalFinished
 import com.vabugeode.app.ui.screens.companionVisible
 import com.vabugeode.app.ui.screens.finishMotion
@@ -273,7 +274,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         },
         modifier = Modifier.fillMaxSize().scanlines(),
     ) { padding ->
-        CompositionLocalProvider(LocalAppPermissions provides permissions, LocalFinished provides finish, LocalFinishStage provides stage) {
+        CompositionLocalProvider(LocalAppPermissions provides permissions, LocalFinished provides finish, LocalFinishScope provides scope, LocalFinishStage provides stage) {
             if (settings) {
                 SettingsScreen(vm, padding)
             } else if (achievements) {
