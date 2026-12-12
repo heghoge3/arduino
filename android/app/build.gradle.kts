@@ -18,8 +18,8 @@ android {
         applicationId = "com.vabugeode.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = 78
-        versionName = "0.10.55"
+        versionCode = 79
+        versionName = "0.10.56"
         // Только ARM: телефоны (Infinix Note 30 — arm64). Уменьшает APK из-за нативной карты
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
