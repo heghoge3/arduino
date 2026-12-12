@@ -8,6 +8,7 @@
 #include <stdint.h>
 
 #include "proto.h"
+#include "hike_state.h"
 
 namespace storage {
 
@@ -20,6 +21,7 @@ bool begin();
 bool sdOk();
 uint32_t totalMb();
 uint32_t freeMb();
+bool readFreeMb(uint32_t& mb);
 
 // Открыть (или продолжить) поход с этим временем старта
 void openHike(uint32_t hikeStart);
@@ -30,6 +32,19 @@ bool prepareHike(uint32_t id);
 bool verifyClosedCheckpoint();
 bool readCompletion(uint32_t id, void* data, size_t size);
 bool saveCompletion(uint32_t id, const void* data, size_t size);
+// Архив v1. Чтение не меняет открытый поход или его буферы.
+struct ArchiveEntry {
+  uint32_t id=0, endedAt=0, revision=0, pointCount=0, markCount=0;
+  uint8_t state=0, lowSpace=0;
+  bool altitude=false;  // Только для чтения SD. Не передавать на провод.
+};
+ArchiveEntry nextArchive(uint32_t after, const hike::State& current);
+bool archiveInfo(uint32_t id, const hike::State& current, ArchiveEntry& out);
+size_t archiveRead(const ArchiveEntry& entry, uint32_t index, uint8_t* out, size_t cap);
+bool verifyArchive(uint32_t id, uint32_t revision, const hike::State& current);
+bool deleteArchive(uint32_t id, uint32_t revision);
+uint8_t archivePressure();
+bool ensureArchiveReserve();
 // Удаление только неоткрытого похода; отсутствие файлов считается успешным повтором удаления.
 bool deleteHike(uint32_t hike);
 // Часы переставили на d секунд: сдвинуть время у точек и меток с номеров fromPoint/fromMark
@@ -42,6 +57,7 @@ void renameHike(uint32_t newStart);
 bool appendPoint(const proto::Point& p, const CsvExtra& extra);
 uint32_t pointCount();
 bool readPoint(uint32_t index, proto::Point& out);
+// firstPointSince / firstMarkSince: UINT32_MAX означает ошибку чтения.
 uint32_t firstPointSince(uint32_t utc);
 uint32_t lastPointTime();
 void forEachPoint(void (*visit)(const proto::Point&));

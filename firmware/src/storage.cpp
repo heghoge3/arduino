@@ -91,7 +91,18 @@ bool begin() {
 
 bool sdOk() { return g_sd; }
 uint32_t totalMb() { return g_sd ? SD.totalBytes() / (1024 * 1024) : 0; }
-uint32_t freeMb() { return g_sd ? (SD.totalBytes() - SD.usedBytes()) / (1024 * 1024) : 0; }
+uint32_t freeMb() {
+  uint32_t mb=0;
+  return readFreeMb(mb) ? mb : 0;
+}
+bool readFreeMb(uint32_t& mb) {
+  if (!g_sd) return false;
+  const uint64_t total=SD.totalBytes(), used=SD.usedBytes();
+  // usedBytes() returns zero on failure. A mounted card has at least /tracks and /marks.
+  if (!used || used>total) return false;
+  mb=(total-used)/(1024*1024);
+  return true;
+}
 
 void openHike(uint32_t hikeStart) {
   g_hike = hikeStart;
@@ -126,6 +137,12 @@ bool altitudeTrack() { return g_altitudeTrack; }
 
 bool prepareHike(uint32_t id) {
   if (!id || !g_sd || freeMb()==0) return false;
+  // Не переиспользовать ID архива после сброса часов/NVS.
+  for (const char* ext : {"end", "del", "evc", "ack"}) {
+    char path[40];
+    snprintf(path,sizeof(path),"/tracks/%lu.%s",(unsigned long)id,ext);
+    if (SD.exists(path)) return false;
+  }
   char legacyCsv[40], legacyBin[40], markCsv[40], markBin[40], altitude[40];
   pathsForHike(id, legacyCsv, legacyBin, markCsv, markBin);
   hikefiles::altitudeTrackPath(id, altitude);
@@ -181,15 +198,6 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
   uint8_t check[64]; f=SD.open(path,FILE_READ);
   ok=ok && f && f.size()==size && f.read(check,size)==size && !memcmp(check,data,size);
   f.close(); return ok;
-}
-
-bool deleteHike(uint32_t hike) {
-  bool ok=hikefiles::removeArchived(hike, g_hike, g_sd,
-      [](const char* path) { return SD.exists(path); },
-      [](const char* path) { return SD.remove(path); });
-  if (!ok) return false;
-  char path[48]; snprintf(path,sizeof(path),"/tracks/%lu.end",(unsigned long)hike);
-  return !SD.exists(path) || SD.remove(path);
 }
 
 bool appendPoint(const proto::Point& p, const CsvExtra& extra) {
@@ -262,7 +270,7 @@ uint32_t firstPointSince(uint32_t utc) {
   // Записи идут по времени — двоичный поиск
   while (lo < hi) {
     uint32_t mid = (lo + hi) / 2;
-    if (!readPoint(mid, p)) return n;
+    if (!readPoint(mid, p)) return UINT32_MAX;
     if (p.time < utc) lo = mid + 1;
     else hi = mid;
   }
@@ -342,7 +350,8 @@ uint32_t firstMarkSince(uint32_t utc) {
   uint32_t n = markCount();
   proto::Mark m;
   for (uint32_t i = 0; i < n; i++) {
-    if (readMark(i, m) && m.time >= utc) return i;
+    if (!readMark(i, m)) return UINT32_MAX;
+    if (m.time >= utc) return i;
   }
   return n;
 }
