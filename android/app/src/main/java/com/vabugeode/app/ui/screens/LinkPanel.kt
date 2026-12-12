@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.automirrored.filled.BluetoothSearching
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -86,7 +87,7 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
 
     Panel(accent = if (showIndicators) null else color, fill = if (showIndicators) Palette.Surface else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            IconBadge(Icons.Filled.Bluetooth, color, 40.dp)
+            IconBadge(if (source == Source.EMULATOR) Icons.Filled.Memory else Icons.Filled.Bluetooth, color, 40.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 val name = if (source == Source.EMULATOR) VIRTUAL_DEVICE_NAME else selectedName
@@ -105,12 +106,21 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
             val status by vm.repo.status.collectAsStateWithLifecycle()
             val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
             Spacer(Modifier.height(12.dp))
-            DeviceIndicators(link, stats.syncing, status.takeIf { fresh && link == LinkState.CONNECTED })
+            val phase by vm.repo.lifecycle.collectAsStateWithLifecycle()
+            val phaseFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
+            val paused = phaseFresh && phase?.phase == com.vabugeode.app.protocol.HikeStateMsg.ACTIVE &&
+                vm.repo.supportsFullPause() && status?.recording == false
+            DeviceIndicators(link, stats.syncing, status.takeIf { fresh && link == LinkState.CONNECTED }, paused)
         }
         if (selectedId != null && link == LinkState.DISCONNECTED) {
             Spacer(Modifier.height(6.dp))
-            Button(onClick = vm.link::connectNow, shape = RoundedCornerShape(2.dp)) {
-                Text("Подключить")
+            val powered by vm.demo.powered.collectAsStateWithLifecycle()
+            val restartDemo = source == Source.EMULATOR && !powered
+            Button(onClick = {
+                if (restartDemo) vm.demo.reboot()
+                vm.link.connectNow()
+            }, shape = RoundedCornerShape(6.dp)) {
+                Text(if (restartDemo) "Включить эмулятор" else "Подключить")
             }
         }
         // Почему не подключилось — от настоящего Bluetooth
@@ -164,7 +174,7 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
 private data class IndicatorState(val text: String, val color: Color, val lit: Boolean = true)
 
 @Composable
-private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceStatus?) {
+private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceStatus?, paused: Boolean) {
     val unknown = IndicatorState("Нет данных", Palette.TextDim, lit = false)
     val connection = when (link) {
         LinkState.DISCONNECTED -> IndicatorState("Нет связи", Palette.TextDim, lit = false)
@@ -174,6 +184,7 @@ private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceSt
     }
     val recording = when {
         status == null -> unknown
+        paused -> IndicatorState("На паузе", Palette.Warn)
         !status.recording -> IndicatorState("Выключена", Palette.TextDim, lit = false)
         status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
         else -> IndicatorState("Идёт", Palette.Good)

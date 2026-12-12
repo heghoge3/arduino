@@ -20,19 +20,17 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -43,6 +41,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.R
+import com.vabugeode.app.model.DeviceInfo
+import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.model.CheckLevel
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
@@ -66,8 +66,12 @@ import com.vabugeode.app.ui.theme.Palette
 internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issues: List<GadgetIssue>) {
     val info by vm.repo.info.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
-    val i = info
-    val st = status
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val confirmed by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
+    val link by vm.repo.link.collectAsStateWithLifecycle()
+    val live = link == LinkState.CONNECTED && fresh
+    val i = info?.takeIf { live && confirmed }
+    val st = status?.takeIf { live }
     var page by rememberSaveable { mutableStateOf(DevicePage.OVERVIEW) }
     BackHandler(enabled = page != DevicePage.OVERVIEW) {
         page = if (page == DevicePage.LOG) DevicePage.DIAGNOSTICS else DevicePage.OVERVIEW
@@ -78,7 +82,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
             return
         }
         DevicePage.DIAGNOSTICS -> {
-            DeviceDiagnostics(vm, contentPadding, onBack = { page = DevicePage.OVERVIEW }, onLog = { page = DevicePage.LOG })
+            DeviceDiagnostics(vm, contentPadding, i, st, onBack = { page = DevicePage.OVERVIEW }, onLog = { page = DevicePage.LOG })
             return
         }
         DevicePage.OVERVIEW -> Unit
@@ -95,11 +99,63 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         Spacer(Modifier.height(4.dp))
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val source by vm.link.source.collectAsStateWithLifecycle()
-        if (source == Source.GADGET) PermissionWarning()
         LinkPanel(vm, showIndicators = true)
-        TextButton(onClick = { page = DevicePage.DIAGNOSTICS }) { Text("Диагностика →") }
-        WherePanel(vm)
-        if (i == null || st == null) return@Column
+        if (source == Source.GADGET) PermissionWarning()
+        if (st != null) DeviceSummary(st, i)
+        OutlinedButton(
+            onClick = { page = DevicePage.DIAGNOSTICS },
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(6.dp),
+        ) { Text("Диагностика →") }
+        if (source == Source.GADGET) WherePanel(vm)
+        Spacer(Modifier.height(8.dp))
+    }
+}
+
+/** Статус и данные самопроверки относятся только к текущему подключению. */
+@Composable
+private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
+    val pw = st.power
+    val batteryColor = when {
+        !pw.batteryKnown -> Palette.TextDim
+        pw.percent < 20 -> Palette.Bad
+        else -> Palette.Battery
+    }
+    Panel(fill = Palette.Surface) {
+        SectionLabel("Питание")
+        Spacer(Modifier.height(4.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                if (pw.batteryKnown) "${pw.percent}%" else "—",
+                fontFamily = Fonts.Pixel, fontSize = 46.sp, lineHeight = 42.sp, color = batteryColor,
+            )
+            Text(Fmt.batteryRunTime(pw), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+        }
+        if (pw.batteryKnown) Meter(pw.percent / 100f, batteryColor, segments = 12)
+        Spacer(Modifier.height(8.dp))
+        KeyValue("Режим", st.mode.title)
+        if (info != null) {
+            if (st.sdOk == true && info.sdTotalMb > 0 && info.sdFreeMb in 0..info.sdTotalMb) {
+                val free = if (info.sdFreeMb < 1024) "${info.sdFreeMb} МБ" else "${Fmt.num(info.sdFreeMb / 1024.0)} ГБ"
+                KeyValue("Свободно на SD", free)
+            }
+            KeyValue("Прошивка", info.firmware)
+            if (info.checks.isNotEmpty()) {
+                val errors = info.checks.count { it.level == CheckLevel.ERROR }
+                val warnings = info.checks.count { it.level == CheckLevel.WARN }
+                when {
+                    errors > 0 -> KeyValue("Самопроверка", "Ошибок · $errors", Palette.Bad)
+                    warnings > 0 -> KeyValue("Самопроверка", "Внимание · $warnings", Palette.Warn)
+                    else -> KeyValue("Самопроверка", "Пройдена", Palette.Good)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
+    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Panel(title = "Об устройстве") {
             KeyValue("Контроллер", i.chipModel)
             KeyValue("Прошивка", i.firmware)
@@ -114,6 +170,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
             Row(verticalAlignment = Alignment.CenterVertically) {
                 SectionLabel("Самопроверка", Modifier.weight(1f))
                 when {
+                    i.checks.isEmpty() -> Pill("нет отчёта", Palette.TextDim)
                     errors > 0 -> Pill("ошибок: $errors", Palette.Bad)
                     warns > 0 -> Pill("внимание: $warns", Palette.Warn)
                     else -> Pill("всё в порядке", Palette.Good)
@@ -128,23 +185,13 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
 
         val pw = st.power
         Panel {
-            SectionLabel("Питание | INA219")
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    if (pw.batteryKnown) "${pw.percent}%" else "—",
-                    fontFamily = Fonts.Pixel, fontSize = 52.sp, lineHeight = 48.sp, color = Palette.Battery,
-                )
-                Text(Fmt.batteryRunTime(pw), color = Palette.TextDim)
-            }
-            Spacer(Modifier.height(8.dp))
-            if (pw.batteryKnown) Meter(pw.percent / 100f, if (pw.percent < 20) Palette.Bad else Palette.Battery)
-            Spacer(Modifier.height(8.dp))
+            SectionLabel("Питание · INA219")
+            Spacer(Modifier.height(6.dp))
             KeyValue("Напряжение", "${Fmt.num(pw.voltage, 2)} В")
             KeyValue("Ток сейчас", "${Fmt.num(pw.currentMa, 0)} мА")
             KeyValue("Израсходовано", "${Fmt.num(pw.usedMah, 0)} мА·ч")
             Text(
-                "Время приблизительное: холод и работа GPS меняют расход.",
+                "На холоде и с включённым GPS время работы может сократиться.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
             )
         }
@@ -158,7 +205,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
                 SnrBars(st.gps.satellites, Modifier.fillMaxWidth().height(90.dp), showLabels = true)
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    "Подозрительно, если у 5+ спутников почти одинаковый сигнал — так бывает при подмене.",
+                    "Похожий сигнал у пяти и более спутников может указывать на подмену GPS.",
                     style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
                 )
             }
@@ -167,13 +214,16 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         Panel {
             SectionLabel("Карта SD")
             Spacer(Modifier.height(10.dp))
-            val used = 1f - i.sdFreeMb.toFloat() / i.sdTotalMb
-            Meter(used, Palette.Humidity)
-            Spacer(Modifier.height(8.dp))
-            KeyValue("Свободно", "${Fmt.num(i.sdFreeMb / 1024.0)} из ${Fmt.num(i.sdTotalMb / 1024.0)} ГБ")
-            KeyValue("Текущий файл", "/tracks/…csv", Palette.TextDim)
+            if (st.sdOk == false) {
+                Text("Карта недоступна", color = Palette.Bad)
+            } else if (i.sdTotalMb > 0 && i.sdFreeMb in 0..i.sdTotalMb) {
+                Meter(1f - i.sdFreeMb.toFloat() / i.sdTotalMb, Palette.Humidity)
+                KeyValue("Свободно", "${i.sdFreeMb} из ${i.sdTotalMb} МБ")
+                KeyValue("Папка треков", "/tracks", Palette.TextDim)
+            } else {
+                Text("Объём карты неизвестен", color = Palette.TextDim)
+            }
         }
-        Spacer(Modifier.height(8.dp))
     }
 }
 
@@ -197,7 +247,14 @@ private fun GadgetIssuesPanel(issues: List<GadgetIssue>) {
 private enum class DevicePage { OVERVIEW, DIAGNOSTICS, LOG }
 
 @Composable
-private fun DeviceDiagnostics(vm: AppViewModel, contentPadding: PaddingValues, onBack: () -> Unit, onLog: () -> Unit) {
+private fun DeviceDiagnostics(
+    vm: AppViewModel,
+    contentPadding: PaddingValues,
+    info: DeviceInfo?,
+    status: DeviceStatus?,
+    onBack: () -> Unit,
+    onLog: () -> Unit,
+) {
     val stats by vm.repo.stats.collectAsStateWithLifecycle()
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding).padding(16.dp),
@@ -210,13 +267,22 @@ private fun DeviceDiagnostics(vm: AppViewModel, contentPadding: PaddingValues, o
             Text("Диагностика", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
         }
         LogEntryPanel(vm, onLog)
+        if (info == null || status == null) {
+            Text("Для самопроверки нужны свежие данные прибора.", color = Palette.TextDim)
+        } else {
+            DeviceDetails(info, status)
+        }
         Panel(title = "Обмен с устройством") {
             KeyValue("Принято пакетов", "${stats.packetsIn} | ${Fmt.num(stats.bytesIn / 1024.0)} КБ")
             KeyValue("Отправлено команд", "${stats.packetsOut}")
             KeyValue("Потеряно STATUS", "${stats.lostStatus}", if (stats.lostStatus > 0) Palette.Warn else Palette.Text)
             KeyValue("Ошибок разбора", "${stats.errors}", if (stats.errors > 0) Palette.Bad else Palette.Text)
         }
-        ExchangeLog(vm)
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+            Text(if (expanded) "Скрыть журнал обмена" else "Показать журнал обмена")
+        }
+        if (expanded) ExchangeLog(vm)
     }
 }
 
@@ -225,7 +291,7 @@ private fun DeviceDiagnostics(vm: AppViewModel, contentPadding: PaddingValues, o
 private fun ExchangeLog(vm: AppViewModel) {
     val log by vm.repo.log.collectAsStateWithLifecycle()
     Panel {
-        SectionLabel("Журнал обмена | протокол v${Proto.VERSION}")
+        SectionLabel("Протокол v${Proto.VERSION}")
         Spacer(Modifier.height(4.dp))
         Text(
             "→ команда на устройство, ← ответ. STATUS показан каждый десятый, POINT — не показан.",
@@ -285,27 +351,28 @@ private fun WherePanel(vm: AppViewModel) {
     Panel {
         SectionLabel("Где устройство")
         Spacer(Modifier.height(6.dp))
-        KeyValue("Последний маячок", "${Fmt.time(r.beaconMs)} | ${Fmt.duration(System.currentTimeMillis() - r.beaconMs)} назад")
+        KeyValue("Последний маячок", Fmt.dateTime(r.beaconMs))
         beacon?.let { BeaconReadings(it) }
         val lat = r.phoneLat
         val lon = r.phoneLon
         if (lat != null && lon != null) {
             val label = Uri.encode(stringResource(R.string.app_name))
-            KeyValue("Телефон был здесь", "${Fmt.coord(lat, lon)}${r.phoneAcc?.let { " ±$it м" } ?: ""}")
+            Text("Позиция телефона", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            Text("${Fmt.coord(lat, lon)}${r.phoneAcc?.let { " ±$it м" } ?: ""}", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
-            androidx.compose.material3.OutlinedButton(
+            OutlinedButton(
                 onClick = {
                     val uri = Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")
                     runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
                 },
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(2.dp),
+                shape = RoundedCornerShape(6.dp),
             ) { Text("Показать на карте") }
+            Text(
+                "Точка отмечает телефон в момент приёма сигнала. Прибор был рядом.",
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+            )
         } else {
-            Text("Позиция телефона неизвестна (нет разрешения на геолокацию)", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
+            Text("Позиция телефона не записана.", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
         }
-        Text(
-            "Маячок слышно в радиусе ~10–30 м — устройство было рядом с этой точкой.",
-            style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
-        )
     }
 }
