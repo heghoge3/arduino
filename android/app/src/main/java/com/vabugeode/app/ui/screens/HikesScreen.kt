@@ -49,6 +49,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.text.style.TextAlign
@@ -343,6 +344,8 @@ private fun HikeField(label: String, value: String, color: Color = Palette.Text)
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, onClose: () -> Unit) {
+    val context = LocalContext.current.applicationContext
+    val note = remember(h.device, h.hike) { if (h.demo) null else HikeNote(context, h) }
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val protected=selected.any{it.device==h.device&&it.hike==h.hike}
     // Перечитываем, когда в текущий поход дописались точки
@@ -400,6 +403,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
 
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed) {
             if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
+            if (note != null) JournalNoteButton(note, Modifier.fillMaxWidth())
         }
 
         Panel(title = "Запись", fill = Palette.Surface) {
@@ -446,6 +450,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             title = { Text("Удалить поход?") },
             text = { Column {
                 Text("Удалить «${h.title()}»? Отменить удаление нельзя.")
+                if (note?.read()?.isNotEmpty() == true) Text("Заметка на телефоне тоже будет удалена.", color = Palette.Warn)
                 if (!h.demo) Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = fromSd, onCheckedChange = { fromSd = it }, enabled = !busy)
                     Text("Также удалить трек и метки с SD устройства")
@@ -457,7 +462,13 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             confirmButton = {
                 TextButton(enabled = !busy && !current && (!fromSd ||
                     (vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED)),
-                    onClick = { vm.deleteHike(h, fromSd) { delete = false; onClose() } }) { Text(if (busy) "Удаление…" else "Удалить", color = Palette.Bad) }
+                    onClick = {
+                        vm.deleteHike(h, fromSd) {
+                            note?.remove()
+                            delete = false
+                            onClose()
+                        }
+                    }) { Text(if (busy) "Удаление…" else "Удалить", color = Palette.Bad) }
             },
             dismissButton = { TextButton(onClick = { delete = false }) { Text("Отмена") } },
         )
