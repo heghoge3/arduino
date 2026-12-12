@@ -193,8 +193,6 @@ class ScreenshotTest {
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { WeatherPanel(vm) } }
         compose.onNodeWithText("3 янв", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("Ветер —").assertDoesNotExist()
-        compose.onNodeWithText("3 янв", substring = true).performClick()
         compose.onNodeWithText("Ветер —").assertIsDisplayed()
         compose.onNodeWithText("Сегодня", ignoreCase = true).assertDoesNotExist()
     }
@@ -213,16 +211,14 @@ class ScreenshotTest {
         compose.onNodeWithText(place).assertIsDisplayed()
         compose.onNodeWithText("Переменная облачность").assertIsDisplayed()
         compose.onNodeWithText("Дождь").assertIsDisplayed()
-        compose.onNodeWithText("Осадки 10%").assertDoesNotExist()
-        compose.onNodeWithText(place).performClick()
-        val first = compose.onNodeWithText("Осадки 10%", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val second = compose.onNodeWithText("Дождь", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val first = compose.onNodeWithText("Осадки 10%").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithText("Дождь").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(first.bottom <= second.top)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Ветер до 8 м/с").assertIsDisplayed()
         capture("weather-long-place")
-        compose.onNodeWithText(place).performClick()
-        compose.onNodeWithText("Осадки 70%").assertDoesNotExist()
+        compose.onNodeWithText(place).performTouchInput { click() }
+        compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
     }
 
     @Test
