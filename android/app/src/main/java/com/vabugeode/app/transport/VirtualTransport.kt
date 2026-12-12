@@ -2,6 +2,8 @@ package com.vabugeode.app.transport
 
 import com.vabugeode.app.demo.DemoDevice
 import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.protocol.ArchiveWire
+import com.vabugeode.app.protocol.HikeResultMsg
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.protocol.AckMsg
 import com.vabugeode.app.protocol.Cmd
@@ -88,6 +90,13 @@ class VirtualTransport(
         if (state.value != LinkState.CONNECTED) return false
         delay(30) // задержка радио
         if(state.value!=LinkState.CONNECTED || !device.powered.value)return false
+        ArchiveWire.parseRequest(data)?.let { request ->
+            for (reply in device.archive.reply(request, device)) {
+                if (state.value != LinkState.CONNECTED || !device.powered.value) return false
+                incoming.emit(Packet(Channel.EVENT, reply))
+            }
+            return true
+        }
         val code = Codec.cmdCode(data)
         if(code in 0x30..0x35){emit(Channel.EVENT,AckMsg(code,Proto.ACK_UNSUPPORTED));return true}
         val cmd = try {
@@ -108,6 +117,7 @@ class VirtualTransport(
         }
         emit(Channel.EVENT, AckMsg(code, result))
         when (cmd) {
+            is Cmd.DeleteHike -> emit(Channel.EVENT, HikeResultMsg(code, result, cmd.hike))
             Cmd.GetInfo -> {
                 emit(Channel.EVENT, device.infoMsg())
                 emit(Channel.EVENT,device.stateMessage())

@@ -174,7 +174,7 @@ class DemoDevice(
             target.hike == state.hike && (state.phase == HikeStateMsg.ACTIVE || state.phase == HikeStateMsg.RECOVERY)
         }?.position
     private var lastAction: Cmd.HikeAction?=null
-    private val completions=linkedMapOf<Long,HikeStateMsg>()
+    internal val archive = EmulatorArchive()
     private var checkpointAt=0L
     private var savedCheckpoint:ByteArray?=null
     private val autoResumeWindowMs = 3_600_000L
@@ -277,7 +277,7 @@ class DemoDevice(
     }
 
     fun setSdFailure(failed: Boolean){sdFailed.value=failed;publish()}
-    fun archivedEnd(id: Long)=completions[id]
+    fun archivedEnd(id: Long)=archive.completion(id)
     fun stateMessage(result:Int=255,operation:Long=lifecycle.value.operation)=lifecycle.value.copy(result=result,operation=operation)
 
     fun hikeAction(cmd: Cmd.HikeAction): Int {
@@ -287,10 +287,10 @@ class DemoDevice(
         if(!powered.value||sdFailed.value||old.phase==4||cmd.expectedHike!=old.hike||cmd.revision!=old.revision)return Proto.ACK_BUSY
         if((cmd.action==1&&old.phase !in listOf(0,3)) || (cmd.action==2&&old.phase !in listOf(1,2)) ||
             (cmd.action==3&&old.phase!=2))return Proto.ACK_BUSY
+        if (cmd.action == HikeStateMsg.START && !archive.reserveSpace(this)) return Proto.ACK_BUSY
         val before=snapshot()
         when(cmd.action){
             1 -> {
-                if(old.phase==3)completions[old.hike]=old
                 val next=maxOf(simMs/1000,old.hike+1)
                 val clockTrusted=timeSynced
                 val target = preparedTarget?.takeIf { it.hike == old.hike && it.revision == old.revision }
@@ -317,9 +317,9 @@ class DemoDevice(
             }
             else -> return Proto.ACK_BAD_ARGS
         }
+        if (cmd.action == HikeStateMsg.FINISH) archive.finish(this)
         lastAction=cmd;publish()
         if(!checkpoint()){restore(before);lifecycle.value=lifecycle.value.copy(phase=4);recording=false;publish();runClock();return Proto.ACK_BUSY}
-        if(lifecycle.value.phase==3)completions[lifecycle.value.hike]=lifecycle.value
         runClock();return Proto.ACK_OK
     }
 
@@ -341,10 +341,11 @@ class DemoDevice(
             out.writeBoolean(timeSynced);out.writeBoolean(powered.value)
             out.writeInt(points.size);for(i in points.indices)packet(Codec.encode(pointMsg(i)))
             out.writeInt(markList.size);for(i in markList.indices)packet(Codec.encode(markMsg(i)))
-            out.writeInt(completions.size);for(m in completions.values)packet(Codec.encode(m))
+            out.writeInt(0) // Legacy END receipts are now part of the archive.
             out.writeBoolean(measurementGapPending)
             out.writeBoolean(preparedTarget != null)
             preparedTarget?.let { packet(Codec.encode(it)) }
+            archive.write(out, ::packet)
             out.writeLong(java.util.zip.CRC32().apply {update(bytes.toByteArray())}.value)
         }
         return bytes.toByteArray()
@@ -366,11 +367,14 @@ class DemoDevice(
             timeSynced=input.readBoolean();powered.value=input.readBoolean()
             points=ArrayList(List(count()){(Codec.decodeMsg(packet()) as PointMsg).let {it.toTrackPoint().copy(speedKmh=it.speedKmh)}})
             markList=ArrayList(List(count()){(Codec.decodeMsg(packet()) as MarkMsg).toMark()})
-            completions.clear();repeat(count()){val m=Codec.decodeMsg(packet()) as HikeStateMsg;completions[m.hike]=m}
+            val legacy = List(count()) { Codec.decodeMsg(packet()) as HikeStateMsg }
             measurementGapPending=input.available()>0 && input.readBoolean()
             preparedTarget = if (input.available() > 0 && input.readBoolean()) {
                 Codec.decodeCmd(packet()) as Cmd.HikeTarget
             } else null
+            archive.read(input, legacy, ::count, ::packet)
+            val state = lifecycle.value
+            if (state.phase == HikeStateMsg.ENDED && archive.needsRecords(state.hike)) archive.finish(this)
             require(input.available()==0);markSeq=markList.maxOfOrNull{it.id}?:0
         }
         dischargeAverageMa = NOMINAL_DISCHARGE_MA
@@ -774,9 +778,9 @@ class DemoDevice(
             else -> CheckMsg(7, 0, 0, 0)
         }
         return InfoMsg(
-            fwMajor = 0, fwMinor = 1, fwPatch = 39, chip = 1,
+            fwMajor = 0, fwMinor = 1, fwPatch = 40, chip = 1,
             uptimeSec = (simMs - startMs) / 1000,
-            sdTotalMb = 7580, sdFreeMb = 7480L - points.size / 40, gnssMask = 0b11,
+            sdTotalMb = 7580, sdFreeMb = archive.freeMb(this), gnssMask = 0b11,
             hikeStartUtc = lifecycle.value.hike.takeIf{it>0},
             checks = listOf(
                 CheckMsg(1, 0, 0, 0x3F),
@@ -855,7 +859,8 @@ class DemoDevice(
                 }
             }
             is Cmd.HikeEnd -> return if(archivedEnd(cmd.hike)!=null || (lifecycle.value.hike==cmd.hike&&lifecycle.value.phase==3))Proto.ACK_OK else Proto.ACK_BUSY
-            is Cmd.NewHike, is Cmd.DeleteHike -> return Proto.ACK_UNSUPPORTED
+            is Cmd.NewHike -> return Proto.ACK_UNSUPPORTED
+            is Cmd.DeleteHike -> return if (archive.legacyDelete(cmd.hike, simMs / 1000, this)) Proto.ACK_OK else Proto.ACK_BUSY
             is Cmd.SetTime -> {
                 if (!timeSynced) logLine(2, 6, "время с телефона, часы проверены")
                 timeSynced = true // время в демо ускорено — телефонное не применяем
