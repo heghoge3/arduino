@@ -53,6 +53,7 @@ import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.data.Source
 import com.vabugeode.app.ui.components.PermissionWarning
 import com.vabugeode.app.ui.components.Pill
 import com.vabugeode.app.ui.components.SectionLabel
@@ -93,7 +94,8 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
     ) {
         Spacer(Modifier.height(4.dp))
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
-        PermissionWarning()
+        val source by vm.link.source.collectAsStateWithLifecycle()
+        if (source == Source.GADGET) PermissionWarning()
         LinkPanel(vm, showIndicators = true)
         TextButton(onClick = { page = DevicePage.DIAGNOSTICS }) { Text("Диагностика →") }
         WherePanel(vm)

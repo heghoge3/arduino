@@ -620,7 +620,10 @@ class ProtocolDeviceRepository(
                     _notices.tryEmit("Действие не выполнено: состояние изменилось, устройство занято или данные не удалось сохранить. Проверьте SD и повторите после обновления.")
                     false
                 } else {
-                    _notices.tryEmit(if (result.phase==HikeStateMsg.ENDED) "Поход завершён и сохранён на устройстве" else "Состояние похода сохранено")
+                    // The live header shows start, pause and resume. An ACK cannot guarantee ongoing SD writes.
+                    if (result.phase == HikeStateMsg.ENDED) {
+                        _notices.tryEmit("Поход завершён и сохранён на устройстве")
+                    }
                     true
                 }
             }

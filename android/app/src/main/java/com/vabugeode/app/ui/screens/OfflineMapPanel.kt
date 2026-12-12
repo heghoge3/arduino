@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -85,11 +87,34 @@ private fun MapSlot(kind: OfflineMap.Kind, hint: String) {
     if (s !is OfflineMap.State.Copying) {
         Spacer(Modifier.height(8.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TermButton(if (s is OfflineMap.State.Ready) "Заменить" else "Загрузить файл", Palette.Geo) {
+            TermButton(if (s is OfflineMap.State.Ready) "Заменить" else "Выбрать файл", Palette.Geo) {
                 error = null
                 pick.launch(arrayOf("*/*"))
             }
-            if (s is OfflineMap.State.Ready) TermButton("Удалить", Palette.Bad) { OfflineMap.delete(context, kind) }
+            if (s is OfflineMap.State.Ready) {
+                var confirmDelete by remember(kind, s) { mutableStateOf(false) }
+                TermButton("Удалить", Palette.Bad) { confirmDelete = true }
+                if (confirmDelete) {
+                    AlertDialog(
+                        onDismissRequest = { confirmDelete = false },
+                        title = { Text("Удалить слой «${kind.title}»?") },
+                        text = {
+                            val size = Fmt.num(s.bytes / 1_048_576.0, 1)
+                            Text("Локальная копия ($size МБ) будет удалена. Чтобы снова пользоваться этим слоем без интернета, потребуется файл карты.")
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { confirmDelete = false }) { Text("Отмена") }
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                confirmDelete = false
+                                OfflineMap.delete(context, kind)
+                                error = if (OfflineMap.available(context, kind)) "Не удалось удалить слой" else null
+                            }) { Text("Удалить копию", color = Palette.Bad) }
+                        },
+                    )
+                }
+            }
         }
     }
 }

@@ -45,6 +45,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.text.AnnotatedString
 import com.vabugeode.app.App
 import com.vabugeode.app.data.ActivitySample
+import com.vabugeode.app.data.OfflineMap
 import com.vabugeode.app.data.AltitudeReview
 import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.GoalIcon
@@ -131,6 +132,31 @@ class ScreenshotTest {
         }
         val dir = File("build/screenshots").apply { mkdirs() }
         File(dir, "$name.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test
+    fun offlineLayerRemovalRequiresConfirmation() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val maps = File(ctx.filesDir, "maps").apply { mkdirs() }
+        OfflineMap.Kind.entries.forEach { kind ->
+            val header = ByteArray(100)
+            "PMTiles".toByteArray().copyInto(header)
+            header[7] = 3
+            header[99] = if (kind == OfflineMap.Kind.SCHEME) 1 else 2
+            File(maps, kind.fileName).writeBytes(header)
+        }
+        OfflineMap.refresh(ctx)
+        compose.setContent { VabuTheme { com.vabugeode.app.ui.screens.OfflineMapsPanel() } }
+        compose.onAllNodesWithText("Удалить")[0].performClick()
+        compose.onNodeWithText("Удалить слой «Схема»?").assertIsDisplayed()
+        compose.onNodeWithText("Отмена").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertTrue(OfflineMap.available(ctx, OfflineMap.Kind.SCHEME))
+        compose.onAllNodesWithText("Удалить")[0].performClick()
+        compose.onNodeWithText("Удалить копию").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertFalse(OfflineMap.available(ctx, OfflineMap.Kind.SCHEME))
+        org.junit.Assert.assertTrue(OfflineMap.available(ctx, OfflineMap.Kind.SATELLITE))
     }
 
     @Before
@@ -291,8 +317,8 @@ class ScreenshotTest {
         compose.onNodeWithText("13 ноября 2026").assertExists()
         compose.onNodeWithText("Устройство").performClick()
         shot("4_device")
-        compose.onNodeWithText("Уведомления — тревоги от устройства.").assertExists()
-        compose.onNodeWithText("Открыть настройки").assertExists()
+        compose.onNodeWithText("Уведомления — тревоги от устройства.").assertDoesNotExist()
+        compose.onNodeWithText("Открыть настройки").assertDoesNotExist()
         compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
         compose.onNodeWithText("Потеряно STATUS").assertDoesNotExist()
         compose.onNodeWithText("Диагностика →").performClick()
@@ -420,6 +446,11 @@ class ScreenshotTest {
         compose.onNodeWithText("Заряд").assertExists()
         compose.onNodeWithText("Маячок", substring = true, ignoreCase = true).assertExists()
 
+        compose.onNodeWithText("Устройство").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Уведомления — тревоги от устройства.").assertExists()
+        compose.onNodeWithText("Открыть настройки").assertExists()
+
         compose.onNodeWithContentDescription("Настройки").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Эмулятор").performClick()
@@ -450,6 +481,7 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Устройство").performClick()
         shot("device-after-switch-to-emulator")
+        compose.onNodeWithText("Нужны разрешения", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
     }
 
@@ -1171,6 +1203,7 @@ class ScreenshotTest {
         }
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Запись не подтверждена").assertIsDisplayed()
+        compose.onNodeWithText("Состояние похода сохранено").assertDoesNotExist()
         compose.onNodeWithContentDescription("Критическая проблема устройства").assertExists()
         compose.onNodeWithText("SD недоступна").assertDoesNotExist()
         capture(name)
