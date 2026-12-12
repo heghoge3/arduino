@@ -4,7 +4,6 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Pause
@@ -422,6 +421,8 @@ internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope
     }
 }
 
+private const val REPLAY_SPEED = 300L
+
 internal class Playback(
     private val savedTime: androidx.compose.runtime.MutableState<Long?>,
     private val fullscreen: androidx.compose.runtime.MutableState<Boolean>,
@@ -429,8 +430,6 @@ internal class Playback(
     var time by savedTime
     var expanded by fullscreen
     var playing by mutableStateOf(false)
-    var speed by mutableStateOf(300)
-    var effects by mutableStateOf(true)
     var interrupted by mutableStateOf(savedTime.value != null)
 
     fun seek(t: Long?) {
@@ -482,7 +481,7 @@ private fun ReviewMap(
     val expanded = player.expanded
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val selectedMs = player.time?.coerceIn(review.startMs, review.endMs) ?: if (intro) review.startMs else review.endMs
-    LaunchedEffect(intro, player.playing, player.speed, review.endMs) {
+    LaunchedEffect(intro, player.playing, review.endMs) {
         if (intro) {
             val start = withFrameNanos { it }
             while (true) {
@@ -496,7 +495,7 @@ private fun ReviewMap(
             while (player.playing) {
                 kotlinx.coroutines.delay(64)
                 val now = withFrameNanos { it }
-                val next = (player.time ?: review.startMs) + (now - last) / 1_000_000 * player.speed
+                val next = (player.time ?: review.startMs) + (now - last) * REPLAY_SPEED / 1_000_000
                 last = now
                 if (next >= review.endMs) { player.seek(null); break }
                 player.time = next
@@ -510,36 +509,18 @@ private fun ReviewMap(
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
 
     val readings = content.measurements.measurements
-    val temp = readings.first { it.kind == HikeMeasurementKind.TEMPERATURE }.near(selectedMs)
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    player.interrupted = true
-                    if (selectedMs >= review.endMs) player.time = review.startMs
-                    player.playing = !player.playing
-                }) {
-                    Icon(if (player.playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        if (player.playing) "Остановить воспроизведение" else "Воспроизвести маршрут", tint = Palette.Geo)
-                }
-                TextButton(onClick = {
-                    player.speed = when (player.speed) { 60 -> 300; 300 -> 900; else -> 60 }
-                }) { Text("×${player.speed}", color = Palette.Geo) }
-                Spacer(Modifier.weight(1f))
-                TextButton(onClick = { player.effects = !player.effects }) {
-                    Text(if (player.effects) "Эффекты вкл" else "Эффекты выкл", color = Palette.TextDim)
-                }
-            }
-            ReviewTimeline(review, route, progress, selectedMs) {
+            ReviewTimeline(review, route, progress, selectedMs, player.playing, onToggle = {
+                player.interrupted = true
+                if (selectedMs >= review.endMs) player.time = review.startMs
+                player.playing = !player.playing
+            }) {
                 player.seek(if (it >= 1f) null else review.startMs + (it.toDouble() * review.durationMs).roundToLong())
             }
         }
     }
     val mapOverlay: @Composable BoxScope.() -> Unit = {
-        if (player.effects && player.time != null) {
-            Box(Modifier.matchParentSize().then(homeGlass(content.sun, selectedMs, temp ?: Double.NaN,
-                true, null, 0.0, null)))
-        }
         if (player.time != null || expanded) {
             FlowRow(Modifier.align(Alignment.BottomCenter).padding(8.dp).readingPanelSurface().padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -630,7 +611,10 @@ private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forL
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Float, selectedMs: Long, onChange: (Float) -> Unit) {
+private fun ReviewTimeline(
+    review: HikeReview, route: HikeReplay, progress: Float, selectedMs: Long,
+    playing: Boolean, onToggle: () -> Unit, onChange: (Float) -> Unit,
+) {
     val zone = ZoneId.systemDefault()
     val crossesMidnight = remember(review, zone) {
         Instant.ofEpochMilli(review.startMs).atZone(zone).toLocalDate() !=
@@ -655,17 +639,16 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
         }
     }
 
-    Column(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 10.dp)) {
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Text("Ход похода", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = Palette.Text)
-            Text(selectedLabel, style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = onToggle, modifier = Modifier.size(48.dp)) {
+            Icon(
+                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут",
+                tint = Palette.Geo,
+            )
         }
         Slider(
-            progress, onChange, Modifier.fillMaxWidth().semantics {
+            progress, onChange, Modifier.weight(1f).semantics {
                 contentDescription = "Время на треке"
                 stateDescription = selectedLabel
             },
@@ -691,13 +674,10 @@ private fun ReviewTimeline(review: HikeReview, route: HikeReplay, progress: Floa
                 }
             },
         )
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(timeLabel(review.startMs), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            Text(
-                timeLabel(review.endMs), Modifier.weight(1f),
-                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim, textAlign = TextAlign.End,
-            )
-        }
+        Text(
+            selectedLabel, Modifier.padding(start = 10.dp),
+            style = MaterialTheme.typography.labelMedium, color = Palette.Geo,
+        )
     }
 }
 
