@@ -212,8 +212,8 @@ class ScreenshotTest {
         compose.onNodeWithText("Дождь").assertIsDisplayed()
         compose.onNodeWithText("Осадки 10%").assertDoesNotExist()
         compose.onNodeWithText(place).performClick()
-        val first = compose.onNodeWithText("Осадки 10%").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
-        val second = compose.onNodeWithText("Дождь").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val first = compose.onNodeWithText("Осадки 10%", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithText("Дождь", useUnmergedTree = true).assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue(first.bottom <= second.top)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Ветер до 8 м/с").assertIsDisplayed()
@@ -765,11 +765,14 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
         compose.onNodeWithText("Подробнее").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Позиция · ", substring = true).performScrollTo().assertIsDisplayed()
         capture("home-sensors-expanded")
         compose.onNodeWithText("Свернуть").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Позиция · ", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Идёт запись").performScrollTo()
+        compose.mainClock.advanceTimeBy(300)
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
         compose.onNodeWithText("HDOP", substring = true).assertIsDisplayed()
