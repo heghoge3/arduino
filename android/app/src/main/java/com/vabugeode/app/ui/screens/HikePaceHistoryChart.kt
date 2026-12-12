@@ -55,9 +55,7 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
             }
         }
     }
-    val fastest = remember(intervals) {
-        intervals.filter { it.toMeters - it.fromMeters >= 1000 && it.seconds != null }.minByOrNull { it.seconds!! }
-    }
+    val fastest = if (summaries.isEmpty()) review.fastestKilometer?.first?.let(intervals::getOrNull) else null
     val scales = remember(intervals, average) {
         val values = intervals.mapNotNull { it.seconds } + listOfNotNull(average)
         val fastest = values.minOrNull() ?: 0

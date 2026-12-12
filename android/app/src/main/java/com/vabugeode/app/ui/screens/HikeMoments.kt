@@ -43,31 +43,26 @@ internal fun hikeMoments(review: HikeReview, data: HikeMeasurementData, sun: Sun
     var run = 0.0
     var longest = 0.0
     var finish = 0L
-    var covered = 0.0
-    val broken = mutableSetOf<Int>()
+
     for (s in samples) {
         if (s.startMs != last) {
-            if (covered % 1000.0 > 0) broken += (covered / 1000).toInt()
             run = 0.0
         }
         run = if (s.meters > 0) run + s.meters else 0.0
         if (run > longest) { longest = run; finish = s.endMs }
-        covered += s.meters
         last = s.endMs
     }
-    (0 until (covered / 1000).toInt()).asSequence().filterNot { it in broken }
-        .mapNotNull { i -> review.kilometer(i).seconds?.let { i to it } }
-        .minByOrNull { it.second }?.let { (i, pace) ->
-            review.timeAtDistance((i + 1) * 1000.0)?.let {
-                add(HikeMoment(it, "Лучший км · ${i + 1}-й", "${Fmt.pace(pace)} мин/км"))
-            }
+    review.fastestKilometer?.let { (i, pace) ->
+        review.timeAtDistance((i + 1) * 1000.0)?.let {
+            add(HikeMoment(it, "Лучший км · №${i + 1}", "${Fmt.pace(pace)} мин/км"))
         }
+    }
     if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км"))
     review.stops.maxByOrNull { it.endMs - it.startMs }?.let {
         add(HikeMoment(it.startMs, "Самый долгий привал", Fmt.duration(it.endMs - it.startMs)))
     }
     review.altitude.samples.maxByOrNull { it.second }?.takeIf { it.second >= 3 }?.let {
-        add(HikeMoment(it.first, "Выше старта", "${Fmt.signed(it.second, 0)} м"))
+        add(HikeMoment(it.first, "Высшая точка", "${Fmt.signed(it.second, 0)} м"))
     }
     data.measurements.firstOrNull { it.kind == HikeMeasurementKind.TEMPERATURE }?.points?.minByOrNull { it.second }?.let {
         add(HikeMoment(it.first, "Холоднее всего", "${Fmt.num(it.second)} °C"))

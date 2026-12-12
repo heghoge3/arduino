@@ -77,6 +77,23 @@ internal class HikeReview(
     val kilometerCount = ceil(activity.meters / METERS_PER_KILOMETER).toInt()
     fun activitySamples(): List<ActivitySample> = samples
 
+    // A data gap inside a kilometer makes its pace unreliable, even when both ends are recorded.
+    val fastestKilometer by lazy {
+        var covered = 0.0
+        var end: Long? = null
+        val broken = mutableSetOf<Int>()
+        for (sample in samples) {
+            if (sample.startMs != end && covered % METERS_PER_KILOMETER > 0) {
+                broken += (covered / METERS_PER_KILOMETER).toInt()
+            }
+            covered += sample.meters
+            end = sample.endMs
+        }
+        (0 until (covered / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in broken }
+            .mapNotNull { i -> kilometer(i).seconds?.let { i to it } }
+            .minByOrNull { it.second }
+    }
+
     fun kilometer(index: Int): KilometerPace {
         val from = index * METERS_PER_KILOMETER
         val to = minOf(from + METERS_PER_KILOMETER, activity.meters)
