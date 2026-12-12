@@ -335,7 +335,7 @@ private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> 
 }
 
 @Composable
-private fun CompactHikeButton(
+internal fun CompactHikeButton(
     text: String,
     icon: ImageVector,
     color: Color,
@@ -366,16 +366,7 @@ private fun CompactHikeButton(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FinishHikeSheet(
-    distanceKm: Double?,
-    elapsedMs: Long?,
-    recording: Boolean,
-    enabled: Boolean,
-    onDismiss: () -> Unit,
-    onConfirm: () -> Unit,
-) {
-    val narrow = LocalConfiguration.current.screenWidthDp < 348
-    val columnGap = 16.dp
+internal fun HikeConfirmationSheet(onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -391,38 +382,54 @@ private fun FinishHikeSheet(
                 .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Text(
-                "Завершить поход?",
-                Modifier.semantics { heading() },
-                style = MaterialTheme.typography.titleLarge,
+            content()
+        }
+    }
+}
+
+@Composable
+private fun FinishHikeSheet(
+    distanceKm: Double?,
+    elapsedMs: Long?,
+    recording: Boolean,
+    enabled: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val narrow = LocalConfiguration.current.screenWidthDp < 348
+    val columnGap = 16.dp
+    HikeConfirmationSheet(onDismiss) {
+        Text(
+            "Завершить поход?",
+            Modifier.semantics { heading() },
+            style = MaterialTheme.typography.titleLarge,
+        )
+        if (distanceKm != null || elapsedMs != null) {
+            FinishHikeSummary(distanceKm, elapsedMs, columnGap)
+        }
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(columnGap),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CompactHikeButton(
+                text = if (recording) "Продолжить" else "Отмена",
+                icon = if (recording) Icons.Filled.PlayArrow else Icons.Filled.Close,
+                color = if (recording) Palette.Good else Palette.Geo,
+                enabled = true,
+                narrow = narrow,
+                modifier = Modifier.weight(1f),
+                onClick = onDismiss,
             )
-            if (distanceKm != null || elapsedMs != null) {
-                FinishHikeSummary(distanceKm, elapsedMs, columnGap)
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(columnGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                CompactHikeButton(
-                    text = if (recording) "Продолжить" else "Отмена",
-                    icon = if (recording) Icons.Filled.PlayArrow else Icons.Filled.Close,
-                    color = if (recording) Palette.Good else Palette.Geo,
-                    enabled = true,
-                    narrow = narrow,
-                    modifier = Modifier.weight(1f),
-                    onClick = onDismiss,
-                )
-                CompactHikeButton(
-                    text = "Завершить",
-                    icon = Icons.Filled.Stop,
-                    color = Palette.Bad,
-                    enabled = enabled,
-                    narrow = narrow,
-                    modifier = Modifier.weight(1f).testTag("finish-hike-confirm"),
-                    onClick = onConfirm,
-                )
-            }
+            CompactHikeButton(
+                text = "Завершить",
+                icon = Icons.Filled.Stop,
+                color = Palette.Bad,
+                enabled = enabled,
+                narrow = narrow,
+                modifier = Modifier.weight(1f).testTag("finish-hike-confirm"),
+                onClick = onConfirm,
+            )
         }
     }
 }

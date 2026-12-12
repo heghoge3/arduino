@@ -29,6 +29,11 @@ import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.semantics.heading
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Timer
@@ -77,7 +82,6 @@ import com.vabugeode.app.ui.components.BigValue
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.SignalLamp
-import com.vabugeode.app.ui.components.TermButton
 import com.vabugeode.app.ui.components.Waiting
 import com.vabugeode.app.ui.components.drawPixelTrace
 import com.vabugeode.app.ui.components.pixelTraceStep
@@ -360,7 +364,6 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     var info by rememberSaveable { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var delete by remember { mutableStateOf(false) }
-    var fromSd by remember(h.device, h.hike) { mutableStateOf(!h.demo) }
     val currentStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
@@ -391,10 +394,16 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
                     IconButton(onClick = { menu = true }, modifier = Modifier.size(headerButtonSize)) {
                         Icon(Icons.Filled.MoreVert, "Действия с походом", tint = Palette.TextDim)
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                        DropdownMenuItem(text = { Text("Переименовать поход") }, onClick = { menu = false; rename = true })
+                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Palette.SurfaceHigh) {
+                        DropdownMenuItem(
+                            leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Palette.Geo) },
+                            text = { Text("Переименовать поход", color = Palette.Text) },
+                            onClick = { menu = false; rename = true },
+                        )
                         if (!current && !protected) DropdownMenuItem(
-                            text = { Text("Удалить поход", color = Palette.Bad) }, onClick = { menu = false; delete = true },
+                            leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = Palette.Bad) },
+                            text = { Text("Удалить поход", color = Palette.Bad) },
+                            onClick = { menu = false; delete = true },
                         )
                     }
                 }
@@ -468,35 +477,60 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             dismissButton = { TextButton(onClick = { rename = false }) { Text("Отмена") } },
         )
     }
-    if (delete && !protected) {
-        AlertDialog(
-            onDismissRequest = { delete = false },
-            title = { Text("Удалить поход?") },
-            text = { Column {
-                Text("Удалить «${h.title()}»? Отменить удаление нельзя.")
-                if (note?.read()?.isNotEmpty() == true) Text("Заметка на телефоне тоже будет удалена.", color = Palette.Warn)
-                if (!h.demo) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Checkbox(checked = fromSd, onCheckedChange = { fromSd = it }, enabled = !busy)
-                    Text("Также удалить трек и метки с SD устройства")
-                }
-                if (fromSd && (vm.repo.currentTransport.key != h.device || link != com.vabugeode.app.model.LinkState.CONNECTED))
-                    Text("Подключите устройство, которое записало поход.", color = Palette.Warn)
-                if (!fromSd) Text("Копия на SD останется.")
-            } },
-            confirmButton = {
-                TextButton(enabled = !busy && !current && (!fromSd ||
-                    (vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED)),
-                    onClick = {
-                        vm.deleteHike(h, fromSd) {
-                            note?.remove()
-                            photo?.replace(null)
-                            delete = false
-                            onClose()
-                        }
-                    }) { Text(if (busy) "Удаление…" else "Удалить", color = Palette.Bad) }
-            },
-            dismissButton = { TextButton(onClick = { delete = false }) { Text("Отмена") } },
-        )
+    if (delete && !protected && !current) {
+        val connected = vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED
+        DeleteHikeSheet(
+            h, busy, connected, !note?.read().isNullOrEmpty(), photo?.read() != null,
+            onDismiss = { delete = false },
+        ) { fromSd ->
+            vm.deleteHike(h, fromSd) {
+                note?.remove()
+                photo?.replace(null)
+                delete = false
+                onClose()
+            }
+        }
     }
+}
 
+@Composable
+private fun DeleteHikeSheet(
+    hike: HikeSummary, busy: Boolean, connected: Boolean, hasNote: Boolean, hasPhoto: Boolean,
+    onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit,
+) {
+    var fromSd by rememberSaveable { mutableStateOf(false) }
+    val narrow = LocalConfiguration.current.screenWidthDp < 348
+    HikeConfirmationSheet(onDismiss) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Icon(Icons.Filled.DeleteOutline, null, tint = Palette.Bad)
+            Text("Удалить поход?", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
+        }
+        Column(Modifier.fillMaxWidth().readingPanelSurface().padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            Text(hike.title(), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
+            Text("${Fmt.dateTime(hike.startMs)}  ·  ${Fmt.num(hike.km)} км",
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        }
+        Text("Запись исчезнет с телефона. Отменить удаление нельзя.", style = MaterialTheme.typography.bodyMedium)
+        if (hasNote) Text("Заметка тоже будет удалена.", color = Palette.Warn)
+        if (hasPhoto) Text("Фотография останется в галерее.", color = Palette.TextDim)
+        if (!hike.demo) {
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .toggleable(fromSd, enabled = !busy, role = Role.Checkbox) { fromSd = it },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Checkbox(checked = fromSd, onCheckedChange = null, enabled = !busy)
+                Text("Также удалить трек и метки с SD прибора", style = MaterialTheme.typography.bodyMedium)
+            }
+            if (fromSd && !connected) Text("Подключите Полимер, который записал поход.", color = Palette.Warn)
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            CompactHikeButton("Отмена", Icons.Filled.Close, Palette.Geo, !busy, narrow, Modifier.weight(1f), onDismiss)
+            CompactHikeButton(
+                if (busy) "Удаление…" else "Удалить", Icons.Filled.DeleteOutline, Palette.Bad,
+                !busy && (!fromSd || connected), narrow, Modifier.weight(1f),
+            ) { onConfirm(fromSd) }
+        }
+    }
 }
