@@ -8,6 +8,7 @@ import com.vabugeode.app.ui.components.Panel
 internal fun ExpeditionSettings(vm: AppViewModel) {
     GlassSettings()
     PocketSettings(vm)
+    CueSettings()
     Panel(title = "Журнал путешествий") {
         JournalSettings()
     }

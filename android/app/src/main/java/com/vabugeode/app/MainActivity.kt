@@ -3,6 +3,7 @@ package com.vabugeode.app
 import android.os.Bundle
 import androidx.compose.ui.platform.LocalConfiguration
 import com.vabugeode.app.ui.screens.PocketEyes
+import com.vabugeode.app.ui.screens.ExpeditionCues
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -171,6 +172,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         return
     }
 
+    ExpeditionCues(vm)
     BackHandler(enabled = settings) { settings = false }
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
     BackHandler(enabled = !settings && achievements) {achievements=false;tab=Tab.HIKES}
