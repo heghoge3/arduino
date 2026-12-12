@@ -209,13 +209,15 @@ private fun HikeDisplay(
                 reserve = "−00,0°", animate = live && !paused,
             )
             if (nextEvent != null) {
-                DaylightReadout(
-                    sun, now, nextEvent, pace, live && st.recording && !paused,
-                    reliable = live && st.positionSource == PositionSource.GPS &&
-                        !st.gps.spoof && !st.gps.recovering &&
-                        st.gps.fix in listOf(GpsFix.FIX_2D, GpsFix.FIX_3D) &&
-                        st.gps.hdop > 0 && st.gps.hdop <= 5,
-                )
+                val rising = nextEvent.kind == SunSchedule.Kind.SUNRISE
+                val color = if (rising) Palette.Sunrise else Palette.SunsetSun
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(if (rising) Icons.Filled.WbSunny else Icons.Filled.WbTwilight, null, tint = color, modifier = Modifier.size(14.dp))
+                    Text(
+                        "${if (rising) "Восход" else "Закат"} ${Fmt.time(nextEvent.timeMs)}",
+                        style = MaterialTheme.typography.labelMedium, color = color,
+                    )
+                }
             }
             Spacer(Modifier.height(4.dp))
             LineChart(

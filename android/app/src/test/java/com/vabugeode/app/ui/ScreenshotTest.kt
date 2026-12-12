@@ -641,18 +641,7 @@ class ScreenshotTest {
             compose.onNode(speedReadout and androidx.compose.ui.test.hasText("0 км/ч")).assertIsDisplayed()
             compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
         }
-        compose.runOnIdle {
-            vm.repo.track.value = vm.repo.track.value.map { it.copy(hdop = 1.2) }
-            vm.repo.status.value = fix.copy(timeUtcMs = campTime, lat = 60.0995, lon = 30.506,
-                gps = fix.gps.copy(fix = com.vabugeode.app.model.GpsFix.FIX_3D, hdop = 1.2, spoofMask = 0))
-        }
-        ShadowLooper.idleMainLooper()
-        compose.mainClock.advanceTimeBy(100)
-        compose.onNodeWithText("К старту").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        capture("map-return", true)
-        compose.onNodeWithText("Закрыть").performClick()
-        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("К старту").assertDoesNotExist()
         compose.runOnIdle {
             vm.repo.track.value = savedTrack
             vm.repo.status.value = recordingStatus
@@ -719,13 +708,6 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
-        val solar = androidx.compose.ui.test.hasText("Закат ", substring = true) or androidx.compose.ui.test.hasText("Восход ", substring = true)
-        if (compose.onAllNodes(solar).fetchSemanticsNodes().isNotEmpty()) {
-            compose.onNode(solar).performClick()
-            compose.mainClock.advanceTimeBy(300)
-            capture("daylight", true)
-            compose.onNodeWithText("Закрыть").performClick()
-        }
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
         compose.onNodeWithText("HDOP", substring = true).assertIsDisplayed()

@@ -155,18 +155,6 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val lifecycle by vm.repo.lifecycle.collectAsStateWithLifecycle()
     val lifecycleFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
     val selectedDevice = vm.repo.currentTransport
-    val activeStart = start?.takeIf { it > 0L && lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == it / 1000L }
-    var showReturn by remember(selectedDevice, activeStart) { mutableStateOf(false) }
-    if (showReturn && activeStart != null) {
-        val stats by vm.repo.stats.collectAsStateWithLifecycle()
-        ReturnBearingDialog(
-            anchor = remember(track, activeStart) { returnAnchor(track, activeStart) },
-            status = status,
-            live = link == LinkState.CONNECTED && fresh && lifecycleFresh,
-            syncing = stats.syncing,
-            onClose = { showReturn = false },
-        )
-    }
     var choosingTarget by remember(selectedDevice) { mutableStateOf(false) }
     var showTargetForm by remember(selectedDevice) { mutableStateOf(false) }
     var targetFor by remember(selectedDevice) { mutableStateOf<HikeStateMsg?>(null) }
@@ -297,7 +285,6 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             live = live,
             camping = camping,
             link = link,
-            onReturn = if (activeStart != null && !choosingGoal && !choosingTarget) ({ showReturn = true }) else null,
             onGoals = {
                 if (choosingGoal) finishGoalPicking() else {
                     choosingTarget = false
@@ -346,7 +333,6 @@ private fun LiveMapReadings(
     live: Boolean,
     camping: Boolean,
     link: LinkState,
-    onReturn: (() -> Unit)?,
     onGoals: () -> Unit,
     targetLabel: String?,
     onTarget: () -> Unit,
@@ -405,15 +391,8 @@ private fun LiveMapReadings(
                     Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                 }
             }
-            Column(horizontalAlignment = Alignment.End) {
-                if (onReturn != null) {
-                    OutlinedButton(onClick = onReturn, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                        Text("К старту")
-                    }
-                }
-                OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                    Text("Точки")
-                }
+            OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Text("Точки")
             }
         }
         HorizontalDivider(color = Palette.Outline)
