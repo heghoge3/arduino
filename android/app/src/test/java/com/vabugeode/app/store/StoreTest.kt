@@ -180,6 +180,16 @@ class StoreTest {
         assertEquals(gadget.times.last(), gadget.requests.last())
     }
 
+    @Test
+    fun lostMarkIsRetriedFromZeroEvenWhenNewestIsPresent() = runTest {
+        val gadget = OfflineGadget().apply { loseMark = true }
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), db.dao())
+        repo.connect()
+        advanceTimeBy(2500)
+        assertEquals(listOf(0L,0L), gadget.markRequests)
+        assertEquals(listOf(1,2), db.dao().marks(gadget.key, gadget.hike).map { it.id })
+    }
+
     private class OfflineGadget(override val key: String = "offline-test") : Transport {
         override val deviceName = "Offline gadget"
         override val state = MutableStateFlow(LinkState.DISCONNECTED)
@@ -190,6 +200,8 @@ class StoreTest {
         var altitudeTrack = false
         var altitudeRequested = false
         val requests = mutableListOf<Long>()
+        val markRequests = mutableListOf<Long>()
+        var loseMark = false
 
         override fun connect() { state.value = LinkState.CONNECTED }
         override fun disconnect() {
@@ -220,7 +232,13 @@ class StoreTest {
                     }
                     emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, batch.size.toLong()))
                 }
-                is Cmd.SyncMarks -> emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 0))
+                is Cmd.SyncMarks -> if (loseMark) {
+                    markRequests += cmd.sinceUtc
+                    for (id in (if (markRequests.size == 1) 2 else 1)..2) {
+                        emit(com.vabugeode.app.protocol.MarkMsg(id,hike+id,0,null,null,""))
+                    }
+                    emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 2))
+                } else emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 0))
                 is Cmd.SyncLog -> emit(SyncDoneMsg(Proto.CMD_SYNC_LOG, 0))
                 else -> Unit
             }

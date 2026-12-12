@@ -188,7 +188,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun includesStatistics(h:HikeSummary) = achievementHikes.value.any {it.device==h.device&&it.hike==h.hike}
     fun includeStatistics(h:HikeSummary) {
         if(h.demo||repo.hikeBusy.value)return
-        viewModelScope.launch(Dispatchers.IO){statisticsLock.withLock{if(!repo.hikeBusy.value)dao.includeAchievementHike(h.device,h.hike)}}
+        viewModelScope.launch(Dispatchers.IO){statisticsLock.withLock{if(!repo.hikeBusy.value && !dao.deletedForBackup(h.device,h.hike))dao.includeAchievementHike(h.device,h.hike)}}
     }
     fun seeAchievement(id:String){viewModelScope.launch(Dispatchers.IO){achievements.see(id)}}
 
@@ -331,22 +331,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repo.manageHike(hike, delete = false) }
     }
 
-    fun deleteHike(h: HikeSummary, fromSd: Boolean, onDeleted: () -> Unit) {
+    val pendingDeletions = dao.pendingDeletions().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    init {
+        repo.scheduleBackup = { com.vabugeode.app.backup.HikeBackups.schedule(app) }
+        repo.onArchiveDeleted = { device, hike ->
+            hikeNumbers.forget(device, hike)
+            hikeGoals.forget(HikeGoalKey(device, hike))
+            com.vabugeode.app.ui.screens.HikeNote(app, device, hike).remove()
+            com.vabugeode.app.ui.screens.JournalPhoto(app, device, hike).replace(null)
+        }
+    }
+
+    fun deleteHike(h: HikeSummary, onDeleted: () -> Unit) {
         if (isCurrent(h)) return
         viewModelScope.launch {
-          statisticsLock.withLock {
-            if (withContext(Dispatchers.IO){dao.isAchievementHike(h.device,h.hike)}) return@withLock
-            if (fromSd) {
-                if (repo.currentTransport.key != h.device || !repo.manageHike(h.hike, delete = true)) return@withLock
+            statisticsLock.withLock {
+                if (dao.isAchievementHike(h.device,h.hike) || isCurrent(h)) return@withLock
+                if (h.device.startsWith("restored:")) {
+                    dao.confirmDeletion(h.device, h.hike)
+                    repo.onArchiveDeleted(h.device, h.hike)
+                    repo.scheduleBackup()
+                } else {
+                    dao.queueDeletion(com.vabugeode.app.store.DeletionRow(h.device, h.hike, sending=false, deleted=false))
+                    if (repo.currentTransport.key == h.device) repo.syncArchive()
+                }
+                onDeleted()
             }
-            withContext(Dispatchers.IO) {
-                dao.deleteHike(h.device, h.hike)
-                hikeNumbers.forget(h.device, h.hike)
-            }
-            hikeGoals.forget(HikeGoalKey(h.device, h.hike))
-            onDeleted()
-          }
         }
+    }
+
+    fun cancelDeletion(h: HikeSummary) {
+        viewModelScope.launch { dao.cancelDeletion(h.device, h.hike) }
     }
 
     /** Эмулятор: пара прошлых походов в базе, чтобы список не был пустым */

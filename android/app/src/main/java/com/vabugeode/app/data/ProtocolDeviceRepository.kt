@@ -55,6 +55,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -270,6 +271,85 @@ class ProtocolDeviceRepository(
     private var hikeStartSec: Long? = null
     private var syncAfterInfo = false
     private var altitudePackets = false
+    private val _archiveProgress = MutableStateFlow(ArchiveProgress())
+    val archiveProgress: StateFlow<ArchiveProgress> = _archiveProgress
+    private val _archiveArrivals = MutableSharedFlow<List<Pair<String, Long>>>(extraBufferCapacity=8)
+    val archiveArrivals: SharedFlow<List<Pair<String, Long>>> = _archiveArrivals
+    internal var onArchiveDeleted: (String, Long) -> Unit = { _, _ -> }
+    internal var scheduleBackup: () -> Unit = {}
+    private val knownCompletions = mutableSetOf<Pair<String, Long>>()
+    private var archiveSession: ArchiveSession? = null
+    private var archiveJob: Job? = null
+    private var repeatArchive = false
+    private fun supportsArchive() = lastInfo?.let {
+        it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 40)
+    } == true
+
+    private fun stopArchive() {
+        archiveJob?.cancel()
+        archiveJob = null
+        archiveSession = null
+        repeatArchive = false
+        _archiveProgress.value = ArchiveProgress()
+    }
+
+    internal fun syncArchive() {
+        val dao = store ?: return
+        if (!_firmwareConfirmed.value || link.value != LinkState.CONNECTED || historySync != null) return
+        if (archiveJob?.isActive == true) {
+            repeatArchive = true
+            return
+        }
+        val epoch = connectionEpoch
+        val target = transport
+        val key = target.key
+        fun connected() = target === transport && epoch == connectionEpoch && target.state.value == LinkState.CONNECTED
+        archiveJob = scope.launch {
+            val arrivals = mutableListOf<Pair<String, Long>>()
+            suspend fun remove(hike: Long) {
+                dao.confirmDeletion(key, hike)
+                onArchiveDeleted(key, hike)
+                if (key != VIRTUAL_ID) scheduleBackup()
+            }
+            try {
+                do {
+                    repeatArchive = false
+                    val known = if (supportsArchive()) {
+                        val session = ArchiveSession(dao, key, send = { bytes ->
+                            while (connected() && (historySync != null || ota.busy || hikeBusy.value || settingBusy.value)) delay(200)
+                            sendLock.withLock { connected() && target.send(bytes) }
+                        }, progress = { if (connected()) _archiveProgress.value = it },
+                        deleted = { remove(it) }, imported = { hike ->
+                            if (knownCompletions.add(key to hike)) arrivals += key to hike
+                            if (key != VIRTUAL_ID) scheduleBackup()
+                            if (connected() && hike == hikeStartSec) loadHike(key, hike)
+                        })
+                        archiveSession = session
+                        session.run(hikeStartSec)
+                    } else emptySet()
+                    // Legacy physical firmware can only address one known file at a time.
+                    // Artificial demo histories from older apps have no SD inventory.
+                    if (!supportsArchive() || key == VIRTUAL_ID) {
+                        for (row in dao.pendingDeletions().first()) {
+                            if (row.device != key || row.hike == hikeStartSec || row.hike in known) continue
+                            if (!connected() || dao.claimDeletion(key, row.hike) != 1) continue
+                            if (connected() && manageHike(row.hike, true)) remove(row.hike)
+                            else dao.saveDeletion(row.copy(sending=false))
+                        }
+                    }
+                } while (connected() && repeatArchive)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.w("SYNC", "Архив не проверен: ${e.message}")
+                if (connected()) _archiveProgress.value = _archiveProgress.value.copy(active=false, message="Архив недоступен")
+            } finally {
+                if (arrivals.isNotEmpty()) _archiveArrivals.tryEmit(arrivals.distinct())
+                if (connected()) archiveSession = null
+            }
+        }
+    }
+
     private class HistorySync(
         val device: String,
         val hike: Long,
@@ -283,6 +363,8 @@ class ProtocolDeviceRepository(
         var trackDone = false
         var trackVerified = false
         var marksDone = false
+        var marksVerified = false
+        val markIds = mutableSetOf<Int>()
     }
     private var historySync: HistorySync? = null
     private var historyTimeout: Job? = null
@@ -344,6 +426,7 @@ class ProtocolDeviceRepository(
         if (t === transport || ota.busy) return
         ota.deviceChanged(t.key)
         connectionEpoch++
+        stopArchive()
         clearHistorySync()
         inMemoryTrackSync = null
         lifecycle.value=null; lifecycleFresh.value=false; lifecyclePending.value=false
@@ -408,6 +491,12 @@ class ProtocolDeviceRepository(
 
     private suspend fun restore(key: String) {
         val dao = store ?: return
+        // Upgrading from a phone without archive receipts must not replay all past finishes.
+        for (row in dao.hikeStates().first()) {
+            if (row.device != key) continue
+            val life = runCatching { Codec.decodeMsg(row.data) as? HikeStateMsg }.getOrNull()
+            if (life?.phase == HikeStateMsg.ENDED) knownCompletions.add(key to row.hike)
+        }
         val savedLife=dao.latestHikeState(key)
         val pendingLife=dao.hikePending(key)
         if (transport.key!=key) return
@@ -505,6 +594,7 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
+                        stopArchive()
                         altitudePackets = false
                         lifecycleFresh.value=false
                         statusReceivedAt = null
@@ -751,14 +841,15 @@ class ProtocolDeviceRepository(
         // quiet until SYNC_DONE so its count describes the batch unambiguously.
         send(Cmd.Session(live = false))
         send(Cmd.SyncTrack(since))
-        val lastMark = markMap.values.maxOfOrNull { it.tsUtcMs } ?: 0L
-        send(Cmd.SyncMarks(lastMark / 1000))
+        // A live mark can arrive beyond a hole in the previous batch.
+        send(Cmd.SyncMarks(0))
         historyTimeout = scope.launch {
             while (historySync === sync) {
                 delay(HISTORY_IDLE_TIMEOUT_MS)
                 if (historySync === sync && elapsedMs() - sync.activityAt >= HISTORY_IDLE_TIMEOUT_MS) {
                     clearHistorySync()
                     resumeLiveAfterHistory()
+                    syncArchive()
                     AppLog.w("SYNC", "Выгрузка прервана по тайм-ауту. Точек: ${sync.pointsReceived}. Конец трека: ${sync.trackDone}, конец меток: ${sync.marksDone}")
                     _notices.tryEmit("История загружена не полностью. Догрузка продолжится при подключении.")
                 }
@@ -791,27 +882,43 @@ class ProtocolDeviceRepository(
                     AppLog.w("SYNC", "Устройство отправило ${msg.count} точек, телефон получил ${sync.pointsReceived}")
                 }
             }
-            Proto.CMD_SYNC_MARKS -> sync.marksDone = true
+            Proto.CMD_SYNC_MARKS -> {
+                sync.marksDone = true
+                sync.marksVerified = msg.count == sync.markIds.size.toLong()
+            }
         }
         if (historySync !== sync || !sync.trackDone || !sync.marksDone) return
         val fetchTail = elapsedMs() - sync.startedAt >= HISTORY_IDLE_TIMEOUT_MS
-        if (sync.allowFollowUp && (!sync.trackVerified || fetchTail)) {
+        if (sync.allowFollowUp && (!sync.trackVerified || !sync.marksVerified || fetchTail)) {
             clearHistorySync(keepSyncing = true)
             startHistorySync(sync.hike, allowFollowUp = false)
         } else {
             clearHistorySync()
-            if (!sync.trackVerified) {
+            if (!sync.trackVerified || !sync.marksVerified) {
                 _notices.tryEmit("История загружена не полностью. Догрузка продолжится при подключении.")
             } else {
                 AppLog.i("SYNC", "Выгрузка истории завершена. Точек в последней порции: ${sync.pointsReceived}")
             }
             resumeLiveAfterHistory()
+            syncArchive()
+            if (!supportsArchive() && sync.trackVerified && sync.marksVerified &&
+                lifecycle.value?.phase == HikeStateMsg.ENDED && lifecycle.value?.hike == sync.hike) {
+                persist(force=true)
+                if (knownCompletions.add(sync.device to sync.hike)) {
+                    scheduleBackup()
+                    _archiveArrivals.tryEmit(listOf(sync.device to sync.hike))
+                }
+            }
         }
     }
 
     // ---- Входящие пакеты ----
 
     private suspend fun onPacket(p: Packet) {
+        com.vabugeode.app.protocol.ArchiveWire.reply(p.data)?.let {
+            archiveSession?.receive(it)
+            return
+        }
         if(p.data.size>=2&&(p.data[1].toInt() and 255)==com.vabugeode.app.protocol.OtaWire.QUERY){
             runCatching{com.vabugeode.app.protocol.OtaWire.decode(p.data)}.onSuccess{ota.receive(it)}
             return
@@ -835,7 +942,7 @@ class ProtocolDeviceRepository(
         when (msg) {
             is HikeStateMsg -> {
                 if (msg.result==HikeStateMsg.ARCHIVE) {
-                    if (msg.phase==HikeStateMsg.ENDED) store?.putHikeState(HikeStateRow(transport.key,msg.hike,msg.revision,p.data))
+                    if (msg.phase==HikeStateMsg.ENDED && store?.deletion(transport.key,msg.hike)?.deleted != true) store?.putHikeState(HikeStateRow(transport.key,msg.hike,msg.revision,p.data))
                     return
                 }
                 val old=lifecycle.value
@@ -868,7 +975,7 @@ class ProtocolDeviceRepository(
                 onInfo(msg)
             }
             is MarkMsg -> {
-                historySync?.let { it.activityAt = elapsedMs() }
+                historySync?.let { if (!it.marksDone) it.markIds.add(msg.id); it.activityAt = elapsedMs() }
                 markMap[msg.id] = msg.toMark()
                 dirty = true
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingMarks += MarkRow(transport.key, h, msg.id, p.data) } }
@@ -941,13 +1048,14 @@ class ProtocolDeviceRepository(
         if (firstInfo && supportsPdr()) send(pdrSettings)
         val newHike = m.hikeStartUtc != hikeStartSec
         if (newHike) {
+            stopArchive()
             clearHistorySync()
             inMemoryTrackSync = null
             statusReceivedAt=null; _statusFresh.value=false
             // Другой поход на устройстве: в памяти — только его точки. Что уже скачано раньше, берём из базы,
             // иначе вкладка «Графики» покажет лишь хвост, а гаджет будет заново слать весь поход
             AppLog.i("SYNC", "поход на устройстве ${m.hikeStartUtc}, в приложении был $hikeStartSec")
-            if (supportsLifecycle()) hikeStartSec?.let { send(Cmd.HikeEnd(it)) }
+            if (supportsLifecycle() && !supportsArchive()) hikeStartSec?.let { send(Cmd.HikeEnd(it)) }
             hikeStartSec = m.hikeStartUtc
             hikeStartMs.value = m.hikeStartUtc?.let { it * 1000 }
             if (!firstInfo) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
@@ -970,6 +1078,7 @@ class ProtocolDeviceRepository(
         if (!stats.value.syncing) send(Cmd.SyncLog(logSeq))
         info.value = buildInfo(m, status.value)
         if (epoch == connectionEpoch && current.state.value == LinkState.CONNECTED) _firmwareConfirmed.value = true
+        if ((firstInfo || newHike) && m.hikeStartUtc == null) syncArchive()
     }
 
     private fun onStatus(m: StatusMsg) {

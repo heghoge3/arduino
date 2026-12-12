@@ -20,10 +20,10 @@ import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.ui.theme.Palette
 
 /** The same identity as the local hike, independent of title, list order and the active device. */
-internal class HikeNote(context: Context, h: HikeSummary) {
+internal class HikeNote(context: Context, device: String, hike: Long) {
+    constructor(context: Context, h: HikeSummary) : this(context, h.device, h.hike) { require(!h.demo) }
     private val prefs = context.getSharedPreferences("hike-notes", Context.MODE_PRIVATE)
-    private val key = "${h.device}/${h.hike}"
-    init { require(!h.demo) }
+    private val key = "$device/$hike"
 
     fun read() = prefs.getString(key, null).orEmpty()
     fun save(text: String) {

@@ -1,0 +1,170 @@
+package com.vabugeode.app.data
+
+import com.vabugeode.app.protocol.*
+import com.vabugeode.app.store.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import java.util.zip.CRC32
+
+data class ArchiveProgress(
+    val active: Boolean = false,
+    val message: String = "",
+    val completed: Int = 0,
+    val total: Int = 0,
+    val lowSpace: Int = 0,
+)
+
+/** One transport epoch. A late reply cannot satisfy a new request. */
+internal class ArchiveSession(
+    private val dao: StoreDao,
+    private val device: String,
+    private val send: suspend (ByteArray) -> Boolean,
+    private val progress: (ArchiveProgress) -> Unit,
+    private val deleted: suspend (Long) -> Unit,
+    private val imported: suspend (Long) -> Unit,
+) {
+    private val packets = Channel<ArchiveWire.Reply>(64)
+    private var token = kotlin.random.Random.nextLong(1, 0xffffffffL)
+    private var state = ArchiveProgress(true, "Проверка архива")
+    fun receive(reply: ArchiveWire.Reply) {
+        if (reply.token == token) packets.trySend(reply)
+    }
+
+    private suspend fun <T: Any> exchange(op: Int, hike: Long, arg: Long = 0, read: suspend () -> T): T {
+        repeat(3) { attempt ->
+            token = token % 0xffffffffL + 1
+            while (packets.tryReceive().isSuccess) Unit
+            try {
+                if (send(ArchiveWire.request(op, token, hike, arg))) {
+                    withTimeoutOrNull(12_000) { read() }?.let { return it }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (attempt == 2) throw e
+            }
+            delay(300L * (attempt + 1))
+        }
+        error("Архив не ответил")
+    }
+
+    private suspend fun response(op: Int, hike: Long? = null) = packets.receive().also {
+        check(it.token == token && it.op == op && (hike == null || it.hike == hike))
+    }
+
+    private suspend fun command(op: Int, row: ArchiveRow) = exchange(op, row.hike, row.revision) {
+        val b = response(op, row.hike).body
+        check(b.remaining() == 1)
+        b.u8() == 0
+    }
+
+    private suspend fun page(row: ArchiveRow): List<ArchiveRecord> =
+        exchange(ArchiveWire.PAGE, row.hike, row.received.toLong()) {
+            val crc = CRC32()
+            val count = minOf(ArchiveWire.PAGE_SIZE, row.points + row.marks - row.received)
+            val records = List(count) { offset ->
+                val index = row.received + offset
+                val b = response(ArchiveWire.PAGE, row.hike).body
+                check(b.int == index)
+                val raw = ByteArray(b.remaining()).also { b.get(it) }
+                crc.update(raw)
+                val msg = Codec.decodeMsg(raw)
+                if (index < row.points) {
+                    check(msg is PointMsg)
+                    ArchiveRecord(device, row.hike, index, 0, msg.timeUtc, msg.startAnchor, raw)
+                } else {
+                    check(msg is MarkMsg)
+                    ArchiveRecord(device, row.hike, index, 1, msg.id.toLong(), false, raw)
+                }
+            }
+            val end = response(ArchiveWire.END, row.hike).body
+            check(end.remaining() == 10 && end.int == row.received && end.u8() == count &&
+                end.u32() == crc.value && end.u8() == 0)
+            records
+        }
+
+    private suspend fun download(entry: ArchiveRow) {
+        val saved = dao.archive(device, entry.hike)
+        var row = saved?.takeIf { it.copy(received=0, complete=false, acknowledged=false) == entry } ?: entry
+        // Never overwrite or authorize cleanup of a different archive reusing an ID.
+        if (saved?.complete == true) check(row.complete)
+        if (row.acknowledged) return
+        if (!row.complete) {
+            if (row.received == 0) dao.clearStage(device, row.hike)
+            while (row.received < row.points + row.marks) {
+                if (dao.deletedForBackup(device, row.hike)) return
+                val records = page(row)
+                row = row.copy(received = row.received + records.size)
+                dao.savePage(row, records)
+                progress(state.copy(message="Записей получено ${row.received} из ${row.points + row.marks}"))
+            }
+            if (dao.deletedForBackup(device, row.hike)) return
+            val msg = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, row.revision, row.hike, row.ended, 0)
+            dao.publishArchive(row, HikeStateRow(device, row.hike, row.revision, Codec.encode(msg)))
+            imported(row.hike)
+        }
+        // A lost ACK repeats only VERIFIED, never the download.
+        check(command(ArchiveWire.VERIFIED, row))
+        dao.saveArchive(row.copy(complete=true, acknowledged=true))
+    }
+
+    suspend fun run(current: Long?): Set<Long> {
+        progress(state)
+        val entries = linkedMapOf<Long, Pair<Int, ArchiveRow>>()
+        var cursor = 0L
+        while (true) {
+            val reply = exchange(ArchiveWire.LIST, cursor) { response(ArchiveWire.LIST) }
+            val b = reply.body
+            check(b.remaining() == 18)
+            val kind = b.u8()
+            val row = ArchiveRow(device, reply.hike, ended=b.u32(), revision=b.u32(), points=b.int,
+                marks=b.int, received=0, complete=false, acknowledged=false)
+            state = state.copy(lowSpace=b.u8())
+            progress(state)
+            if (kind == 0 && reply.hike == 0L) break
+            check(kind in 1..3 && reply.hike > cursor && row.points >= 0 && row.marks >= 0 &&
+                row.points.toLong() + row.marks <= Int.MAX_VALUE)
+            entries[row.hike] = kind to row
+            cursor = row.hike
+        }
+
+        // Absence or automatic eviction is never authority to remove a local copy.
+        val downloads = mutableListOf<ArchiveRow>()
+        var failed = false
+        for ((hike, pair) in entries) {
+            val (kind, row) = pair
+            val pending = dao.deletion(device, hike)
+            if (pending?.deleted == true) continue
+            if (kind == 2) {
+                if (current != hike) deleted(hike)
+            } else if (pending != null && current != hike) {
+                val local = dao.archive(device, hike)
+                if (local != null && (local.revision != row.revision || local.ended != row.ended)) {
+                    failed = true
+                    continue
+                }
+                if (dao.claimDeletion(device, hike) != 1) continue
+                if (command(ArchiveWire.DELETE, row)) deleted(hike)
+                else {
+                    dao.saveDeletion(pending.copy(sending=false))
+                    failed = true
+                }
+            } else if (kind == 1 && pending == null) downloads.add(row)
+        }
+        state = state.copy(total=downloads.size, message="Синхронизация походов")
+        for (row in downloads.asReversed()) {
+            progress(state)
+            try {
+                download(row)
+                state = state.copy(completed=state.completed+1)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                com.vabugeode.app.log.AppLog.w("SYNC", "Поход ${row.hike} не подтверждён: ${e.message}")
+                failed = true
+            }
+        }
+        progress(state.copy(active=false, message=if (failed) "Архив загружен не полностью" else "Архив проверен"))
+        return entries.keys
+    }
+}
