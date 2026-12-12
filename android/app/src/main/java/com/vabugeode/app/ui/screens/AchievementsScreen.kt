@@ -11,6 +11,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
@@ -108,10 +109,30 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
 @Composable
 private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
     val b=p.badge;val color=b.rarity.color()
-    Panel(Modifier.fillMaxWidth().clickable(enabled=p.new){onRead(b.id)},accent=if(p.unlocked)color else color.copy(alpha=.6f)){
+    val patches = LocalContext.current.getSharedPreferences("journal",0).getBoolean("patches",true)
+    val symbol = if(b.secret) Icons.Default.AutoAwesome else b.group.icon()
+    var expanded by remember { mutableStateOf(false) }
+    if (expanded) AlertDialog(
+        onDismissRequest = { expanded = false },
+        title = { Text(b.title) },
+        text = {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TrailPatch(p, symbol, Modifier.size(156.dp))
+                Text(b.condition)
+                Text(p.counter, color = color)
+                p.unlockedMs?.let { Text("Получено · ${com.vabugeode.app.ui.Fmt.dateTime(it)}") }
+            }
+        },
+        confirmButton = { TextButton(onClick = { expanded = false }) { Text("Закрыть") } },
+    )
+    Panel(Modifier.fillMaxWidth().clickable(enabled=p.new || patches){
+        if(p.new) onRead(b.id)
+        if(patches) expanded = true
+    },accent=if(p.unlocked)color else color.copy(alpha=.6f)){
         Row(verticalAlignment=Alignment.Top){
-            Box(Modifier.size(44.dp).background(color.copy(alpha=if(p.unlocked).12f else .05f)).border(1.dp,color.copy(alpha=if(p.unlocked)1f else .6f)),contentAlignment=Alignment.Center){
-                Icon(if(b.secret)Icons.Default.AutoAwesome else b.group.icon(),null,tint=color,modifier=Modifier.size(25.dp))
+            if(patches) TrailPatch(p, symbol, Modifier.size(52.dp)) else Box(Modifier.size(44.dp).background(color.copy(alpha=if(p.unlocked).12f else .05f)).border(1.dp,color.copy(alpha=if(p.unlocked)1f else .6f)),contentAlignment=Alignment.Center){
+                Icon(symbol,null,tint=color,modifier=Modifier.size(25.dp))
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)){
