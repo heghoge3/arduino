@@ -647,6 +647,8 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithContentDescription("Настройки").performClick()
         compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Проверка сбоев").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Сбой и перезапуск прибора").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Назад").performClick()
         waitForState(HikeStateMsg.ACTIVE)
