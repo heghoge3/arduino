@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -48,7 +49,11 @@ internal fun DaylightReadout(
         Text("›", color = accent)
     }
     if (!open) return
-    var reserve by rememberSaveable { mutableIntStateOf(30) }
+    val prefs = LocalContext.current.getSharedPreferences("daylight", 0)
+    val choices = listOf(15, 30, 60)
+    var reserve by remember(prefs) {
+        mutableIntStateOf(prefs.getInt("reserve", 30).takeIf { it in choices } ?: 30)
+    }
     val left = next.timeMs - now
     val previous = sun?.last(if (rising) Kind.SUNSET else Kind.SUNRISE, now)
     val distance = if (!rising && walking && reliable) lightDistanceKm(left, reserve, pace) else null
@@ -92,11 +97,18 @@ internal fun DaylightReadout(
                     HorizontalDivider(color = Palette.Outline)
                     Text("Запас до заката, мин")
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(15, 30, 60).forEach { m ->
-                            FilterChip(reserve == m, { reserve = m }, label = { Text("$m") })
+                        choices.forEach { m ->
+                            FilterChip(reserve == m, {
+                                reserve = m
+                                prefs.edit().putInt("reserve", m).apply()
+                            }, label = { Text("$m") }, colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent, selectedLabelColor = Palette.Bg,
+                                labelColor = Palette.TextDim,
+                            ))
                         }
                     }
-                    Text(if (distance < 0.1) "До заката остался только запас или меньше 100 м хода"
+                    Text(if (distance == 0.0) "До заката осталось не больше выбранного запаса."
+                        else if (distance < 0.1) "До начала запаса меньше 100 м хода."
                         else "≈ ${Fmt.num(distance)} км без остановок", color = Palette.Geo)
                     Text("По темпу ${Fmt.pace(pace.secondsPerKm)} мин/км. Расчёт в одну сторону, без учёта рельефа и погоды.",
                         style = MaterialTheme.typography.bodyMedium)
