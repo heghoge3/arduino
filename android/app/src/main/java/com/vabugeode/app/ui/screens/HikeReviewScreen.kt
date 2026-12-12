@@ -344,6 +344,7 @@ internal fun PaceHistory(review: HikeReview) {
                 )
             }
             if (expanded) {
+                val fastestIndex = review.fastestKilometer?.first
                 val requester = remember { BringIntoViewRequester() }
                 LaunchedEffect(Unit) {
                     withFrameNanos { }
@@ -352,6 +353,7 @@ internal fun PaceHistory(review: HikeReview) {
                 PaceHoursList(Modifier.heightIn(max = 146.dp).bringIntoViewRequester(requester)) {
                     items(count) { index ->
                         val interval = review.kilometer(index)
+                        val fastest = index == fastestIndex
                         val label = if (interval.toMeters - interval.fromMeters >= METERS_PER_KILOMETER) "Километр ${index + 1}"
                             else "${index}–${Fmt.num(interval.toMeters / METERS_PER_KILOMETER, 2)} км"
                         HorizontalDivider(color = Palette.Outline)
@@ -360,11 +362,15 @@ internal fun PaceHistory(review: HikeReview) {
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                            Text(
+                                label, Modifier.weight(1f),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (fastest) Palette.Good else Palette.TextDim,
+                            )
                             Text(
                                 interval.seconds?.let { "${Fmt.pace(it)} мин/км" } ?: "Нет данных",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = Palette.Text,
+                                color = if (fastest) Palette.Good else Palette.Text,
                                 textAlign = TextAlign.End,
                             )
                         }
