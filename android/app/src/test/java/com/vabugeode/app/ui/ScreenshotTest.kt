@@ -192,6 +192,8 @@ class ScreenshotTest {
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { WeatherPanel(vm) } }
         compose.onNodeWithText("3 янв", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Ветер —").assertDoesNotExist()
+        compose.onNodeWithText("3 янв", substring = true).performClick()
         compose.onNodeWithText("Ветер —").assertIsDisplayed()
         compose.onNodeWithText("Сегодня", ignoreCase = true).assertDoesNotExist()
     }
@@ -764,7 +766,8 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
-        compose.onNodeWithText("Подробнее").performScrollTo().performClick()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Подробнее").performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Позиция · ", substring = true).performScrollTo().assertIsDisplayed()
         capture("home-sensors-expanded")
@@ -772,6 +775,7 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Позиция · ", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Идёт запись").performScrollTo()
+        compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeBy(300)
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
