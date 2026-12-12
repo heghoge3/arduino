@@ -37,16 +37,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.offset
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
@@ -57,90 +49,53 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
-import androidx.compose.ui.text.style.TextGeometricTransform
-import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.scale
+import androidx.compose.ui.semantics.text
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.R
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
-import kotlinx.coroutines.delay
 
+/** Shared ten-unit cap height. The second glyph doubles as the instrument's orange bezel. */
 @Composable
 fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composable (Modifier) -> Unit)? = null) {
-    val inf = rememberInfiniteTransition(label = "logo")
-    val sweep by inf.animateFloat(
-        -0.6f, 1.6f,
-        infiniteRepeatable(tween(2600, delayMillis = 4200, easing = LinearEasing)), label = "sweep",
-    )
-    val breathe by inf.animateFloat(0.88f, 1f, infiniteRepeatable(tween(2200), RepeatMode.Reverse), label = "breathe")
-    var glitch by remember { mutableStateOf(0) }  // 0 — нет; иначе номер кадра сбоя
-    LaunchedEffect(Unit) {
-        val rnd = kotlin.random.Random(System.nanoTime())
-        while (true) {
-            delay(5000L + rnd.nextLong(5000))
-            repeat(3) { i -> glitch = i + 1; delay(55) }
-            glitch = 0
-        }
-    }
     val name = stringResource(R.string.app_name)
-    val index = name.indexOf('О')
-    val embedded = eyes != null && index >= 0
-    val text = remember(name, embedded) {
-        buildAnnotatedString {
-            append(name)
-            if (embedded) addStyle(SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = 1.55f)), index, index + 1)
-        }
-    }
-    var origin by remember(size, embedded) { mutableStateOf<IntOffset?>(null) }
-    val density = LocalDensity.current
-    val em = with(density) { size.toPx() }
-    val jitter = when (glitch) { 1 -> 2.dp; 2 -> (-1.5).dp; 3 -> 1.dp; else -> 0.dp }
-    Box(modifier) {
-        if (glitch != 0) {
-            // Цветные двоения: красный влево, бирюзовый вправо
-            Text(text, fontFamily = Fonts.Wordmark, fontSize = size, letterSpacing = 1.sp, color = Palette.Pink.copy(alpha = 0.55f),
-                modifier = Modifier.clearAndSetSemantics {}.offset(x = jitter - 2.dp))
-            Text(text, fontFamily = Fonts.Wordmark, fontSize = size, letterSpacing = 1.sp, color = Palette.Humidity.copy(alpha = 0.55f),
-                modifier = Modifier.clearAndSetSemantics {}.offset(x = jitter + 2.dp, y = 1.dp))
-        }
-        Text(
-            text,
-            onTextLayout = { layout ->
-                if (embedded && layout.lineCount == 1) {
-                    // Press Start 2P uses seven of eight rows and columns for the cap.
-                    val box = layout.getBoundingBox(index)
-                    origin = IntOffset(
-                        (box.center.x - .05f * em - .29f * em).toInt(),
-                        (layout.firstBaseline - .55f * em - .25f * em).toInt(),
-                    )
-                } else origin = null
-            },
-            fontFamily = Fonts.Wordmark,
-            fontSize = size,
-            letterSpacing = 1.sp,
-            color = Palette.Geo,
-            modifier = Modifier
-                .offset(x = jitter)
-                .graphicsLayer { alpha = breathe }
-                .drawWithContent {
-                    drawContent()
-                    // Блик: светлая косая полоса проходит слева направо
-                    val x = this.size.width * sweep
-                    drawRect(
-                        Brush.linearGradient(
-                            listOf(Color.White.copy(alpha = 0f), Color.White.copy(alpha = 0.35f), Color.White.copy(alpha = 0f)),
-                            start = Offset(x - 40f, 0f), end = Offset(x + 40f, this.size.height),
-                        ),
-                        blendMode = BlendMode.SrcAtop,
-                    )
-                },
-        )
-        origin?.let { pos ->
-            with(density) {
-                eyes?.invoke(Modifier.offset(x = jitter).offset { pos }.size((.58f * em).toDp(), (.5f * em).toDp()))
+    val unit = with(LocalDensity.current) { size.toDp() / 10f }
+    Box(modifier.height(unit * 14).width(unit * 74), contentAlignment = Alignment.CenterStart) {
+        androidx.compose.foundation.Canvas(
+            Modifier.size(unit * 74, unit * 10).semantics { text = AnnotatedString(name) },
+        ) {
+            val ink = Color(0xffc7e4f2)
+            val orange = Color(0xffff9444)
+            fun letter(x: Float, vararg points: Float, color: Color = ink) {
+                val path = Path().apply {
+                    moveTo(x + points[0], points[1])
+                    for (i in 2 until points.size step 2) lineTo(x + points[i], points[i+1])
+                    close()
+                }
+                drawPath(path, color)
+            }
+            scale(this.size.width / 74, this.size.height / 10, Offset.Zero) {
+                letter(0f, 0f,10f, 0f,0f, 8f,0f, 8f,10f, 5.7f,10f, 5.7f,2f, 2.3f,2f, 2.3f,10f)
+                letter(9.6f, 0f,2f, 2f,0f, 11f,0f, 13f,2f, 13f,8f, 11f,10f, 2f,10f, 0f,8f, color = orange)
+                letter(11.25f, 0f,1f, 1f,0f, 8.7f,0f, 9.7f,1f, 9.7f,5.7f, 8.7f,6.7f,
+                    1f,6.7f, 0f,5.7f, color = Color(0xff080e16))
+                letter(23.6f, 0f,10f, 0f,8f, 1.1f,8f, 2.5f,0f, 9f,0f, 9f,10f, 6.7f,10f, 6.7f,2f,
+                    4.4f,2f, 3.2f,9f, 2.1f,10f)
+                letter(34.4f, 0f,0f, 2.2f,0f, 2.2f,6.1f, 6.4f,0f, 8.6f,0f, 8.6f,10f, 6.4f,10f,
+                    6.4f,3.9f, 2.2f,10f, 0f,10f)
+                letter(44.8f, 0f,10f, 0f,0f, 2.3f,0f, 5f,4.7f, 7.7f,0f, 10f,0f, 10f,10f,
+                    7.8f,10f, 7.8f,4f, 5.6f,7.7f, 4.4f,7.7f, 2.2f,4f, 2.2f,10f)
+                letter(56.6f, 0f,0f, 7.3f,0f, 7.3f,2f, 2.2f,2f, 2.2f,4f, 6.4f,4f, 6.4f,6f,
+                    2.2f,6f, 2.2f,8f, 7.3f,8f, 7.3f,10f, 0f,10f)
+                letter(65.5f, 0f,10f, 0f,0f, 6.8f,0f, 8.5f,1.7f, 8.5f,4.9f, 6.8f,6.6f, 2.2f,6.6f, 2.2f,10f)
+                letter(67.7f, 0f,2f, 3.5f,2f, 4.1f,2.6f, 4.1f,4f, 3.5f,4.6f, 0f,4.6f, color = Palette.Bg)
             }
         }
+        eyes?.invoke(Modifier.offset(x = unit * 12.1f).size(unit * 8, unit * 6))
     }
 }
 

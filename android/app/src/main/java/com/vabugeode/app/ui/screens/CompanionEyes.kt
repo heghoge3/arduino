@@ -47,7 +47,7 @@ import com.vabugeode.app.model.PowerMode
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.theme.Palette
-import java.time.LocalTime
+import com.vabugeode.app.data.Source
 import kotlin.math.roundToInt
 import kotlin.random.Random
 import kotlinx.coroutines.delay
@@ -119,7 +119,7 @@ internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
     } else Logo(size)
 }
 
-private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS }
+private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS, SQUINT, STARTLED }
 
 @Composable
 private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = null) {
@@ -130,20 +130,23 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
     val power = LocalContext.current.getSystemService(PowerManager::class.java)
     val connected = link == LinkState.CONNECTED
     val moving = status?.mode == PowerMode.MOVING
-    var night by remember { mutableStateOf(false) }
-    LaunchedEffect(resumed) {
-        if (resumed != Lifecycle.State.RESUMED) return@LaunchedEffect
-        while (true) {
-            val now = LocalTime.now()
-            night = now.hour !in 6..21
-            delay((60L - now.second) * 1000)
-        }
-    }
+    val source by vm.link.source.collectAsStateWithLifecycle()
+    val settings by vm.climate.collectAsStateWithLifecycle()
+    val simulation = settings.takeIf { source == Source.EMULATOR }
+    val forecast by vm.weather.collectAsStateWithLifecycle()
+    val sun by vm.sun.collectAsStateWithLifecycle()
+    val temp = simulation?.temperature?.toDouble() ?: status?.env?.tempRaw ?: Double.NaN
+    val scene = simulation?.scene() ?: glassScene(sun, status?.timeUtcMs ?: 0L, temp, fresh, forecast, System.currentTimeMillis())
+    val cold = temp <= -12
+    val bright = temp >= 35 || scene.light == GlassLight.DAWN && scene.strength > .65f
     val resting = when {
         !connected -> Look.CLOSED
         !fresh -> Look.DOZE
         status?.lowBattery == true || status?.sdOk == false || status?.gps?.spoof == true -> Look.WORRIED
-        night && !moving -> Look.DOZE
+        scene.air.storm -> Look.STARTLED
+        cold -> Look.WORRIED
+        bright -> Look.SQUINT
+        scene.light == GlassLight.NIGHT && !moving -> Look.DOZE
         else -> Look.OPEN
     }
     val animate = motion && resumed == Lifecycle.State.RESUMED &&
@@ -154,7 +157,7 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
     var taps by remember { mutableIntStateOf(0) }
     var wasConnected by remember { mutableStateOf(connected) }
     // A few hand-timed poses rather than a continuous frame clock. No work while hidden.
-    LaunchedEffect(connected, animate, greeting) {
+    LaunchedEffect(connected, animate, greeting, cold, resting) {
         val reconnected = connected && !wasConnected
         wasConnected = connected
         frame = null
@@ -178,7 +181,10 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
         while (connected) {
             delay(Random.nextLong(5_500, 10_000))
             if (power?.isPowerSaveMode == true || !ValueAnimator.areAnimatorsEnabled()) break
-            if (Random.nextInt(3) == 0) pose(if (Random.nextBoolean()) Look.LEFT else Look.RIGHT, 620)
+            if (cold && fresh && resting == Look.WORRIED) {
+                repeat(2) { pose(Look.LEFT, 75); pose(Look.RIGHT, 75) }
+                pose(Look.SQUINT, 350)
+            } else if (Random.nextInt(3) == 0) pose(if (Random.nextBoolean()) Look.LEFT else Look.RIGHT, 620)
             pose(Look.CLOSED, 110)
         }
     }
@@ -218,6 +224,8 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
                 step * 4, eye,
             )
             val glyph = when (look) {
+                Look.SQUINT -> SQUINT
+                Look.STARTLED -> STARTLED
                 Look.CLOSED -> BLINK
                 Look.DOZE -> SLEEPY
                 Look.WORRIED -> if (side < 0) WORRIED_LEFT else WORRIED_RIGHT
@@ -244,3 +252,6 @@ private val HAPPY = intArrayOf(0, 14, 17, 17, 0)
 private val STAR = intArrayOf(4, 4, 31, 4, 4)
 private val WORRIED_LEFT = intArrayOf(0, 2, 12, 14, 0)
 private val WORRIED_RIGHT = intArrayOf(0, 8, 6, 14, 0)
+
+private val SQUINT = intArrayOf(0, 0, 31, 14, 0)
+private val STARTLED = intArrayOf(14, 17, 17, 17, 14)
