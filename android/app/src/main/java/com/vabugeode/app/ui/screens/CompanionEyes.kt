@@ -1,0 +1,244 @@
+package com.vabugeode.app.ui.screens
+
+import android.animation.ValueAnimator
+import android.content.Context
+import android.content.SharedPreferences
+import android.os.PowerManager
+import android.os.SystemClock
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.compose.currentStateAsState
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.model.PowerMode
+import com.vabugeode.app.ui.AppViewModel
+import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.theme.Palette
+import java.time.LocalTime
+import kotlin.math.roundToInt
+import kotlin.random.Random
+import kotlinx.coroutines.delay
+
+private const val VISIBLE = "visible"
+private const val MOTION = "motion"
+
+@Composable
+private fun pocketPreferences(): SharedPreferences {
+    val context = LocalContext.current
+    return remember(context) { context.getSharedPreferences("pocket-eyes", Context.MODE_PRIVATE) }
+}
+
+@Composable
+private fun SharedPreferences.observe(key: String): Boolean {
+    var checked by remember(this, key) { mutableStateOf(getBoolean(key, true)) }
+    DisposableEffect(this, key) {
+        val observer = SharedPreferences.OnSharedPreferenceChangeListener { prefs, name ->
+            if (name == key || name == null) checked = prefs.getBoolean(key, true)
+        }
+        registerOnSharedPreferenceChangeListener(observer)
+        onDispose { unregisterOnSharedPreferenceChangeListener(observer) }
+    }
+    return checked
+}
+
+@Composable
+internal fun PocketSettings(vm: AppViewModel) {
+    val prefs = pocketPreferences()
+    val shown = prefs.observe(VISIBLE)
+    val motion = prefs.observe(MOTION)
+    Panel(title = "Спутник") {
+        PocketSwitch("Глаза в шапке", shown) { prefs.edit().putBoolean(VISIBLE, it).apply() }
+        if (shown) {
+            PocketSwitch("Моргание и реакции", motion) { prefs.edit().putBoolean(MOTION, it).apply() }
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                EyeWindow(vm, motion, compact = false)
+                Text(
+                    if (motion) "Коснитесь глаз для приветствия. При экономии заряда анимация отключается." else "Мимика без анимации.",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PocketSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 48.dp)
+            .toggleable(checked, role = Role.Switch, onValueChange = change),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(label, Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+        Switch(checked = checked, onCheckedChange = null)
+    }
+}
+
+@Composable
+internal fun PocketEyes(vm: AppViewModel) {
+    val prefs = pocketPreferences()
+    if (!prefs.observe(VISIBLE)) return
+    // Keep room for the connection label when the system font is enlarged.
+    val config = LocalConfiguration.current
+    val space = config.screenWidthDp - 235 * config.fontScale
+    if (space >= 82f) EyeWindow(vm, prefs.observe(MOTION), compact = space < 110f)
+}
+
+private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS }
+
+@Composable
+private fun EyeWindow(vm: AppViewModel, motion: Boolean, compact: Boolean) {
+    val link by vm.repo.link.collectAsStateWithLifecycle()
+    val status by vm.repo.status.collectAsStateWithLifecycle()
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val resumed by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val power = LocalContext.current.getSystemService(PowerManager::class.java)
+    val connected = link == LinkState.CONNECTED
+    val moving = status?.mode == PowerMode.MOVING
+    var night by remember { mutableStateOf(false) }
+    LaunchedEffect(resumed) {
+        if (resumed != Lifecycle.State.RESUMED) return@LaunchedEffect
+        while (true) {
+            val now = LocalTime.now()
+            night = now.hour !in 6..21
+            delay((60L - now.second) * 1000)
+        }
+    }
+    val resting = when {
+        !connected -> Look.CLOSED
+        !fresh -> Look.DOZE
+        status?.lowBattery == true || status?.sdOk == false -> Look.WORRIED
+        night && !moving -> Look.DOZE
+        else -> Look.OPEN
+    }
+    val animate = motion && resumed == Lifecycle.State.RESUMED &&
+        ValueAnimator.areAnimatorsEnabled() && power?.isPowerSaveMode != true
+    var frame by remember { mutableStateOf<Look?>(null) }
+    var greeting by remember { mutableIntStateOf(0) }
+    var lastTouch by remember { mutableStateOf(0L) }
+    var taps by remember { mutableIntStateOf(0) }
+    var wasConnected by remember { mutableStateOf(connected) }
+    // A few hand-timed poses rather than a continuous frame clock. No work while hidden.
+    LaunchedEffect(connected, animate, greeting) {
+        val reconnected = connected && !wasConnected
+        wasConnected = connected
+        frame = null
+        if (!animate) return@LaunchedEffect
+        suspend fun pose(look: Look, duration: Long) {
+            frame = look
+            delay(duration)
+            frame = null
+        }
+        if (reconnected) {
+            pose(Look.DOZE, 160)
+            pose(Look.SMILE, 840)
+        } else if (greeting != 0 && SystemClock.elapsedRealtime() - lastTouch < 300) {
+            pose(Look.CLOSED, 95)
+            pose(when (taps) {
+                1 -> Look.SMILE
+                2 -> Look.WINK
+                else -> Look.STARS
+            }, 900)
+        }
+        while (connected) {
+            delay(Random.nextLong(5_500, 10_000))
+            if (power?.isPowerSaveMode == true || !ValueAnimator.areAnimatorsEnabled()) break
+            if (Random.nextInt(3) == 0) pose(if (Random.nextBoolean()) Look.LEFT else Look.RIGHT, 620)
+            pose(Look.CLOSED, 110)
+        }
+    }
+    val touch = if (animate) Modifier.semantics { contentDescription = "Спутник" }.clickable(
+        role = Role.Button, onClickLabel = "Поздороваться со спутником",
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        taps = if (now - lastTouch < 800) taps % 3 + 1 else 1
+        lastTouch = now
+        greeting++
+    } else Modifier
+    Canvas(Modifier.size(if (compact) 28.dp else 38.dp, 24.dp).then(touch)) {
+        val look = if (animate) frame ?: resting else resting
+        val step = (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
+        val center = Offset(size.width / 2, size.height / 2)
+        val shape = CornerRadius(8.dp.toPx())
+        val inset = 3.dp.toPx()
+        val screen = Size(size.width, size.height - inset * 2)
+        drawRoundRect(Palette.Outline, Offset(0f, inset), screen, shape)
+        drawRoundRect(
+            Color(0xFF030912), Offset(1.dp.toPx(), inset + 1.dp.toPx()),
+            Size(screen.width - 2.dp.toPx(), screen.height - 2.dp.toPx()), shape,
+        )
+        val light = if (look == Look.CLOSED || look == Look.DOZE) Color(0xFFCD8045) else Color(0xFFFFA74D)
+        val glance = when (look) {
+            Look.LEFT -> -step
+            Look.RIGHT -> step
+            else -> 0f
+        }
+        for (side in -1..1 step 2) {
+            val eye = center + Offset(side * step * 4 + glance, 0f)
+            drawCircle(
+                Brush.radialGradient(listOf(light.copy(alpha = .22f), Color.Transparent), eye, step * 4),
+                step * 4, eye,
+            )
+            val glyph = when (look) {
+                Look.CLOSED -> BLINK
+                Look.DOZE -> SLEEPY
+                Look.WORRIED -> if (side < 0) WORRIED_LEFT else WORRIED_RIGHT
+                Look.SMILE -> HAPPY
+                Look.WINK -> if (side < 0) HAPPY else BLINK
+                Look.STARS -> STAR
+                else -> ALERT
+            }
+            glyph.forEachIndexed { y, row ->
+                for (x in 0..4) if (row and (16 shr x) != 0) {
+                    val pixel = eye + Offset((x - 2.5f) * step, (y - 2.5f) * step)
+                    drawRect(light, pixel, Size(step * .9f, step * .9f))
+                }
+            }
+        }
+    }
+}
+
+// Five-bit scanlines for each 5 × 5 eye.
+private val ALERT = intArrayOf(14, 14, 14, 14, 14)
+private val BLINK = intArrayOf(0, 0, 31, 0, 0)
+private val SLEEPY = intArrayOf(0, 0, 14, 14, 0)
+private val HAPPY = intArrayOf(0, 14, 17, 17, 0)
+private val STAR = intArrayOf(4, 4, 31, 4, 4)
+private val WORRIED_LEFT = intArrayOf(0, 2, 12, 14, 0)
+private val WORRIED_RIGHT = intArrayOf(0, 8, 6, 14, 0)
