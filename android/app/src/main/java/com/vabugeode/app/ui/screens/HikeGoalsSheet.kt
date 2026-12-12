@@ -16,6 +16,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -69,22 +71,39 @@ internal fun HikeGoalsSheet(
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Цели похода", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Geo)
-                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть метки") }
+                Text("Точки маршрута", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Geo)
+                IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть точки") }
             }
             if (plan.key == null) {
-                Text("Начните поход, чтобы добавить цели.", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                Text("Начните поход, чтобы отмечать точки на телефоне.", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
                 return@Column
             }
+            Text("Хранятся на телефоне. Стрелка прибора не меняется.",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+            var pendingRemoval by remember(plan.key) { mutableStateOf<Int?>(null) }
+            plan.goals.firstOrNull { it.id == pendingRemoval }?.let { point ->
+                AlertDialog(
+                    onDismissRequest = { pendingRemoval = null },
+                    title = { Text("Убрать точку ${point.id}?") },
+                    text = { Text(Fmt.coord(point.lat, point.lon)) },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            pendingRemoval = null
+                            onRemove(point.id)
+                        }) { Text("Убрать точку", color = Palette.Bad) }
+                    },
+                    dismissButton = { TextButton(onClick = { pendingRemoval = null }) { Text("Отмена") } },
+                )
+            }
             if (plan.goals.isEmpty()) {
-                Text("Добавьте цель и укажите её на карте.", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                Text("Выберите значок и укажите точку на карте.", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             }
             plan.goals.forEachIndexed { index, goal ->
                 val active = goal.id == plan.activeId
                 var chooseIcon by remember(goal.id) { mutableStateOf(false) }
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box {
-                        IconButton(onClick = { chooseIcon = true }, modifier = Modifier.semantics { contentDescription = "Значок цели ${goal.id}" }) {
+                        IconButton(onClick = { chooseIcon = true }, modifier = Modifier.semantics { contentDescription = "Значок точки ${goal.id}" }) {
                             Text(goal.icon.glyph, style = MaterialTheme.typography.titleLarge,
                                 color = if (active) Palette.Geo else Palette.TextDim,
                                 modifier = Modifier.sizeIn(minWidth = 28.dp))
@@ -101,9 +120,9 @@ internal fun HikeGoalsSheet(
                     Column(Modifier.weight(1f)) {
                         Text(
                             when {
-                                goal.reached -> "Цель ${goal.id} · пройдена"
-                                active -> "Цель ${goal.id} · активная"
-                                else -> "Цель ${goal.id}"
+                                goal.reached -> "Точка ${goal.id} · пройдена"
+                                active -> "Точка ${goal.id} · активная"
+                                else -> "Точка ${goal.id}"
                             },
                             style = MaterialTheme.typography.labelLarge,
                             color = if (active) Palette.Geo else Palette.Text,
@@ -111,13 +130,13 @@ internal fun HikeGoalsSheet(
                         Text(Fmt.coord(goal.lat, goal.lon), style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                     }
                     IconButton(enabled = index > 0, onClick = { onMove(goal.id, -1) }) {
-                        Icon(Icons.Filled.KeyboardArrowUp, "Поднять цель ${goal.id}")
+                        Icon(Icons.Filled.KeyboardArrowUp, "Поднять точку ${goal.id}")
                     }
                     IconButton(enabled = index < plan.goals.lastIndex, onClick = { onMove(goal.id, 1) }) {
-                        Icon(Icons.Filled.KeyboardArrowDown, "Опустить цель ${goal.id}")
+                        Icon(Icons.Filled.KeyboardArrowDown, "Опустить точку ${goal.id}")
                     }
-                    IconButton(onClick = { onRemove(goal.id) }) {
-                        Icon(Icons.Filled.DeleteOutline, "Убрать цель ${goal.id}", tint = Palette.TextDim)
+                    IconButton(onClick = { pendingRemoval = goal.id }) {
+                        Icon(Icons.Filled.DeleteOutline, "Убрать точку ${goal.id}", tint = Palette.TextDim)
                     }
                 }
                 HorizontalDivider(color = Palette.Outline)

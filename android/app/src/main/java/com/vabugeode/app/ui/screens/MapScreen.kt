@@ -175,7 +175,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             val saved = vm.repo.setHikeTarget(expected, position)
             if (saved) {
                 showTargetForm = false
-                onAdded(if (position == null) "Цель убрана" else "Цель сохранена в устройстве")
+                onAdded(if (position == null) "Цель убрана с прибора" else "Цель сохранена на приборе")
             } else {
                 onAdded("Устройство не подтвердило цель следующего похода")
             }
@@ -292,9 +292,9 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
                 }
             },
             targetLabel = when {
-                choosingGoal -> "Укажите цель на карте · отмена"
-                choosingTarget -> "Выберите цель · отмена"
-                canTarget -> "Цель похода"
+                choosingGoal -> "Укажите точку · отмена"
+                choosingTarget -> "Цель на приборе · отмена"
+                canTarget -> "Цель на приборе"
                 else -> null
             },
             onTarget = {
@@ -392,7 +392,7 @@ private fun LiveMapReadings(
                 }
             }
             OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text("Метки")
+                Text("Точки")
             }
         }
         HorizontalDivider(color = Palette.Outline)

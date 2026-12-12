@@ -25,10 +25,25 @@ internal fun HikeTargetForm(
     var longitude by rememberSaveable(initialLon) { mutableStateOf(initialLon) }
     val lat=latitude.replace(',','.').toDoubleOrNull()?.takeIf {it.isFinite()&&it in -90.0..90.0}
     val lon=longitude.replace(',','.').toDoubleOrNull()?.takeIf {it.isFinite()&&it in -180.0..180.0}
+    var confirmClear by remember(available) { mutableStateOf(false) }
+    if (confirmClear && available) {
+        AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Убрать цель следующего похода?") },
+            text = { Text("Точки маршрута на телефоне сохранятся.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmClear = false
+                    onClearTarget()
+                }) { Text("Убрать с прибора", color = Palette.Bad) }
+            },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Отмена") } },
+        )
+    }
     Panel(accent = Palette.Geo) {
         SectionLabel("Цель следующего похода")
         Text(
-            "Устройство сохранит точку для следующего похода. Стрелка на экране «Трек» укажет на неё по прямой.",
+            "На приборе стрелка «Трек» покажет направление по прямой к этой цели.",
             color = Palette.TextDim,
         )
         OutlinedTextField(latitude,{latitude=it},label={Text("Широта")},singleLine=true,
@@ -36,7 +51,7 @@ internal fun HikeTargetForm(
         OutlinedTextField(longitude,{longitude=it},label={Text("Долгота")},singleLine=true,
             keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth(),isError=longitude.isNotBlank()&&lon==null)
         TextButton(onClick=onMap) { Text("Выбрать на карте") }
-        TextButton(onClick = onClearTarget, enabled = available) { Text("Убрать цель") }
+        TextButton(onClick = { confirmClear = true }, enabled = available) { Text("Убрать цель") }
         Row {
             TextButton(onClick=onCancel) { Text("Отмена") }
             TextButton(enabled=available&&lat!=null&&lon!=null,onClick={onConfirm(lat!!,lon!!)}) { Text("Сохранить на устройстве") }
