@@ -766,17 +766,6 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
-        compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("Подробнее").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Позиция · ", substring = true).performScrollTo().assertIsDisplayed()
-        capture("home-sensors-expanded")
-        compose.onNodeWithText("Свернуть").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Позиция · ", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("Идёт запись").performScrollTo()
-        compose.mainClock.autoAdvance = false
-        compose.mainClock.advanceTimeBy(300)
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
         compose.onNodeWithText("HDOP", substring = true).assertIsDisplayed()
@@ -811,6 +800,16 @@ class ScreenshotTest {
         capture("home-gadget-warning")
         compose.runOnIdle { vm.repo.status.value = healthy }
         compose.mainClock.advanceTimeBy(250)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Подробнее").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Позиция · ", substring = true).performScrollTo().assertIsDisplayed()
+        capture("home-sensors-expanded")
+        compose.onNodeWithText("Свернуть").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Позиция · ", substring = true).assertDoesNotExist()
+        compose.mainClock.autoAdvance = false
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Устройство").performClick()
         shot("device-indicators")
         compose.onNodeWithText("На связи").assertExists()
