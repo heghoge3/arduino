@@ -62,7 +62,7 @@ internal fun ClimateChamber(vm: AppViewModel) {
         }
         if (expanded || state != null) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Показать на главной", Modifier.weight(1f))
+                Text("Показать на главной", Modifier.weight(1f), color = Palette.Text)
                 Switch(state != null, { vm.climate.value = if (it) vm.lastClimate else null })
             }
         }
@@ -88,21 +88,25 @@ internal fun ClimateEditor(c: Climate, change: (Climate) -> Unit) {
         Text("${c.temperature} °C", color = Palette.Text, style = MaterialTheme.typography.headlineMedium)
     }
     Text("Проведи по стеклу вбок, чтобы протереть его.", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Spacer(Modifier.height(8.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         climates.forEach { (name, preset) -> TermButton(name, Palette.Geo, selected = c == preset) { change(preset) } }
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Spacer(Modifier.height(8.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(GlassLight.DAWN to "Восход", GlassLight.DAY to "День", GlassLight.SUNSET to "Закат",
             GlassLight.NIGHT to "Ночь").forEach { (light, label) ->
             TermButton(label, Palette.Warn, selected = light == c.light) { change(c.copy(light = light)) }
         }
     }
+    Spacer(Modifier.height(12.dp))
     ClimateSlider("Температура", c.temperature, -40..50, "°C") { change(c.copy(temperature = it)) }
     ClimateSlider("Влажность", c.humidity) { change(c.copy(humidity = it)) }
     ClimateSlider("Ветер", c.wind, 0..25, "м/с") { change(c.copy(wind = it)) }
     ClimateSlider("Облачность", c.clouds) { change(c.copy(clouds = it)) }
     ClimateSlider("Туман", c.fog) { change(c.copy(fog = it)) }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    Spacer(Modifier.height(8.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Precipitation.entries.forEach { p ->
             TermButton(p.label, Palette.Geo, selected = p == c.precipitation) { change(c.copy(precipitation = p)) }
         }
@@ -111,7 +115,7 @@ internal fun ClimateEditor(c: Climate, change: (Climate) -> Unit) {
         ClimateSlider("Интенсивность", c.intensity, 1..100) { change(c.copy(intensity = it)) }
     }
     Row(verticalAlignment = Alignment.CenterVertically) {
-        Text("Отблески грозы", Modifier.weight(1f))
+        Text("Отблески грозы", Modifier.weight(1f), color = Palette.Text)
         Switch(c.storm, { change(c.copy(storm = it)) })
     }
 }
@@ -119,7 +123,7 @@ internal fun ClimateEditor(c: Climate, change: (Climate) -> Unit) {
 @Composable
 private fun ClimateSlider(label: String, value: Int, range: IntRange = 0..100, unit: String = "%", change: (Int) -> Unit) {
     Row {
-        Text(label, Modifier.weight(1f))
+        Text(label, Modifier.weight(1f), color = Palette.Text)
         Text("$value $unit", color = Palette.Geo)
     }
     Slider(value.toFloat(), { change(it.roundToInt()) }, valueRange = range.first.toFloat()..range.last.toFloat(),

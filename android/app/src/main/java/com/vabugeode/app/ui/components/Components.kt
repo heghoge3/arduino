@@ -81,8 +81,8 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composab
             scale(this.size.width / 74, this.size.height / 10, Offset.Zero) {
                 letter(0f, 0f,10f, 0f,0f, 8f,0f, 8f,10f, 5.7f,10f, 5.7f,2f, 2.3f,2f, 2.3f,10f)
                 letter(9.6f, 0f,2f, 2f,0f, 11f,0f, 13f,2f, 13f,8f, 11f,10f, 2f,10f, 0f,8f, color = orange)
-                letter(11.25f, 0f,1f, 1f,0f, 8.7f,0f, 9.7f,1f, 9.7f,5.7f, 8.7f,6.7f,
-                    1f,6.7f, 0f,5.7f, color = Color(0xff080e16))
+                letter(11.25f, 0f,2.65f, 1f,1.65f, 8.7f,1.65f, 9.7f,2.65f, 9.7f,7.35f, 8.7f,8.35f,
+                    1f,8.35f, 0f,7.35f, color = Color(0xff080e16))
                 letter(23.6f, 0f,10f, 0f,8f, 1.1f,8f, 2.5f,0f, 9f,0f, 9f,10f, 6.7f,10f, 6.7f,2f,
                     4.4f,2f, 3.2f,9f, 2.1f,10f)
                 letter(34.4f, 0f,0f, 2.2f,0f, 2.2f,6.1f, 6.4f,0f, 8.6f,0f, 8.6f,10f, 6.4f,10f,

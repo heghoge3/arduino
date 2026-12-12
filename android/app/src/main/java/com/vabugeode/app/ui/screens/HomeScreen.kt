@@ -111,7 +111,8 @@ internal fun HomeScreen(
         val climate = simulation.takeIf { source == Source.EMULATOR }
         if (climate != null) {
             TextButton(onClick = { vm.climate.value = null }) {
-                Text("Камера · ${climate.temperature} °C   ×   Выключить", color = Palette.Warn)
+                val name = climates.entries.firstOrNull { it.value == climate }?.key ?: "Свои условия"
+                Text("Камера · $name   ×   Выключить", color = Palette.Warn)
             }
         }
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate)
@@ -136,7 +137,7 @@ private fun HikeDisplay(
     climate: Climate?,
 ) {
     val now = st.timeUtcMs
-    val temp = st.env.tempRaw
+    val temp = climate?.temperature?.toDouble() ?: st.env.tempRaw
     val tempColor = if (temp < 2) Palette.Cold else Palette.Temp
     val nextEvent = listOfNotNull(
         sun?.next(SunSchedule.Kind.SUNSET, now), sun?.next(SunSchedule.Kind.SUNRISE, now),
@@ -212,12 +213,14 @@ private fun HikeDisplay(
             }
         }
         Column(Modifier.weight(1f - distanceWidth)) {
-            HikeDisplayLabel(Icons.Filled.Thermostat, "Температура")
+            HikeDisplayLabel(Icons.Filled.Thermostat, if (climate == null) "Температура" else "В камере")
             HikeDisplayValue(
                 temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
                 reserve = "−00,0°", animate = live && !paused,
             )
-            if (nextEvent != null) {
+            if (climate != null) {
+                Text("Замеры похода ↓", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+            } else if (nextEvent != null) {
                 val rising = nextEvent.kind == SunSchedule.Kind.SUNRISE
                 val color = if (rising) Palette.Sunrise else Palette.SunsetSun
                 Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {

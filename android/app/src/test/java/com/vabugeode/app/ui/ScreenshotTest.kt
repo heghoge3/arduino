@@ -700,7 +700,10 @@ class ScreenshotTest {
         compose.onNodeWithText("ПОЛИМЕР").assertExists()
         compose.onNodeWithText("Идёт запись").assertExists()
         val actual = vm.repo.status.value?.env?.tempRaw
-        climates.values.forEachIndexed { index, climate ->
+        val extra = listOf(5, 0, -10, -20).map {
+            com.vabugeode.app.ui.screens.Climate(it, com.vabugeode.app.ui.screens.GlassLight.DAY, clouds = 0)
+        } + com.vabugeode.app.ui.screens.Climate(17, com.vabugeode.app.ui.screens.GlassLight.SUNSET, clouds = 0)
+        (climates.values + extra).forEachIndexed { index, climate ->
             compose.runOnIdle { vm.climate.value = climate }
             compose.mainClock.advanceTimeBy(300)
             compose.onNodeWithText("Камера ·", substring = true).assertIsDisplayed()

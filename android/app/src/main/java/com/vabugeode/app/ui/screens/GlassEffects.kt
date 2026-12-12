@@ -55,7 +55,7 @@ import kotlin.math.*
 import kotlin.random.Random
 
 private enum class Effect(val title: String, val default: Boolean = true) {
-    LIGHT("Свет по солнцу"), TILT("Блик при наклоне"), RAIN("Дождь"),
+    LIGHT("Свет по солнцу"), TILT("Блик при наклоне"), RAIN("Капли дождя"),
     FROST("Иней от +5 °C"), SNOW("Снег"), FOG("Туман и конденсат"),
     SKY("Облака и ветер"), STORM("Отблески грозы"), HEAT("Жара"), STATIC("Без движения", false),
 }
@@ -322,6 +322,10 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
             }
             val frost = lazy { frostPaths(w, h, d) }
             val beads = lazy { rainDrops(w, h, d) }
+            val shadeLabels = Brush.verticalGradient(
+                0f to Color.Transparent, .12f to Color(0x63030a11), .26f to Color.Transparent,
+                .79f to Color.Transparent, .91f to Color(0x50030a11), 1f to Color.Transparent
+            )
             onDrawBehind {
                 val offset = tilt.value
                 clipPath(rim) {
@@ -375,7 +379,7 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
                         val band = (h + w - sqrt((h+w)*(h+w) - 4f*w*h/3f)) / 4f
                         for (i in 1..6) {
                             val width = (2f*band*i/6f)*growth
-                            drawPath(rim, crystal, alpha = .044f*growth, style = Stroke(width))
+                            drawPath(rim, crystal, alpha = .043f*growth, style = Stroke(width))
                         }
                         frost.value.forEachIndexed { i, path ->
                             val opacity = ((growth - i * .12f) / .40f).coerceIn(0f, 1f)
@@ -383,11 +387,13 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
                                 translate(.48f*d, .55f*d) {
                                     drawPath(path, Color(0xff326296), alpha = opacity * .24f, style = Stroke(.76f*d))
                                 }
-                                drawPath(path, crystal, alpha = opacity * (.50f - i*.037f),
+                                drawPath(path, crystal, alpha = opacity * (.55f - i*.037f),
                                     style = Stroke((.53f - i*.038f)*d))
                             }
                         }
                     }
+                    val haze = maxOf(growth, fog.value, dew.value, dawn.value, dusk.value, snow.value)
+                    if (haze > 0) drawRect(shadeLabels, alpha = haze)
                     val intensity = rain.value
                     if (intensity > 0f) beads.value.forEachIndexed { i, bead ->
                         val opacity = (intensity*1.9f - (i%10)*.10f).coerceIn(0f,1f)
@@ -429,8 +435,8 @@ private fun frostPaths(w: Float, h: Float, d: Float): List<Path> {
                 2 -> Offset(t*w, h-pad)
                 else -> Offset(pad, t*h)
             }
-            val layer = r.nextInt(6)
-            val extent = 2f + r.nextFloat()*(6f + 9f*edge.pow(3) + layer*min(w,h)/d*.027f)
+            val layer = r.nextInt(5)
+            val extent = 2f + r.nextFloat()*(6f + 9f*edge.pow(3) + layer*min(w,h)/d*.038f)
             val tilt = .72f*sin(t*19f + side) + (r.nextFloat()-.5f)*.9f
             fern(point, (side+1)*PI.toFloat()/2 + tilt, extent*d, layer, if (extent > 6) 2 else 1)
         }

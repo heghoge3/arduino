@@ -179,7 +179,7 @@ internal class GlassWeather(private val w: Float, private val h: Float, private 
             drawRect(Color(0xffc1d9e7),alpha=.075f*fog)
             repeat(5) { i ->
                 val x = ((i*.41f+seconds*(.011f+.032f*wind))%2f-.5f)*w
-                puff(vapor,Offset(x,h*(.18f+i*.19f)),fog*.28f,.42f)
+                puff(vapor,Offset(x,h*(.18f+i*.19f)),fog*.235f,.42f)
             }
         }
         val dew = max(fog,humidity)
