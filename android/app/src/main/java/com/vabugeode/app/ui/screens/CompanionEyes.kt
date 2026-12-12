@@ -31,7 +31,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.unit.TextUnit
+import com.vabugeode.app.ui.components.Logo
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -79,7 +80,7 @@ internal fun PocketSettings(vm: AppViewModel) {
     val shown = prefs.observe(VISIBLE)
     val motion = prefs.observe(MOTION)
     Panel(title = "Спутник") {
-        PocketSwitch("Глаза в шапке", shown) { prefs.edit().putBoolean(VISIBLE, it).apply() }
+        PocketSwitch("Глаза в логотипе", shown) { prefs.edit().putBoolean(VISIBLE, it).apply() }
         if (shown) {
             PocketSwitch("Моргание и реакции", motion) { prefs.edit().putBoolean(MOTION, it).apply() }
             Row(
@@ -87,7 +88,7 @@ internal fun PocketSettings(vm: AppViewModel) {
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                EyeWindow(vm, motion, compact = false)
+                EyeWindow(vm, motion)
                 Text(
                     if (motion) "Коснитесь глаз для приветствия. При экономии заряда анимация отключается." else "Мимика без анимации.",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
@@ -111,19 +112,17 @@ private fun PocketSwitch(label: String, checked: Boolean, change: (Boolean) -> U
 }
 
 @Composable
-internal fun PocketEyes(vm: AppViewModel) {
+internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
     val prefs = pocketPreferences()
-    if (!prefs.observe(VISIBLE)) return
-    // Keep room for the connection label when the system font is enlarged.
-    val config = LocalConfiguration.current
-    val space = config.screenWidthDp - 235 * config.fontScale
-    if (space >= 82f) EyeWindow(vm, prefs.observe(MOTION), compact = space < 110f)
+    if (prefs.observe(VISIBLE)) {
+        Logo(size) { modifier -> EyeWindow(vm, prefs.observe(MOTION), modifier) }
+    } else Logo(size)
 }
 
 private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS }
 
 @Composable
-private fun EyeWindow(vm: AppViewModel, motion: Boolean, compact: Boolean) {
+private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = null) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
@@ -143,7 +142,7 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, compact: Boolean) {
     val resting = when {
         !connected -> Look.CLOSED
         !fresh -> Look.DOZE
-        status?.lowBattery == true || status?.sdOk == false -> Look.WORRIED
+        status?.lowBattery == true || status?.sdOk == false || status?.gps?.spoof == true -> Look.WORRIED
         night && !moving -> Look.DOZE
         else -> Look.OPEN
     }
@@ -191,18 +190,20 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, compact: Boolean) {
         lastTouch = now
         greeting++
     } else Modifier
-    Canvas(Modifier.size(if (compact) 28.dp else 38.dp, 24.dp).then(touch)) {
+    Canvas((embedded ?: Modifier.size(38.dp, 24.dp)).then(touch)) {
         val look = if (animate) frame ?: resting else resting
-        val step = (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
+        val step = if (embedded != null) size.width / 14f else (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
         val center = Offset(size.width / 2, size.height / 2)
-        val shape = CornerRadius(8.dp.toPx())
-        val inset = 3.dp.toPx()
-        val screen = Size(size.width, size.height - inset * 2)
-        drawRoundRect(Palette.Outline, Offset(0f, inset), screen, shape)
-        drawRoundRect(
-            Color(0xFF030912), Offset(1.dp.toPx(), inset + 1.dp.toPx()),
-            Size(screen.width - 2.dp.toPx(), screen.height - 2.dp.toPx()), shape,
-        )
+        if (embedded == null) {
+            val shape = CornerRadius(8.dp.toPx())
+            val inset = 3.dp.toPx()
+            val screen = Size(size.width, size.height - inset * 2)
+            drawRoundRect(Palette.Outline, Offset(0f, inset), screen, shape)
+            drawRoundRect(
+                Color(0xFF030912), Offset(1.dp.toPx(), inset + 1.dp.toPx()),
+                Size(screen.width - 2.dp.toPx(), screen.height - 2.dp.toPx()), shape,
+            )
+        }
         val light = if (look == Look.CLOSED || look == Look.DOZE) Color(0xFFCD8045) else Color(0xFFFFA74D)
         val glance = when (look) {
             Look.LEFT -> -step

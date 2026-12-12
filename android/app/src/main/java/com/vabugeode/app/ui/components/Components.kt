@@ -50,12 +50,15 @@ import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.style.TextGeometricTransform
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.R
@@ -64,7 +67,7 @@ import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.delay
 
 @Composable
-fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier) {
+fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composable (Modifier) -> Unit)? = null) {
     val inf = rememberInfiniteTransition(label = "logo")
     val sweep by inf.animateFloat(
         -0.6f, 1.6f,
@@ -80,7 +83,18 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier) {
             glitch = 0
         }
     }
-    val text = stringResource(R.string.app_name)
+    val name = stringResource(R.string.app_name)
+    val index = name.indexOf('О')
+    val embedded = eyes != null && index >= 0
+    val text = remember(name, embedded) {
+        buildAnnotatedString {
+            append(name)
+            if (embedded) addStyle(SpanStyle(textGeometricTransform = TextGeometricTransform(scaleX = 1.55f)), index, index + 1)
+        }
+    }
+    var origin by remember(size, embedded) { mutableStateOf<IntOffset?>(null) }
+    val density = LocalDensity.current
+    val em = with(density) { size.toPx() }
     val jitter = when (glitch) { 1 -> 2.dp; 2 -> (-1.5).dp; 3 -> 1.dp; else -> 0.dp }
     Box(modifier) {
         if (glitch != 0) {
@@ -92,6 +106,16 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier) {
         }
         Text(
             text,
+            onTextLayout = { layout ->
+                if (embedded && layout.lineCount == 1) {
+                    // Press Start 2P uses seven of eight rows and columns for the cap.
+                    val box = layout.getBoundingBox(index)
+                    origin = IntOffset(
+                        (box.center.x - .097f * em - .27f * em).toInt(),
+                        (layout.firstBaseline - .4375f * em - .25f * em).toInt(),
+                    )
+                } else origin = null
+            },
             fontFamily = Fonts.Wordmark,
             fontSize = size,
             letterSpacing = 1.sp,
@@ -112,6 +136,11 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier) {
                     )
                 },
         )
+        origin?.let { pos ->
+            with(density) {
+                eyes?.invoke(Modifier.offset(x = jitter).offset { pos }.size((.54f * em).toDp(), (.5f * em).toDp()))
+            }
+        }
     }
 }
 
