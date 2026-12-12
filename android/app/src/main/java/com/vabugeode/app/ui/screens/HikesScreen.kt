@@ -405,10 +405,15 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed) {
             if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
             if (completed) JournalPanorama(h, data?.first)
-            if (note != null && photo != null) {
+            if (!h.demo || completed) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    JournalNoteButton(note, Modifier.weight(1f))
-                    JournalPhotoButton(photo)
+                    if (note != null && photo != null) {
+                        JournalNoteButton(note, Modifier.weight(1f))
+                        JournalPhotoButton(photo)
+                    } else {
+                        Text("Демо-поход", Modifier.weight(1f), color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (completed) HikePostcardButton(h, data?.first)
                 }
             }
         }

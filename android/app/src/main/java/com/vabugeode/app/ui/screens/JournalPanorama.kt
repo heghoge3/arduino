@@ -54,19 +54,23 @@ internal fun JournalPanorama(hike: HikeSummary, track: List<TrackPoint>?) {
     val prefs = LocalContext.current.getSharedPreferences("journal", Context.MODE_PRIVATE)
     if (!prefs.getBoolean(COVERS, true) || track == null) return
     val image = remember(hike.device, hike.hike, hike.endMs, track) {
-        val time = Instant.ofEpochMilli(hike.startMs).atZone(ZoneId.systemDefault())
-        val profile = if (track.isEmpty()) emptyList() else List(25) { i ->
-            val point = track[(track.lastIndex.toLong() * i / 24).toInt()]
-            (point.relativeAltitudeM ?: point.altBaro).takeIf(Double::isFinite)
-        }
-        val colors = journalPixels(hike.hike xor hike.device.hashCode().toLong(), time.hour, hike.tempMin < 0, profile)
-        Bitmap.createBitmap(colors, W, H, Bitmap.Config.ARGB_8888).asImageBitmap()
+        journalLandscape(hike, track).asImageBitmap()
     }
     Image(
         image, "Пиксельная иллюстрация похода",
         Modifier.fillMaxWidth().aspectRatio(W.toFloat() / H).clip(RoundedCornerShape(6.dp)),
         contentScale = ContentScale.FillBounds, filterQuality = FilterQuality.None,
     )
+}
+
+internal fun journalLandscape(hike: HikeSummary, track: List<TrackPoint>): Bitmap {
+    val time = Instant.ofEpochMilli(hike.startMs).atZone(ZoneId.systemDefault())
+    val profile = if (track.isEmpty()) emptyList() else List(25) { i ->
+        val point = track[(track.lastIndex.toLong() * i / 24).toInt()]
+        (point.relativeAltitudeM ?: point.altBaro).takeIf(Double::isFinite)
+    }
+    val colors = journalPixels(hike.startMs xor (hike.completedAtMs ?: hike.endMs).rotateLeft(17), time.hour, hike.tempMin < 0, profile)
+    return Bitmap.createBitmap(colors, W, H, Bitmap.Config.ARGB_8888)
 }
 
 // A postcard, not a reconstruction. Sampled heights bend the distant ridge. No animation or network.
