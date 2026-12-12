@@ -26,6 +26,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.runtime.SideEffect
+import com.vabugeode.app.protocol.HikeStateMsg
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -80,7 +83,7 @@ internal fun PocketSettings(vm: AppViewModel) {
     val shown = prefs.observe(VISIBLE)
     val motion = prefs.observe(MOTION)
     Panel(title = "Спутник") {
-        PocketSwitch("Глаза в логотипе", shown) { prefs.edit().putBoolean(VISIBLE, it).apply() }
+        PocketSwitch("Показывать спутника", shown) { prefs.edit().putBoolean(VISIBLE, it).apply() }
         if (shown) {
             PocketSwitch("Моргание и реакции", motion) { prefs.edit().putBoolean(MOTION, it).apply() }
             Row(
@@ -112,17 +115,34 @@ private fun PocketSwitch(label: String, checked: Boolean, change: (Boolean) -> U
 }
 
 @Composable
+internal fun companionVisible() = pocketPreferences().observe(VISIBLE)
+
+@Composable
 internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
-    val prefs = pocketPreferences()
-    if (prefs.observe(VISIBLE)) {
-        Logo(size) { modifier -> EyeWindow(vm, prefs.observe(MOTION), modifier) }
+    val state by vm.repo.lifecycle.collectAsStateWithLifecycle()
+    val phase = state?.phase
+    var previous by remember { mutableStateOf(phase) }
+    SideEffect { previous = phase }
+    if (companionVisible() && phase != HikeStateMsg.IDLE) {
+        val wake = remember(phase) { previous == HikeStateMsg.IDLE && phase == HikeStateMsg.ACTIVE }
+        val motion = pocketPreferences().observe(MOTION)
+        Logo(size) { modifier ->
+            EyeWindow(vm, motion, modifier.testTag("logo-eyes"), wake = wake)
+        }
     } else Logo(size)
+}
+
+@Composable
+internal fun StandbyEyes(vm: AppViewModel, modifier: Modifier) {
+    EyeWindow(vm, pocketPreferences().observe(MOTION), modifier.testTag("standby-eyes"), large = true)
 }
 
 private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS, SQUINT, STARTLED }
 
 @Composable
-private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = null) {
+private fun EyeWindow(
+    vm: AppViewModel, motion: Boolean, embedded: Modifier? = null, large: Boolean = false, wake: Boolean = false,
+) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
@@ -155,6 +175,7 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
     var greeting by remember { mutableIntStateOf(0) }
     var lastTouch by remember { mutableStateOf(0L) }
     var taps by remember { mutableIntStateOf(0) }
+    var waking by remember(wake) { mutableStateOf(wake) }
     var wasConnected by remember { mutableStateOf(connected) }
     // A few hand-timed poses rather than a continuous frame clock. No work while hidden.
     LaunchedEffect(connected, animate, greeting, cold, resting) {
@@ -167,7 +188,13 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
             delay(duration)
             frame = null
         }
-        if (reconnected) {
+        if (waking && connected && fresh) {
+            waking = false
+            pose(Look.CLOSED, 95)
+            pose(Look.DOZE, 130)
+            pose(Look.OPEN, 250)
+            if (resting != Look.WORRIED) pose(Look.SMILE, 480)
+        } else if (reconnected) {
             pose(Look.DOZE, 160)
             pose(Look.SMILE, 840)
         } else if (greeting != 0 && SystemClock.elapsedRealtime() - lastTouch < 300) {
@@ -198,7 +225,11 @@ private fun EyeWindow(vm: AppViewModel, motion: Boolean, embedded: Modifier? = n
     } else Modifier
     Canvas((embedded ?: Modifier.size(38.dp, 24.dp)).then(touch)) {
         val look = if (animate) frame ?: resting else resting
-        val step = if (embedded != null) size.width / 14f else (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
+        val step = when {
+            large -> minOf(size.width / 17f, size.height / 10f).roundToInt().coerceAtLeast(1).toFloat()
+            embedded != null -> size.width / 14f
+            else -> (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
+        }
         val rowHeight = if (embedded != null) step * 1.28f else step
         val center = Offset(size.width / 2, size.height / 2)
         if (embedded == null) {

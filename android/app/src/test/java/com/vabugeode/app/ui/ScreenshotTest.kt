@@ -543,8 +543,16 @@ class ScreenshotTest {
         compose.onNodeWithText("Цель на приборе").assertIsDisplayed()
         compose.onNodeWithText("Главная").performClick()
         compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("standby-eyes").assertIsDisplayed()
+        compose.onNodeWithTag("logo-eyes").assertDoesNotExist()
+        compose.onNodeWithText("ПРОЙДЕНО").assertDoesNotExist()
+        capture("home-standby-eyes")
         compose.onNodeWithText("Начать поход").assertIsEnabled().performClick()
         waitForState(HikeStateMsg.ACTIVE)
+        compose.onNodeWithTag("standby-eyes").assertDoesNotExist()
+        compose.onNodeWithTag("logo-eyes").assertIsDisplayed()
+        compose.onNodeWithText("ПРОЙДЕНО").assertIsDisplayed()
+        capture("home-started-eyes")
         val hike = vm.repo.lifecycle.value!!.hike
         compose.onNodeWithText("Походы").performClick()
         compose.waitUntil(10_000) {
@@ -807,7 +815,9 @@ class ScreenshotTest {
         compose.onNodeWithText("Точка росы ", substring = true).assertExists()
         compose.onNodeWithText("Средняя ", substring = true).assertExists()
         compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("СКОРОСТЬ").performScrollTo().assertIsDisplayed()
+        compose.onRoot().performTouchInput { swipeUp(startY = height * .78f, endY = height * .42f) }
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Средняя ", substring = true).assertIsDisplayed()
         capture("home-six-sensors")
         compose.mainClock.autoAdvance = false
         compose.onNodeWithText("Устройство").performClick()

@@ -116,7 +116,8 @@ internal fun HomeScreen(
                 Text("Камера · $name   ×   Выключить", color = Palette.Warn)
             }
         }
-        HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate)
+        HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
+            standby = vm.takeIf { lifecycle?.phase == HikeStateMsg.IDLE && companionVisible() })
         Column {
             GpsSummary(st, live, paused, lifecycle?.phase)
             BatterySummary(st.power, live)
@@ -151,6 +152,7 @@ private fun HikeDisplay(
     strideMeters: Double,
     forecast: Weather.Forecast?,
     climate: Climate?,
+    standby: AppViewModel?,
 ) {
     val now = st.timeUtcMs
     val temp = climate?.temperature?.toDouble() ?: st.env.tempRaw
@@ -203,7 +205,9 @@ private fun HikeDisplay(
             },
         horizontalArrangement = Arrangement.spacedBy(gutter),
     ) {
-        Column(Modifier.weight(distanceWidth)) {
+        if (standby != null) {
+            StandbyEyes(standby, Modifier.weight(distanceWidth).height(138.dp).align(Alignment.CenterVertically))
+        } else Column(Modifier.weight(distanceWidth)) {
             HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, "Пройдено")
             HikeDisplayValue(
                 distance?.let { Fmt.num(it) } ?: "—",
