@@ -190,8 +190,29 @@ class ScreenshotTest {
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { WeatherPanel(vm) } }
         compose.onNodeWithText("3 янв", substring = true).assertIsDisplayed()
-        compose.onNodeWithText("ветер —").assertIsDisplayed()
-        compose.onNodeWithText("СЕГОДНЯ").assertDoesNotExist()
+        compose.onNodeWithText("Ветер —").assertIsDisplayed()
+        compose.onNodeWithText("Сегодня", ignoreCase = true).assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h720dp-xhdpi")
+    fun narrowForecastKeepsBothDaysAndLongPlaceVisible() {
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        val forecast = checkNotNull(vm.weather.value)
+        val place = "Петропавловск-Камчатский"
+        vm.weather.value = forecast.copy(
+            place = place, fetchedMs = forecast.fetchedMs - 86_400_000L,
+            days = listOf(forecast.days.first().copy(code = 2), forecast.days.last()),
+        )
+        compose.setContent { VabuTheme { WeatherPanel(vm) } }
+        compose.onNodeWithText(place).assertIsDisplayed()
+        compose.onNodeWithText("Переменная облачность").assertIsDisplayed()
+        val first = compose.onNodeWithText("Осадки 10%").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val second = compose.onNodeWithText("Дождь").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(first.bottom <= second.top)
+        compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
+        compose.onNodeWithText("Ветер до 8 м/с").assertIsDisplayed()
+        capture("weather-long-place")
     }
 
     @Test
