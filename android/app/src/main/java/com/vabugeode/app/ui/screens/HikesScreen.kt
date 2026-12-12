@@ -456,7 +456,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         }
 
         if (current) {
-            if (completed) HikeControls(vm.repo)
+            if (completed) HikeControls(vm.repo, allowStart = false)
             if(!protected)Text("Последняя запись устройства защищена от удаления до следующего похода.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
         }
 

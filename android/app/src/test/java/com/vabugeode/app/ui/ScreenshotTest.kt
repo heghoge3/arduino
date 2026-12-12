@@ -782,6 +782,7 @@ class ScreenshotTest {
         compose.onNodeWithTag("logo-eyes").assertExists()
         compose.onNodeWithTag("finish-eyes").assertDoesNotExist()
         compose.onNodeWithTag("review-glass").assertIsDisplayed()
+        compose.onNodeWithText("Начать поход").assertDoesNotExist()
         capture("finish-review")
         compose.onNodeWithContentDescription("Назад к походам").performClick()
         compose.mainClock.advanceTimeBy(500)

@@ -51,6 +51,7 @@ internal fun HikeControls(
     compactOnHome: Boolean = false,
     issues: List<GadgetIssue> = emptyList(),
     onOpenGadget: (() -> Unit)? = null,
+    allowStart: Boolean = true,
 ) {
     val state by repo.lifecycle.collectAsStateWithLifecycle()
     val confirmed by repo.lifecycleFresh.collectAsStateWithLifecycle()
@@ -104,7 +105,7 @@ internal fun HikeControls(
             onOpenGadget = onOpenGadget?.takeIf { issue != null },
             starting = true,
             enabled = enabled,
-            onAction = { sendAction(HikeStateMsg.START) },
+            onAction = if (allowStart) ({ sendAction(HikeStateMsg.START) }) else null,
         )
     } else if (compactOnHome && (phase == HikeStateMsg.ACTIVE || legacyRecording)) {
         val online = fresh && link == LinkState.CONNECTED && (confirmed || legacyRecording)
@@ -182,7 +183,7 @@ internal fun HikeControls(
             Text("Завершён: ${Fmt.dateTime(it*1000)}", color=Palette.TextDim)
         }
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (phase==HikeStateMsg.IDLE || phase==HikeStateMsg.ENDED)
+            if (allowStart && (phase == HikeStateMsg.IDLE || phase == HikeStateMsg.ENDED))
                 HikeActionButton("Начать поход", Icons.Filled.PlayArrow, Palette.Good, enabled,
                     Modifier.fillMaxWidth().padding(top = 10.dp)) { sendAction(HikeStateMsg.START) }
             if (phase==HikeStateMsg.RECOVERY)

@@ -142,6 +142,9 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
         if (width <= 0 || bottom <= top) return@Canvas
         fun x(meters: Double) = left + width * (meters / distance).toFloat()
         fun y(seconds: Int) = top + (bottom - top) * ((seconds - scales.first()).toFloat() / (scales.last() - scales.first()))
+        fun marker(interval: KilometerPace, seconds: Int) =
+            Offset(x((interval.fromMeters + interval.toMeters) / 2), y(seconds))
+        val fastestRadius = 5.dp.toPx()
         val grid = Palette.Geo.copy(alpha = 0.17f)
         val gap = 6.dp.toPx()
         drawRect(Palette.SurfaceHigh, Offset(left, top), Size(width, bottom - top))
@@ -187,10 +190,10 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
 
         for (interval in intervals) {
             val seconds = interval.seconds ?: continue
-            val yy = y(seconds)
             if (summaries.isEmpty()) {
-                drawCircle(if (interval == fastest) Palette.Good else Palette.Geo, (if (interval == fastest) 4.dp else 3.dp).toPx(), Offset(x((interval.fromMeters + interval.toMeters) / 2), yy))
+                if (interval != fastest) drawCircle(Palette.Geo, 3.dp.toPx(), marker(interval, seconds))
             } else {
+                val yy = y(seconds)
                 val from = x(interval.fromMeters)
                 val to = x(interval.toMeters)
                 val inset = minOf(2.dp.toPx(), (to - from) / 4f)
@@ -198,22 +201,26 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
                 drawLine(Palette.Geo, Offset(from + inset, yy), Offset(to - inset, yy), 1.dp.toPx())
             }
         }
+        val selectedInterval = selected?.let(intervals::get)
+        val selectedPoint = selectedInterval?.let { marker(it, checkNotNull(it.seconds)) }
+        if (selectedPoint != null) {
+            val outlineRadius = if (selectedInterval == fastest) fastestRadius + 1.dp.toPx() else 4.dp.toPx()
+            drawCircle(Palette.Text, outlineRadius, selectedPoint, style = Stroke(1.dp.toPx()))
+        }
+        fastest?.seconds?.let { drawCircle(Palette.Good, fastestRadius, marker(fastest, it)) }
         val stopY = tickLabelY + endLabel.size.height + 5.dp.toPx()
         for (stop in review.paceStops) {
             val xx = x(stop.meters.coerceIn(0.0, distance))
             drawLine(Palette.Warn, Offset(xx, stopY), Offset(xx, stopY + 6.dp.toPx()), strokeWidth = 2.dp.toPx())
         }
 
-        if (annotation != null) {
-            val interval = intervals[checkNotNull(selected)]
-            val point = Offset(x((interval.fromMeters + interval.toMeters) / 2), y(checkNotNull(interval.seconds)))
-            drawCircle(Palette.Text, 4.dp.toPx(), point, style = Stroke(1.dp.toPx()))
+        if (annotation != null && selectedPoint != null) {
             val inset = 5.dp.toPx()
             val label = measurer.measure(annotation, averageStyle)
             val labelSize = Size(label.size.width + 2 * inset, label.size.height + 2 * inset)
-            val px = (point.x + inset).coerceIn(0f, (size.width - labelSize.width).coerceAtLeast(0f))
-            val py = if (point.y + inset + labelSize.height <= bottom) point.y + inset
-                else (point.y - inset - labelSize.height).coerceAtLeast(0f)
+            val px = (selectedPoint.x + inset).coerceIn(0f, (size.width - labelSize.width).coerceAtLeast(0f))
+            val py = if (selectedPoint.y + inset + labelSize.height <= bottom) selectedPoint.y + inset
+                else (selectedPoint.y - inset - labelSize.height).coerceAtLeast(0f)
             val position = Offset(px, py)
             val corners = CornerRadius(5.dp.toPx())
             drawRoundRect(Palette.Surface, position, labelSize, corners)
