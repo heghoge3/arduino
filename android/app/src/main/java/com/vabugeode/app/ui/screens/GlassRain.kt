@@ -4,7 +4,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
@@ -23,12 +22,11 @@ internal class GlassRain(private val w: Float, private val h: Float, private val
             val moving = i < 12
             val along = nextFloat()
             val depth = (8f + nextFloat()*13f)*d
-            val start = when {
-                moving -> Offset(if (i < 6) (if (i%2 == 0) depth else w-depth) else along*w, 5*d)
-                i%4 == 0 -> Offset(depth, along*h)
-                i%4 == 1 -> Offset(w-depth, along*h)
-                i%4 == 2 -> Offset(along*w, depth)
-                else -> Offset(along*w, h-depth)
+            // Keep the entire pane wet without outlining the four edges.
+            val start = if (moving) {
+                Offset(if (i < 6) (if (i%2 == 0) depth else w-depth) else along*w, 5*d)
+            } else {
+                Offset(along*w, nextFloat()*h)
             }
             val radius = when {
                 moving -> 3.2f + nextFloat()*1.8f
@@ -68,7 +66,42 @@ internal class GlassRain(private val w: Float, private val h: Float, private val
         quadraticTo(-.76f,-.14f, -.72f,-.27f)
     }
     private val outline = Stroke(.085f)
-    private val trail = Path()
+    // A sliding drop narrows at its pinned upper edge and pools at the bottom.
+    private val sliding = Path().apply {
+        moveTo(-.12f, -1.34f)
+        cubicTo(.19f, -1.39f, .29f, -.94f, .53f, -.62f)
+        cubicTo(1.47f, .46f, .83f, 1.03f, -.04f, 1f)
+        cubicTo(-.93f, .99f, -1.33f, .38f, -.76f, -.43f)
+        cubicTo(-.45f, -.87f, -.39f, -1.29f, -.12f, -1.34f)
+        close()
+    }
+    private data class Bead(val at: Float, val size: Float, val lateral: Float)
+    private val residue = Random(621).run {
+        List(drops.count { it.period > 0f }) {
+            List(17) { Bead(nextFloat(), .09f + nextFloat().pow(2)*.25f, nextFloat() - .5f) }
+        }
+    }
+
+    private fun DrawScope.bead(p: Offset, r: Float, stretch: Float, angle: Float,
+                               opacity: Float, tilt: Offset, tint: Color, running: Boolean) {
+        if (r < .55f || opacity < .012f) return
+        val shape = if (running) sliding else body
+        translate(p.x, p.y) {
+            rotate(angle, Offset.Zero) {
+                scale(r, r*stretch, Offset.Zero) {
+                    translate(.10f,.27f) { drawCircle(shadow,1.38f,Offset.Zero,opacity) }
+                    drawPath(shape,lens,alpha=opacity)
+                    drawPath(shape,rim,alpha=.72f*opacity,style=outline)
+                    drawPath(focus,tint,alpha=.47f*opacity)
+                    translate(-.13f*tilt.x, -.09f*tilt.y) {
+                        drawPath(glint,Color.White,alpha=.9f*opacity)
+                        if (r > 2*d) drawCircle(Color.White,.105f,Offset(.34f,-.57f),alpha=.73f*opacity)
+                    }
+                }
+            }
+        }
+    }
+
     private val shadow = Brush.radialGradient(listOf(Color(0x9c00030b),Color.Transparent),
         center = Offset.Zero, radius = 1.38f)
 
@@ -84,33 +117,27 @@ internal class GlassRain(private val w: Float, private val h: Float, private val
             if (r < .4f) return@forEachIndexed
             val t = if (moving) travel*travel else 0f
             val slant = wind*.34f - tilt.x*.055f
-            val dx = if (moving) (sin(t*12 + index)*r + slant*t*h) else 0f
-            val p = drop.start + Offset(dx,t*(h + r*3))
-            val stretch = if (moving) 1f + .7f*travel else drop.aspect
-            if (moving && t > .01f) {
-                val length = min(t*h, r*(3+travel*9))
-                val x = p.x - length*slant
-                val y = p.y - length
-                trail.reset()
-                trail.moveTo(x,y)
-                trail.quadraticTo(x + sin(t*11)*r, y+length*.55f, p.x,p.y)
-                drawPath(trail,tint,alpha=.105f*opacity,style=Stroke(r*.74f,cap=StrokeCap.Round))
-                drawPath(trail,tint,alpha=.18f*opacity,style=Stroke(r*.16f,cap=StrokeCap.Round))
+            fun position(u: Float) = drop.start + Offset(
+                sin(u*12 + index)*r + slant*u*h, u*(h + r*3)
+            )
+            if (!moving) {
+                val p = drop.start
+                val edge = max(abs(2*p.x/w - 1), abs(2*p.y/h - 1)).pow(4)
+                bead(p, r*(.55f + .55f*edge), drop.aspect, drop.angle,
+                    opacity*(.32f + .68f*edge), tilt, tint, false)
+                return@forEachIndexed
             }
-            translate(p.x,p.y) {
-                rotate(if (moving) -slant*55f else drop.angle, Offset.Zero) {
-                    scale(r, r*stretch, Offset.Zero) {
-                        translate(.10f,.27f) { drawCircle(shadow,1.38f,Offset.Zero,opacity) }
-                        drawPath(body,lens,alpha=opacity)
-                        drawPath(body,rim,alpha=opacity,style=outline)
-                        drawPath(focus,tint,alpha=.54f*opacity)
-                        translate(-.13f*tilt.x, -.09f*tilt.y) {
-                            drawPath(glint,Color.White,alpha=.93f*opacity)
-                            drawCircle(Color.White,.105f,Offset(.34f,-.57f),alpha=.81f*opacity)
-                        }
-                    }
-                }
+            // Spots stay where the drop passed. Fade them before the trajectory loops.
+            for (spot in residue[index]) {
+                val age = t - spot.at
+                if (age <= 0f || age >= .34f) continue
+                val fade = min(1f, (1f-t)*12f) * (1f - age/.34f)
+                val point = position(spot.at) + Offset(spot.lateral*r, 0f)
+                bead(point, r*spot.size, 1f, drop.angle, opacity*fade*.76f, tilt, tint, false)
             }
+            val slope = (12*r*cos(t*12 + index) + slant*h)/(h + r*3)
+            bead(position(t), r, 1f + .32f*travel, -atan(slope)*57.296f,
+                opacity, tilt, tint, travel > 0f)
         }
     }
 }
