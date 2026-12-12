@@ -42,12 +42,12 @@ private fun BadgeGroup.icon()=when(this){
 fun AchievementsScreen(vm:AppViewModel,padding:PaddingValues){
     val all by vm.achievements.progress.collectAsStateWithLifecycle()
     val ready by vm.achievements.ready.collectAsStateWithLifecycle()
-    AchievementCollection(all,ready,padding,vm::seeAchievement)
+    AchievementCollection(all,ready,padding,vm::seeAchievement) { TrailMemoryButton(vm) }
 }
 
 /** Ни названия, ни условия, ни частичный прогресс закрытых секретов не попадают в дерево UI. */
 @Composable
-internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,padding:PaddingValues,onRead:(String)->Unit={}){
+internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,padding:PaddingValues,onRead:(String)->Unit={}, memory: @Composable () -> Unit = {}){
     var filter by rememberSaveable {mutableStateOf(0)}
     val public=all.filter{!it.badge.secret}.sortedWith(compareBy({it.badge.rarity.ordinal},{AchievementCatalog.public.indexOf(it.badge)}))
     val secrets=all.filter{it.badge.secret&&it.unlocked}.sortedBy{it.badge.rarity.ordinal}
@@ -67,18 +67,19 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
                     Spacer(Modifier.width(16.dp))
                     Column{
                         Text("$unlocked / $total",fontFamily=Fonts.Pixel,fontSize=48.sp,color=Palette.Text)
-                        Text("${all.count{it.new}} новых · ${public.count{it.unlocked}} открытых · ${secrets.size} секретных",style=MaterialTheme.typography.labelSmall,color=Palette.TextDim)
+                        Text("${all.count{it.new}} новых · ${public.count{it.unlocked}} обычных · ${secrets.size} секретных",style=MaterialTheme.typography.labelSmall,color=Palette.TextDim)
                     }
                 }
                 Spacer(Modifier.height(12.dp))
                 LinearProgressIndicator(progress={unlocked.toFloat()/total},modifier=Modifier.fillMaxWidth().height(4.dp),color=Palette.Warn,trackColor=Palette.Outline)
                 Spacer(Modifier.height(12.dp))
-                Text("Учитываются только походы с включённой галочкой «Учитывать в статистике». Эмулятор не участвует.",style=MaterialTheme.typography.bodySmall,color=Palette.TextDim)
+                memory()
+                Text("Только выбранные походы с прибора.",style=MaterialTheme.typography.bodySmall,color=Palette.TextDim)
             }
         }
         item{
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                listOf("Все открытые","Получены","Впереди").forEachIndexed {i,t->FilterChip(selected=filter==i,onClick={filter=i},label={Text(t)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=Palette.Geo,selectedLabelColor=Palette.Bg,labelColor=Palette.TextDim))}
+                listOf("Обычные","Получены","Впереди").forEachIndexed {i,t->FilterChip(selected=filter==i,onClick={filter=i},label={Text(t)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=Palette.Geo,selectedLabelColor=Palette.Bg,labelColor=Palette.TextDim))}
             }
         }
         if(!ready)item{Text("Читаем статистику походов…",color=Palette.TextDim)}
