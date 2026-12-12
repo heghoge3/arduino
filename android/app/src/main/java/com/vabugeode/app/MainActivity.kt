@@ -1,6 +1,8 @@
 package com.vabugeode.app
 
 import android.os.Bundle
+import androidx.compose.ui.platform.LocalConfiguration
+import com.vabugeode.app.ui.screens.PocketEyes
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
@@ -198,7 +200,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         Logo(size = 17.sp)
                     } else {
                         Spacer(Modifier.width(8.dp))
-                        Logo()
+                        val narrow = LocalConfiguration.current.screenWidthDp < 350
+                        Logo(size = if (narrow) 17.sp else 20.sp)
+                        PocketEyes(vm)
                     }
                 }
                 ConnectionIndicator(
