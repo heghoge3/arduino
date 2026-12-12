@@ -481,6 +481,7 @@ internal fun TrackMap(
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
     bottomOverlayPx: Int = 0,
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
+    reviewReadings: @Composable (() -> Unit)? = null,
 ) {
     if (!mapAvailable) {
         if (cursor != null) {
@@ -489,6 +490,9 @@ internal fun TrackMap(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan)
                     reviewOverlay()
+                    if (reviewReadings != null) {
+                        Box(Modifier.align(Alignment.BottomCenter)) { reviewReadings() }
+                    }
                 }
             }
             return
@@ -739,23 +743,30 @@ internal fun TrackMap(
                     ) { Icon(Icons.Filled.MyLocation, "Следовать") }
                 }
             }
-            Row(
-                Modifier.align(Alignment.BottomStart).padding(start = 8.dp, end = 72.dp, bottom = controlsBottom),
-                verticalAlignment = Alignment.CenterVertically,
+            Column(
+                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = controlsBottom),
             ) {
-                Text(
-                    when {
-                        mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
-                        reviewing && !liveMap -> "© OpenStreetMap"
-                        hasScheme -> "© OpenStreetMap · офлайн"
-                        else -> "© OpenStreetMap · онлайн"
-                    },
-                    fontSize = 10.sp, color = Palette.TextDim,
-                )
-                val attachedMap = map
-                if (attachedMap != null) {
-                    IconButton(onClick = { AttributionDialogManager(context, attachedMap).onClick(mapView) }) {
-                        Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
+                if (reviewReadings != null) {
+                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { reviewReadings() }
+                }
+                Row(
+                    Modifier.padding(start = 8.dp, end = 72.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        when {
+                            mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
+                            reviewing && !liveMap -> "© OpenStreetMap"
+                            hasScheme -> "© OpenStreetMap · офлайн"
+                            else -> "© OpenStreetMap · онлайн"
+                        },
+                        fontSize = 10.sp, color = Palette.TextDim,
+                    )
+                    val attachedMap = map
+                    if (attachedMap != null) {
+                        IconButton(onClick = { AttributionDialogManager(context, attachedMap).onClick(mapView) }) {
+                            Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
+                        }
                     }
                 }
             }

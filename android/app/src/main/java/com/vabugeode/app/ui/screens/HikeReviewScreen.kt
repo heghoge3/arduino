@@ -520,9 +520,9 @@ private fun ReviewMap(
             }
         }
     }
-    val mapOverlay: @Composable BoxScope.() -> Unit = {
+    val mapReadings: @Composable () -> Unit = {
         if (player.time != null || expanded) {
-            FlowRow(Modifier.align(Alignment.BottomCenter).padding(8.dp).readingPanelSurface().padding(6.dp),
+            FlowRow(Modifier.padding(8.dp).readingPanelSurface().padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 for (m in readings) {
                     if (m.kind == HikeMeasurementKind.PRESSURE || m.kind == HikeMeasurementKind.HUMIDITY) continue
@@ -532,6 +532,8 @@ private fun ReviewMap(
                 }
             }
         }
+    }
+    val mapOverlay: @Composable BoxScope.() -> Unit = {
         if (route.lines.isNotEmpty()) {
             ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(8.dp))
         }
@@ -548,7 +550,7 @@ private fun ReviewMap(
         TrackMap(
             emptyList(), marks, Modifier.fillMaxWidth().height(354.dp),
             cursor = cursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
-            sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
+            sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
         )
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             if (review.durationMs > 0) {
@@ -582,7 +584,7 @@ private fun ReviewMap(
                 TrackMap(
                     emptyList(), marks, Modifier.fillMaxWidth().weight(1f).readingPanelSurface(accent = Palette.TextFaint),
                     cursor = cursor, onStopTap = player::seek, onReviewExpand = { player.expanded = false }, expandedReview = true,
-                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
+                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
                 )
                 controls()
             }
