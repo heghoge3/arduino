@@ -80,7 +80,7 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
         }
         item{
             Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                listOf("Обычные","Получены","Впереди").forEachIndexed {i,t->FilterChip(selected=filter==i,onClick={filter=i},label={Text(t)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=Palette.Geo,selectedLabelColor=Palette.Bg,labelColor=Palette.TextDim))}
+                listOf("Все","Получены","Впереди").forEachIndexed {i,t->FilterChip(selected=filter==i,onClick={filter=i},label={Text(t)},colors=FilterChipDefaults.filterChipColors(selectedContainerColor=Palette.Geo,selectedLabelColor=Palette.Bg,labelColor=Palette.TextDim))}
             }
         }
         if(!ready)item{Text("Читаем статистику походов…",color=Palette.TextDim)}
@@ -91,7 +91,7 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
                 items(list,key={it.badge.id}){AchievementCard(it,onRead)}
             }
         }
-        item(key="secret"){
+        if (filter != 2) item(key="secret"){
             Panel(title="Секретный архив",accent=Palette.Pdr,titleRight="${secrets.size} / $secretTotal"){
                 Row(verticalAlignment=Alignment.CenterVertically){
                     Icon(Icons.Default.Lock,null,tint=Palette.Pdr,modifier=Modifier.size(30.dp));Spacer(Modifier.width(12.dp))
@@ -101,7 +101,7 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
                 Text("Название и условие появятся только после выполнения. Продолжай исследовать.",style=MaterialTheme.typography.bodyMedium,color=Palette.TextDim)
             }
         }
-        items(secrets,key={it.badge.id}){AchievementCard(it,onRead)}
+        if (filter != 2) items(secrets,key={it.badge.id}){AchievementCard(it,onRead)}
         item{Text("Редкость отражает сложность условия. Время считается по часовому поясу телефона; пропуски записей не считаются движением. GPS-подмены не дают географических достижений.",style=MaterialTheme.typography.labelSmall,color=Palette.TextFaint)}
     }
 }

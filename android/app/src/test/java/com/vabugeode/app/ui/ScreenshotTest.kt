@@ -357,6 +357,8 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Назад к устройству").performClick()
         compose.onNodeWithContentDescription("Настройки").performClick()
         shot("5_settings")
+        compose.onNodeWithText("Оформление и отклик").performClick()
+        shot("preferences")
     }
 
     @Test
@@ -631,6 +633,10 @@ class ScreenshotTest {
         compose.onNodeWithText("Координаты GPS", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
         capture("map-live-camp")
+        compose.onNodeWithText("К старту").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        capture("map-return", true)
+        compose.onNodeWithText("Закрыть").performClick()
         for (mode in listOf(PowerMode.ECONOMY, PowerMode.CRITICAL)) {
             compose.runOnIdle { vm.repo.status.value = checkNotNull(vm.repo.status.value).copy(mode = mode) }
             ShadowLooper.idleMainLooper()
@@ -705,6 +711,13 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
+        val solar = androidx.compose.ui.test.hasText("Закат ", substring = true) or androidx.compose.ui.test.hasText("Восход ", substring = true)
+        if (compose.onAllNodes(solar).fetchSemanticsNodes().isNotEmpty()) {
+            compose.onNode(solar).performClick()
+            compose.mainClock.advanceTimeBy(300)
+            capture("daylight", true)
+            compose.onNodeWithText("Закрыть").performClick()
+        }
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
         compose.onNodeWithText("HDOP", substring = true).assertIsDisplayed()
