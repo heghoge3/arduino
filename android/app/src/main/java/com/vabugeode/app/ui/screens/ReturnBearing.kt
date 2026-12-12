@@ -79,7 +79,7 @@ internal fun ReturnBearingDialog(
                                 Column(Modifier.weight(1f)) {
                                     if (result.meters < 1000) BigValue(Fmt.num(result.meters, 0), "м", Palette.Geo)
                                     else BigValue(Fmt.num(result.meters / 1000, 2), "км", Palette.Geo)
-                                    if (angle != null) Text("$angle° · ${Fmt.compass(angle)}", style = MaterialTheme.typography.titleMedium)
+                                    if (angle != null) Text("$angle° · ${Fmt.compass(angle.toDouble())}", style = MaterialTheme.typography.titleMedium)
                                     else Text(if (result.meters < 25) "Ближе 25 м · азимут скрыт" else "Азимут недоступен")
                                 }
                             }
