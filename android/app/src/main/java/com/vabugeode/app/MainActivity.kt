@@ -237,7 +237,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         })
                     }
                     Tab.MAP -> Unit
-                    Tab.CHARTS -> ChartsScreen(vm, padding)
+                    Tab.CHARTS -> ChartsScreen(vm, padding,
+                        onHome = { tab = Tab.HOME },
+                        onHikes = { openHikeId = null; tab = Tab.HIKES },
+                        onDevice = { gadgetRequest++; tab = Tab.DEVICE },
+                    )
                     Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { openHikeId = it }) { achievements = true }
                     Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }
                 }
