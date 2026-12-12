@@ -102,7 +102,6 @@ internal class GlassWeather(private val w: Float, private val h: Float, private 
     private val shade = mist(Color(0xff020918))
     private val vapor = mist(Color(0xffbdd3db))
     private val electric = mist(Color(0xffabaaff))
-    private val heat = mist(Color(0xffff6e27))
     private val snowBank = Brush.verticalGradient(listOf(Color.Transparent, Color(0xffe6f4ff)), h-20*d, h)
     private val veil = Brush.verticalGradient(listOf(Color(0xffc7ebff), Color.Transparent, Color.Transparent,
         Color(0xffa8daf9)), 0f, h)
@@ -111,6 +110,50 @@ internal class GlassWeather(private val w: Float, private val h: Float, private 
     private fun DrawScope.puff(brush: Brush, at: Offset, alpha: Float, height: Float) {
         translate(at.x,at.y) {
             scale(1f, height, Offset.Zero) { drawCircle(brush,w*.5f,Offset.Zero,alpha.coerceIn(0f,1f)) }
+        }
+    }
+
+    // Soft nested silhouettes share a drifting crest, so the gold core follows
+    // the red outer tongue. A slow travelling wave breaks up the lower edge.
+    private val fire = Path()
+    private val embers by lazy {
+        listOf(
+            Brush.verticalGradient(listOf(Color.Transparent,Color(0xffe83510)), h-47*d, h),
+            Brush.verticalGradient(listOf(Color.Transparent,Color(0xffff731a)), h-32*d, h),
+            Brush.verticalGradient(listOf(Color.Transparent,Color(0xffffd253)), h-20*d, h),
+        )
+    }
+
+    private fun DrawScope.heatHaze(time: Float, strength: Float) {
+        val n = (w / (20*d)).roundToInt().coerceIn(8,28)
+        val pitch = w/n
+        val base = h + d*2
+        drawRect(embers[0],alpha=.085f*strength)
+        for (i in 0 until n) {
+            val phase = time*(.83f+.29f*sin(2.97f*i)) + i*4.12f
+            val wave = sin(phase*.79f+time*.41f)
+            val root = pitch*(i+.5f+.18f*sin(phase*.72f))
+            val height = min(.31f*h, d*(31f+8f*sin(i*7.52f)+7f*wave+4f*sin(phase*1.73f)))
+            val bend = pitch*(.26f*sin(phase*1.4f)+.23f*cos(i*1.9f+time*.6f))
+            val lean = pitch*(.42f*cos(phase)+.17f*sin(time+.4f*i))
+            val width = pitch*(.82f+.15f*sin(phase+.91f))
+            for (layer in 0..5) {
+                val k = 1f-layer*.115f
+                val top = base-height*k*(.6f+.4f*strength)
+                val shoulder = base-(base-top)*.34f
+                val throat = base-(base-top)*.63f
+                val tip = root + lean*k
+                val mid = root + bend*k
+                val r = width*k
+                fire.reset()
+                fire.moveTo(root-r,base)
+                fire.cubicTo(root-r*.88f,shoulder,mid-r*.22f,shoulder,mid-r*.18f,throat)
+                fire.cubicTo(mid-r*.16f,throat-(base-top)*.13f,tip-r*.05f,top+d*5,tip,top)
+                fire.cubicTo(tip+r*.15f,top+d*4,mid+r*.24f,throat-d*2,mid+r*.25f,throat)
+                fire.cubicTo(mid+r*.34f,shoulder,root+r*.96f,base-d*10,root+r,base)
+                fire.close()
+                drawPath(fire,embers[layer/2],alpha=(.055f+.012f*wave)*strength)
+            }
         }
     }
 
@@ -129,15 +172,7 @@ internal class GlassWeather(private val w: Float, private val h: Float, private 
             val flash = if (phase < 3f) sin(phase*PI.toFloat()/3).pow(2) else 0f
             puff(electric,Offset(w*.68f,0f),(.22f+.34f*flash)*storm,.62f)
         }
-        if (hot > 0f) {
-            puff(heat,Offset(w*.4f,h), hot*.4f,.42f)
-            repeat(15) { i ->
-                val x = w * ((i+.5f)/15f)
-                val shift = sin(seconds*1.6f+i)*d*4
-                drawLine(Color(0xffffbd72),Offset(x,h),Offset(x+shift,h-d*(10+5*cos(seconds+i))),
-                    1.5f*d, alpha=.12f*hot)
-            }
-        }
+        if (hot > 0f) heatHaze(seconds, hot)
         if (wind > .35f) repeat(14) { i ->
             val p = flecks[i]
             val x = ((seconds*(.3f+wind*.6f)+p.x)*1.4f%1.4f-.2f)*w
