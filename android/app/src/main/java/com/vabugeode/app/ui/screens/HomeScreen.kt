@@ -195,6 +195,12 @@ private fun HikeDisplay(
                     maxLines = 1, softWrap = false,
                 )
             }
+            if (!live && now > 0) {
+                Text(
+                    "Замер в ${Fmt.time(now)}", Modifier.padding(top = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
+                )
+            }
         }
         Column(Modifier.weight(1f - distanceWidth)) {
             HikeDisplayLabel(Icons.Filled.Thermostat, "Температура")
