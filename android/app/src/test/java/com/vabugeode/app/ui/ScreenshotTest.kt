@@ -1003,6 +1003,15 @@ class ScreenshotTest {
         capture("completed-review-summary")
 
         compose.mainClock.autoAdvance = true
+        compose.onNodeWithContentDescription("Действия с походом").performClick()
+        compose.onNodeWithText("Переименовать поход").assertIsDisplayed()
+        compose.onNodeWithText("Удалить поход").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Удалить поход?").assertIsDisplayed()
+        capture("review-delete", withDialog = true)
+        compose.onNodeWithText("Отмена").performClick()
+        compose.onNodeWithText("Удалить поход?").assertDoesNotExist()
+        compose.onNodeWithText("Тропа у озера").assertIsDisplayed()
         compose.onNodeWithText("Моменты похода").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Самый долгий привал").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(400)
@@ -1046,8 +1055,14 @@ class ScreenshotTest {
         compose.onNodeWithText("Финиш").assertExists()
         compose.onNodeWithText("Стоянка > 10 мин").assertExists()
         compose.onNodeWithText("Пунктир · оценка без GPS").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithText(" · 22:00", substring = true).assertIsDisplayed()
-        compose.onAllNodesWithText(" · 01:00", substring = true).assertCountEquals(2)
+        org.junit.Assert.assertTrue(slider.fetchSemanticsNode().config[SemanticsProperties.StateDescription].endsWith(" · 01:00"))
+        val play = compose.onNodeWithContentDescription("Воспроизвести маршрут").assertIsDisplayed()
+        val playBounds = play.fetchSemanticsNode().boundsInRoot
+        val sliderBounds = slider.fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("Play $playBounds, scrubber $sliderBounds", playBounds.center.x < sliderBounds.left)
+        org.junit.Assert.assertEquals(playBounds.center.y, sliderBounds.center.y, 1f)
+        compose.onNodeWithText("Эффекты", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("×300").assertDoesNotExist()
         capture("completed-review-route-card")
         compose.onNodeWithText("Скорость, км/ч").performScrollTo().assertIsDisplayed()
         slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.14f) }
@@ -1165,7 +1180,6 @@ class ScreenshotTest {
         humidity.performScrollTo().performClick().assertIsSelected()
         compose.mainClock.autoAdvance = false
         runBlocking(Dispatchers.IO) { dao.putPoints((61..70).map(::sample)) }
-        waitForText("11:10")
         // The summary and the loaded track are independent Room queries. Wait for
         // the slider itself to reflect 30 min selected on the updated 70 min track.
         compose.waitUntil(10_000) {
