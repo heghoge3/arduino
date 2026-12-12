@@ -633,10 +633,6 @@ class ScreenshotTest {
         compose.onNodeWithText("Координаты GPS", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
         capture("map-live-camp")
-        compose.onNodeWithText("К старту").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        capture("map-return", true)
-        compose.onNodeWithText("Закрыть").performClick()
         for (mode in listOf(PowerMode.ECONOMY, PowerMode.CRITICAL)) {
             compose.runOnIdle { vm.repo.status.value = checkNotNull(vm.repo.status.value).copy(mode = mode) }
             ShadowLooper.idleMainLooper()
@@ -645,6 +641,18 @@ class ScreenshotTest {
             compose.onNode(speedReadout and androidx.compose.ui.test.hasText("0 км/ч")).assertIsDisplayed()
             compose.onNodeWithContentDescription("Стоянка на карте").assertIsDisplayed()
         }
+        compose.runOnIdle {
+            vm.repo.track.value = vm.repo.track.value.map { it.copy(hdop = 1.2) }
+            vm.repo.status.value = fix.copy(timeUtcMs = campTime, lat = 60.0995, lon = 30.506,
+                gps = fix.gps.copy(fix = com.vabugeode.app.model.GpsFix.FIX_3D, hdop = 1.2, spoofMask = 0))
+        }
+        ShadowLooper.idleMainLooper()
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithText("К старту").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        capture("map-return", true)
+        compose.onNodeWithText("Закрыть").performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.runOnIdle {
             vm.repo.track.value = savedTrack
             vm.repo.status.value = recordingStatus
