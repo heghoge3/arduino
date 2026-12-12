@@ -63,6 +63,7 @@ class WeatherMotionTest {
         val start = image.copy(Bitmap.Config.ARGB_8888, false)
         val count = if (export) 120 else 12
         for (i in 1..count) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper(50, java.util.concurrent.TimeUnit.MILLISECONDS)
             compose.mainClock.advanceTimeBy(50, ignoreFrameDuration = true)
             if (export || i == count) frame(i)
         }
