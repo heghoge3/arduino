@@ -270,10 +270,10 @@ class ScreenshotTest {
             compose.onNodeWithText(label, substring = true).assertExists()
         }
         compose.onNodeWithText("Метки похода", ignoreCase = true).assertDoesNotExist()
-        compose.onNodeWithText("Метки").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Точки").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Цели похода").assertExists()
-        compose.onNodeWithContentDescription("Закрыть метки").performClick()
+        compose.onNodeWithText("Точки маршрута").assertExists()
+        compose.onNodeWithContentDescription("Закрыть точки").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Походы").performClick()
         compose.mainClock.advanceTimeBy(32)
@@ -529,7 +529,7 @@ class ScreenshotTest {
         waitForState(HikeStateMsg.IDLE)
         compose.onNodeWithText("Карта").performClick()
         compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Цель похода").assertIsDisplayed()
+        compose.onNodeWithText("Цель на приборе").assertIsDisplayed()
         compose.onNodeWithText("Главная").performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Начать поход").assertIsEnabled().performClick()
@@ -570,19 +570,19 @@ class ScreenshotTest {
             vm.hikeGoals.add(goalKey, 60.1008, 30.507, GoalIcon.DIAMOND)
         }
         compose.mainClock.autoAdvance = true
-        compose.onNodeWithText("Метки").performClick()
-        compose.onNodeWithText("Цель 1 · активная").performScrollTo().assertIsDisplayed()
-        compose.onNodeWithContentDescription("Поднять цель 2").performClick()
+        compose.onNodeWithText("Точки").performClick()
+        compose.onNodeWithText("Точка 1 · активная").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Поднять точку 2").performClick()
         compose.mainClock.advanceTimeBy(200)
-        compose.onNodeWithText("Цель 2 · активная").assertIsDisplayed()
-        compose.onNodeWithContentDescription("Значок цели 2").performClick()
+        compose.onNodeWithText("Точка 2 · активная").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Значок точки 2").performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Круг").assertExists()
         compose.onNodeWithText("Круг").performClick()
         compose.mainClock.advanceTimeBy(300)
         org.junit.Assert.assertEquals(GoalIcon.CIRCLE, vm.hikeGoals.plan.value.goals.first().icon)
         capture("map-goals-sheet", withDialog = true)
-        compose.onNodeWithContentDescription("Закрыть метки").performClick()
+        compose.onNodeWithContentDescription("Закрыть точки").performClick()
         compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeBy(500)
         val fix = recordingStatus.copy(
@@ -1378,6 +1378,8 @@ class ScreenshotTest {
         compose.onNodeWithText("Сохранить на устройстве").performClick()
         org.junit.Assert.assertEquals(60.1 to 30.2, result)
         compose.onNodeWithText("Убрать цель").performClick()
+        org.junit.Assert.assertNotNull(result)
+        compose.onNodeWithText("Убрать с прибора").performClick()
         org.junit.Assert.assertNull(result)
     }
 
