@@ -203,15 +203,10 @@ private fun HikeDisplay(
                 reserve = "−00,0°", animate = live && !paused,
             )
             if (nextEvent != null) {
-                val rising = nextEvent.kind == SunSchedule.Kind.SUNRISE
-                val color = if (rising) Palette.Sunrise else Palette.SunsetSun
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (rising) Icons.Filled.WbSunny else Icons.Filled.WbTwilight, null, tint = color, modifier = Modifier.size(14.dp))
-                    Text(
-                        "${if (rising) "Восход" else "Закат"} ${Fmt.time(nextEvent.timeMs)}",
-                        style = MaterialTheme.typography.labelMedium, color = color,
-                    )
-                }
+                DaylightReadout(
+                    sun, now, nextEvent, pace, live && st.recording && !paused,
+                    reliable = live && !st.gps.spoof && !st.gps.uncertain && !st.gps.recovering,
+                )
             }
             Spacer(Modifier.height(4.dp))
             LineChart(
