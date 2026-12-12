@@ -55,6 +55,9 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
             }
         }
     }
+    val fastest = remember(intervals) {
+        intervals.filter { it.toMeters - it.fromMeters >= 1000 && it.seconds != null }.minByOrNull { it.seconds!! }
+    }
     val scales = remember(intervals, average) {
         val values = intervals.mapNotNull { it.seconds } + listOfNotNull(average)
         val fastest = values.minOrNull() ?: 0
@@ -188,7 +191,7 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
             val seconds = interval.seconds ?: continue
             val yy = y(seconds)
             if (summaries.isEmpty()) {
-                drawCircle(Palette.Geo, 2.5.dp.toPx(), Offset(x((interval.fromMeters + interval.toMeters) / 2), yy))
+                drawCircle(if (interval == fastest) Palette.Good else Palette.Geo, (if (interval == fastest) 4.dp else 3.dp).toPx(), Offset(x((interval.fromMeters + interval.toMeters) / 2), yy))
             } else {
                 val from = x(interval.fromMeters)
                 val to = x(interval.toMeters)
