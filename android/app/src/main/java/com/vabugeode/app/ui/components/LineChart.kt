@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +76,14 @@ data class ChartSeries(
     val color: Color,
     val label: String,
 )
+
+/** Long overviews keep light/dark shading. Zooming back in restores individual sun events. */
+internal fun chartSunMarkers(sun: SunSchedule?, start: Long, end: Long): List<SunSchedule.Event> {
+    if (sun == null || end - start > 48 * 3_600_000L) return emptyList()
+    return sun.events.filter {
+        it.timeMs in start..end && (it.kind == SunSchedule.Kind.SUNRISE || it.kind == SunSchedule.Kind.SUNSET)
+    }.sortedBy { it.timeMs }
+}
 
 internal data class RecentChartScale(val startMs: Long, val endMs: Long, val endLabel: String)
 
@@ -137,6 +146,16 @@ internal fun LineChart(
     vMin -= padV; vMax += padV
 
     val axisStyle = TextStyle(color = Palette.TextDim, fontSize = 10.sp)
+    val density = LocalDensity.current
+    val axisWidth = if (!showAxes) 0f else with(density) {
+        val decimals = ceil(-log10(niceStep((vMax - vMin) / 4))).toInt().coerceIn(0, 6)
+        val labelWidth = max(
+            measurer.measure(Fmt.num(vMin, decimals), axisStyle).size.width,
+            measurer.measure(Fmt.num(vMax, decimals), axisStyle).size.width,
+        )
+        max(40.dp.toPx(), labelWidth + 7.dp.toPx())
+    }
+    val currentAxisWidth by rememberUpdatedState(axisWidth)
     val recentSpan = (t1 - t0).takeIf { recentScale != null }
     val recentLabelStyle = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, fontSize = 10.sp, letterSpacing = 0.sp)
     val gestureMod = if (interactive) Modifier.pointerInput(fullStart, showAxes) {
@@ -152,7 +171,7 @@ internal fun LineChart(
                 val pressed = ev.changes.filter { it.pressed }
                 if (pressed.isEmpty()) break
                 if (!multiple && !horizontal && ev.changes.any { it.isConsumed }) break
-                val left = if (showAxes) 40.dp.toPx() else 0f
+                val left = currentAxisWidth
                 val width = (size.width - left - 6.dp.toPx()).coerceAtLeast(1f)
                 if (pressed.size >= 2) {
                     multiple = true
@@ -203,9 +222,9 @@ internal fun LineChart(
             }
         }
     }
-    val hasSolarMarker = sun?.events?.any {
-        it.timeMs in t0..t1 && (it.kind == SunSchedule.Kind.SUNRISE || it.kind == SunSchedule.Kind.SUNSET)
-    } == true
+    val solarMarkers = remember(sun, t0, t1, showAxes, recentScale) {
+        if (showAxes || recentScale != null) chartSunMarkers(sun, t0, t1) else emptyList()
+    }
     Column(modifier) {
         if (interactive && showAxes) {
             if (compactHeader != null) compactHeader(controls)
@@ -224,16 +243,17 @@ internal fun LineChart(
         stateDescription = recentScale?.endLabel ?: "Масштаб ${Fmt.num(viewport.zoom, 1)}"
     }) {
 
-        val left = if (showAxes) 40.dp.toPx() else if (recentScale != null) 3.dp.toPx() else 0f
-        val bottom = if (showAxes || recentScale != null) 20.dp.toPx() else 0f
+        val left = if (showAxes) axisWidth else if (recentScale != null) 3.dp.toPx() else 0f
+        val bottom = if (showAxes || recentScale != null) max(20.dp.toPx(), 14.sp.toPx() + 5.dp.toPx()) else 0f
         val top = when {
-            showAxes && sun != null && (compactHeader == null || hasSolarMarker) -> 32.dp.toPx()
+            showAxes && solarMarkers.isNotEmpty() -> max(32.dp.toPx(), 16.dp.toPx() + 14.sp.toPx())
             showAxes -> 8.dp.toPx()
             else -> 4.dp.toPx()
         }
         val right = if (recentScale != null) left else 6.dp.toPx()
         val w = size.width - left - right
         val h = size.height - top - bottom
+        if (w <= 0f || h <= 0f) return@Canvas
 
         fun x(t: Long) = left + ((t - t0).toFloat() / (t1 - t0).toFloat()) * w
         fun y(v: Double) = top + ((vMax - v) / (vMax - vMin)).toFloat() * h
@@ -313,6 +333,7 @@ internal fun LineChart(
                 val yy = y(division * minor)
                 drawLine(grid.copy(alpha = 0.08f), Offset(left, yy), Offset(left + w, yy))
             }
+            var previousLabelTop = Float.POSITIVE_INFINITY
             var v = ceil(vMin / step) * step
             while (v <= vMax) {
                 val yy = y(v)
@@ -322,7 +343,11 @@ internal fun LineChart(
                 val decimals = ceil(-log10(step)).toInt().coerceIn(0, 6)
                 val label = Fmt.num(v, decimals)
                 val tl = measurer.measure(label, axisStyle)
-                drawText(tl, topLeft = Offset(left - tl.size.width - 6.dp.toPx(), yy - tl.size.height / 2))
+                val labelTop = yy - tl.size.height / 2f
+                if (labelTop + tl.size.height + 2.dp.toPx() <= previousLabelTop) {
+                    drawText(tl, topLeft = Offset(left - tl.size.width - 6.dp.toPx(), labelTop))
+                    previousLabelTop = labelTop
+                }
                 v += step
             }
             // Подпись, которая налезла бы на предыдущую, пропускаем (узкий экран, длинный поход)
@@ -363,24 +388,26 @@ internal fun LineChart(
         }
 
         // Закаты и восходы: пунктир и солнышко (закат — оранжевое садится, восход — жёлтое встаёт)
-        if (sun != null) {
+        if (solarMarkers.isNotEmpty()) {
             var sunLabelRight = Float.NEGATIVE_INFINITY
-            for (e in sun.events.sortedBy { it.timeMs }) {
-                if (e.kind != SunSchedule.Kind.SUNSET && e.kind != SunSchedule.Kind.SUNRISE) continue
-                if (e.timeMs !in t0..t1) continue
+            var sunIconRight = Float.NEGATIVE_INFINITY
+            for (e in solarMarkers) {
                 val rising = e.kind == SunSchedule.Kind.SUNRISE
                 val c = if (rising) Palette.Sunrise else Palette.SunsetSun
                 val xs = x(e.timeMs)
+                val r = (if (showAxes) 4.5f else 3.5f).dp.toPx()
+                if (xs - 2 * r < sunIconRight) continue
+                sunIconRight = xs + 2 * r
                 drawLine(
-                    c.copy(alpha = 0.8f), Offset(xs, top), Offset(xs, top + h), strokeWidth = 1.2.dp.toPx(),
+                    c.copy(alpha = 0.48f), Offset(xs, top), Offset(xs, top + h), strokeWidth = 1.2.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
                 )
-                val r = (if (showAxes) 4.5f else 3.5f).dp.toPx()
                 val horizon = if (showAxes) top - 3.dp.toPx() else top + r * 2.4f
                 drawSun(xs, horizon, r, c, rising)
                 if (showAxes) {
                     // Время — над солнышком, по центру; налезает на соседнее — пропускаем
                     val tl = measurer.measure(Fmt.time(e.timeMs), TextStyle(color = c, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
+                    if (tl.size.width > size.width) continue
                     val tx = (xs - tl.size.width / 2).coerceIn(0f, size.width - tl.size.width)
                     if (tx > sunLabelRight + 4.dp.toPx()) {
                         drawText(tl, topLeft = Offset(tx, horizon - r * 2.2f - tl.size.height))

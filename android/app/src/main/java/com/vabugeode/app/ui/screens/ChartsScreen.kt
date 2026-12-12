@@ -6,6 +6,8 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -19,6 +21,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,12 +53,13 @@ import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.dischargeSeries
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.LineChart
-import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.components.chartPointAt
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.ui.theme.Fonts
-import kotlin.math.abs
+
 
 /** Показатели для графиков. */
 enum class Metric(
@@ -75,8 +80,16 @@ enum class Metric(
     }),
 }
 
+private data class ChartPrompt(
+    val title: String, val hint: String,
+    val action: Pair<String, () -> Unit>? = null,
+)
+
 @Composable
-fun ChartsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
+fun ChartsScreen(
+    vm: AppViewModel, contentPadding: PaddingValues,
+    onHome: () -> Unit, onHikes: () -> Unit, onDevice: () -> Unit,
+) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
     val sun by vm.sun.collectAsStateWithLifecycle()
     val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
@@ -88,26 +101,35 @@ fun ChartsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
         val firmwareKnown by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
         val message = when {
             hikeKnown && hike?.phase == HikeStateMsg.IDLE ->
-                "Поход не начат" to "Начните поход на главной."
+                ChartPrompt("Поход не начат", "Начните поход, чтобы увидеть графики.", "На главную" to onHome)
             hikeKnown && hike?.phase == HikeStateMsg.RECOVERY ->
-                "Поход прерван" to "Продолжите поход на главной."
+                ChartPrompt("Поход прерван", "Продолжите запись или завершите поход.", "На главную" to onHome)
             hikeKnown && hike?.phase == HikeStateMsg.ENDED ->
-                "Поход завершён" to "Откройте запись во вкладке «Походы»."
+                ChartPrompt("Поход завершён", "Посмотрите сохранённую запись.", "Открыть походы" to onHikes)
             hikeKnown && hike?.phase == HikeStateMsg.ERROR ->
-                "Состояние похода неизвестно" to "Откройте диагностику во вкладке «Устройство»."
-            link == LinkState.CONNECTING -> "Подключаем устройство" to "Графики появятся после загрузки замеров."
-            link == LinkState.DISCONNECTED -> "Подключите устройство" to "Так приложение получит замеры для графиков."
-            stats.syncing || !firmwareKnown -> "Загружаем замеры" to "Графики появятся после синхронизации."
+                ChartPrompt("Состояние похода неизвестно", "Проверьте диагностику прибора.", "К устройству" to onDevice)
+            link == LinkState.CONNECTING -> ChartPrompt("Подключаем устройство", "Графики появятся после загрузки замеров.")
+            link == LinkState.DISCONNECTED ->
+                ChartPrompt("Нет связи", "Подключите прибор, чтобы получить замеры.", "К устройству" to onDevice)
+            stats.syncing || !firmwareKnown -> ChartPrompt("Загружаем замеры", "Графики появятся после синхронизации.")
             start == null && !vm.repo.supportsLifecycle() ->
-                "Поход не начат" to "Начните запись на устройстве."
+                ChartPrompt("Поход не начат", "Начните запись на устройстве.")
             start == null && !hikeKnown ->
-                "Проверяем состояние похода" to "Ожидаем ответ устройства."
-            else -> "Пока мало замеров" to "График появится, когда устройство запишет ещё одну точку."
+                ChartPrompt("Проверяем состояние похода", "Ожидаем ответ устройства.")
+            else -> ChartPrompt("Пока мало замеров", "График появится после первых двух замеров.")
         }
-        Box(Modifier.fillMaxSize().padding(contentPadding).padding(24.dp), contentAlignment = Alignment.Center) {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(message.first, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                Text(message.second, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+        Box(Modifier.fillMaxSize().padding(contentPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.verticalScroll(rememberScrollState()).readingPanelSurface().padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(message.title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                Text(message.hint, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                message.action?.let { (label, action) ->
+                    TextButton(onClick = action, modifier = Modifier.align(Alignment.End)) {
+                        Text(label, color = Palette.Geo)
+                    }
+                }
             }
         }
         return
@@ -153,20 +175,24 @@ internal fun ChartsBody(track: List<TrackPoint>, start: Long?, sun: SunSchedule?
         BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
     }
 
-    SunsetSummary(track, start, sun, summaryTitle)
-
     SectionLabel("Другие показатели", Modifier.padding(top = 4.dp))
-    Metric.entries.filter { it != selected }.forEach { metric ->
-        val samples = series.getValue(metric)
-        val value = Fmt.num(samples.lastOrNull()?.second ?: Double.NaN, metric.digits)
-        ChartThumbnail(metric.title, value, metric.unit, metric.color, onClick = {
-            openMainChart = true
-            selected = metric
-        }) {
-            LineChart(listOf(ChartSeries(samples, metric.color, metric.title)), it,
-                sun = sun, showAxes = false, interactive = false, bands = bands)
+    Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.TextFaint)) {
+        Metric.entries.filter { it != selected }.forEachIndexed { index, metric ->
+            if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = Palette.Outline)
+            val samples = series.getValue(metric)
+            val value = Fmt.num(samples.lastOrNull()?.second ?: Double.NaN, metric.digits)
+            ChartThumbnail(metric.title, value, metric.unit, metric.color, onClick = {
+                openMainChart = true
+                selected = metric
+            }) {
+                LineChart(listOf(ChartSeries(samples, metric.color, metric.title)), it,
+                    sun = sun, showAxes = false, interactive = false, bands = bands,
+                    timeBounds = track.first().tsUtcMs..track.last().tsUtcMs)
+            }
         }
     }
+    SunsetSummary(track, start, sun, summaryTitle, series.getValue(Metric.TEMP), bands)
+
 }
 
 /** Ряд для графика без пустых значений (датчик не ответил). */
@@ -178,19 +204,31 @@ private fun seriesOf(track: List<TrackPoint>, f: (TrackPoint) -> Double) =
  * На каждую ночь похода: температура на закате, минимум до восхода и когда он был.
  */
 @Composable
-private fun SunsetSummary(track: List<TrackPoint>, start: Long?, sun: SunSchedule?, title: String) {
+private fun SunsetSummary(
+    track: List<TrackPoint>, start: Long?, sun: SunSchedule?, title: String,
+    temperatures: List<Pair<Long, Double>>, bands: List<ChartBand>,
+) {
     val last = track.last()
     val now = last.tsUtcMs
-    Panel(accent = Palette.Sunset, title = title) {
+    Column(Modifier.fillMaxWidth().readingPanelSurface().padding(12.dp)) {
+        SectionLabel(title, Modifier.padding(bottom = 6.dp))
         if (start != null && start <= now) {
             KeyValue("Начало", Fmt.dateTime(start))
             KeyValue("Длительность", Fmt.duration(now - start))
         }
         KeyValue("Последняя запись", Fmt.dateTime(now))
-        if (sun == null) return@Panel
+        if (sun == null) return@Column
         val t0 = track.first().tsUtcMs
-        sun.of(SunSchedule.Kind.SUNSET).filter { it.timeMs in t0..now }.forEach { ss ->
-            val atSunset = track.minBy { abs(it.tsUtcMs - ss.timeMs) }.tempRaw
+        val sunsets = sun.of(SunSchedule.Kind.SUNSET).filter { it.timeMs in t0..now }
+        val restarts = remember(bands) { bands.filter { it.restart }.map { it.endMs }.sorted() }
+        var expanded by rememberSaveable(start) { mutableStateOf(false) }
+        if (sunsets.size > 1) {
+            TextButton(onClick = { expanded = !expanded }) {
+                Text(if (expanded) "Скрыть прошлые ночи" else "Все ночи · ${sunsets.size}", color = Palette.Geo)
+            }
+        }
+        (if (expanded) sunsets else sunsets.takeLast(1)).forEach { ss ->
+            val atSunset = chartPointAt(temperatures, ss.timeMs, restarts)?.second
             val rise = sun.next(SunSchedule.Kind.SUNRISE, ss.timeMs)
             val night = track.filter { it.tsUtcMs >= ss.timeMs && (rise == null || it.tsUtcMs <= rise.timeMs) && it.tempRaw.isFinite() }
             val min = night.minByOrNull { it.tempRaw }
@@ -199,11 +237,12 @@ private fun SunsetSummary(track: List<TrackPoint>, start: Long?, sun: SunSchedul
                 "Закат ${Fmt.dayMonth(ss.timeMs)}, ${Fmt.time(ss.timeMs)}",
                 style = MaterialTheme.typography.labelLarge, color = Palette.SunsetSun,
             )
-            KeyValue("На закате", "${Fmt.num(atSunset)}°")
+            KeyValue("На закате", atSunset?.let { "${Fmt.num(it)}°" } ?: "Нет замера")
             if (min != null) {
                 KeyValue(
                     "Минимум ночи",
-                    "${Fmt.num(min.tempRaw)}° в ${Fmt.time(min.tsUtcMs)} (${Fmt.signed(min.tempRaw - atSunset)}°)",
+                    "${Fmt.num(min.tempRaw)}° в ${Fmt.time(min.tsUtcMs)}" +
+                        (atSunset?.let { " (${Fmt.signed(min.tempRaw - it)}°)" } ?: ""),
                     Palette.Cold,
                 )
             }
@@ -220,31 +259,31 @@ private fun SunsetSummary(track: List<TrackPoint>, start: Long?, sun: SunSchedul
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun BigChart(
     m: Metric, samples: List<Pair<Long, Double>>, track: List<TrackPoint>,
     sun: SunSchedule?, startPressure: Double?, bands: List<ChartBand>,
 ) {
-    if (samples.isEmpty()) {
-        Panel(accent = m.color, title = m.title) {
+    Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.TextFaint).padding(12.dp)) {
+        Text(m.title, style = MaterialTheme.typography.titleSmall, color = m.color)
+        if (samples.isEmpty()) {
             Text("Нет замеров", color = Palette.TextDim)
+            return@Column
         }
-        return
-    }
-    val values = samples.map { it.second }
-    Panel(accent = m.color, title = m.title, padding = PaddingValues(12.dp)) {
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(
-                Fmt.num(values.last(), m.digits),
-                fontFamily = Fonts.Pixel, fontSize = 52.sp, lineHeight = 48.sp, color = m.color,
-            )
-            Spacer(Modifier.width(4.dp))
-            Text(m.unit, color = Palette.TextDim, modifier = Modifier.padding(bottom = 4.dp))
-            Spacer(Modifier.weight(1f))
-            // Мин и макс — по строке, с единицами, без переноса
-            Column(horizontalAlignment = Alignment.End, modifier = Modifier.padding(bottom = 4.dp)) {
-                Text("макс ${Fmt.num(values.max(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim, maxLines = 1, softWrap = false)
-                Text("мин ${Fmt.num(values.min(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim, maxLines = 1, softWrap = false)
+        val values = remember(samples) { samples.map { it.second } }
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(end = 8.dp)) {
+                Text(
+                    Fmt.num(values.last(), m.digits),
+                    fontFamily = Fonts.Pixel, fontSize = 48.sp, lineHeight = 48.sp, color = m.color,
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(m.unit, color = Palette.TextDim, modifier = Modifier.padding(bottom = 4.dp))
+            }
+            Column(horizontalAlignment = Alignment.End, modifier = Modifier.align(Alignment.CenterVertically)) {
+                Text("макс ${Fmt.num(values.max(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                Text("мин ${Fmt.num(values.min(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
         }
         LineChart(
@@ -252,7 +291,7 @@ private fun BigChart(
             modifier = Modifier.fillMaxWidth().height(282.dp),
             readingTimeMs = samples.last().first,
             unit = m.unit, digits = m.digits,
-            sun = sun, bands = bands,
+            sun = sun, bands = bands, timeBounds = track.first().tsUtcMs..track.last().tsUtcMs,
         )
         val insight = remember(m, track, startPressure) {
             if (m == Metric.BATTERY) "Колебания оценки заряда сглажены."
@@ -266,7 +305,7 @@ private fun BigChart(
         val kinds = bands.distinctBy { it.label }
         if (kinds.isNotEmpty()) {
             Spacer(Modifier.height(4.dp))
-            Row(Modifier.padding(start = 4.dp)) {
+            FlowRow(Modifier.padding(start = 4.dp)) {
                 kinds.forEach { b ->
                     Text("▮ ${b.label}", color = b.color, fontSize = 11.sp)
                     Spacer(Modifier.width(12.dp))
@@ -290,9 +329,10 @@ private fun ChartThumbnail(
     title: String, value: String, unit: String, color: Color,
     onClick: () -> Unit, preview: @Composable (Modifier) -> Unit,
 ) {
-    Panel(Modifier.fillMaxWidth().clip(RoundedCornerShape(2.dp)).clickable(role = Role.Button, onClick = onClick), padding = PaddingValues(14.dp)) {
+    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(110.dp)) {
+            Column(Modifier.weight(1f)) {
                 Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
