@@ -1,6 +1,8 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.IconButton
@@ -166,7 +168,7 @@ internal fun HikeDetailsReview(
     ReviewGlass(hike, end, content?.review?.activity)
     afterSummary()
     if (content == null || data == null) {
-        Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        if (LocalFinishStage.current == FinishStage.DONE) Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         return
     }
     val review = content.review
@@ -206,50 +208,52 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
     val stage = LocalFinishStage.current
     val showingEyes = stage == FinishStage.JOY || stage == FinishStage.BLINK
     val reveal = animateFloatAsState(if (showingEyes) 0f else 1f, androidx.compose.animation.core.tween(420), label = "Итоги")
-    Box(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay().padding(horizontal = 18.dp, vertical = 23.dp)) {
+    Box(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay()
+        .padding(horizontal = 18.dp, vertical = 23.dp)
+        .heightIn(min = if (stage != FinishStage.DONE) 144.dp else 0.dp), contentAlignment = Alignment.Center) {
         if (showingEyes) FinishEyes(Modifier.matchParentSize())
         Column(Modifier.fillMaxWidth().graphicsLayer {
             alpha = reveal.value
             translationY = (1 - alpha) * 10.dp.toPx()
         }) {
-        BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val gap = 18.dp
-            val measurer = rememberTextMeasurer()
-            val style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 58.sp, letterSpacing = 0.sp)
-            val available = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
-            val widest = maxOf(
-                measurer.measure(distance, style, maxLines = 1, softWrap = false).size.width,
-                measurer.measure(duration, style, maxLines = 1, softWrap = false).size.width,
-            )
-            val fitted = style.copy(fontSize = style.fontSize * ((available - 1f) / widest).coerceIn(0.01f, 1f))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                SectionLabel("Расстояние", Modifier.weight(1f))
-                SectionLabel("Длительность", Modifier.weight(1f))
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val gap = 18.dp
+                val measurer = rememberTextMeasurer()
+                val style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 58.sp, letterSpacing = 0.sp)
+                val available = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
+                val widest = maxOf(
+                    measurer.measure(distance, style, maxLines = 1, softWrap = false).size.width,
+                    measurer.measure(duration, style, maxLines = 1, softWrap = false).size.width,
+                )
+                val fitted = style.copy(fontSize = style.fontSize * ((available - 1f) / widest).coerceIn(0.01f, 1f))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    SectionLabel("Расстояние", Modifier.weight(1f))
+                    SectionLabel("Длительность", Modifier.weight(1f))
+                }
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                    Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                    Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                }
+                Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
             }
-            Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
-                Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+            if (activity != null && activity.knownMs > 0) {
+                HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))
+                FlowRow(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    ReviewLegend("В движении ${Fmt.duration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
+                    ReviewLegend("Стоянки ${Fmt.duration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
+                }
+                ActivitySummary(activity, elapsed)
+            } else if (activity != null && elapsed > 0) {
+                Text(
+                    "Без замеров · ${Fmt.duration(elapsed)}", Modifier.padding(top = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+                )
             }
-            Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
         }
-        if (activity != null && activity.knownMs > 0) {
-            HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))
-            FlowRow(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(5.dp),
-            ) {
-                ReviewLegend("В движении ${Fmt.duration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
-                ReviewLegend("Стоянки ${Fmt.duration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
-            }
-            ActivitySummary(activity, elapsed)
-        } else if (activity != null && elapsed > 0) {
-            Text(
-                "Без замеров · ${Fmt.duration(elapsed)}", Modifier.padding(top = 5.dp),
-                style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
-            )
-        }
-    }
     }
 }
 
@@ -282,7 +286,7 @@ private fun ActivitySummary(activity: HikeActivity, elapsed: Long) {
             Text("$movingPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
             Text("$stoppedPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
-        if (unknown > 0) Text(
+        if (unknown >= 60_000L) Text(
             "Без замеров · ${Fmt.duration(unknown)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
         )
     }
@@ -292,10 +296,11 @@ private fun ActivitySummary(activity: HikeActivity, elapsed: Long) {
 private fun ReviewLegend(text: String, color: Color) {
     Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(Modifier.size(7.dp).background(color))
-        Text(text, style = MaterialTheme.typography.bodyLarge, color = Palette.Text)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PaceHistory(review: HikeReview) {
     val count = review.kilometerCount
@@ -339,24 +344,31 @@ internal fun PaceHistory(review: HikeReview) {
                     contentDescription = null, modifier = Modifier.size(18.dp), tint = Palette.Geo,
                 )
             }
-            if (expanded) PaceHoursList(Modifier.heightIn(max = 146.dp)) {
-                items(count) { index ->
-                    val interval = review.kilometer(index)
-                    val label = if (interval.toMeters - interval.fromMeters >= METERS_PER_KILOMETER) "Километр ${index + 1}"
-                        else "${index}–${Fmt.num(interval.toMeters / METERS_PER_KILOMETER, 2)} км"
-                    HorizontalDivider(color = Palette.Outline)
-                    Row(
-                        Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                        Text(
-                            interval.seconds?.let { "${Fmt.pace(it)} мин/км" } ?: "Нет данных",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Palette.Text,
-                            textAlign = TextAlign.End,
-                        )
+            if (expanded) {
+                val requester = remember { BringIntoViewRequester() }
+                LaunchedEffect(Unit) {
+                    withFrameNanos { }
+                    requester.bringIntoView()
+                }
+                PaceHoursList(Modifier.heightIn(max = 146.dp).bringIntoViewRequester(requester)) {
+                    items(count) { index ->
+                        val interval = review.kilometer(index)
+                        val label = if (interval.toMeters - interval.fromMeters >= METERS_PER_KILOMETER) "Километр ${index + 1}"
+                            else "${index}–${Fmt.num(interval.toMeters / METERS_PER_KILOMETER, 2)} км"
+                        HorizontalDivider(color = Palette.Outline)
+                        Row(
+                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                            Text(
+                                interval.seconds?.let { "${Fmt.pace(it)} мин/км" } ?: "Нет данных",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = Palette.Text,
+                                textAlign = TextAlign.End,
+                            )
+                        }
                     }
                 }
             }

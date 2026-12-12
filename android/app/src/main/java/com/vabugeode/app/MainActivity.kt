@@ -200,6 +200,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
             if (saved != null && vm.repo.currentTransport.key == device &&
                 vm.repo.lifecycle.value?.phase == HikeStateMsg.ENDED && vm.repo.lifecycle.value?.hike == hike &&
                 !settings && !achievements && (tab == Tab.HOME || tab == Tab.HIKES && openHikeId == id)) {
+                snackbar.currentSnackbarData?.takeIf {
+                    it.visuals.message == "Поход завершён и сохранён на устройстве"
+                }?.dismiss()
                 openHikeId = id
                 tab = Tab.HIKES
                 if (motion) {
