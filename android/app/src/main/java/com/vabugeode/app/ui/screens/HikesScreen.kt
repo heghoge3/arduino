@@ -346,6 +346,7 @@ private fun HikeField(label: String, value: String, color: Color = Palette.Text)
 private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val note = remember(h.device, h.hike) { if (h.demo) null else HikeNote(context, h) }
+    val photo = remember(h.device, h.hike) { if (h.demo) null else JournalPhoto(context, h) }
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val protected=selected.any{it.device==h.device&&it.hike==h.hike}
     // Перечитываем, когда в текущий поход дописались точки
@@ -404,7 +405,12 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed) {
             if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
             if (completed) JournalPanorama(h, data?.first)
-            if (note != null) JournalNoteButton(note, Modifier.fillMaxWidth())
+            if (note != null && photo != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    JournalNoteButton(note, Modifier.weight(1f))
+                    JournalPhotoButton(photo)
+                }
+            }
         }
 
         Panel(title = "Запись", fill = Palette.Surface) {
@@ -466,6 +472,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
                     onClick = {
                         vm.deleteHike(h, fromSd) {
                             note?.remove()
+                            photo?.replace(null)
                             delete = false
                             onClose()
                         }
