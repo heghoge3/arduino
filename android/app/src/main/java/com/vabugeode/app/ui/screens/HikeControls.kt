@@ -19,6 +19,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -107,8 +108,12 @@ internal fun HikeControls(
                     else -> "Запись не подтверждена"
                 },
                 subtitle = null,
-                lamp = issue?.color ?: if (recording) Palette.Good else Palette.TextDim,
-                lampLit = issue != null || recording,
+                lamp = issue?.color ?: when {
+                    recording -> Palette.Good
+                    online && paused -> Palette.Warn
+                    else -> Palette.TextDim
+                },
+                lampLit = issue != null || recording || (online && paused),
                 flickering = recording && issue == null,
                 onOpenGadget = onOpenGadget?.takeIf { issue != null },
                 starting = false,
@@ -231,7 +236,9 @@ private fun CompactHikeHeader(
                     }
                 }
             }
-            if (onAction != null) {
+            if (onPause != null && onAction != null) {
+                RecordingControls(paused, enabled, onPause, onAction)
+            } else if (onAction != null) {
                 CompactHikeButton(
                     text = if (starting) "Начать поход" else "Завершить",
                     icon = if (starting) Icons.Filled.PlayArrow else Icons.Filled.Stop,
@@ -242,17 +249,51 @@ private fun CompactHikeHeader(
                     onClick = onAction,
                 )
             }
-            if (onPause != null) {
-                CompactHikeButton(
-                    text = if (paused) "Возобновить измерения" else "Пауза измерений",
-                    icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                    color = if (paused) Palette.Good else Palette.Bad,
-                    enabled = enabled,
-                    narrow = narrow,
-                    iconOnly = true,
-                    onClick = onPause,
-                )
-            }
+        }
+    }
+}
+
+@Composable
+private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> Unit, onFinish: () -> Unit) {
+    val color = when {
+        !enabled -> Palette.TextDim
+        paused -> Palette.Good
+        else -> Palette.Geo
+    }
+    Row(
+        Modifier.drawBehind {
+            val inset = 5.dp.toPx()
+            val bounds = androidx.compose.ui.geometry.Size(size.width, size.height - 2 * inset)
+            val radius = androidx.compose.ui.geometry.CornerRadius(7.dp.toPx())
+            drawRoundRect(
+                Brush.verticalGradient(listOf(Color(0xFF142336), Color(0xFF0C1624))),
+                Offset(0f, inset), bounds, radius,
+            )
+            drawRoundRect(
+                if (enabled) Color(0xFF3D5973) else Palette.Outline,
+                Offset(0f, inset), bounds, radius,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
+            )
+        },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            Modifier.heightIn(min = 48.dp).widthIn(min = 92.dp)
+                .clickable(enabled = enabled, role = Role.Button, onClick = onPause)
+                .padding(horizontal = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause, null, Modifier.size(18.dp), tint = color)
+            Text(if (paused) "Продолжить" else "Пауза", color = color, style = MaterialTheme.typography.labelLarge)
+        }
+        Spacer(Modifier.width(1.dp).height(20.dp).background(Color(0xFF354D64)))
+        Box(
+            Modifier.size(48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onFinish),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(Icons.Filled.Stop, "Завершить поход", Modifier.size(22.dp),
+                tint = if (enabled) Color(0xFFFF998B) else Palette.TextDim)
         }
     }
 }
@@ -265,7 +306,6 @@ private fun CompactHikeButton(
     enabled: Boolean,
     narrow: Boolean,
     modifier: Modifier = Modifier,
-    iconOnly: Boolean = false,
     onClick: () -> Unit,
 ) {
     Surface(
@@ -277,19 +317,13 @@ private fun CompactHikeButton(
         color = if (enabled) lerp(Palette.Surface, color, 0.06f) else Palette.Surface,
         contentColor = if (enabled) color else Palette.TextDim,
     ) {
-        if (iconOnly) {
-            Box(Modifier.size(34.dp), contentAlignment = Alignment.Center) {
-                Icon(icon, text, modifier = Modifier.size(18.dp))
-            }
-        } else {
-            Row(
-                Modifier.heightIn(min = 34.dp).padding(horizontal = if (narrow) 8.dp else 16.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp, Alignment.CenterHorizontally),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(icon, null, modifier = Modifier.size(if (narrow) 16.dp else 18.dp))
-                Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
-            }
+        Row(
+            Modifier.heightIn(min = 34.dp).padding(horizontal = if (narrow) 8.dp else 16.dp, vertical = 5.dp),
+            horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp, Alignment.CenterHorizontally),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(icon, null, modifier = Modifier.size(if (narrow) 16.dp else 18.dp))
+            Text(text, style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
         }
     }
 }

@@ -526,7 +526,7 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithTag("review-glass").assertIsDisplayed()
         compose.onNodeWithText("Идёт запись").assertIsDisplayed()
-        compose.onNodeWithText("Завершить").assertIsEnabled()
+        compose.onNodeWithContentDescription("Завершить поход").assertIsEnabled()
         capture("active-hike-controls")
         compose.mainClock.advanceTimeBy(5_000) // Не закрываем табло уведомлением предыдущего действия на снимке.
         compose.onNodeWithText("Карта").performClick()
@@ -677,9 +677,9 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Длительность похода").assertIsDisplayed()
         compose.onNodeWithText("ПРОЙДЕНО").assertIsDisplayed()
         compose.onNodeWithText("Темп за 3 км").assertIsDisplayed()
-        val finish = compose.onNodeWithText("Завершить").fetchSemanticsNode().boundsInRoot
-        val pause = compose.onNodeWithContentDescription("Пауза измерений").fetchSemanticsNode().boundsInRoot
-        org.junit.Assert.assertTrue("Пауза должна быть справа от завершения", pause.left >= finish.right)
+        val finish = compose.onNodeWithContentDescription("Завершить поход").fetchSemanticsNode().boundsInRoot
+        val pause = compose.onNodeWithText("Пауза").fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
@@ -1179,7 +1179,29 @@ class ScreenshotTest {
         compose.onNodeWithText("Начать поход?").assertDoesNotExist()
         compose.onNodeWithText("Идёт запись").assertIsDisplayed()
         if (captureSheet) {
+            val distanceLabel = compose.onNodeWithText("ПРОЙДЕНО").fetchSemanticsNode().boundsInRoot
+            val temperatureLabel = compose.onNodeWithText("ТЕМПЕРАТУРА").fetchSemanticsNode().boundsInRoot
+            org.junit.Assert.assertTrue(distanceLabel.right <= temperatureLabel.left)
             capture("home-glass-live-narrow")
+            compose.onNodeWithText("Пауза").assertHeightIsEqualTo(48.dp).performClick()
+            compose.waitUntil(5000) {
+                ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+                vm.repo.status.value?.recording == false
+            }
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithText("На паузе").assertIsDisplayed()
+            capture("home-controls-paused-narrow")
+            compose.onNodeWithContentDescription("Завершить поход").assertWidthIsEqualTo(48.dp).performClick()
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithText("Отмена").performClick()
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithText("На паузе").assertIsDisplayed()
+            compose.onNodeWithText("Продолжить").performClick()
+            compose.waitUntil(5000) {
+                ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+                vm.repo.status.value?.recording == true
+            }
+            compose.mainClock.advanceTimeBy(500)
             val start = checkNotNull(vm.repo.hikeStartMs.value)
             val status = checkNotNull(vm.repo.status.value)
             compose.runOnIdle {
@@ -1215,7 +1237,7 @@ class ScreenshotTest {
     }
 
     private fun captureFinishSheet(name: String) {
-        compose.onNodeWithText("Завершить").assertIsEnabled().performClick()
+        compose.onNodeWithContentDescription("Завершить поход").assertIsEnabled().performClick()
         shot(name, withDialog = true)
         compose.onNodeWithText("Завершить поход?").assertIsDisplayed()
         compose.onNodeWithText("Длительность").assertIsDisplayed()

@@ -141,7 +141,11 @@ private fun HikeDisplay(
     val elapsed = hikeStart?.let { start -> elapsedEnd?.takeIf { it >= start }?.minus(start) }
     val elapsedLabel = elapsed?.let {
         val dayMs = 86_400_000L
-        if (it < dayMs) Fmt.duration(it) else "${it / dayMs} д ${Fmt.hikeClock(it % dayMs)}"
+        when {
+            it < 60_000L -> "${it / 1000} с"
+            it < dayMs -> Fmt.duration(it)
+            else -> "${it / dayMs} д ${Fmt.hikeClock(it % dayMs)}"
+        }
     } ?: "—"
     val distance = st.distanceKm.takeIf {
         (hikeStart != null || st.recording && phase == null) && it.isFinite() && it >= 0
@@ -158,18 +162,37 @@ private fun HikeDisplay(
     val recentTrack = remember(track, windowStart, windowEnd) { track.filter { it.tsUtcMs in windowStart..windowEnd } }
     val recent = remember(recentTrack) { recentTrack.filter { it.tempRaw.isFinite() }.map { it.tsUtcMs to it.tempRaw } }
 
-    val temperatureWidth = 0.54f
+    val distanceWidth = 0.5f
     val gutter = 20.dp
     val rule = Palette.Geo.copy(alpha = 0.17f)
     Row(
         Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 14.dp, vertical = 12.dp)
             .drawBehind {
-                val x = (size.width - gutter.toPx()) * temperatureWidth + gutter.toPx() / 2
+                val x = (size.width - gutter.toPx()) * distanceWidth + gutter.toPx() / 2
                 drawLine(rule, Offset(x, 3.dp.toPx()), Offset(x, size.height - 3.dp.toPx()))
             },
         horizontalArrangement = Arrangement.spacedBy(gutter),
     ) {
-        Column(Modifier.weight(temperatureWidth)) {
+        Column(Modifier.weight(distanceWidth)) {
+            HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, "Пройдено")
+            HikeDisplayValue(
+                distance?.let { Fmt.num(it) } ?: "—",
+                reserve = "00,0", animate = false, unit = if (distance != null) "км" else "",
+            )
+            HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
+            Row(
+                Modifier.padding(top = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Filled.Timer, "Длительность похода", tint = Palette.TextDim, modifier = Modifier.size(14.dp))
+                Text(
+                    elapsedLabel, style = MaterialTheme.typography.labelLarge, color = Palette.TextDim,
+                    maxLines = 1, softWrap = false,
+                )
+            }
+        }
+        Column(Modifier.weight(1f - distanceWidth)) {
             HikeDisplayLabel(Icons.Filled.Thermostat, "Температура")
             HikeDisplayValue(
                 temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
@@ -197,25 +220,6 @@ private fun HikeDisplay(
                     if (showingLiveChart) "сейчас" else latestSample?.let(Fmt::time) ?: "—",
                 ),
             )
-        }
-        Column(Modifier.weight(1f - temperatureWidth)) {
-            HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, "Пройдено")
-            HikeDisplayValue(
-                distance?.let { Fmt.num(it) } ?: "—",
-                reserve = "00,0", animate = false, unit = if (distance != null) "км" else "",
-            )
-            HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
-            Row(
-                Modifier.padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Timer, "Длительность похода", tint = Palette.TextDim, modifier = Modifier.size(14.dp))
-                Text(
-                    elapsedLabel, style = MaterialTheme.typography.labelLarge, color = Palette.TextDim,
-                    maxLines = 1, softWrap = false,
-                )
-            }
         }
     }
 }
