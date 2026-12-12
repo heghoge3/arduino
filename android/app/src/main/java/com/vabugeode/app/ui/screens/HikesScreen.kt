@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.heading
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -45,7 +44,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.material3.Checkbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -141,9 +139,12 @@ internal fun HikesScreen(
     contentPadding: PaddingValues,
     openId: String?,
     onOpenHike: (String?) -> Unit,
+    batch: Set<String>,
     onAchievements: () -> Unit,
 ) {
     val hikes by vm.hikes.collectAsStateWithLifecycle()
+    val pending by vm.pendingDeletions.collectAsStateWithLifecycle()
+    val deletions = remember(pending) { pending.associate { "${it.device}|${it.hike}" to it.sending } }
     val achievements by vm.achievements.progress.collectAsStateWithLifecycle()
     var demoExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val list = hikes ?: return Waiting(contentPadding, "Читаем базу походов")
@@ -156,13 +157,17 @@ internal fun HikesScreen(
     if (open != null) {
         BackHandler { onOpenHike(null) }
         key(open.device, open.hike) {
-            HikeDetail(vm, open, contentPadding) { onOpenHike(null) }
+            HikeDetail(vm, open, contentPadding, deletions[open.id()]) { onOpenHike(null) }
         }
         return
     }
 
+    val newHikes = remember(list, batch) { if (batch.isEmpty()) emptyList() else list.filter { it.id() in batch } }
+    val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
+    LaunchedEffect(batch) { if (batch.isNotEmpty()) scroll.scrollToItem(0) }
     LazyColumn(
         Modifier.fillMaxSize(),
+        state = scroll,
         contentPadding = PaddingValues(
             start = 12.dp, end = 12.dp,
             top = contentPadding.calculateTopPadding() + 4.dp,
@@ -170,6 +175,7 @@ internal fun HikesScreen(
         ),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
+        if (newHikes.size > 1) item { ArchiveReview(newHikes) }
         item {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Мои походы", Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
@@ -183,7 +189,7 @@ internal fun HikesScreen(
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         }
         items(recorded, key = { it.id() }) { hike ->
-            HikeCard(hike) { onOpenHike(hike.id()) }
+            HikeCard(hike, hike.id() in deletions) { onOpenHike(hike.id()) }
         }
         if (demo.isNotEmpty()) item {
             Row(
@@ -203,13 +209,13 @@ internal fun HikesScreen(
             }
         }
         if (showDemo) items(demo, key = { it.id() }) { hike ->
-            HikeCard(hike) { onOpenHike(hike.id()) }
+            HikeCard(hike, hike.id() in deletions) { onOpenHike(hike.id()) }
         }
     }
 }
 
 @Composable
-private fun HikeCard(h: HikeSummary, onClick: () -> Unit) {
+private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
     val hasTrack = h.preview.isNotEmpty()
     val elapsed = ((h.completedAtMs ?: h.endMs) - h.startMs).coerceAtLeast(0)
     val hours = elapsed / 3_600_000L
@@ -234,13 +240,13 @@ private fun HikeCard(h: HikeSummary, onClick: () -> Unit) {
             RouteThumbnail(h, Modifier.weight(leftWeight).height(previewHeight))
         } else {
             Column(Modifier.weight(leftWeight).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                HikeCardHeading(h, date)
+                HikeCardHeading(h, date, pending)
                 Text("Без трека", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
             }
         }
         VerticalDivider(Modifier.height(if (hasTrack) previewHeight else 46.dp), color = Palette.Outline)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (hasTrack) HikeCardHeading(h, date)
+            if (hasTrack) HikeCardHeading(h, date, pending)
             BigValue(distance, "км", Palette.Geo, size = distanceSize)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Timer, null, tint = Palette.TextDim, modifier = Modifier.size(14.dp))
@@ -257,12 +263,16 @@ private fun HikeCard(h: HikeSummary, onClick: () -> Unit) {
 }
 
 @Composable
-private fun HikeCardHeading(h: HikeSummary, date: String) {
+private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean) {
     Text(
         h.title(), style = if (h.demo) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
         color = Palette.Text, maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
     Text(date, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+    if (pending) Text("Ожидает удаления", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
+    if (h.device.startsWith("restored:")) {
+        Text("Из копии · только на телефоне", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+    }
 }
 
 @Composable
@@ -350,7 +360,7 @@ private fun HikeField(label: String, value: String, color: Color = Palette.Text)
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, onClose: () -> Unit) {
+private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, deletionSending: Boolean?, onClose: () -> Unit) {
     val context = LocalContext.current.applicationContext
     val note = remember(h.device, h.hike) { if (h.demo) null else HikeNote(context, h) }
     val photo = remember(h.device, h.hike) { if (h.demo) null else JournalPhoto(context, h) }
@@ -400,7 +410,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
                             text = { Text("Переименовать поход", color = Palette.Text) },
                             onClick = { menu = false; rename = true },
                         )
-                        if (!current && !protected) DropdownMenuItem(
+                        if (!current && !protected && deletionSending == null) DropdownMenuItem(
                             leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = Palette.Bad) },
                             text = { Text("Удалить поход", color = Palette.Bad) },
                             onClick = { menu = false; delete = true },
@@ -424,6 +434,16 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             }
         }
 
+        if (h.device.startsWith("restored:")) Text("Из копии · только на телефоне", color = Palette.TextDim)
+        if (deletionSending != null) {
+            Panel(fill = Palette.Surface) {
+                Text(if (deletionSending) "Ждём подтверждения удаления от Полимера"
+                    else "Поход будет удалён при подключении Полимера", color = Palette.Warn)
+                if (!deletionSending) TextButton(onClick = { vm.cancelDeletion(h) }) {
+                    Text("Отменить удаление")
+                }
+            }
+        }
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed,
             afterSummary = {
                 if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
@@ -441,7 +461,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         if (LocalFinishStage.current != FinishStage.DONE) return@Column
         if (protected && completed) HikeBadges(vm, h)
         if (completed) HikePostcardButton(h, data?.first)
-        if (!h.demo) HikeStatisticsControl(vm, h)
+        if (!h.demo && deletionSending == null) HikeStatisticsControl(vm, h)
         TextButton(onClick = { info = !info }) {
             Text(if (info) "Скрыть сведения" else "Сведения о записи")
         }
@@ -477,18 +497,14 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             dismissButton = { TextButton(onClick = { rename = false }) { Text("Отмена") } },
         )
     }
-    if (delete && !protected && !current) {
+    if (delete && !protected && !current && deletionSending == null) {
         val connected = vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED
         DeleteHikeSheet(
             h, busy, connected, !note?.read().isNullOrEmpty(), photo?.read() != null,
             onDismiss = { delete = false },
-        ) { fromSd ->
-            vm.deleteHike(h, fromSd) {
-                note?.remove()
-                photo?.replace(null)
-                delete = false
-                onClose()
-            }
+        ) {
+            delete = false
+            vm.deleteHike(h, onClose)
         }
     }
 }
@@ -496,9 +512,9 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
 @Composable
 private fun DeleteHikeSheet(
     hike: HikeSummary, busy: Boolean, connected: Boolean, hasNote: Boolean, hasPhoto: Boolean,
-    onDismiss: () -> Unit, onConfirm: (Boolean) -> Unit,
+    onDismiss: () -> Unit, onConfirm: () -> Unit,
 ) {
-    var fromSd by rememberSaveable { mutableStateOf(false) }
+    val local = hike.device.startsWith("restored:")
     val narrow = LocalConfiguration.current.screenWidthDp < 348
     HikeConfirmationSheet(onDismiss) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -510,27 +526,19 @@ private fun DeleteHikeSheet(
             Text("${Fmt.dateTime(hike.startMs)}  ·  ${Fmt.num(hike.km)} км",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
-        Text("Запись исчезнет с телефона. Отменить удаление нельзя.", style = MaterialTheme.typography.bodyMedium)
+        Text(when {
+            local -> "Копия похода будет удалена с телефона. Отменить удаление нельзя."
+            connected -> "Поход и его метки будут удалены с Полимера и телефона. Отменить удаление нельзя."
+            else -> "При следующем подключении этого Полимера поход и метки удалятся с прибора и телефона. До отправки команды удаление можно отменить в походе."
+        }, style = MaterialTheme.typography.bodyMedium)
         if (hasNote) Text("Заметка тоже будет удалена.", color = Palette.Warn)
         if (hasPhoto) Text("Фотография останется в галерее.", color = Palette.TextDim)
-        if (!hike.demo) {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .toggleable(fromSd, enabled = !busy, role = Role.Checkbox) { fromSd = it },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Checkbox(checked = fromSd, onCheckedChange = null, enabled = !busy)
-                Text("Также удалить трек и метки с SD прибора", style = MaterialTheme.typography.bodyMedium)
-            }
-            if (fromSd && !connected) Text("Подключите Полимер, который записал поход.", color = Palette.Warn)
-        }
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             CompactHikeButton("Отмена", Icons.Filled.Close, Palette.Geo, !busy, narrow, Modifier.weight(1f), onDismiss)
             CompactHikeButton(
                 if (busy) "Удаление…" else "Удалить", Icons.Filled.DeleteOutline, Palette.Bad,
-                !busy && (!fromSd || connected), narrow, Modifier.weight(1f),
-            ) { onConfirm(fromSd) }
+                !busy, narrow, Modifier.weight(1f), onConfirm,
+            )
         }
     }
 }

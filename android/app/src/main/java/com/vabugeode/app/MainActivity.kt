@@ -1,6 +1,11 @@
 package com.vabugeode.app
 
 import android.os.Bundle
+import androidx.compose.foundation.clickable
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.ui.platform.LocalContext
+import androidx.lifecycle.compose.currentStateAsState
+import com.vabugeode.app.ui.screens.autoReview
 import androidx.compose.ui.platform.LocalConfiguration
 import com.vabugeode.app.ui.screens.PocketLogo
 import com.vabugeode.app.ui.screens.FinishStage
@@ -174,6 +179,22 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         }
     }
 
+    // Первая загрузка может завершиться ещё на экране подключения.
+    // Нет ключа — событие не приходило, false — ждём открытия, true — уже показали.
+    val context = LocalContext.current.applicationContext
+    val reviews = remember(context) { context.getSharedPreferences("finish-reviews", 0) }
+    var arrivals by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    LaunchedEffect(vm.repo) {
+        vm.repo.archiveArrivals.collect { batch ->
+            val ids = batch.map { (device, hike) -> "$device|$hike" }.distinct()
+                .filterNot { reviews.contains(it) }
+            if (ids.isNotEmpty()) {
+                reviews.edit().apply { ids.forEach { putBoolean(it, false) } }.apply()
+                arrivals = ArrayList(arrivals + ids)
+            }
+        }
+    }
+
     if ((intro || (source == Source.GADGET && selectedId == null)) &&
         !settings && !achievements && tab == Tab.HOME) {
         FirstConnectionScreen(vm, permissions) { intro = false }
@@ -189,32 +210,67 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var stage by remember { mutableStateOf(FinishStage.DONE) }
     val motion = finishMotion()
     val eyes = companionVisible()
+    var batch by remember { mutableStateOf(emptySet<String>()) }
+    fun present(ids: Set<String>) {
+        reviews.edit().apply { ids.forEach { putBoolean(it, true) } }.apply()
+        snackbar.currentSnackbarData?.takeIf {
+            it.visuals.message == "Поход завершён и сохранён на устройстве"
+        }?.dismiss()
+        openHikeId = ids.singleOrNull()
+        batch = if (ids.size > 1) ids else emptySet()
+        tab = Tab.HIKES
+        if (motion) {
+            stage = if (eyes) FinishStage.JOY else FinishStage.TOTALS
+            celebration = openHikeId ?: "batch"
+        }
+    }
+
+    val foreground by lifecycle.currentStateAsState()
     val finish: (String, Long) -> Unit = { device, hike ->
         scope.launch {
             val id = "$device|$hike"
+            if (!reviews.contains(id)) reviews.edit().putBoolean(id, false).apply()
             val saved = kotlinx.coroutines.withTimeoutOrNull(10000L) {
                 vm.hikes.first { list -> list?.any {
                     it.device == device && it.hike == hike && it.phase == HikeStateMsg.ENDED
                 } == true }
             }
-            if (saved != null && vm.repo.currentTransport.key == device &&
+            if (saved != null && foreground == androidx.lifecycle.Lifecycle.State.RESUMED &&
+                !reviews.getBoolean(id, false) && vm.repo.currentTransport.key == device &&
                 vm.repo.lifecycle.value?.phase == HikeStateMsg.ENDED && vm.repo.lifecycle.value?.hike == hike &&
                 !settings && !achievements && (tab == Tab.HOME || tab == Tab.HIKES && openHikeId == id)) {
-                snackbar.currentSnackbarData?.takeIf {
-                    it.visuals.message == "Поход завершён и сохранён на устройстве"
-                }?.dismiss()
-                openHikeId = id
-                tab = Tab.HIKES
-                if (motion) {
-                    stage = if (eyes) FinishStage.JOY else FinishStage.TOTALS
-                    celebration = id
-                }
+                present(setOf(id))
             }
         }
     }
+
+    LaunchedEffect(arrivals, foreground, tab, settings, achievements, openHikeId, celebration) {
+        if (arrivals.isEmpty() || foreground != androidx.lifecycle.Lifecycle.State.RESUMED ||
+            settings || achievements || celebration != null) return@LaunchedEffect
+        val ids = arrivals.filterTo(mutableSetOf()) { !reviews.getBoolean(it, false) }
+        if (ids.isEmpty()) {
+            arrivals = arrayListOf()
+            return@LaunchedEffect
+        }
+        if (tab != Tab.HOME && (tab != Tab.HIKES || openHikeId != null && openHikeId !in ids)) return@LaunchedEffect
+        val saved = kotlinx.coroutines.withTimeoutOrNull(15000L) {
+            vm.hikes.first { list ->
+                list?.count { it.phase == HikeStateMsg.ENDED && "${it.device}|${it.hike}" in ids } == ids.size
+            }
+        }
+        arrivals = arrayListOf()
+        val device = vm.repo.currentTransport.key
+        val rows = saved?.filter { "${it.device}|${it.hike}" in ids } ?: return@LaunchedEffect
+        if (rows.size != ids.size || ids.any { reviews.getBoolean(it, false) }) return@LaunchedEffect
+        if (autoReview(rows, device, vm.repo.lifecycle.value?.phase, System.currentTimeMillis())) present(ids)
+    }
+    LaunchedEffect(tab, openHikeId) {
+        if (tab != Tab.HIKES || openHikeId != null) batch = emptySet()
+    }
     LaunchedEffect(celebration, tab, openHikeId, settings, achievements) {
         if (celebration == null) return@LaunchedEffect
-        if (tab == Tab.HIKES && celebration == openHikeId && !settings && !achievements) {
+        val visible = if (batch.isNotEmpty()) openHikeId == null else celebration == openHikeId
+        if (tab == Tab.HIKES && visible && !settings && !achievements) {
             if (stage == FinishStage.JOY) {
                 kotlinx.coroutines.delay(1120)
                 stage = FinishStage.BLINK
@@ -255,13 +311,30 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     } else {
                         Spacer(Modifier.width(8.dp))
                         val narrow = LocalConfiguration.current.screenWidthDp < 350
-                        PocketLogo(vm, if (narrow) 17.sp else 20.sp)
+                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = if (narrow) 17.sp else 20.sp)
+                        else CompositionLocalProvider(LocalFinishStage provides stage) {
+                            PocketLogo(vm, if (narrow) 17.sp else 20.sp)
+                        }
                     }
                 }
-                ConnectionIndicator(
+                val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
+                if (progress.active) {
+                    Row(
+                        Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "Синхронизация походов") {
+                            settings = false
+                            achievements = false
+                            gadgetRequest++
+                            tab = Tab.DEVICE
+                        },
+                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
+                        ConnectionIndicator(source.title, gadgetColor)
+                    }
+                } else ConnectionIndicator(
                     if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
-                    gadgetColor,
-                    Modifier.weight(1f),
+                    gadgetColor, Modifier.weight(1f),
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
@@ -299,7 +372,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         onHikes = { openHikeId = null; tab = Tab.HIKES },
                         onDevice = { gadgetRequest++; tab = Tab.DEVICE },
                     )
-                    Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { openHikeId = it }) { achievements = true }
+                    Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { id ->
+                        if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
+                        else openHikeId = id
+                    }, batch) { achievements = true }
                     Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }
                 }
             }

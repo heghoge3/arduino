@@ -97,6 +97,27 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
+        val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
+        if (archive.active || archive.message.isNotBlank() || archive.lowSpace > 0) {
+            Panel(fill = Palette.Surface) {
+                SectionLabel("Архив походов")
+                if (archive.message.isNotBlank()) Text(archive.message, color = Palette.Text)
+                if (archive.active && archive.total > 0) {
+                    Text("Сохранено ${archive.completed} из ${archive.total}", color = Palette.TextDim)
+                    androidx.compose.material3.LinearProgressIndicator(
+                        progress = { (archive.completed.toFloat() / archive.total).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
+                        color = Palette.Geo,
+                    )
+                }
+                if (archive.lowSpace > 0) {
+                    val critical = archive.lowSpace >= 2
+                    Text(if (critical) "На карте меньше 100 МБ" else "На карте осталось не больше 200 МБ",
+                        color = if (critical) Palette.Bad else Palette.Warn)
+                    Text("При очистке карты копии старых походов останутся на телефоне.", color = Palette.TextDim)
+                }
+            }
+        }
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val source by vm.link.source.collectAsStateWithLifecycle()
         LinkPanel(vm, showIndicators = true)
