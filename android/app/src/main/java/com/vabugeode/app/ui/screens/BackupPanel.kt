@@ -42,7 +42,7 @@ internal fun BackupPanel() {
             title = { Text("Восстановить походы?") },
             text = {
                 Column {
-                    Text("Добавим отсутствующие походы только на телефон. Сохранённые походы и записи на Полимере не изменятся.")
+                    Text("Добавим недостающие походы и дополним неполные копии на телефоне. Записи прибора не изменятся.")
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = deleted, onCheckedChange = { deleted = it })
                         Text("Вернуть и ранее удалённые походы")
@@ -68,7 +68,7 @@ internal fun BackupPanel() {
             Text("Автокопии на телефоне", Modifier.weight(1f), color = Palette.Text)
             Switch(checked = enabled, onCheckedChange = { enabled = it; HikeBackups.enable(context, it) })
         }
-        Text("Три последние копии после синхронизации. При удалении приложения они исчезнут.",
+        Text("Три последние копии после синхронизации и правок дневника. При удалении приложения они исчезнут.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
         val format = remember { DateTimeFormatter.ofPattern("dd.MM.yyyy · HH:mm:ss").withZone(ZoneId.systemDefault()) }
         copies.forEach { copy ->

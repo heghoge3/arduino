@@ -11,6 +11,10 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import java.io.File
+import android.net.Uri
+import kotlinx.coroutines.runBlocking
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 
 /** Офлайн-карта: стиль из APK собирается, путь к файлу подставляется, шрифты на месте. */
 @RunWith(RobolectricTestRunner::class)
@@ -18,6 +22,50 @@ import java.io.File
 class OfflineMapTest {
 
     private val ctx = RuntimeEnvironment.getApplication()
+
+    private fun region(): ByteArray {
+        val header = ByteBuffer.allocate(127).order(ByteOrder.LITTLE_ENDIAN)
+        header.put("PMTiles".toByteArray()).put(3)
+        header.putLong(127).putLong(5)   // root
+        header.putLong(132).putLong(2)   // metadata
+        header.putLong(134).putLong(0)   // leaves
+        header.putLong(134).putLong(1)   // tile data
+        header.put(97, 1).put(99, 1)
+        return header.array() + byteArrayOf(1,0,1,1,1,123,125,10)
+    }
+
+    @Test fun brokenReplacementPreservesExistingRegion() = runBlocking {
+        val source = File(ctx.cacheDir,"map.pmtiles")
+        val original = region()
+        source.writeBytes(original)
+        val kind = OfflineMap.Kind.SCHEME
+        val path = File(ctx.filesDir,"maps/" + kind.fileName)
+        assertTrue(OfflineMap.import(ctx,kind,Uri.fromFile(source)).isSuccess)
+        for (bad in listOf(
+            original.take(100).toByteArray(), original.copyOf(134),
+            original.clone().also { it[127] = 0 },
+            original.clone().also { ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putLong(56,Long.MAX_VALUE) }
+        )) {
+            source.writeBytes(bad)
+            assertTrue(OfflineMap.import(ctx,kind,Uri.fromFile(source)).isFailure)
+            assertTrue(path.readBytes().contentEquals(original))
+            assertEquals(original.size.toLong(), (OfflineMap.state(kind).value as OfflineMap.State.Ready).bytes)
+        }
+    }
+
+    @Test fun emptyMbTilesDoesNotReplaceSatelliteLayer() = runBlocking {
+        val source = File(ctx.cacheDir, "empty.mbtiles")
+        android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(source, null).use {
+            it.execSQL("CREATE TABLE tiles(zoom_level INTEGER, tile_column INTEGER, tile_row INTEGER, tile_data BLOB)")
+        }
+        val kind = OfflineMap.Kind.SATELLITE
+        val path = File(ctx.filesDir,"maps/" + kind.fileName)
+        path.parentFile!!.mkdirs()
+        val original = region().also { it[99] = 2 }
+        path.writeBytes(original)
+        assertTrue(OfflineMap.import(ctx,kind,Uri.fromFile(source)).isFailure)
+        assertTrue(path.readBytes().contentEquals(original))
+    }
 
     @Test
     fun trackOnlyStyleNeedsNoNetworkOrDownloadedSources() {

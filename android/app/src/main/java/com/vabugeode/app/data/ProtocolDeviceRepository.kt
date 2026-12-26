@@ -275,6 +275,7 @@ class ProtocolDeviceRepository(
     val archiveProgress: StateFlow<ArchiveProgress> = _archiveProgress
     private val _archiveArrivals = MutableSharedFlow<List<Pair<String, Long>>>(extraBufferCapacity=8)
     val archiveArrivals: SharedFlow<List<Pair<String, Long>>> = _archiveArrivals
+    internal var hasLocalJournal: (String, Long) -> Boolean = { _, _ -> false }
     internal var onArchiveDeleted: (String, Long) -> Unit = { _, _ -> }
     internal var scheduleBackup: () -> Unit = {}
     private val knownCompletions = mutableSetOf<Pair<String, Long>>()
@@ -306,19 +307,27 @@ class ProtocolDeviceRepository(
         fun connected() = target === transport && epoch == connectionEpoch && target.state.value == LinkState.CONNECTED
         archiveJob = scope.launch {
             val arrivals = mutableListOf<Pair<String, Long>>()
+            suspend fun sendArchive(bytes: ByteArray, submitted: (() -> Unit)? = null): Boolean {
+                while (connected() && (historySync != null || ota.busy || hikeBusy.value || settingBusy.value)) delay(200)
+                return sendLock.withLock {
+                    if (!connected()) false
+                    else if (submitted == null) target.send(bytes) else target.sendDeletion(bytes, submitted)
+                }
+            }
             suspend fun remove(hike: Long) {
-                dao.confirmDeletion(key, hike)
-                onArchiveDeleted(key, hike)
+                if (dao.confirmDeletion(key, hike, hasJournal = hasLocalJournal(key, hike))) {
+                    onArchiveDeleted(key, hike)
+                } else {
+                    _notices.tryEmit("Поход удалён с прибора. Запись сохранена на телефоне")
+                }
                 if (key != VIRTUAL_ID) scheduleBackup()
             }
             try {
                 do {
                     repeatArchive = false
                     val known = if (supportsArchive()) {
-                        val session = ArchiveSession(dao, key, send = { bytes ->
-                            while (connected() && (historySync != null || ota.busy || hikeBusy.value || settingBusy.value)) delay(200)
-                            sendLock.withLock { connected() && target.send(bytes) }
-                        }, progress = { if (connected()) _archiveProgress.value = it },
+                        val session = ArchiveSession(dao, key, send = { sendArchive(it) }, sendDeletion = ::sendArchive,
+                        progress = { if (connected()) _archiveProgress.value = it },
                         deleted = { remove(it) }, imported = { hike ->
                             if (knownCompletions.add(key to hike)) arrivals += key to hike
                             if (key != VIRTUAL_ID) scheduleBackup()
@@ -332,9 +341,12 @@ class ProtocolDeviceRepository(
                     if (!supportsArchive() || key == VIRTUAL_ID) {
                         for (row in dao.pendingDeletions().first()) {
                             if (row.device != key || row.hike == hikeStartSec || row.hike in known) continue
-                            if (!connected() || dao.claimDeletion(key, row.hike) != 1) continue
-                            if (connected() && manageHike(row.hike, true)) remove(row.hike)
-                            else dao.saveDeletion(row.copy(sending=false))
+                            if (!connected()) break
+                            dao.withDeletionClaim(key, row.hike) { attempt ->
+                                val ok = connected() && manageHike(row.hike, true, attempt)
+                                if (ok) remove(row.hike)
+                                ok
+                            }
                         }
                     }
                 } while (connected() && repeatArchive)
@@ -400,13 +412,7 @@ class ProtocolDeviceRepository(
         if (store != null) scope.launch {
             while (isActive) {
                 delay(1000)
-                try {
-                    persist()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    AppLog.e("STORE", "Не удалось записать данные: ${e.message}")
-                }
+                flushPending()
             }
         }
         scope.launch {
@@ -438,7 +444,8 @@ class ProtocolDeviceRepository(
         statusReceivedAt = null
         _statusFresh.value = false
         _firmwareConfirmed.value = false
-        scope.launch { persist(force = true) }
+        val previous = stateToSave()
+        scope.launch { flushPending(force = true, snapshot = previous) }
         transport.disconnect()
         // Загрузка из базы для прошлого источника могла ещё не закончиться — иначе она допишет
         // его поход (например, эмулятора) в данные нового гаджета
@@ -461,6 +468,8 @@ class ProtocolDeviceRepository(
         marks.value = emptyList()
         stats.value = LinkStats()
         log.value = emptyList()
+        logSeq = 0L
+        lastSavedMs = 0L
         lastSeenMs.value = null
         lastStatusBytes = null
         lastSatsBytes = null
@@ -547,10 +556,40 @@ class ProtocolDeviceRepository(
         dirty = true
     }
 
-    private suspend fun persist(force: Boolean = false, checkpoint: TrackSyncRow? = null) = persistLock.withLock {
+    // Capture the owner and all its readings together, before dispatch or suspension.
+    private data class StateToSave(
+        val key: String, val hike: Long?, val status: ByteArray?, val sats: ByteArray?,
+        val info: ByteArray?, val seen: Long?, val epoch: Long,
+    )
+
+    private fun stateToSave() = StateToSave(
+        transport.key, hikeStartSec, lastStatusBytes, lastSatsBytes, lastInfoBytes, lastSeenMs.value, connectionEpoch,
+    )
+
+    private var storeErrorShown = false
+
+    private suspend fun flushPending(force: Boolean = false, snapshot: StateToSave = stateToSave()): Boolean {
+        return try {
+            persist(force = force, snapshot = snapshot)
+            storeErrorShown = false
+            true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (!storeErrorShown) {
+                AppLog.e("STORE", "Не удалось записать данные: ${e.javaClass.simpleName}")
+                _notices.tryEmit("Данные не сохранены. Проверьте свободное место на телефоне")
+                storeErrorShown = true
+            }
+            false
+        }
+    }
+
+    private suspend fun persist(
+        force: Boolean = false, checkpoint: TrackSyncRow? = null, snapshot: StateToSave = stateToSave(),
+    ) = persistLock.withLock {
         val dao = store ?: return@withLock
-        val key = transport.key
-        if (key == "none" && checkpoint == null) return@withLock
+        val key = snapshot.key
         val pts: List<PointRow>
         val mks: List<MarkRow>
         val lgs: List<GadgetLogRow>
@@ -575,13 +614,15 @@ class ProtocolDeviceRepository(
             }
             throw e
         }
-        val seen = lastSeenMs.value ?: return@withLock
-        // Состояние — раз в 30 с; сразу — при первом STATUS, при отключении и смене источника
-        val firstStatus = !savedWithStatus && lastStatusBytes != null
+        if (key == "none") return@withLock
+        val seen = snapshot.seen ?: return@withLock
+        val firstStatus = !savedWithStatus && snapshot.status != null
         if (force || firstStatus || System.currentTimeMillis() - lastSavedMs > 30_000) {
-            lastSavedMs = System.currentTimeMillis()
-            savedWithStatus = lastStatusBytes != null
-            dao.saveState(key, hikeStartSec, lastStatusBytes, lastSatsBytes, lastInfoBytes, seen)
+            dao.saveState(key, snapshot.hike, snapshot.status, snapshot.sats, snapshot.info, seen)
+            if (transport.key == key && connectionEpoch == snapshot.epoch) {
+                lastSavedMs = System.currentTimeMillis()
+                savedWithStatus = snapshot.status != null
+            }
         }
     }
 
@@ -615,7 +656,7 @@ class ProtocolDeviceRepository(
                             AppLog.i("SYNC", "Связь закрыта до окончания выгрузки. Получено точек: ${it.pointsReceived}")
                         }
                         clearHistorySync()
-                        persist(force = true)
+                        flushPending(force = true)
                     }
                 }
             },
@@ -630,7 +671,9 @@ class ProtocolDeviceRepository(
     private var hikeReply: Triple<Int, Long, CompletableDeferred<Int>>? = null
     val hikeBusy = MutableStateFlow(false)
 
-    suspend fun manageHike(hike: Long, delete: Boolean): Boolean = hikeLock.withLock {
+    suspend fun manageHike(hike: Long, delete: Boolean): Boolean = manageHike(hike, delete, null)
+
+    private suspend fun manageHike(hike: Long, delete: Boolean, attempt: DeletionAttempt?): Boolean = hikeLock.withLock {
         val selected = transport
         if (link.value != LinkState.CONNECTED || stats.value.syncing) {
             _notices.tryEmit("Подключитесь к устройству и дождитесь окончания синхронизации")
@@ -646,8 +689,13 @@ class ProtocolDeviceRepository(
         hikeBusy.value = true
         hikeReply = Triple(code, hike, reply)
         try {
-            val sent = sendLock.withLock { selected.send(Codec.encode(cmd)) }
+            val sent = sendLock.withLock {
+                if (selected !== transport) false
+                else if (attempt != null) selected.sendDeletion(Codec.encode(cmd)) { attempt.submitted = true }
+                else selected.send(Codec.encode(cmd))
+            }
             val result = if (sent) withTimeoutOrNull(15_000) { reply.await() } else null
+            if (result != null && result != Proto.ACK_OK) attempt?.submitted = false
             if (transport !== selected || result != Proto.ACK_OK) {
                 _notices.tryEmit(when (result) {
                     Proto.ACK_UNSUPPORTED -> "Обновите прошивку до 0.1.13 для управления походами"
@@ -909,7 +957,7 @@ class ProtocolDeviceRepository(
             syncArchive()
             if (!supportsArchive() && sync.trackVerified && sync.marksVerified &&
                 lifecycle.value?.phase == HikeStateMsg.ENDED && lifecycle.value?.hike == sync.hike) {
-                persist(force=true)
+                if (!flushPending(force = true)) return
                 if (knownCompletions.add(sync.device to sync.hike)) {
                     scheduleBackup()
                     _archiveArrivals.tryEmit(listOf(sync.device to sync.hike))

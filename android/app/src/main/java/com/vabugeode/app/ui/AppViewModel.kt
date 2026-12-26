@@ -188,7 +188,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun includesStatistics(h:HikeSummary) = achievementHikes.value.any {it.device==h.device&&it.hike==h.hike}
     fun includeStatistics(h:HikeSummary) {
         if(h.demo||repo.hikeBusy.value)return
-        viewModelScope.launch(Dispatchers.IO){statisticsLock.withLock{if(!repo.hikeBusy.value && !dao.deletedForBackup(h.device,h.hike))dao.includeAchievementHike(h.device,h.hike)}}
+        viewModelScope.launch(Dispatchers.IO) {
+            statisticsLock.withLock {
+                if (!repo.hikeBusy.value && dao.deletion(h.device, h.hike)?.deleted != false) {
+                    dao.includeAchievementHike(h.device, h.hike)
+                    repo.scheduleBackup()
+                }
+            }
+        }
     }
     fun seeAchievement(id:String){viewModelScope.launch(Dispatchers.IO){achievements.see(id)}}
 
@@ -298,7 +305,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val sum = if (cached != null && cached.first == k.n) cached.second
                 else summarize(k.device, k.hike, null, com.vabugeode.app.data.excludeBlacklisted(dao.loadTrack(k.device, k.hike),zones), dao.loadMarks(k.device, k.hike),strideCm/100.0)
                     .also { summaryCache[id] = k.n to it }
-                sum.copy(name = named[id], number = numbers.getValue(id))
+                sum.copy(name = named[id], number = numbers.getValue(id), remoteDeleted = k.remoteDeleted)
             }
         }
         .combine(dao.hikeStates()) { summaries, rows ->
@@ -320,7 +327,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun renameHike(h: HikeSummary, name: String) {
         viewModelScope.launch(Dispatchers.IO) {
-            if (name.isBlank()) dao.deleteHikeName(h.device, h.hike) else dao.putHike(HikeRow(h.device, h.hike, name.trim()))
+            val title = name.trim()
+            if (title.length > com.vabugeode.app.backup.MAX_HIKE_TITLE) return@launch
+            if (title.isBlank()) dao.deleteHikeName(h.device, h.hike) else dao.putHike(HikeRow(h.device, h.hike, title))
+            if (!h.demo) repo.scheduleBackup()
         }
     }
 
@@ -335,6 +345,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         repo.scheduleBackup = { com.vabugeode.app.backup.HikeBackups.schedule(app) }
+        repo.hasLocalJournal = { device, hike ->
+            com.vabugeode.app.ui.screens.HikeNote(app, device, hike).read().isNotEmpty() ||
+                com.vabugeode.app.ui.screens.JournalPhoto(app, device, hike).read() != null
+        }
         repo.onArchiveDeleted = { device, hike ->
             hikeNumbers.forget(device, hike)
             hikeGoals.forget(HikeGoalKey(device, hike))
@@ -348,8 +362,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             statisticsLock.withLock {
                 if (dao.isAchievementHike(h.device,h.hike) || isCurrent(h)) return@withLock
-                if (h.device.startsWith("restored:")) {
-                    dao.confirmDeletion(h.device, h.hike)
+                if (h.localOnly) {
+                    if (!dao.confirmDeletion(h.device, h.hike, localOnly = true)) return@withLock
                     repo.onArchiveDeleted(h.device, h.hike)
                     repo.scheduleBackup()
                 } else {

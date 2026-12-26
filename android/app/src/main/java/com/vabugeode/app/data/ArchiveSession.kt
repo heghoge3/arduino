@@ -15,6 +15,26 @@ data class ArchiveProgress(
     val complete: Boolean = false,
 )
 
+internal class DeletionAttempt(var submitted: Boolean = false)
+
+internal suspend fun StoreDao.withDeletionClaim(
+    device: String, hike: Long, action: suspend (DeletionAttempt) -> Boolean,
+): Boolean {
+    val attempt = DeletionAttempt()
+    var claimed = false
+    try {
+        // Cancellation can race the Room commit. Only release a claim we actually acquired.
+        withContext(NonCancellable) { claimed = claimDeletion(device, hike) == 1 }
+        if (!claimed) return false
+        currentCoroutineContext().ensureActive()
+        return action(attempt)
+    } finally {
+        if (claimed && !attempt.submitted) withContext(NonCancellable) {
+            releaseUnsentDeletion(device, hike)
+        }
+    }
+}
+
 /** One transport epoch. A late reply cannot satisfy a new request. */
 internal class ArchiveSession(
     private val dao: StoreDao,
@@ -23,6 +43,9 @@ internal class ArchiveSession(
     private val progress: (ArchiveProgress) -> Unit,
     private val deleted: suspend (Long) -> Unit,
     private val imported: suspend (Long) -> Unit,
+    private val sendDeletion: suspend (ByteArray, () -> Unit) -> Boolean = { bytes, submitted ->
+        send(bytes).also { if (it) submitted() }
+    },
 ) {
     private val packets = Channel<ArchiveWire.Reply>(64)
     private var token = kotlin.random.Random.nextLong(1, 0xffffffffL)
@@ -31,12 +54,15 @@ internal class ArchiveSession(
         if (reply.token == token) packets.trySend(reply)
     }
 
-    private suspend fun <T: Any> exchange(op: Int, hike: Long, arg: Long = 0, read: suspend () -> T): T {
+    private suspend fun <T: Any> exchange(
+        op: Int, hike: Long, arg: Long = 0, transmit: suspend (ByteArray) -> Boolean = send,
+        read: suspend () -> T,
+    ): T {
         repeat(3) { attempt ->
             token = token % 0xffffffffL + 1
             while (packets.tryReceive().isSuccess) Unit
             try {
-                if (send(ArchiveWire.request(op, token, hike, arg))) {
+                if (transmit(ArchiveWire.request(op, token, hike, arg))) {
                     withTimeoutOrNull(12_000) { read() }?.let { return it }
                 }
             } catch (e: CancellationException) {
@@ -57,6 +83,19 @@ internal class ArchiveSession(
         val b = response(op, row.hike).body
         check(b.remaining() == 1)
         b.u8() == 0
+    }
+
+    private suspend fun delete(row: ArchiveRow): Boolean = dao.withDeletionClaim(device, row.hike) { attempt ->
+        val ok = exchange(ArchiveWire.DELETE, row.hike, row.revision, transmit = { bytes ->
+            // Retry only a rejected write. A fresh LIST reconciles a lost ACK.
+            if (attempt.submitted) false else sendDeletion(bytes) { attempt.submitted = true }
+        }) {
+            val b = response(ArchiveWire.DELETE, row.hike).body
+            check(b.remaining() == 1)
+            b.u8() == 0
+        }
+        if (ok) deleted(row.hike) else attempt.submitted = false
+        ok
     }
 
     private suspend fun page(row: ArchiveRow): List<ArchiveRecord> =
@@ -101,7 +140,9 @@ internal class ArchiveSession(
             }
             if (dao.deletedForBackup(device, row.hike)) return
             val msg = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, row.revision, row.hike, row.ended, 0)
-            dao.publishArchive(row, HikeStateRow(device, row.hike, row.revision, Codec.encode(msg)))
+            check(dao.publishArchive(row, HikeStateRow(device, row.hike, row.revision, Codec.encode(msg)))) {
+                "Архив содержит повторяющиеся записи"
+            }
             imported(row.hike)
         }
         // A lost ACK repeats only VERIFIED, never the download.
@@ -136,21 +177,15 @@ internal class ArchiveSession(
             val (kind, row) = pair
             val pending = dao.deletion(device, hike)
             if (pending?.deleted == true) continue
-            if (kind == 2) {
-                if (current != hike) deleted(hike)
-            } else if (pending != null && current != hike) {
+            if (kind == 2 || pending != null) {
+                if (current == hike) continue
                 val local = dao.archive(device, hike)
                 if (local != null && (local.revision != row.revision || local.ended != row.ended)) {
                     failed = true
                     continue
                 }
-                if (dao.claimDeletion(device, hike) != 1) continue
-                if (command(ArchiveWire.DELETE, row)) deleted(hike)
-                else {
-                    dao.saveDeletion(pending.copy(sending=false))
-                    failed = true
-                }
-            } else if (kind == 1 && pending == null) downloads.add(row)
+                if (kind == 2) deleted(hike) else if (!delete(row)) failed = true
+            } else if (kind == 1) downloads.add(row)
         }
         state = state.copy(total=downloads.size, message="Синхронизация походов")
         for (row in downloads.asReversed()) {
@@ -165,9 +200,14 @@ internal class ArchiveSession(
                 failed = true
             }
         }
+        val pending = dao.pendingDeletionCount(device)
         progress(state.copy(
-            active = false, complete = !failed,
-            message = if (failed) "Архив загружен не полностью" else "Синхронизация завершена",
+            active = false, complete = !failed && pending == 0,
+            message = when {
+                pending > 0 -> "Ожидают удаления: $pending. Проверьте связь и архив прибора"
+                failed -> "Архив загружен не полностью"
+                else -> "Синхронизация завершена"
+            },
         ))
         return entries.keys
     }

@@ -37,6 +37,7 @@ internal class HikeNote(context: Context, device: String, hike: Long) {
 
 @Composable
 internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var saved by remember(store) { mutableStateOf(store.read()) }
     var editing by rememberSaveable { mutableStateOf(false) }
     Row(
@@ -69,6 +70,7 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
                 TextButton(onClick = {
                     if (remove) {
                         store.remove()
+                        com.vabugeode.app.backup.HikeBackups.schedule(context)
                         saved = ""
                     }
                     editing = false
@@ -99,6 +101,7 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
                 enabled = draft.isNotBlank() && draft != saved,
                 onClick = {
                     store.save(draft)
+                    com.vabugeode.app.backup.HikeBackups.schedule(context)
                     saved = draft
                     editing = false
                 },

@@ -79,7 +79,7 @@ class HikeSnapshotTest {
         val snapshot = HikeSnapshot(context, db)
         val hike = seed()
         snapshot.save(file)
-        dao.confirmDeletion(device, hike)
+        dao.confirmDeletion(device, hike, localOnly = true)
         assertEquals(1, snapshot.restore(file, false).deleted)
         assertTrue(dao.points(restored, hike).isEmpty())
         assertEquals(1, snapshot.restore(file, true).added)
@@ -132,5 +132,133 @@ class HikeSnapshotTest {
         }
         assertTrue(runCatching { HikeSnapshot(context, db).restore(file, true) }.isFailure)
         assertNull(dao.latestHikeState(restored))
+    }
+
+    @Test fun restoredJournalAndNewDeviceSamplesSurviveSecondTransfer() = runBlocking {
+        val snapshot = HikeSnapshot(context, db)
+        val h = seed()
+        val original = dao.points(device, h)
+        val notes = context.getSharedPreferences("hike-notes", 0)
+        snapshot.save(file)
+        dao.deleteHike(device, h)
+        notes.edit().clear().commit()
+        assertEquals(1, snapshot.restore(file, false).added)
+        dao.includeAchievementHike(restored, h)
+        dao.putPoints(original.take(1))
+        dao.putMarks(listOf(MarkRow(device, h, 2, Codec.encode(MarkMsg(2, h+2, 1, null, null, "Б")))))
+        assertEquals(1, snapshot.save(file).hikes)
+        db.clearAllTables()
+        notes.edit().clear().commit()
+        assertEquals(1, snapshot.restore(file, false).added)
+        assertEquals("Поход", dao.hikeNames().first().single().name)
+        assertEquals("Залив", notes.getString("$restored/$h", null))
+        assertTrue(dao.isAchievementHike(restored, h))
+        assertEquals(original.size, dao.points(restored, h).size)
+        assertEquals(listOf(1, 2), dao.marks(restored, h).map { it.id })
+        assertNotNull(dao.latestHikeState(restored))
+    }
+
+    @Test fun importedPhotoSurvivesRestoreThenSyncAndSecondTransfer() = runBlocking {
+        val snapshot = HikeSnapshot(context, db)
+        val h = seed()
+        val pts = dao.points(device,h)
+        val photos = context.getSharedPreferences("journal-photos", 0)
+        val source = File(context.cacheDir, "source.png")
+        source.outputStream().use {
+            android.graphics.Bitmap.createBitmap(2, 2, android.graphics.Bitmap.Config.ARGB_8888)
+                .compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+        photos.edit().putString("$device/$h", android.net.Uri.fromFile(source).toString()).commit()
+        assertEquals(0, snapshot.save(file).missingPhotos)
+        db.clearAllTables()
+        photos.edit().clear().commit()
+        assertEquals(1, snapshot.restore(file,false).added)
+        assertNotNull(photos.getString("$restored/$h", null))
+        dao.putPoints(pts)
+        assertEquals(0, snapshot.save(file).missingPhotos)
+        db.clearAllTables()
+        photos.edit().clear().commit()
+        assertEquals(1, snapshot.restore(file,false).added)
+        val uri = android.net.Uri.parse(photos.getString("$restored/$h", null)!!)
+        assertArrayEquals(source.readBytes(), context.contentResolver.openInputStream(uri)!!.use { it.readBytes() })
+    }
+
+    @Test fun differentLocalJournalsRemainSeparateAcrossTransfers() = runBlocking {
+        val snapshot = HikeSnapshot(context, db)
+        val h = seed()
+        val pts = dao.points(device, h)
+        snapshot.save(file)
+        dao.deleteHike(device, h)
+        snapshot.restore(file, false)
+        dao.putPoints(pts)
+        dao.putHike(HikeRow(device, h, "Новый дневник"))
+        assertEquals(2, snapshot.save(file).hikes)
+        assertEquals(2, snapshot.restore(file, false).existing)
+        assertEquals(2, snapshot.save(file).hikes)
+        db.clearAllTables()
+        assertEquals(2, snapshot.restore(file, false).added)
+        assertEquals(setOf("Новый дневник", "Поход"), dao.hikeNames().first().map { it.name }.toSet())
+        assertEquals(2, snapshot.save(file).hikes)
+        assertEquals(2, snapshot.restore(file, false).existing)
+    }
+
+    @Test fun deviceSyncBeforeRestoreDoesNotHideAnArchivedJournal() = runBlocking {
+        val snapshot = HikeSnapshot(context, db)
+        val h = seed()
+        snapshot.save(file)
+        dao.deleteHikeName(device, h)
+        context.getSharedPreferences("hike-notes", 0).edit().clear().commit()
+        assertEquals(1, snapshot.restore(file, false).added)
+        assertEquals("Поход", dao.hikeNames().first().single { it.device == restored }.name)
+        assertEquals(1, snapshot.restore(file, false).existing)
+        assertEquals(1, snapshot.save(file).hikes)
+    }
+
+    @Test fun explicitReimportClearsOnlyTheLocalTombstone() = runBlocking {
+        val h = seed()
+        val s = HikeSnapshot(context, db)
+        s.save(file)
+        dao.confirmDeletion(device, h, localOnly = true)
+        assertEquals(1, s.restore(file, true).added)
+        assertTrue(dao.confirmDeletion(restored, h))
+        assertEquals(1, s.restore(file, false).deleted)
+        assertEquals(1, s.restore(file, true).added)
+        assertFalse(dao.deletedForBackup(restored, h))
+        assertTrue(dao.deletedForBackup(device, h))
+        dao.includeAchievementHike(restored, h)
+        assertTrue(dao.isAchievementHike(restored, h))
+    }
+
+    @Test fun partialDeviceAndRestoredTracksCanBeRecoveredWithoutOverwriting() = runBlocking {
+        val s = HikeSnapshot(context, db)
+        val h = seed()
+        val pts = dao.points(device, h)
+        s.save(file)
+        dao.deletePoints(device, h)
+        dao.putPoints(pts.take(1))
+        assertEquals(1, s.restore(file, false).added)
+        assertEquals(1, dao.points(device, h).size)
+        assertEquals(pts.size, dao.points(restored, h).size)
+        dao.deletePoints(restored,h)
+        dao.putHike(HikeRow(restored,h,"Своё название"))
+        assertEquals(1, s.restore(file, false).added)
+        assertEquals(pts.size, dao.points(restored, h).size)
+        assertEquals("Своё название", dao.hikeNames().first().single { it.device == restored }.name)
+        assertEquals(1, s.restore(file, false).existing)
+    }
+
+    @Test fun cancellableDeletionAndLegacyNameStillExport() = runBlocking {
+        val h = seed()
+        val title = "Я".repeat(MAX_HIKE_TITLE + 1)
+        dao.putHike(HikeRow(device, h, title))
+        dao.queueDeletion(DeletionRow(device,h,false,false))
+        val s = HikeSnapshot(context, db)
+        val saved = s.save(file)
+        assertEquals(1, saved.hikes)
+        assertEquals(1, saved.shortenedNames)
+        assertEquals(title, dao.hikeNames().first().single().name)
+        db.clearAllTables()
+        assertEquals(1, s.restore(file, false).added)
+        assertEquals(MAX_HIKE_TITLE, dao.hikeNames().first().single().name.length)
     }
 }

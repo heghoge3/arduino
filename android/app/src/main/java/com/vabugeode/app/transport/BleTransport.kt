@@ -235,18 +235,27 @@ class BleTransport(
         }
     }
 
-    override suspend fun send(data: ByteArray): Boolean {
+    override suspend fun send(data: ByteArray): Boolean = sendCommand(data, null)
+
+    override suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
+        sendCommand(data, submitted)
+
+    private suspend fun sendCommand(data: ByteArray, submitted: (() -> Unit)?): Boolean {
         if (state.value != LinkState.CONNECTED) return false
         val g = gatt ?: return false
         val c = cmdChar ?: return false
-        var st = write(g, c, data)
+        var started = false
+        val onAccepted: (() -> Unit)? = submitted?.let { notify ->
+            { started = true; notify() }
+        }
+        var st = write(g, c, data, onAccepted)
         // Гаджет занят выгрузкой (буферы BLE заняты уведомлениями) — короткая пауза и ещё раз
         var retry = 0
-        while (st != BluetoothGatt.GATT_SUCCESS && st !in AUTH_ERRORS && retry < 3 && state.value == LinkState.CONNECTED) {
+        while (!started && st != BluetoothGatt.GATT_SUCCESS && st !in AUTH_ERRORS && retry < 3 && state.value == LinkState.CONNECTED) {
             retry++
             AppLog.d("GATT", "запись команды: код $st, повтор $retry")
             delay(150L * retry)
-            st = write(g, c, data)
+            st = write(g, c, data, onAccepted)
         }
         if (st != BluetoothGatt.GATT_SUCCESS) AppLog.w("GATT", "запись команды: код $st")
         if (st in AUTH_ERRORS) {
@@ -261,13 +270,15 @@ class BleTransport(
                 return false
             }
             lastError.value = null
-            st = write(g, c, data)
+            st = write(g, c, data, onAccepted)
         }
         return st == BluetoothGatt.GATT_SUCCESS
     }
 
-    private suspend fun write(g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray): Int = op {
-        if (Build.VERSION.SDK_INT >= 33) {
+    private suspend fun write(
+        g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray, submitted: (() -> Unit)?,
+    ): Int = op {
+        val accepted = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
         } else {
             @Suppress("DEPRECATION")
@@ -277,6 +288,8 @@ class BleTransport(
             @Suppress("DEPRECATION")
             g.writeCharacteristic(c)
         }
+        if (accepted) submitted?.invoke()
+        accepted
     }
 
     companion object {

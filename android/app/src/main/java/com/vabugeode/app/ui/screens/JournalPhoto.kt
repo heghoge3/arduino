@@ -85,6 +85,7 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
         if (uri != null) {
             opened = true
             if (store.replace(uri)) {
+                com.vabugeode.app.backup.HikeBackups.schedule(context)
                 photo = uri
                 error = null
             } else error = "Не удалось сохранить доступ. Выберите фото из памяти телефона."
@@ -105,22 +106,30 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
     if (!opened) return
     val current = photo
     var detach by rememberSaveable { mutableStateOf(false) }
+    var replaceLast by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     fun close() { opened = false; error = null }
-    if (detach) {
+    if (detach || replaceLast) {
+        fun cancel() { detach = false; replaceLast = false }
         AlertDialog(
-            onDismissRequest = { detach = false },
-            title = { Text("Убрать фото из похода?") },
+            onDismissRequest = ::cancel,
+            title = { Text(if (replaceLast) "Заменить единственную копию фото?" else "Убрать фото из похода?") },
             text = { PhotoRemovalWarning(store, copying) { copying = it } },
             confirmButton = {
                 TextButton(enabled = !copying, onClick = {
-                    detach = false
-                    store.replace(null)
-                    photo = null
-                    close()
-                }) { Text("Убрать", color = Palette.BadText) }
+                    if (replaceLast) {
+                        cancel()
+                        choose()
+                    } else {
+                        cancel()
+                        store.replace(null)
+                        com.vabugeode.app.backup.HikeBackups.schedule(context)
+                        photo = null
+                        close()
+                    }
+                }) { Text(if (replaceLast) "Выбрать другое" else "Убрать", color = Palette.BadText) }
             },
-            dismissButton = { TextButton(onClick = { detach = false }) { Text("Отмена") } },
+            dismissButton = { TextButton(onClick = ::cancel) { Text("Отмена") } },
         )
         return
     }
@@ -160,7 +169,12 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { choose() }) { Text(if (current == null) "Выбрать" else "Заменить") } },
+        confirmButton = {
+            TextButton(onClick = {
+                if (current != null && store.removalEffect(current) == PhotoRemoval.LAST_COPY) replaceLast = true
+                else choose()
+            }) { Text(if (current == null) "Выбрать" else "Заменить") }
+        },
         dismissButton = { TextButton(onClick = { close() }) { Text("Закрыть") } },
     )
 }

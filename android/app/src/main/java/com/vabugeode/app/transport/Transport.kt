@@ -32,6 +32,10 @@ interface Transport {
 
     /** Запись в характеристику Command. false — не отправлено (нет связи). */
     suspend fun send(data: ByteArray): Boolean
+
+    /** Receipt can be lost after a destructive write has been accepted by the transport. */
+    suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
+        send(data).also { if (it) submitted() }
 }
 
 /** Гаджет ещё не выбран: ни подключиться, ни отправить. */

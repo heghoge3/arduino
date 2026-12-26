@@ -62,7 +62,7 @@ class AppLogRow(
 )
 
 /** Поход в базе: сколько точек и за какое время (ts — Unix-с) */
-data class HikeKey(val device: String, val hike: Long, val n: Int, val first: Long, val last: Long)
+data class HikeKey(val device: String, val hike: Long, val n: Int, val first: Long, val last: Long, val remoteDeleted: Boolean = false)
 
 /** Только явно выбранные пользователем походы участвуют в достижениях. */
 @Entity(tableName = "achievement_selections", primaryKeys = ["device", "hike"])
@@ -142,17 +142,38 @@ interface StoreDao {
     @Query("UPDATE archive_deletes SET sending=1 WHERE device=:device AND hike=:hike AND deleted=0 AND NOT EXISTS (SELECT 1 FROM achievement_selections WHERE device=:device AND hike=:hike AND enabled=1)")
     suspend fun claimDeletion(device: String, hike: Long): Int
 
+    @Query("UPDATE archive_deletes SET sending=0 WHERE device=:device AND hike=:hike AND sending=1 AND deleted=0")
+    suspend fun releaseUnsentDeletion(device: String, hike: Long)
+
+    @Query("DELETE FROM archive_deletes WHERE device=:device AND hike=:hike AND device LIKE 'restored:%' AND deleted=1")
+    suspend fun clearRestoredDeletion(device: String, hike: Long)
+
+    @Query("SELECT COUNT(*) FROM archive_deletes WHERE device=:device AND deleted=0")
+    suspend fun pendingDeletionCount(device: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveDeletion(row: DeletionRow)
 
     @Query("DELETE FROM achievement_selections WHERE device=:device AND hike=:hike")
     suspend fun removeSelection(device: String, hike: Long)
 
+    @Query("SELECT EXISTS(SELECT 1 FROM hikes WHERE device=:device AND hike=:hike AND name!='')")
+    suspend fun hasHikeName(device: String, hike: Long): Boolean
+
+    // A remote tombstone stops reimport. It cannot revoke a local selection or discard a local journal.
+    // Return true only when the caller should also release the note and photo.
     @Transaction
-    suspend fun confirmDeletion(device: String, hike: Long) {
+    suspend fun confirmDeletion(
+        device: String, hike: Long, hasJournal: Boolean = false, localOnly: Boolean = false,
+    ): Boolean {
+        val selected = isAchievementHike(device, hike)
+        if (localOnly && selected) return false
+        val requestedHere = localOnly || device.startsWith("restored:") || deletion(device, hike)?.deleted == false
         saveDeletion(DeletionRow(device, hike, sending=false, deleted=true))
-        removeSelection(device, hike)
+        if (selected) return false
+        if (!requestedHere && (hasJournal || hasHikeName(device, hike))) return false
         deleteHike(device, hike)
+        return true
     }
 
     @Query("SELECT * FROM archive_sync WHERE device=:device AND hike=:hike")
@@ -190,16 +211,27 @@ interface StoreDao {
     @Query("SELECT COUNT(DISTINCT recordKey) FROM archive_stage WHERE device=:device AND hike=:hike AND kind=1")
     suspend fun stagedMarks(device: String, hike: Long): Int
 
+    // A manual anchor may supersede one sample in its second. Two ordinary samples
+    // with the same key would silently collapse in the destination table.
+    @Query("SELECT EXISTS(SELECT 1 FROM archive_stage WHERE device=:device AND hike=:hike AND kind=0 GROUP BY recordKey,anchor HAVING COUNT(*)>1)")
+    suspend fun hasDuplicateSamples(device: String, hike: Long): Boolean
+
     @Transaction
-    suspend fun publishArchive(row: ArchiveRow, state: HikeStateRow) {
+    suspend fun publishArchive(row: ArchiveRow, state: HikeStateRow): Boolean {
         check(row.received == row.points + row.marks && stagedCount(row.device, row.hike) == row.received)
-        check(stagedMarks(row.device, row.hike) == row.marks)
+        if (stagedMarks(row.device, row.hike) != row.marks || hasDuplicateSamples(row.device, row.hike)) {
+            // Discard only the invalid staging area. A later sync must fetch fresh pages.
+            clearStage(row.device, row.hike)
+            clearArchive(row.device, row.hike)
+            return false
+        }
         check(!deletedForBackup(row.device, row.hike))
         publishPoints(row.device, row.hike)
         publishMarks(row.device, row.hike)
         putHikeState(state)
         saveArchive(row.copy(complete=true))
         clearStage(row.device, row.hike)
+        return true
     }
 
     @Query("INSERT OR IGNORE INTO achievement_selections(device,hike,enabled) SELECT :device,:hike,1 WHERE :device != 'virtual' AND EXISTS(SELECT 1 FROM points WHERE device=:device AND hike=:hike)")
@@ -241,7 +273,7 @@ interface StoreDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putMarks(rows: List<MarkRow>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun putGadget(row: GadgetRow)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -261,7 +293,7 @@ interface StoreDao {
     suspend fun clearHikePending(device: String)
 
     /** Все походы всех гаджетов — пересчитывается при каждой записи точек */
-    @Query("SELECT k.device, k.hike, COUNT(p.ts) AS n, COALESCE(MIN(p.ts), k.hike*1000) AS first, COALESCE(MAX(p.ts), k.hike*1000) AS last FROM (SELECT device,hike FROM points UNION SELECT device,hike FROM hike_states WHERE hike>0) k LEFT JOIN points p ON p.device=k.device AND p.hike=k.hike GROUP BY k.device,k.hike ORDER BY k.hike DESC")
+    @Query("SELECT k.device, k.hike, COUNT(p.ts) AS n, COALESCE(MIN(p.ts), k.hike*1000) AS first, COALESCE(MAX(p.ts), k.hike*1000) AS last, EXISTS(SELECT 1 FROM archive_deletes d WHERE d.device=k.device AND d.hike=k.hike AND d.deleted=1) AS remoteDeleted FROM (SELECT device,hike FROM points UNION SELECT device,hike FROM hike_states WHERE hike>0) k LEFT JOIN points p ON p.device=k.device AND p.hike=k.hike GROUP BY k.device,k.hike ORDER BY k.hike DESC")
     fun hikeKeys(): kotlinx.coroutines.flow.Flow<List<HikeKey>>
 
     @Query("SELECT * FROM hikes")
@@ -325,6 +357,28 @@ interface StoreDao {
     @Query("DELETE FROM app_log WHERE id IN (SELECT id FROM app_log ORDER BY id DESC LIMIT -1 OFFSET :keep)")
     suspend fun trimAppLog(keep: Int)
 
+    // Backups use the device record plus any samples/marks only present in the local copy.
+    @Query("""SELECT * FROM points WHERE device=:device AND hike=:hike
+        UNION ALL SELECT p.* FROM points p WHERE p.device=:other AND p.hike=:hike
+        AND NOT EXISTS (SELECT 1 FROM points q WHERE q.device=:device AND q.hike=:hike AND q.ts=p.ts)
+        ORDER BY ts""")
+    suspend fun backupPoints(device: String, other: String, hike: Long): List<PointRow>
+
+    @Query("""SELECT * FROM marks WHERE device=:device AND hike=:hike
+        UNION ALL SELECT m.* FROM marks m WHERE m.device=:other AND m.hike=:hike
+        AND NOT EXISTS (SELECT 1 FROM marks n WHERE n.device=:device AND n.hike=:hike AND n.id=m.id)
+        ORDER BY id""")
+    suspend fun backupMarks(device: String, other: String, hike: Long): List<MarkRow>
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addMissingPoints(rows: List<PointRow>)
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun addMissingMarks(rows: List<MarkRow>)
+
+    @Query("SELECT COUNT(*) FROM marks WHERE device=:device AND hike=:hike")
+    suspend fun markCount(device: String, hike: Long): Int
+
     @Query("SELECT * FROM points WHERE device = :device AND hike = :hike ORDER BY ts")
     suspend fun points(device: String, hike: Long): List<PointRow>
 
@@ -345,13 +399,15 @@ interface StoreDao {
     @Query("UPDATE gadgets SET hike = :hike, status = :status, sats = :sats, info = :info, lastSeenMs = :seen WHERE device = :device")
     suspend fun updateState(device: String, hike: Long?, status: ByteArray?, sats: ByteArray?, info: ByteArray?, seen: Long): Int
 
-    @Query("UPDATE gadgets SET beacon = :beacon, beaconMs = :ms, phoneLat = :lat, phoneLon = :lon, phoneAcc = :acc WHERE device = :device")
+    @Query("UPDATE gadgets SET beacon = :beacon, beaconMs = :ms, phoneLat = :lat, phoneLon = :lon, phoneAcc = :acc WHERE device = :device AND beaconMs <= :ms")
     suspend fun updateBeacon(device: String, beacon: ByteArray, ms: Long, lat: Double?, lon: Double?, acc: Int?): Int
 }
 
 suspend fun StoreDao.saveState(device: String, hike: Long?, status: ByteArray?, sats: ByteArray?, info: ByteArray?, seen: Long) {
     if (updateState(device, hike, status, sats, info, seen) == 0) {
+        // A concurrent INSERT may have created the beacon row. Never replace its fields.
         putGadget(GadgetRow(device, hike, status, sats, info, seen))
+        updateState(device, hike, status, sats, info, seen)
     }
 }
 
@@ -359,6 +415,7 @@ suspend fun StoreDao.saveState(device: String, hike: Long?, status: ByteArray?, 
 suspend fun StoreDao.saveBeacon(device: String, beacon: ByteArray, ms: Long, lat: Double?, lon: Double?, acc: Int?) {
     if (updateBeacon(device, beacon, ms, lat, lon, acc) == 0) {
         putGadget(GadgetRow(device, null, null, null, null, 0, beacon, ms, lat, lon, acc))
+        updateBeacon(device, beacon, ms, lat, lon, acc)
     }
 }
 

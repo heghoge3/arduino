@@ -30,7 +30,9 @@ data class HikeSummary(
     val completedAtMs: Long? = null,
     val preview: List<List<RoutePreviewPoint>> = emptyList(),
     val number: Int? = null,
+    val remoteDeleted: Boolean = false,
 ) {
+    val localOnly get() = remoteDeleted || device.startsWith("restored:")
     val demo get() = device == VIRTUAL_ID
 }
 

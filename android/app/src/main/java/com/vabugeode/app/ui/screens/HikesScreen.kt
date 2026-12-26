@@ -342,8 +342,8 @@ private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean) {
     )
     Text(date, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
     if (pending) Text("Ожидает удаления", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
-    if (h.device.startsWith("restored:")) {
-        Text("Из копии · только на телефоне", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+    if (h.localOnly) {
+        Text(if (h.remoteDeleted) "Удалён с прибора · сохранён на телефоне" else "Из копии · только на телефоне", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
     }
 }
 
@@ -506,7 +506,10 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             }
         }
 
-        if (h.device.startsWith("restored:")) Text("Из копии · только на телефоне", color = Palette.TextDim)
+        if (h.localOnly) Text(
+            if (h.remoteDeleted) "Удалён с прибора · сохранён на телефоне" else "Из копии · только на телефоне",
+            color = Palette.TextDim,
+        )
         if (deletionSending != null) {
             Panel(fill = Palette.Surface) {
                 Text(if (deletionSending) "Ждём подтверждения удаления от Полимера"
@@ -557,14 +560,20 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
 
     if (rename) {
         var text by remember { mutableStateOf(h.name ?: "") }
+        val limit = com.vabugeode.app.backup.MAX_HIKE_TITLE
+        val tooLong = text.trim().length > limit
         AlertDialog(
             onDismissRequest = { rename = false },
             title = { Text("Название похода") },
             text = {
-                OutlinedTextField(text, { text = it }, placeholder = { Text(h.defaultTitle()) }, singleLine = true)
+                OutlinedTextField(
+                    text, { text = it }, placeholder = { Text(h.defaultTitle()) }, singleLine = true,
+                    isError = tooLong,
+                    supportingText = if (tooLong) { { Text("Сократите название до $limit символов") } } else null,
+                )
             },
             confirmButton = {
-                TextButton(onClick = { vm.renameHike(h, text); rename = false }) { Text("Сохранить") }
+                TextButton(enabled = !tooLong, onClick = { vm.renameHike(h, text); rename = false }) { Text("Сохранить") }
             },
             dismissButton = { TextButton(onClick = { rename = false }) { Text("Отмена") } },
         )
@@ -586,7 +595,7 @@ private fun DeleteHikeSheet(
     hike: HikeSummary, busy: Boolean, connected: Boolean, hasNote: Boolean, photo: JournalPhoto?,
     onDismiss: () -> Unit, onConfirm: () -> Unit,
 ) {
-    val local = hike.device.startsWith("restored:")
+    val local = hike.localOnly
     val narrow = LocalConfiguration.current.screenWidthDp < 348 || LocalDensity.current.fontScale > 1.25f
     var copying by remember { mutableStateOf(false) }
     val enabled = !busy && !copying
@@ -605,7 +614,7 @@ private fun DeleteHikeSheet(
             connected -> "Поход и метки удалятся с Полимера и телефона. После отправки команды отмена недоступна."
             else -> "Поход и метки удалятся с прибора и телефона при подключении Полимера. До отправки команды можно отменить удаление в списке походов."
         }, style = MaterialTheme.typography.bodyMedium)
-        if (!local) Text("Другие телефоны удалят этот поход при синхронизации с прибором.",
+        if (!local) Text("На других телефонах поход удалится при синхронизации. Записи с названием, заметкой, фото или в статистике сохранятся в обновлённом приложении.",
             style = MaterialTheme.typography.bodyMedium, color = Palette.Warn)
         if (hasNote) Text("Заметка на этом телефоне тоже удалится.", color = Palette.Warn)
         if (photo != null) PhotoRemovalWarning(photo, copying) { copying = it }

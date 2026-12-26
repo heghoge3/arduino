@@ -86,10 +86,16 @@ class VirtualTransport(
         state.value = LinkState.DISCONNECTED
     }
 
-    override suspend fun send(data: ByteArray): Boolean {
+    override suspend fun send(data: ByteArray): Boolean = sendCommand(data, null)
+
+    override suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
+        sendCommand(data, submitted)
+
+    private suspend fun sendCommand(data: ByteArray, submitted: (() -> Unit)?): Boolean {
         if (state.value != LinkState.CONNECTED) return false
         delay(30) // задержка радио
         if(state.value!=LinkState.CONNECTED || !device.powered.value)return false
+        submitted?.invoke()
         ArchiveWire.parseRequest(data)?.let { request ->
             for (reply in device.archive.reply(request, device)) {
                 if (state.value != LinkState.CONNECTED || !device.powered.value) return false

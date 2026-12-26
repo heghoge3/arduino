@@ -1,0 +1,181 @@
+package com.vabugeode.app.data
+
+import android.database.sqlite.SQLiteFullException
+import androidx.room.Room
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.protocol.*
+import com.vabugeode.app.store.*
+import com.vabugeode.app.transport.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import java.io.File
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class StoreReliabilityTest {
+    private lateinit var db: StoreDb
+    private val dao get() = db.dao()
+    @Before fun setup() {
+        db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), StoreDb::class.java)
+            .allowMainThreadQueries().setQueryExecutor { it.run() }.setTransactionExecutor { it.run() }.build()
+    }
+    @After fun close() = db.close()
+
+    // Isolate the initial empty cache from the insert and flush operations being interleaved.
+    private open class Fixture(base: StoreDao) : StoreDao by base {
+        override fun hikeStates() = flowOf(emptyList<HikeStateRow>())
+        override suspend fun latestHikeState(device: String): HikeStateRow? = null
+        override suspend fun hikePending(device: String): HikePendingRow? = null
+        override suspend fun gadget(device: String): GadgetRow? = null
+    }
+
+    private class Gadget(override val key: String = "freshness") : Transport {
+        override val deviceName = "test"
+        override val state = MutableStateFlow(LinkState.DISCONNECTED)
+        override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 10)
+        val sent = mutableListOf<Cmd>()
+        override fun connect() { state.value = LinkState.CONNECTED }
+        override fun disconnect() { state.value = LinkState.DISCONNECTED }
+        override suspend fun send(data: ByteArray): Boolean {
+            sent += Codec.decodeCmd(data)
+            return true
+        }
+        suspend fun packet(name: String) {
+            val json = File("../../docs/protocol_vectors.json").readText()
+            val hex = Regex("\"$name\": \"([0-9a-f]+)\"").find(json)!!.groupValues[1]
+            incoming.emit(Packet(if (name.startsWith("status")) Channel.STATUS else Channel.EVENT,
+                hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
+        }
+    }
+
+    @Test fun secondBeaconArrivingLateDoesNotRewindLastKnownLocation() = runBlocking {
+        dao.saveBeacon("A", byteArrayOf(1), 5000, 60.0, 30.0, 20)
+        dao.saveBeacon("A", byteArrayOf(2), 4000, null, null, null)
+        assertEquals(5000L, dao.gadget("A")!!.beaconMs)
+    }
+
+    @Test fun concurrentFirstBeaconAndFirstStatus() = runTest {
+        val atInsert = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val store = object : Fixture(dao) {
+            override suspend fun putGadget(row: GadgetRow) {
+                atInsert.complete(Unit)
+                finish.await()
+                dao.putGadget(row)
+            }
+        }
+        val beacon = async { store.saveBeacon("A", byteArrayOf(5), 5000, 60.0, 30.0, 20) }
+        atInsert.await()
+        dao.saveState("A", 1234L, byteArrayOf(7), null, null, 4000L)
+        finish.complete(Unit)
+        beacon.await()
+        val row = dao.gadget("A")!!
+        assertEquals(5000L, row.beaconMs)
+        assertEquals(1234L, row.hike)
+    }
+
+    @Test fun disconnectWithStorageFull() = runTest {
+        val failures = mutableListOf<Throwable>()
+        var storageFull = true
+        val store = object : Fixture(dao) {
+            override suspend fun putGadgetLog(rows: List<GadgetLogRow>) {
+                if (storageFull) throw SQLiteFullException("storage full")
+                dao.putGadgetLog(rows)
+            }
+        }
+        val handler = CoroutineExceptionHandler { _, error -> failures.add(error) }
+        val job = SupervisorJob()
+        try {
+            val scope = CoroutineScope(StandardTestDispatcher(testScheduler) + job + handler)
+            val g = Gadget()
+            val r = ProtocolDeviceRepository(scope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+            runCurrent()
+            r.connect()
+            runCurrent()
+            g.incoming.emit(Packet(Channel.EVENT, Codec.encode(LogMsg(10, 1000, 1, 1, true, 1, "test"))))
+            runCurrent()
+            r.disconnect()
+            runCurrent()
+            assertTrue("unhandled=$failures", failures.isEmpty())
+            assertTrue(dao.allGadgetLog().isEmpty())
+            storageFull = false
+            advanceTimeBy(1100)
+            runCurrent()
+            assertEquals(listOf(10L), dao.allGadgetLog().map { it.seq })
+        } finally {
+            job.cancel()
+            runCurrent()
+        }
+    }
+
+    @Test fun switchingDeviceWhileSavingDoesNotMixState() = runTest {
+        val saving = CompletableDeferred<Unit>()
+        val finish = CompletableDeferred<Unit>()
+        val store = object : Fixture(dao) {
+            override suspend fun putGadgetLog(rows: List<GadgetLogRow>) {
+                saving.complete(Unit)
+                finish.await()
+                dao.putGadgetLog(rows)
+            }
+        }
+        val a = Gadget("A")
+        val b = Gadget("B")
+        val r = ProtocolDeviceRepository(backgroundScope, a, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        r.connect()
+        runCurrent()
+        a.incoming.emit(Packet(Channel.EVENT, Codec.encode(LogMsg(10, 1000, 1, 1, true, 1, "test"))))
+        runCurrent()
+        advanceTimeBy(1000)
+        runCurrent()
+        assertTrue(saving.isCompleted)
+        r.use(b)
+        runCurrent()
+        r.connect()
+        runCurrent()
+        b.packet("status")
+        runCurrent()
+        assertNotNull("B packet received", r.status.value)
+        finish.complete(Unit)
+        runCurrent()
+        assertNull("B status saved as A", dao.gadget("A")?.status)
+    }
+
+    @Test fun logCursorWhenSecondDeviceHasNoCachedRow() = runTest {
+        val a = Gadget("A")
+        val b = Gadget("B")
+        val r = ProtocolDeviceRepository(backgroundScope, a, emptyList(), Fixture(dao), elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        r.connect()
+        runCurrent()
+        a.incoming.emit(Packet(Channel.EVENT, Codec.encode(LogMsg(900, 1000, 1, 1, true, 1, "test"))))
+        runCurrent()
+        advanceTimeBy(1100)
+        runCurrent()
+        r.use(b)
+        runCurrent()
+        r.connect()
+        runCurrent()
+        b.incoming.emit(Packet(Channel.EVENT, Codec.encode(InfoMsg(0, 1, 21, 1, 10, 100, 90, 0, null, emptyList()))))
+        runCurrent()
+        assertEquals(0L, b.sent.filterIsInstance<Cmd.SyncLog>().last().sinceSeq)
+    }
+
+    @Test fun sequentialStatusAndBeaconPreserveBothFields() = runBlocking {
+        dao.saveState("A", 1234L, byteArrayOf(7), null, null, 4000L)
+        dao.saveBeacon("A", byteArrayOf(1), 5000, 60.0, 30.0, 20)
+        val row = dao.gadget("A")!!
+        assertEquals(5000L, row.beaconMs)
+        assertEquals(1234L, row.hike)
+    }
+}

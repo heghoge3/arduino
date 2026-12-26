@@ -71,7 +71,8 @@ object HikeBackups {
     }
 
     private fun HikeSnapshot.Saved.summary(action: String) = "$action · походов $hikes" +
-        if (missingPhotos == 0) "" else " · фото пропущено $missingPhotos (нет доступа или больше 32 МБ)"
+        (if (missingPhotos == 0) "" else " · фото пропущено $missingPhotos (нет доступа или больше 32 МБ)") +
+        (if (shortenedNames == 0) "" else " · длинных названий сокращено в копии: $shortenedNames")
 
     private suspend fun runTask(context: Context, operation: suspend (HikeSnapshot) -> String) = lock.withLock {
         busy.value = true
