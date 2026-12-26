@@ -6,6 +6,7 @@ import com.vabugeode.app.protocol.*
 import com.vabugeode.app.store.*
 import com.vabugeode.app.transport.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -30,6 +31,8 @@ class HikeLifecycleTest {
         var failSave=false
         var loseReply=false
         var actions=0
+        var alertMask=0
+        var alertAcks=0
         var trackRequests=0
         var endedAt=200L
         override fun connect() { state.value=LinkState.CONNECTED }
@@ -40,10 +43,11 @@ class HikeLifecycleTest {
             emit(life.copy(result=255))
             val hex=Regex("\"status\": \"([0-9a-f]+)\"").find(File("../../docs/protocol_vectors.json").readText())!!.groupValues[1]
             val status=Codec.decodeMsg(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()) as StatusMsg
-            emit(status.copy(flags=if(life.phase==1) Proto.F_RECORDING else 0))
+            emit(status.copy(alerts=alertMask,flags=if(life.phase==1) Proto.F_RECORDING else 0))
         }
         override suspend fun send(data: ByteArray): Boolean {
             when (val c=Codec.decodeCmd(data)) {
+                is Cmd.AckAlert -> alertAcks++
                 Cmd.GetInfo -> snapshot()
                 is Cmd.SyncTrack -> {
                     trackRequests++
@@ -66,6 +70,58 @@ class HikeLifecycleTest {
             }
             return true
         }
+    }
+
+    @Test fun receivingStatusNeverAcknowledgesDeviceAlerts() = runTest {
+        val g = Gadget().apply { alertMask = Proto.AL_SD_ERROR or Proto.AL_LOW_BATT }
+        val repo = ProtocolDeviceRepository(backgroundScope, g, emptyList())
+        runCurrent()
+        repo.connect()
+        runCurrent()
+        assertEquals(g.alertMask, repo.status.value!!.alerts)
+        repo.foreground = false
+        g.alertMask = Proto.AL_CRIT_BATT
+        g.snapshot()
+        runCurrent()
+        repo.foreground = true
+        g.snapshot()
+        runCurrent()
+        assertEquals(g.alertMask, repo.status.value!!.alerts)
+        assertEquals(0, g.alertAcks)
+    }
+
+    @Test fun fastReconnectReconcilesLostReplyWithoutWaitingOrRepeating() = runTest {
+        val db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), StoreDb::class.java)
+            .allowMainThreadQueries().setQueryExecutor { it.run() }.setTransactionExecutor { it.run() }.build()
+        try {
+            val g = Gadget().apply { loseReply = true }
+            val repo = ProtocolDeviceRepository(backgroundScope, g, emptyList(), db.dao(),
+                elapsedMs = { testScheduler.currentTime })
+            runCurrent()
+            repo.connect()
+            runCurrent()
+            val finish = async { repo.changeHike(HikeStateMsg.FINISH) }
+            runCurrent()
+            assertTrue(repo.hikeBusy.value)
+            repo.disconnect()
+            runCurrent()
+            assertTrue(finish.isCompleted)
+            assertFalse(finish.await())
+            assertTrue(repo.lifecyclePending.value)
+            assertNotNull(db.dao().hikePending(g.key))
+            repo.connect()
+            runCurrent()
+            assertEquals(HikeStateMsg.ENDED, repo.lifecycle.value!!.phase)
+            assertTrue(repo.lifecycleFresh.value)
+            assertFalse(repo.lifecyclePending.value)
+            assertNull(db.dao().hikePending(g.key))
+            assertEquals(1, g.actions)
+            g.loseReply = false
+            assertTrue(repo.changeHike(HikeStateMsg.START))
+            assertEquals(2, g.actions)
+            repo.disconnect()
+            runCurrent()
+        } finally { db.close() }
     }
 
     @Test fun finishIsConfirmedAndDoesNotCreateANewHike()=runTest {

@@ -58,6 +58,7 @@ class LinkManager(
     private val virtualTransport: Transport,
     private val bleScanner: () -> GadgetScanner,
     private val bleTransport: (id: String, name: String) -> Transport,
+    private val selectionChanged: (GadgetScanner) -> Unit = {},
 ) {
     val source = MutableStateFlow(prefs.source)
     val selectedId = MutableStateFlow(if (prefs.source == Source.EMULATOR) VIRTUAL_ID else prefs.gadgetId)
@@ -96,6 +97,7 @@ class LinkManager(
             // collectLatest: сменили сканер или гаджет — старая подписка отменяется
             combine(_scanner, selectedId) { s, id -> s to id }.collectLatest { (s, id) ->
                 s.found.collect { all ->
+                    if (s !== _scanner.value || id != selectedId.value) return@collect
                     val g = id?.let { all[it] } ?: return@collect
                     lastBeacon.value = g
                     maybeConnect()
@@ -172,6 +174,7 @@ class LinkManager(
             _scanner.value = bleScanner()
         }
         if (foreground) _scanner.value.start()
+        selectionChanged(_scanner.value)
         maybeConnect()
     }
 
@@ -186,6 +189,7 @@ class LinkManager(
         selectedName.value = g.name
         lastBeacon.value = g
         repo.use(bleTransport(g.id, g.name))
+        selectionChanged(_scanner.value)
         repo.connect()
     }
 
@@ -199,6 +203,7 @@ class LinkManager(
         selectedName.value = null
         lastBeacon.value = null
         repo.use(NoTransport)
+        selectionChanged(_scanner.value)
     }
 
     private fun setFirstConnectionPending(pending: Boolean) {

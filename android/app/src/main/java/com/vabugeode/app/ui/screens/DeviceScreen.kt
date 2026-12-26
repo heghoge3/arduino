@@ -39,7 +39,9 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableLongStateOf
 import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
@@ -398,10 +400,13 @@ private fun WherePanel(vm: AppViewModel) {
     val beacon = r.beacon?.let { com.vabugeode.app.protocol.Codec.decodeBeacon(it) }
     Panel {
         SectionLabel("Телефон при последнем приёме")
-        val age by produceState(0L, r.beaconMs) {
+        var age by remember(r.device, r.beaconMs) {
+            mutableLongStateOf(System.currentTimeMillis() - r.beaconMs)
+        }
+        LaunchedEffect(r.device, r.beaconMs) {
             while (true) {
-                value = System.currentTimeMillis() - r.beaconMs
                 delay(60_000)
+                age = System.currentTimeMillis() - r.beaconMs
             }
         }
         Spacer(Modifier.height(6.dp))

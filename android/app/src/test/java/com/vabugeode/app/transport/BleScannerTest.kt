@@ -1,5 +1,8 @@
 package com.vabugeode.app.transport
 import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.content.Intent
+import android.os.Looper
 import com.vabugeode.app.ui.components.AppPermissions
 import com.vabugeode.app.ui.components.requests
 import kotlinx.coroutines.test.runTest
@@ -13,6 +16,51 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk=[34])
 class BleScannerTest {
+    @Test fun bluetoothPowerCycleRestartsOnlyAnActiveSearch() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
+        fun power(on: Boolean) {
+            shadowOf(adapter).setEnabled(on)
+            val state = if (on) BluetoothAdapter.STATE_ON else BluetoothAdapter.STATE_OFF
+            app.sendBroadcast(Intent(BluetoothAdapter.ACTION_STATE_CHANGED).putExtra(BluetoothAdapter.EXTRA_STATE, state))
+            shadowOf(Looper.getMainLooper()).idle()
+        }
+        power(true)
+        val scanner = BleScanner(app, backgroundScope)
+        scanner.start()
+        assertTrue(scanner.scanning.value)
+        power(false)
+        assertFalse(scanner.scanning.value)
+        assertNotNull(scanner.error.value)
+        power(true)
+        assertTrue(scanner.scanning.value)
+        assertNull(scanner.error.value)
+        scanner.stop()
+        power(false)
+        power(true)
+        assertFalse(scanner.scanning.value)
+    }
+
+    @Test fun lateFailureCannotCancelNewScan() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
+        shadowOf(adapter).setEnabled(true)
+        val scanner = BleScanner(app, backgroundScope)
+        scanner.start()
+        val old = shadowOf(adapter.bluetoothLeScanner).scanCallbacks.single()
+        scanner.stop()
+        scanner.start()
+        old.onScanFailed(2)
+        assertTrue(scanner.scanning.value)
+        assertNull(scanner.error.value)
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_SCAN)
+        scanner.start()
+        assertFalse(scanner.scanning.value)
+        assertNotNull(scanner.error.value)
+    }
+
     @Test fun firstLaunchWithoutBluetoothPermissionDoesNotTouchProtectedAdapter()=runTest {
         val app=RuntimeEnvironment.getApplication()
         shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_SCAN)

@@ -64,6 +64,24 @@ class StoreReliabilityTest {
         assertEquals(5000L, dao.gadget("A")!!.beaconMs)
     }
 
+    @Test fun storageFullDoesNotPreventSavingTheNextBeacon() = runTest {
+        val store = object : Fixture(dao) {
+            var full = true
+            override suspend fun putGadget(row: GadgetRow) {
+                if (full) throw SQLiteFullException("storage full")
+                dao.putGadget(row)
+            }
+        }
+        val app = RuntimeEnvironment.getApplication()
+        val beacon = BeaconMsg(1, 0, 0, 5.0, 80, 7, 1010.0, 0, 1, 0)
+        val first = FoundGadget("A", "test", -60, beacon, 1000)
+        store.rememberBeacon(app, first)
+        assertNull(dao.gadget(first.id))
+        store.full = false
+        store.rememberBeacon(app, first.copy(seenAtMs = 2000))
+        assertEquals(2000L, dao.gadget(first.id)!!.beaconMs)
+    }
+
     @Test fun concurrentFirstBeaconAndFirstStatus() = runTest {
         val atInsert = CompletableDeferred<Unit>()
         val finish = CompletableDeferred<Unit>()

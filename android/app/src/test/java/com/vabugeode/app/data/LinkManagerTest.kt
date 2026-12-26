@@ -80,10 +80,12 @@ class LinkManagerTest {
         val repo = ProtocolDeviceRepository(scope.backgroundScope, virtual, emptyList(), elapsedMs = { scope.testScheduler.currentTime })
         val ble = FakeScanner()
         val transports = mutableMapOf<String, FakeTransport>()
+        val watchSelections = mutableListOf<Pair<Source, String?>>()
         val link = LinkManager(
             scope.backgroundScope, repo, prefs,
             VirtualScanner(scope.backgroundScope, dev) { repo.currentTransport === virtual && repo.link.value != LinkState.DISCONNECTED },
             virtual, { ble }, { id, name -> FakeTransport(name).also { transports[id] = it } },
+            selectionChanged = { watchSelections += prefs.source to prefs.gadgetId },
         )
     }
 
@@ -234,6 +236,8 @@ class LinkManagerTest {
         // Обратно на эмулятор
         r.link.setSource(Source.EMULATOR)
         assertSame(r.virtual, r.repo.currentTransport)
+        assertEquals(listOf(Source.GADGET to "AA:BB:CC:DD:EE:02", Source.GADGET to null,
+            Source.EMULATOR to null), r.watchSelections)
     }
 
     @Test

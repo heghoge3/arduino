@@ -146,10 +146,11 @@ class ScreenshotTest {
         points.select(key)
         points.add(key, 60.101, 30.502, GoalIcon.CIRCLE)
         points.add(key, 60.108, 30.507, GoalIcon.DIAMOND)
+        val initialPlan = points.plan.value
         compose.setContent {
             VabuTheme {
                 com.vabugeode.app.ui.screens.HikeGoalsSheet(
-                    points.plan.value, GoalIcon.CIRCLE, onNewIcon = {}, onAdd = {}, onMove = { _, _ -> },
+                    initialPlan, GoalIcon.CIRCLE, onNewIcon = {}, onAdd = {}, onMove = { _, _ -> },
                     onChangeIcon = { _, _ -> }, onRemove = {}, addedGoal = 2,
                     onUndo = { points.remove(key, it) }, onClose = {},
                 )
@@ -391,7 +392,7 @@ class ScreenshotTest {
         compose.onNodeWithText("13 ноября 2026").assertExists()
         compose.onNodeWithText("Устройство").performClick()
         shot("4_device")
-        compose.onNodeWithText("Уведомления — тревоги от устройства.").assertDoesNotExist()
+        compose.onNodeWithText("Уведомления — сводка и предупреждения при фоновом наблюдении.").assertDoesNotExist()
         compose.onNodeWithText("Открыть настройки").assertDoesNotExist()
         compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
         compose.onNodeWithText("Потеряно STATUS").assertDoesNotExist()
@@ -529,7 +530,7 @@ class ScreenshotTest {
 
         compose.onNodeWithText("Устройство").performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Уведомления — тревоги от устройства.").assertExists()
+        compose.onNodeWithText("Уведомления — сводка и предупреждения при фоновом наблюдении.").assertExists()
         compose.onNodeWithText("Открыть настройки").assertExists()
 
         compose.onNodeWithContentDescription("Настройки").performClick()

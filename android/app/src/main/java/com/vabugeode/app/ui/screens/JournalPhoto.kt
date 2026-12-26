@@ -133,10 +133,11 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
         )
         return
     }
-    val preview by produceState<android.graphics.Bitmap?>(null, current) {
-        value = null
+    // Смена фото сразу убирает прежнее превью, ещё до запуска загрузки новой миниатюры.
+    var preview by remember(current) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    LaunchedEffect(current) {
         if (current != null && Build.VERSION.SDK_INT >= 29) {
-            value = withContext(Dispatchers.IO) {
+            preview = withContext(Dispatchers.IO) {
                 try {
                     context.contentResolver.loadThumbnail(current, Size(768, 768), null)
                 } catch (_: Exception) {

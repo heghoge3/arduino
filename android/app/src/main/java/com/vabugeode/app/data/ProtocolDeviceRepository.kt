@@ -104,7 +104,7 @@ class ProtocolDeviceRepository(
     val lifecycle = MutableStateFlow<HikeStateMsg?>(null)
     val lifecycleFresh = MutableStateFlow(false)
     val lifecyclePending = MutableStateFlow(false)
-    private var lifecycleReply: Pair<Long, CompletableDeferred<HikeStateMsg>>? = null
+    private var lifecycleReply: Pair<Long, CompletableDeferred<HikeStateMsg?>>? = null
     fun supportsLifecycle(): Boolean = lastInfo?.let {
         it.fwMajor>0 || it.fwMinor>1 || (it.fwMinor==1 && it.fwPatch>=21)
     } == true
@@ -129,7 +129,7 @@ class ProtocolDeviceRepository(
             elapsedMs() - it in 0 until STATUS_FRESH_MS
     } == true
 
-    /** Приложение на экране: тревоги видны человеку — можно подтверждать их гаджету */
+    /** Обновление прошивки разрешено только с открытым приложением. */
     var foreground = true
         set(value){field=value;if(!value)ota.background()}
     val ota = com.vabugeode.app.ota.OtaClient(scope,
@@ -145,7 +145,6 @@ class ProtocolDeviceRepository(
 
     /** Живой сеанс (STATUS раз в секунду) или тихий (только метки и тревоги) */
     private var liveWanted = true
-    private var ackedAlerts = 0
     private var restoreJob: Job? = null
 
     // Последние сырые пакеты — для сохранения в базу
@@ -440,7 +439,7 @@ class ProtocolDeviceRepository(
         clearHistorySync()
         inMemoryTrackSync = null
         lifecycle.value=null; lifecycleFresh.value=false; lifecyclePending.value=false
-        lifecycleReply?.second?.cancel(); lifecycleReply=null
+        finishLifecycleWait()
         statusReceivedAt = null
         _statusFresh.value = false
         _firmwareConfirmed.value = false
@@ -474,7 +473,6 @@ class ProtocolDeviceRepository(
         lastStatusBytes = null
         lastSatsBytes = null
         lastInfoBytes = null
-        ackedAlerts = 0
         savedWithStatus = false
         attach(t)
     }
@@ -626,6 +624,14 @@ class ProtocolDeviceRepository(
         }
     }
 
+    // Ожидание ответа относится только к этому соединению. Запись о неподтверждённой
+    // команде остаётся до свежего снимка от прибора, в том числе при быстром возврате.
+    private fun finishLifecycleWait() {
+        val reply = lifecycleReply
+        lifecycleReply = null
+        reply?.second?.complete(null)
+    }
+
     private fun attach(t: Transport) {
         transport = t
         altitudePackets = false
@@ -640,6 +646,7 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
+                        finishLifecycleWait()
                         stopArchive()
                         altitudePackets = false
                         lifecycleFresh.value=false
@@ -740,12 +747,17 @@ class ProtocolDeviceRepository(
         val operation=(java.util.UUID.randomUUID().leastSignificantBits and 0xffffffffL).coerceAtLeast(1)
         val command=Cmd.HikeAction(action,current.hike,current.revision,operation)
         val bytes=Codec.encode(command)
-        val reply=CompletableDeferred<HikeStateMsg>()
+        val reply=CompletableDeferred<HikeStateMsg?>()
         lifecycleReply=operation to reply
         hikeBusy.value=true
         try {
             // Write intent before the command can leave the phone.
             store?.putHikePending(HikePendingRow(target.key,bytes))
+            if (target !== transport || epoch != connectionEpoch) {
+                // Связь сменилась во время записи намерения. Команда ещё не отправлялась.
+                store?.clearHikePending(target.key)
+                return@withLock false
+            }
             lifecyclePending.value=true
             val result=withTimeoutOrNull(15_000) {
                 val sent=sendLock.withLock {
@@ -758,7 +770,8 @@ class ProtocolDeviceRepository(
                 _notices.tryEmit("Результат не подтверждён. Подключитесь и проверьте состояние похода; команда не будет повторена автоматически.")
                 false
             } else {
-                store?.clearHikePending(target.key); lifecyclePending.value=false
+                store?.clearHikePending(target.key)
+                if (target === transport) lifecyclePending.value=false
                 if (result.result!=Proto.ACK_OK) {
                     _notices.tryEmit("Действие не выполнено: состояние изменилось, устройство занято или данные не удалось сохранить. Проверьте SD и повторите после обновления.")
                     false
@@ -847,9 +860,10 @@ class ProtocolDeviceRepository(
         send(Cmd.GetInfo)
     }
 
-    private fun onConnected() = scope.launch {
+    private fun onConnected(epoch: Long = connectionEpoch) = scope.launch {
         // Сначала дочитать базу: тогда догрузим только то, чего в телефоне ещё нет
         restoreJob?.join()
+        if (epoch != connectionEpoch || transport.state.value != LinkState.CONNECTED) return@launch
         syncAfterInfo = true
         stats.value = stats.value.copy(lastSeq = null, syncing = false)
         val now = System.currentTimeMillis()
@@ -1003,7 +1017,9 @@ class ProtocolDeviceRepository(
                 // A corrupt NVS can no longer supply its previous revision. Do not hide that error.
                 if (old!=null && msg.revision<old.revision && msg.phase!=HikeStateMsg.ERROR) return
                 val key=transport.key
+                val epoch = connectionEpoch
                 store?.putHikeState(HikeStateRow(key,msg.hike,msg.revision,p.data))
+                if (epoch != connectionEpoch || transport.state.value != LinkState.CONNECTED) return
                 lifecycle.value=msg; lifecycleFresh.value=true
                 if (msg.phase==HikeStateMsg.ENDED && old?.phase!=HikeStateMsg.ENDED && msg.hike == hikeStartSec) {
                     startHistorySync(msg.hike)
@@ -1149,12 +1165,8 @@ class ProtocolDeviceRepository(
             if (gap in 1..1000) stats.value = stats.value.copy(lostStatus = stats.value.lostStatus + gap)
         }
         stats.value = stats.value.copy(lastSeq = m.seq)
-        // Тревогу увидели на экране — сказать гаджету, чтобы не повторял окно
-        if (m.alerts == 0) ackedAlerts = 0
-        else if (foreground && m.alerts and ackedAlerts.inv() != 0) {
-            ackedAlerts = m.alerts
-            send(Cmd.AckAlert(m.alerts))
-        }
+        // Получение STATUS не означает, что человек заметил тревогу.
+        // ACK_ALERT подавил бы повторный сигнал самого прибора.
         val st = m.toStatus(lastSats)
         status.value = st
         statusReceivedAt = elapsedMs()

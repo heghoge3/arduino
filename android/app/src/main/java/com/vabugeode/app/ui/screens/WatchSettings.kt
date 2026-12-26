@@ -53,7 +53,7 @@ import com.vabugeode.app.ui.theme.Palette
 /** Настройка фонового наблюдения: переключатель и кнопка инструкции для XOS. */
 @Composable
 internal fun WatchPanel(vm: AppViewModel, onGuide: () -> Unit) {
-    val on by vm.watchEnabled.collectAsStateWithLifecycle()
+    val watch by vm.watchState.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
     val selected by vm.link.selectedId.collectAsStateWithLifecycle()
     val available = source == Source.GADGET && selected != null
@@ -61,17 +61,36 @@ internal fun WatchPanel(vm: AppViewModel, onGuide: () -> Unit) {
         SectionLabel("Фоновое наблюдение")
         Spacer(Modifier.height(6.dp))
         Text(
-            "Пока приложение закрыто, телефон принимает маячки устройства. " +
-                "Он показывает сводку в уведомлении, предупреждает о тревогах и запоминает место последнего сигнала. Подключение не требуется.",
+            "Телефон ищет маячки выбранного прибора даже при закрытом приложении. " +
+                "Это расходует заряд. В уведомлении видна сводка, а при доступной геолокации сохраняется место последнего сигнала.",
             style = MaterialTheme.typography.bodyMedium, color = Palette.Text,
         )
         Spacer(Modifier.height(10.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(if (on) "Включено" else "Выключено", color = Palette.Text, modifier = Modifier.weight(1f))
+            val label = when {
+                !available || !watch.enabled -> "Выключено"
+                watch.problem != null -> "Приостановлено"
+                watch.runningId != selected -> "Запуск…"
+                else -> "Включено"
+            }
+            Text(label, color = Palette.Text, modifier = Modifier.weight(1f))
             Switch(
-                checked = on && available,
+                checked = watch.enabled && available,
                 enabled = available,
                 onCheckedChange = vm::setWatch,
+            )
+        }
+        if (available && watch.enabled) {
+            watch.problem?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Palette.Warn) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Предупреждения на телефоне", color = Palette.Text, modifier = Modifier.weight(1f))
+                Switch(checked = watch.phoneAlerts, onCheckedChange = vm::setPhoneAlerts)
+            }
+            val blocked = watch.phoneAlerts && !watch.alertsAvailable
+            Text(
+                if (blocked) "Android блокирует предупреждения. Проверьте разрешение на уведомления и канал «Тревоги устройства»."
+                else "Низкий заряд и ошибка SD по данным маячка. Сигналы самого прибора от этой настройки не зависят.",
+                style = MaterialTheme.typography.labelMedium, color = if (blocked) Palette.Warn else Palette.TextDim,
             )
         }
         if (!available) {
@@ -82,7 +101,7 @@ internal fun WatchPanel(vm: AppViewModel, onGuide: () -> Unit) {
         }
         Spacer(Modifier.height(8.dp))
         OutlinedButton(onClick = onGuide, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(2.dp)) {
-            Text("Настроить телефон, чтобы фон не убивался")
+            Text("Настройки фоновой работы")
         }
     }
 }
@@ -130,7 +149,7 @@ internal fun XosGuide(contentPadding: PaddingValues, onClose: () -> Unit) {
         )
         GuideStep(
             n = 1, done = notifOk, title = "Разрешить уведомления",
-            text = "Иначе тревоги (подмена GPS, низкий заряд) не покажутся.",
+            text = "Для сводки и выбранных предупреждений о заряде и карте SD.",
             button = "Открыть уведомления",
         ) {
             open(
@@ -140,8 +159,7 @@ internal fun XosGuide(contentPadding: PaddingValues, onClose: () -> Unit) {
         }
         GuideStep(
             n = 2, done = batteryOk, title = "Батарея: без ограничений",
-            text = "Разрешить работать в фоне без оптимизации батареи. Телефон сам почти не тратит заряд: " +
-                "поиск маячков делает Bluetooth-чип.",
+            text = "Если телефон прерывает наблюдение, разрешите работу в фоне. Расход заряда может увеличиться.",
             button = "Снять ограничение",
         ) {
             @Suppress("BatteryLife")

@@ -1,0 +1,235 @@
+package com.vabugeode.app.watch
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.os.Looper
+import com.vabugeode.app.data.SharedLinkPrefs
+import com.vabugeode.app.data.Source
+import com.vabugeode.app.protocol.BeaconMsg
+import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.transport.FoundGadget
+import com.vabugeode.app.transport.GadgetScanner
+import kotlinx.coroutines.flow.MutableStateFlow
+import org.junit.Assert.*
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class WatchServiceTest {
+    private val app = RuntimeEnvironment.getApplication()
+    private val link = SharedLinkPrefs(app)
+    private val manager = app.getSystemService(NotificationManager::class.java)
+    private val a = "AA:BB:CC:DD:EE:01"
+    private val b = "AA:BB:CC:DD:EE:02"
+    private val screen = object : GadgetScanner {
+        override val found = MutableStateFlow<Map<String, FoundGadget>>(emptyMap())
+        override val scanning = MutableStateFlow(true)
+        override val error = MutableStateFlow<String?>(null)
+        override fun start() = error("service started a borrowed scanner")
+        override fun stop() = error("service stopped a borrowed scanner")
+    }
+
+    private fun prepare() {
+        link.gadgetId = a
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.POST_NOTIFICATIONS)
+        shadowOf(manager).setNotificationsEnabled(true)
+        shadowOf(app.getSystemService(BluetoothManager::class.java).adapter).setEnabled(true)
+        WatchPrefs(app).apply { enabled = true; phoneAlerts = true }
+    }
+
+    private fun emit(id: String, time: Long, mask: Int = Proto.AL_SD_ERROR) {
+        val beacon = BeaconMsg(1, 0, mask, null, 80, 7, null, 0, 1, 0)
+        screen.found.value += id to FoundGadget(id, "test", -60, beacon, time)
+        shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    private fun withService(body: (WatchService) -> Unit) {
+        // Инициализировать SQLite до фоновой записи AppLog при смене SDK в Robolectric.
+        com.vabugeode.app.store.StoreDb.get(app).openHelper.writableDatabase
+        val controller = Robolectric.buildService(WatchService::class.java).create()
+        try {
+            body(controller.get())
+        } finally {
+            controller.destroy()
+        }
+    }
+
+    @Test fun disabledByDefaultAndLateRestartCannotEnableListening() {
+        link.gadgetId = a
+        WatchService.sync(app, screen)
+        assertNull(shadowOf(app).nextStartedService)
+        assertFalse(WatchPrefs(app).enabled)
+        withService {
+            assertEquals(Service.START_NOT_STICKY, it.onStartCommand(null, 0, 1))
+            assertFalse(WatchService.state.value.enabled)
+        }
+        WatchPrefs(app).enabled = true
+        assertFalse(WatchPrefs(app).phoneAlerts)
+    }
+
+    @Test fun existingOptInIsRetainedAndLegacyGlobalMaskIsIgnored() {
+        link.gadgetId = a
+        app.getSharedPreferences("watch", Context.MODE_PRIVATE).edit()
+            .putBoolean("enabled", true).putInt("notified", Proto.AL_SD_ERROR).apply()
+        val prefs = WatchPrefs(app)
+        assertTrue(prefs.phoneAlerts)
+        assertEquals(0, prefs.notifiedAlerts)
+        prefs.phoneAlerts = false
+        prefs.processAlerts(Proto.AL_SD_ERROR) { fail("alerts switched off"); true }
+        assertEquals(0, prefs.notifiedAlerts)
+    }
+
+    @Test fun failedDeliveryDoesNotConsumeAnAlertAndEachBitRearmsIndependently() {
+        prepare()
+        val prefs = WatchPrefs(app)
+        val both = Proto.AL_SD_ERROR or Proto.AL_LOW_BATT
+        prefs.processAlerts(both) { false }
+        assertEquals(0, prefs.notifiedAlerts)
+        val posted = mutableListOf<Int>()
+        for (mask in listOf(both, both, Proto.AL_LOW_BATT, both, 0, Proto.AL_SPOOF, Proto.AL_SD_ERROR)) {
+            prefs.processAlerts(mask) { posted.add(it) }
+        }
+        assertEquals(listOf(both, Proto.AL_SD_ERROR, Proto.AL_SD_ERROR), posted)
+        link.gadgetId = b
+        assertEquals(0, WatchPrefs(app).notifiedAlerts)
+    }
+
+    @Config(sdk = [34, 35])
+    @Test fun permissionIsCheckedAtLaunchAndAgainByTheService() {
+        prepare()
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_SCAN)
+        WatchService.sync(app, screen)
+        assertNull(shadowOf(app).nextStartedService)
+        assertNotNull(WatchService.state.value.problem)
+        assertTrue(WatchPrefs(app).enabled)
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN)
+        WatchService.sync(app, screen)
+        assertNotNull(shadowOf(app).nextStartedService)
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        withService {
+            assertEquals(Service.START_NOT_STICKY, it.onStartCommand(Intent(), 0, 1))
+            assertNull(WatchService.state.value.runningId)
+            assertNotNull(WatchService.state.value.problem)
+        }
+    }
+
+    @Test fun rejectedStartDoesNotCrashOrPretendTheServiceIsRunning() {
+        prepare()
+        val denied = object : android.content.ContextWrapper(app) {
+            override fun startForegroundService(service: Intent): android.content.ComponentName =
+                throw SecurityException("permission changed")
+        }
+        WatchService.sync(denied, screen)
+        assertTrue(WatchService.state.value.enabled)
+        assertNotNull(WatchService.state.value.problem)
+        assertNull(WatchService.state.value.runningId)
+        assertEquals(0, screen.found.subscriptionCount.value)
+    }
+
+    @Test fun switchDropsOldCollectorAndForgetStopsObservation() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            assertEquals(Service.START_STICKY, service.onStartCommand(Intent(), 0, 1))
+            emit(a, 1)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+            assertEquals(1, screen.found.subscriptionCount.value)
+            link.gadgetId = b
+            WatchService.sync(app, screen)
+            emit(a, 2, 0)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app, a).notifiedAlerts)
+            assertEquals(b, WatchService.state.value.runningId)
+            assertEquals(0, WatchPrefs(app).notifiedAlerts)
+            assertEquals(1, screen.found.subscriptionCount.value)
+            emit(b, 1)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+            link.gadgetId = null
+            WatchService.sync(app, screen)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(0, screen.found.subscriptionCount.value)
+            assertFalse(WatchPrefs(app).enabled)
+            assertFalse(WatchService.state.value.enabled)
+        }
+    }
+
+    @Test fun oneFilteredScanOnlyInBackgroundAndNoneInDemo() {
+        prepare()
+        val scanner = shadowOf(app.getSystemService(BluetoothManager::class.java).adapter.bluetoothLeScanner)
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            assertTrue(scanner.scanCallbacks.isEmpty())
+            WatchService.background()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(1, scanner.scanCallbacks.size)
+            assertEquals(a, scanner.activeScans.single().scanFilters().single().deviceAddress)
+            assertEquals(0, screen.found.subscriptionCount.value)
+            WatchService.sync(app, screen)
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(scanner.scanCallbacks.isEmpty())
+            link.source = Source.EMULATOR
+            WatchService.sync(app, screen)
+            WatchService.background()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(scanner.scanCallbacks.isEmpty())
+            assertFalse(WatchService.state.value.enabled)
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 2))
+        }
+    }
+
+    @Test fun notificationStopUpdatesLiveSwitchAndPreventsStickyRestart() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            val summary = shadowOf(manager).allNotifications.single()
+            val stop = shadowOf(summary.actions.single().actionIntent).savedIntent
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(stop, 0, 2))
+            assertFalse(WatchService.state.value.enabled)
+            assertFalse(WatchPrefs(app).enabled)
+            assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 3))
+        }
+    }
+
+    @Test fun blockedNotificationsAreRetriedAfterPermissionReturns() {
+        prepare()
+        shadowOf(manager).setNotificationsEnabled(false)
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1)
+            assertFalse(WatchService.state.value.alertsAvailable)
+            assertEquals(0, WatchPrefs(app).notifiedAlerts)
+            shadowOf(manager).setNotificationsEnabled(true)
+            WatchService.sync(app, screen)
+            emit(a, 2)
+            assertTrue(WatchService.state.value.alertsAvailable)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+            assertEquals(1, shadowOf(manager).allNotifications.count { it.channelId == WatchService.CH_ALERTS })
+        }
+    }
+
+    @Test fun blockedAlertsChannelDoesNotCountAsDelivered() {
+        prepare()
+        manager.createNotificationChannel(NotificationChannel(WatchService.CH_ALERTS, "test", NotificationManager.IMPORTANCE_NONE))
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1)
+            assertFalse(WatchService.state.value.alertsAvailable)
+            assertEquals(0, WatchPrefs(app).notifiedAlerts)
+        }
+    }
+}

@@ -157,7 +157,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val gadgetIssue = issues.firstOrNull()
     val gadgetColor = if (link == LinkState.CONNECTED && fresh) gadgetIssue?.color ?: Palette.Good else null
     var gadgetRequest by rememberSaveable { mutableIntStateOf(0) }
-    val permissions = rememberAppPermissions(vm.link::restartScan)
+    val permissions = rememberAppPermissions { vm.link.restartScan(); vm.refreshWatch() }
 
     fun toast(text: String) {
         scope.launch {
@@ -176,7 +176,8 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
             when (e) {
                 androidx.lifecycle.Lifecycle.Event.ON_START -> vm.link.setForeground(true)
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.link.setForeground(false)
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.refreshWatch()
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.background()
                 else -> {}
             }
         }
@@ -184,7 +185,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         onDispose {
             lifecycle.removeObserver(obs)
             if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-                vm.link.setForeground(false)
+                vm.background()
             }
         }
     }

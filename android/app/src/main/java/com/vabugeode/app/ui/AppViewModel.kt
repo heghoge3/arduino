@@ -16,7 +16,7 @@ import com.vabugeode.app.data.Source
 import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.store.GadgetRow
 import com.vabugeode.app.store.StoreDb
-import com.vabugeode.app.store.saveBeacon
+import com.vabugeode.app.data.rememberBeacon
 import com.vabugeode.app.watch.WatchPrefs
 import com.vabugeode.app.watch.WatchService
 import kotlinx.coroutines.Dispatchers
@@ -177,6 +177,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         virtualTransport = virtualTransport,
         bleScanner = { bleScanner ?: BleScanner(app, viewModelScope).also { bleScanner = it } },
         bleTransport = { id, name -> BleTransport(app, viewModelScope, id, name) },
+        selectionChanged = { WatchService.sync(app, it) },
     )
 
     private val achievementStride = pdrSettings.map {it.strideCm/100.0}
@@ -205,8 +206,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         .flatMapLatest { id -> id?.let { dao.gadgetFlow(it) } ?: flowOf(null) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
-    /** Фоновое наблюдение включено */
-    val watchEnabled = MutableStateFlow(WatchPrefs(app).enabled)
+    internal val watchState = WatchService.state
 
     /** Подробный журнал (отладка): гаджет пишет больше и чаще, приложение — тоже */
     val debugLog = MutableStateFlow(app.getSharedPreferences("diag", 0).getBoolean("debug", true))
@@ -264,12 +264,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.phonePosition = { PhoneLocation.last(app, repo.blacklist.value, maxAgeMs = 30_000, maxAccuracyM = 1000f) }
         // Маячки, услышанные с открытым приложением, тоже запоминаем для «где гаджет»
         viewModelScope.launch {
-            var lastMs = 0L
             link.lastBeacon.collect { g ->
-                if (g == null || g.seenAtMs == lastMs) return@collect
-                lastMs = g.seenAtMs
-                val pos = PhoneLocation.last(app, maxAgeMs = 5 * 60_000)
-                launch(Dispatchers.IO) { dao.saveBeacon(g.id, Codec.encodeBeacon(g.beacon), g.seenAtMs, pos?.lat, pos?.lon, pos?.accuracyM) }
+                if (g != null) launch(Dispatchers.IO) { dao.rememberBeacon(app, g) }
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -279,8 +275,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 prefs.edit().putBoolean("seeded", true).apply()
             }
         }
-        // Наблюдение было включено — убедиться, что сервис работает (XOS мог его убить)
-        if (watchEnabled.value && link.source.value == Source.GADGET && link.selectedId.value != null) WatchService.start(app)
     }
 
     // ---- Походы ----
@@ -336,7 +330,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun newHike() {
         if (repo.hikeBusy.value) return
-        if (repo.currentTransport.key == VIRTUAL_ID) { viewModelScope.launch {repo.changeHike(com.vabugeode.app.protocol.HikeStateMsg.START)}; return }
+        if (repo.currentTransport.key == VIRTUAL_ID) {
+            viewModelScope.launch { repo.changeHike(com.vabugeode.app.protocol.HikeStateMsg.START) }
+            return
+        }
         val hike = repo.hikeStartMs.value?.div(1000) ?: return
         viewModelScope.launch { repo.manageHike(hike, delete = false) }
     }
@@ -396,10 +393,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    fun refreshWatch() = WatchService.sync(getApplication<Application>(), link.scanner.value)
+
+    fun background() {
+        link.setForeground(false)
+        WatchService.background()
+    }
+
     fun setWatch(on: Boolean) {
-        val app = getApplication<Application>()
-        if (on) WatchService.start(app) else WatchService.stop(app)
-        watchEnabled.value = on
+        WatchPrefs(getApplication<Application>()).enabled = on
+        refreshWatch()
+    }
+
+    fun setPhoneAlerts(on: Boolean) {
+        WatchPrefs(getApplication<Application>()).phoneAlerts = on
+        refreshWatch()
     }
 
     /**
