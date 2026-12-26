@@ -266,8 +266,9 @@ private fun CompactHikeHeader(
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 308.dp
-        val stacked = maxWidth / LocalDensity.current.fontScale < 280.dp ||
-            title.length > 16 || (subtitle != null && (onOpenGadget != null || narrow))
+        val available = maxWidth / LocalDensity.current.fontScale
+        val stacked = available < 280.dp || (title.length > 16 && (available < 320.dp || onPause == null)) ||
+            (subtitle != null && (onOpenGadget != null || narrow))
         val actionSize = if (stacked) Modifier.fillMaxWidth() else Modifier.widthIn(max = maxWidth * .54f)
 
         @Composable

@@ -63,21 +63,35 @@ private fun gpsDistance(from: TrackPoint, to: TrackPoint): Double? {
     return meters.takeIf { hdop in 0.0..25.4 && it > maxOf(5.0, hdop * 3) }
 }
 
-/** Average over measured motion, including GPS segments without step data. */
-internal fun averageMovingKmh(track: List<TrackPoint>, start: Long, end: Long, strideMeters: Double): Double? {
+/** Null means an unmeasured interval. Zero needs evidence of a stop, just as in the hike review. */
+internal fun recordedMeters(a: TrackPoint, b: TrackPoint, stride: Double, hasSteps: Boolean): Double? {
+    if (!continuousForPace(a, b)) return null
+    val meters = movingSampleMeters(a, b, stride)
+    if (meters > 0 || hasSteps) return meters
+    val stationary = a.src == PositionSource.GPS && b.src == PositionSource.GPS &&
+        a.isRoutePoint() && b.isRoutePoint() && a.speedKmh in 0.0..<1.0 && b.speedKmh in 0.0..<1.0
+    return if (stationary) 0.0 else null
+}
+
+/** Single pass for the Home summary and average speed, without constructing a full review. */
+internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, strideMeters: Double): HikeActivity {
     val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
+    val hasSteps = track.any { it.steps > 0 }
     var distance = 0.0
     var movingMs = 0L
+    var stoppedMs = 0L
     for (i in 1 until track.size) {
         val a = track[i - 1]
         val b = track[i]
-        if (a.tsUtcMs < start || b.tsUtcMs > end || !continuousForPace(a, b)) continue
-        val meters = movingSampleMeters(a, b, stride)
-        if (meters <= 0) continue
-        distance += meters
-        movingMs += b.tsUtcMs - a.tsUtcMs
+        val duration = minOf(b.tsUtcMs, end) - maxOf(a.tsUtcMs, start)
+        if (duration <= 0) continue
+        val meters = recordedMeters(a, b, stride, hasSteps) ?: continue
+        if (meters > 0) {
+            movingMs += duration
+            distance += meters * duration / (b.tsUtcMs - a.tsUtcMs)
+        } else stoppedMs += duration
     }
-    return if (movingMs > 0) distance * 3600 / movingMs else null
+    return HikeActivity(movingMs, stoppedMs, distance)
 }
 
 /** Latest continuous minute, with at least fifteen seconds of samples. */

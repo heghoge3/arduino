@@ -33,6 +33,7 @@ import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsSelected
@@ -823,7 +824,11 @@ class ScreenshotTest {
         demo.restart(historyMin = 88, live = false)
         org.junit.Assert.assertTrue(demo.checkpoint())
         compose.mainClock.autoAdvance = false
+        // Room is shared across Robolectric cases. Do not mix the previous hike with this checkpoint.
+        runBlocking(Dispatchers.IO) { StoreDb.get(app).clearAllTables() }
+        app.getSharedPreferences("demo", 0).edit().putBoolean("seeded", true).commit()
         val vm = AppViewModel(app)
+        org.junit.Assert.assertEquals(demo.hikeStartUtcSec, vm.demo.hikeStartUtcSec)
         compose.setContent {
             val density = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(
@@ -835,6 +840,7 @@ class ScreenshotTest {
             ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
             compose.mainClock.advanceTimeBy(16)
             vm.repo.link.value == LinkState.CONNECTED && vm.repo.statusFresh.value && vm.repo.lifecycleFresh.value &&
+                vm.repo.hikeStartMs.value == demo.hikeStartUtcSec * 1_000 &&
                 vm.repo.track.value.isNotEmpty() && !vm.repo.stats.value.syncing
         }
         org.junit.Assert.assertEquals(demo.hikeStartUtcSec * 1_000, vm.repo.hikeStartMs.value)
@@ -888,6 +894,37 @@ class ScreenshotTest {
         compose.onNodeWithTag("finish-hike-confirm").assertIsDisplayed()
     }
 
+    private fun assertMotionAboveNavigation() {
+        val summary = compose.onNodeWithTag("home-motion-summary").assertIsDisplayed().getUnclippedBoundsInRoot()
+        val navigation = compose.onNodeWithText("Главная").getUnclippedBoundsInRoot()
+        org.junit.Assert.assertTrue("Сводка движения $summary должна быть выше меню $navigation",
+            summary.bottom < navigation.top)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun homePowerReportsChargeAndHandlesMissingEstimate() {
+        val vm = activeHome()
+        val status = checkNotNull(vm.repo.status.value)
+        val power = status.power
+        capture("home-medium")
+        assertMotionAboveNavigation()
+        compose.onNodeWithText(Fmt.batteryRunTime(power)).assertIsDisplayed()
+        compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(charging = true)) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Заряжается").assertIsDisplayed()
+        compose.onNodeWithText("до разряда", substring = true).assertDoesNotExist()
+        capture("home-power-charging")
+        compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(hoursLeft = Double.NaN)) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Время неизвестно").assertIsDisplayed()
+        compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(voltage = Double.NaN)) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Заряд неизвестен").assertIsDisplayed()
+        compose.onNodeWithText("до разряда", substring = true).assertDoesNotExist()
+        capture("home-power-unknown")
+    }
+
     @Test
     @Config(qualifiers = "w393dp-h873dp-xhdpi")
     fun homeOpensSensorChartAndKeepsContext() {
@@ -925,25 +962,38 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
         shot("home-console-live")
+        assertMotionAboveNavigation()
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
-        compose.onNodeWithText("HDOP", substring = true).assertDoesNotExist()
-        compose.onNodeWithTag("home-device-readings").performClick()
+        val current = checkNotNull(vm.repo.status.value)
+        val gps = compose.onNodeWithTag("home-gps").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val battery = compose.onNodeWithTag("home-battery").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(gps.bottom <= battery.top)
+        compose.onNodeWithText("HDOP ", substring = true).assertIsDisplayed()
+        compose.onNodeWithText(Fmt.batteryRunTime(current.power)).assertIsDisplayed()
+        compose.onNodeWithTag("home-motion-summary").assertIsDisplayed()
+        compose.onNodeWithTag("home-gps").performClick()
         compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("HDOP", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Чем ниже HDOP", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("График заряда →").assertDoesNotExist()
+        compose.onNodeWithTag("home-battery").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("График заряда →").assertIsDisplayed()
         capture("home-device-open")
+        compose.onNodeWithTag("home-gps").performClick()
+        compose.mainClock.advanceTimeBy(300)
         captureFinishSheet("home-finish-sheet")
         val healthy = checkNotNull(vm.repo.status.value)
         compose.runOnIdle { vm.repo.status.value = healthy.copy(gps = healthy.gps.copy(uncertain = true)) }
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("GPS: позиция проверяется").assertIsDisplayed()
-        compose.onNodeWithText("HDOP —").assertIsDisplayed()
+        compose.onNodeWithText("HDOP ", substring = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Уровень сигнала недоступен").assertIsDisplayed()
         capture("home-gps-checking")
         compose.runOnIdle { vm.repo.status.value = healthy.copy(gps = healthy.gps.copy(fix = GpsFix.SEARCHING)) }
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("GPS: ищет спутники").assertIsDisplayed()
-        compose.onNodeWithText("HDOP —").assertIsDisplayed()
+        compose.onNodeWithText("HDOP ", substring = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Уровень сигнала недоступен").assertIsDisplayed()
         capture("home-gps-searching")
         compose.runOnIdle {
@@ -961,7 +1011,7 @@ class ScreenshotTest {
         compose.onNodeWithText("Заряд 12 % →").assertIsDisplayed()
         compose.onNodeWithContentDescription("Предупреждение устройства").assertExists()
         compose.onNodeWithText("Заряд: 12 %").assertIsDisplayed()
-        compose.onNodeWithTag("home-device-readings").performClick()
+        compose.onNodeWithTag("home-battery").performClick()
         compose.mainClock.advanceTimeBy(300)
         capture("home-gadget-warning")
         compose.runOnIdle { vm.repo.status.value = healthy }
@@ -1021,7 +1071,9 @@ class ScreenshotTest {
         compose.onNodeWithText("SD недоступна →").assertDoesNotExist()
         compose.onNodeWithText("Переподключаемся…").assertIsDisplayed()
         compose.onNodeWithText("ДЕМО").assertIsDisplayed()
-        compose.onNodeWithText("GPS —").assertIsDisplayed()
+        compose.onNodeWithText("GPS: нет данных").assertIsDisplayed()
+        compose.onNodeWithText("Последний заряд:", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("до разряда", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Заряд 12 % →").assertDoesNotExist()
     }
 
@@ -1041,6 +1093,7 @@ class ScreenshotTest {
         }
         compose.mainClock.advanceTimeBy(500)
         if (mode == PowerMode.CAMP) {
+            assertMotionAboveNavigation()
             compose.onNodeWithText("Стоянка · запись идёт").assertIsDisplayed()
             compose.onNodeWithText("На стоянке").assertIsDisplayed()
             compose.onNodeWithText("Темп за ", substring = true).assertDoesNotExist()
@@ -1485,10 +1538,10 @@ class ScreenshotTest {
         shot(name)
         compose.onNodeWithText("Поход завершён").assertIsDisplayed()
         compose.onNodeWithText("GPS: выключен").assertIsDisplayed()
-        compose.onNodeWithTag("home-device-readings").performClick()
+        compose.onNodeWithTag("home-gps").performClick()
         compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("GPS: выключен — поход завершён").assertIsDisplayed()
-        compose.onNodeWithTag("home-device-readings").performClick()
+        compose.onNodeWithText("GPS выключен после завершения похода.").assertIsDisplayed()
+        compose.onNodeWithTag("home-gps").performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText(Fmt.dateTime(demo.stateMessage().endedAt * 1000)).assertIsDisplayed()
         compose.onNodeWithText("Начать поход").assertIsEnabled().assertIsDisplayed().performClick()

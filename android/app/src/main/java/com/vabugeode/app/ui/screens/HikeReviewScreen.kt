@@ -265,7 +265,7 @@ private fun reviewReading(vararg parts: Pair<String, String>) = buildAnnotatedSt
 }
 
 @Composable
-private fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifier) {
+internal fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifier) {
     Row(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.Outline)) {
         if (activity.movingMs > 0) Box(Modifier.weight(activity.movingMs.toFloat()).height(8.dp).background(Palette.Geo))
         if (activity.stoppedMs > 0) Box(Modifier.weight(activity.stoppedMs.toFloat()).height(8.dp).background(Palette.Warn))

@@ -177,19 +177,15 @@ internal fun reviewHike(
         val from = track[i - 1]
         val to = track[i]
         if (from.isRoutePoint()) lastPosition = from
-        val continuous = continuousForPace(from, to)
-        val meters = if (continuous) movingSampleMeters(from, to, stride) else 0.0
-        val stationary = continuous && meters == 0.0 &&
-            (hasSteps || (from.src == PositionSource.GPS && to.src == PositionSource.GPS &&
-                from.isRoutePoint() && to.isRoutePoint() && from.speedKmh in 0.0..<1.0 && to.speedKmh in 0.0..<1.0))
+        val meters = recordedMeters(from, to, stride, hasSteps)
         val a = maxOf(from.tsUtcMs, startMs)
         val b = minOf(to.tsUtcMs, endMs)
-        if (b <= a || meters <= 0 && !stationary) {
+        if (b <= a || meters == null) {
             finishStop()
             continue
         }
         samples += ActivitySample(a, b, meters * (b - a) / (to.tsUtcMs - from.tsUtcMs))
-        if (!stationary) {
+        if (meters > 0) {
             finishStop()
             continue
         }
