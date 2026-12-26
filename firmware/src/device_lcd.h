@@ -35,6 +35,7 @@ inline const char* label(Page p) {
     case Page::Battery: return "Питание";
     case Page::Phone: return "Телефон";
     case Page::Checks: return "Проверка";
+    case Page::Settings: return "Настройки";
     case Page::Start: return "Начать поход";
     case Page::Finish: return "Завершить поход";
     case Page::Resume: return "Продолжить поход";
@@ -99,6 +100,12 @@ inline void icon(U8G2& d, int x, int y, Page p) {
       d.drawFrame(x,y+2,10,7); d.drawVLine(x+10,y+4,3); d.drawBox(x+2,y+4,4,3); break;
     case Page::Phone:
       d.drawRFrame(x+2,y,7,11,2); d.drawHLine(x+4,y+8,3); break;
+    case Page::Settings:
+      for (int j=0;j<3;++j) {
+        d.drawHLine(x,y+1+4*j,11);
+        d.drawBox(x+(j==1 ? 6 : 2),y+4*j,3,3);
+      }
+      break;
     case Page::Checks:
       d.drawLine(x,y+5,x+3,y+8); d.drawLine(x+3,y+8,x+10,y+1); break;
     case Page::List:
@@ -199,8 +206,8 @@ inline void home(U8G2& d) {
   d.drawStr(0,42,b);
   d.drawVLine(72,17,29);
   normal(d);
-  if (N.env.ok && isfinite(N.env.tempCorr)) snprintf(b,sizeof(b),"%.1f C",N.env.tempCorr);
-  else snprintf(b,sizeof(b),"-- C");
+  if (N.env.ok && isfinite(N.env.tempCorr)) snprintf(b,sizeof(b),"%.1f %c",options::temperature(N.env.tempCorr,S.tempUnit),S.tempUnit ? 'F' : 'C');
+  else snprintf(b,sizeof(b),"-- %c",S.tempUnit ? 'F' : 'C');
   right(d,27,b);
   d.drawCircle(119,20,1);
   small(d);
@@ -251,9 +258,9 @@ inline void weather(U8G2& d) {
   head(d,"ПОГОДА",measurementsPaused() ? "Пауза" : nullptr);
   if (!N.env.ok) { normal(d); center(d,34,"Нет данных датчика"); return; }
   char b[40];
-  if (isfinite(N.env.tempCorr)) snprintf(b,sizeof(b),"%.1f",N.env.tempCorr);
+  if (isfinite(N.env.tempCorr)) snprintf(b,sizeof(b),"%.1f",options::temperature(N.env.tempCorr,S.tempUnit));
   else snprintf(b,sizeof(b),"--");
-  big(d,b," C");
+  big(d,b,S.tempUnit ? " F" : " C");
   d.setFont(u8g2_font_10x20_t_cyrillic);
   d.drawCircle(d.getUTF8Width(b)+5,25,1);
   if (isfinite(N.env.hum)) {
@@ -262,10 +269,10 @@ inline void weather(U8G2& d) {
   }
   small(d);
   if (isfinite(N.env.pressHpa)) {
-    snprintf(b,sizeof(b),"%.0f гПа",N.env.pressHpa);
+    snprintf(b,sizeof(b),"%.0f %s",options::pressure(N.env.pressHpa,S.pressureUnit),S.pressureUnit ? "мм рт.ст." : "гПа");
     d.drawUTF8(0,46,b);
   }
-  if (isfinite(N.trend3h) && P.pressHistN>=13) snprintf(b,sizeof(b),"%+.1f за 3 ч",N.trend3h);
+  if (isfinite(N.trend3h) && P.pressHistN>=13) snprintf(b,sizeof(b),"%+.1f за 3 ч",options::pressure(N.trend3h,S.pressureUnit));
   else snprintf(b,sizeof(b),"Коплю тренд");
   right(d,46,b);
 }
@@ -405,7 +412,7 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
     case Page::Path: path(d); break;
     case Page::Track: case Page::Target: case Page::Return: {
       const auto& track=navigationTrack();
-      navlcd::draw(d,m.page,track,freshGps());
+      navlcd::draw(d,m.page,track,freshGps(),m.zoom);
       break;
     }
     case Page::Weather: weather(d); break;

@@ -61,8 +61,13 @@ inline Guidance guidance(Direction direct,float heading) {
 struct Pixel { int x,y; };
 class Overview {
  public:
-  Overview(const Track& track,Coordinate origin,const Coordinate* goal,bool banner);
+  Overview(const Track& track,Coordinate origin,const Coordinate* goal,bool banner,uint8_t zoom=1);
   Pixel pixel(Coordinate p) const;
+  // Clip before converting signed coordinates to the LCD library's uint8_t.
+  bool clip(Pixel& a,Pixel& b) const;
+  bool visible(Pixel p,int margin=0) const {
+    return p.x>=22+margin && p.x<=127-margin && p.y>=top_+margin && p.y<=49-margin;
+  }
   double metresPerPixel() const { return scale_; }
   bool goalVisible() const { return includeGoal_; }
  private:
@@ -70,7 +75,7 @@ class Overview {
   double east(Coordinate p) const;
   double north(Coordinate p) const;
   double longitudeScale_,midX_,midY_,scale_;
-  int centerY_;
+  int centerY_,top_;
   bool includeGoal_=false;
 };
 } // namespace navigation

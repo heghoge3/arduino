@@ -27,6 +27,11 @@ class Controls {
     }
   }
 
+  void setTimeout(uint32_t timeout) { timeout_=timeout; }
+  // Measure from the first stable edge, before debounce and LCD startup.
+  uint32_t wakeDelay(uint32_t now) const {
+    return now-(a_.down ? a_.changedAt : b_.changedAt);
+  }
   void show(uint32_t now) { active_ = display_; lastActivity_ = now; }
   void hide() { active_ = false; }
   bool active() const { return active_; }

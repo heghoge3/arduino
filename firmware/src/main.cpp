@@ -119,6 +119,7 @@ void loadSettings() {
   g_prefs.begin("vabu", false);
   if (!readTarget("navNext", g_pendingTarget)) g_pendingTarget = {};
   if (!readTarget("navActive", g_activeTarget)) g_activeTarget = {};
+  options::loadLocal(g_prefs,S);
   S.gpsMode = g_prefs.getUChar("gm", logic::GPS_ALWAYS);
   S.gpsPulseS = g_prefs.getUShort("gp", DEF_GPS_PULSE_S);
   S.beaconS = g_prefs.getUShort("bs", DEF_BEACON_S);
@@ -1571,6 +1572,10 @@ void secondTick(uint32_t elapsedMs) {
       N.fix && N.src == 1 && !N.spoof && gps::fixFresh();
   bool wantGps = logFixWindow || fixAtDeadline || (P.recording && (P.power.gpsContinuous((logic::GpsMode)S.gpsMode) ||
       (P.power.gpsPulsed((logic::GpsMode)S.gpsMode) && P.pulse.update(N.now, N.fix, newFixThisSecond))));
+  // Temporary request only while looking at live navigation. The power
+  // policy and the console override still take priority.
+  if (ui::navigationVisible() && H.phase==hike::ACTIVE && P.recording &&
+      !P.power.low() && !P.power.critical() && !ota::exclusive()) wantGps=true;
   wantGps = g_consoleGps.wanted(wantGps, P.power.critical(), ms);
   if (!wantGps) P.pulse.stop();
   gps::power(wantGps);
@@ -2010,7 +2015,7 @@ bool serviceSliderOff(uint32_t ms){
     g_sliderHoldReleased=powergate::releaseSliderHold();
   if(g_sliderOff.state()==poweroff::State::Failed){
     const bool visible=ui::screenActive();
-    ui::poll(true); // Keep the 15 s timer and wake; no hike/menu commands in OFF.
+    ui::poll(true); // Keep the configured timer and wake; no hike/menu commands in OFF.
     if(!visible&&ui::screenActive())ui::splash("Ошибка сохранения");
   }
   // USB/backfeed can leave the CPU on after releasing HOLD. Never continue recording.
@@ -2088,6 +2093,24 @@ void logBoot(Preferences& prefs) {
        (unsigned long)d.getULong("r9", 0));
   d.end();
   (void)prefs;
+}
+
+bool saveDeviceOption(options::Item item,uint16_t value) {
+  if (!options::save(g_prefs,S,item,value)) return false;
+  using options::Item;
+  if (item==Item::Gps || item==Item::Pulse) {
+    P.pulse=logic::GpsPulse{};
+    applySettings();
+    if (radio::connected()) sendInfo();
+  } else if (item==Item::Moving || item==Item::Camp) {
+    applySettings();
+    // Never postpone an already due sample. A shorter interval takes effect
+    // without waiting for the old, potentially much later, deadline.
+    if (H.phase==hike::ACTIVE && P.recording &&
+        int32_t(P.nextLogAt-N.now)>P.power.logIntervalS())
+      P.nextLogAt=N.now+P.power.logIntervalS();
+  }
+  return true;
 }
 
 const navigation::Track& navigationTrack() {

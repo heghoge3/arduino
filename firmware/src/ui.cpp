@@ -1,6 +1,8 @@
 #include "ui.h"
 
 #include <Arduino.h>
+#include <soc/esp32s3/rtc.h>
+#include <esp_timer.h>
 #include <string.h>
 #include <U8g2lib.h>
 
@@ -17,6 +19,8 @@
 #include "power.h"
 #include "radio.h"
 #include "hike_menu.h"
+#include "screen_return.h"
+#include "options_lcd.h"
 
 namespace ui {
 
@@ -94,12 +98,22 @@ char g_pendingSplash[64]{};
 screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
 using hike::Page;
 hike::Menu g_menu;
+options::Editor editor;
+RTC_DATA_ATTR hike::ScreenReturn bookmark;
+uint64_t rtcMs() { return esp_rtc_get_time_us()/1000; }
+
+void openPageSensors() {
+  if (g_menu.navigationPage()) (void)navigationTrack();
+  if (g_menu.page==Page::Compass || (g_menu.navigationPage() && H.phase==hike::ACTIVE))
+    compassusb::openPage(measurementsPaused());
+}
 uint32_t g_revision=0, g_phase=0, g_progressAt=0;
 bool g_recording=false, g_splashVisible=false;
 compasspage::View g_compassFrame;
 uint32_t g_compassDrawAt=0;
 
 void resetMenu() {
+  editor.cancel();
   if (g_menu.usesCompass()) compassusb::closePage();
   g_menu.home();
   if (H.phase==hike::RECOVERY) g_menu.page=Page::Hike;
@@ -134,7 +148,12 @@ const Step P_FIND[] = {{200, 300, 40, 0, 40}, {200, 300, 40, 0, 40}, {200, 300, 
 const Step P_WINDOW[] = {{60, 100, 0, 0, 50}, {60, 0, 0, 0, 50}};
 const Step P_ACHIEVEMENT[] = {{60, 60, 0, 15, 25, 1568}, {80, 60, 0, 25, 35, 1976}, {120, 0, 0, 30, 40, 2350}};
 
+bool audiblePattern() {
+  return options::audible(S.sound,g_pattern==P_BATT || g_pattern==P_SPOOF,g_pattern==P_FIND);
+}
+
 void buzzer(bool on, uint16_t hz = BUZZER_TONE_HZ) {
+  if (on && !audiblePattern()) on=false;
 #if BUZZER_ACTIVE
   digitalWrite(PIN_BUZZER, on ? HIGH : LOW);
 #else
@@ -182,11 +201,19 @@ void begin(bool coldBoot, int wakePin) {
   // Display is expected on V2 even if a boot-time probe was deliberately
   // skipped (timer/motion wake), or a previous power-on attempt failed.
   g_displayOk = false;
+  g_controls.setTimeout(S.screenS*1000u);
   g_controls.begin(millis(), true, wakePin == PIN_BTN_A ? Button::A_SHORT :
                    (wakePin == PIN_BTN_B ? Button::B_SHORT : Button::NONE));
   if (coldBoot) g_controls.show(millis());
   g_screenOn = g_controls.active();
   resetMenu();
+  if (coldBoot) bookmark.clear();
+  else if (g_screenOn && powergate::switchOn()) {
+    // EXT1 wakes the CPU at button-down. Exclude startup and LCD settling
+    // from the ten seconds. Timer/motion wake must not consume the bookmark.
+    const uint64_t now=rtcMs(), bootMs=uint64_t(esp_timer_get_time())/1000;
+    bookmark.take(now>=bootMs ? now-bootMs : 0,g_menu,H,P.recording,navigationTarget()!=nullptr);
+  }
   if (g_screenOn) draw();
   else displayPower.off();
 }
@@ -199,7 +226,8 @@ Button poll(bool actionsBlocked) {
   // gesture so an old "resume" can never pause a newly resumed recording.
   const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
   // Do not leave a frozen navigation arrow on screen during an exclusive operation.
-  if (changed || (actionsBlocked && g_menu.navigationPage())) {
+  if (changed || actionsBlocked) bookmark.clear();
+  if (changed || (actionsBlocked && (g_menu.navigationPage() || g_menu.page==Page::Settings))) {
     resetMenu();
     if (g_screenOn && g_displayOk) draw();
   }
@@ -210,12 +238,23 @@ Button poll(bool actionsBlocked) {
                                        actionsBlocked || changed || starting);
   if (g_screenOn != g_controls.active()) {
     g_screenOn=g_controls.active();
-    resetMenu();
-    if (g_screenOn) draw();
-    else {
+    if (g_screenOn) {
+      resetMenu();
+      const uint64_t at=rtcMs(),delayMs=g_controls.wakeDelay(now);
+      bookmark.take(at>=delayMs ? at-delayMs : 0,g_menu,H,P.recording,navigationTarget()!=nullptr);
+      draw();
+    } else {
+      const bool remember=g_displayOk && !actionsBlocked && !g_splashVisible &&
+                          !g_pendingSplash[0] && !compassusb::pageCalibrating();
+      // Put the magnetometer in standby before turning off the LCD rail
+      // on their shared I2C bus.
+      const auto previousPage=g_menu;
+      resetMenu();
+      displayPower.off();
+      if (remember) bookmark.remember(rtcMs(),previousPage,H,P.recording);
+      else bookmark.clear();
       g_pendingSplash[0]=0;
       g_displayOk=false;
-      displayPower.off();
     }
   } else if (g_screenOn && displayPower.probeDue()) {
     draw();
@@ -234,6 +273,23 @@ Button menuButton(Button e) {
   if (!g_screenOn || !g_displayOk || g_splashVisible || e==Button::NONE) return Button::NONE;
   const Page page=g_menu.page;
   const auto phase=static_cast<hike::Phase>(H.phase);
+  if (page==Page::Settings) {
+    using options::Action;
+    switch (editor.input(e,g_menu.selected,S)) {
+      case Action::Save: {
+        const auto item=options::Item(g_menu.selected);
+        editor.result(saveDeviceOption(item,editor.value));
+        g_controls.setTimeout(S.screenS*1000u);
+        if (g_pattern && !audiblePattern()) buzzer(false);
+        break;
+      }
+      case Action::Exit: g_menu.menu(phase); break;
+      case Action::Home: g_menu.home(); break;
+      default: break;
+    }
+    draw();
+    return Button::NONE;
+  }
   if (page==Page::Compass && e!=Button::A_LONG) {
     using compasspage::Action;
     const auto action=g_compassFrame.action(e);
@@ -251,11 +307,8 @@ Button menuButton(Button e) {
   const bool usedCompass=g_menu.usesCompass();
   const Button command=g_menu.input(e,phase);
   if (usedCompass && !g_menu.usesCompass()) compassusb::closePage();
-  if (!usedCompass && g_menu.usesCompass()) {
-    if (g_menu.navigationPage()) (void)navigationTrack(); // warm the SD cache before sampling
-    if (g_menu.page==Page::Compass || H.phase==hike::ACTIVE)
-      compassusb::openPage(measurementsPaused());
-  }
+  if (!usedCompass && g_menu.usesCompass()) openPageSensors();
+  if (g_menu.page==Page::Settings) editor.cancel();
   if (command==Button::NONE) draw();
   return command;
 }
@@ -288,13 +341,16 @@ void play(Sound s) {
 bool busy() { return g_pattern != nullptr; }
 
 void screenOn() {
-  if (!g_screenOn) resetMenu();
+  if (!g_screenOn) { bookmark.clear(); resetMenu(); }
   g_screenOn = true;
   g_controls.show(millis());
   draw();
 }
 
 bool screenActive() { return g_screenOn; }
+bool navigationVisible() {
+  return g_screenOn && g_displayOk && !g_splashVisible && g_menu.navigationPage();
+}
 
 uint8_t lcdAttempts() { return displayPower.attempts(); }
 uint32_t lcdFrames() { return lcdAttempts() ? lcdBackend.frames : 0; }
@@ -323,6 +379,8 @@ void draw(bool periodic) {
   if (!g_screenOn) return;
   if (periodic && g_menu.usesCompass() && millis()-g_compassDrawAt < 400) return;
   if (!ensureLcd()) { g_displayOk = false; compassusb::closePage(); return; }
+  // Restore live readings only once the shared bus is ready after wake.
+  if (!g_displayOk && g_menu.usesCompass()) openPageSensors();
   const bool software = displayPower.state() == lcdpower::State::SoftReady;
   if (g_menu.page==Page::Compass && !g_pendingSplash[0]) {
     g_compassDrawAt = millis();
@@ -338,7 +396,7 @@ void draw(bool periodic) {
   const bool firstFrame=!g_displayOk || g_splashVisible;
   // Compare the actual pixels, including GPS validity and the next key label.
   static uint8_t previous[128*64/8];
-  const bool compare=periodic && !firstFrame && g_menu.navigationPage() && !g_pendingSplash[0];
+  const bool compare=periodic && !firstFrame && (g_menu.navigationPage() || g_menu.page==Page::Settings) && !g_pendingSplash[0];
   if (compare) memcpy(previous,oled.getBufferPtr(),sizeof(previous));
   oled.clearBuffer();
   g_splashVisible=g_pendingSplash[0]!=0;
@@ -346,7 +404,9 @@ void draw(bool periodic) {
     panel::splash(oled,g_pendingSplash);
     g_pendingSplash[0]=0;
   } else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
-  else {
+  else if (g_menu.page==Page::Settings) {
+    optionslcd::draw(oled,g_menu.selected,editor,S);
+  } else {
     g_progressAt=millis();
     if (g_menu.navigationPage()) {
       g_compassDrawAt=g_progressAt;
@@ -375,6 +435,7 @@ void draw(bool periodic) {
 }
 
 void splash(const char* line2) {
+  bookmark.clear();
   resetMenu();
   // Copy the text because the actual frame may follow the delayed probe.
   strlcpy(g_pendingSplash, line2, sizeof(g_pendingSplash));
@@ -384,6 +445,7 @@ void splash(const char* line2) {
 }
 
 void sleep() {
+  if (g_screenOn) bookmark.clear();
   compassusb::closePage();
   g_pendingSplash[0] = 0;
   displayPower.off(); // No I2C calls to LCD after the supply is removed.

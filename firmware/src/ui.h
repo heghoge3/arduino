@@ -33,6 +33,7 @@ bool busy();  // играет звук или горит светодиод
 
 void screenOn();
 bool screenActive();
+bool navigationVisible();
 const char* lastLcdResult();
 uint8_t lcdAttempts();
 uint32_t lcdFrames();

@@ -9,7 +9,7 @@ namespace hike {
 // supplies the renderer and the button handler, including the live hike state.
 enum class Page : uint8_t {
   Home, List, Hike, Path, Track, Target, Return, Compass, Weather, Altitude, Sunset,
-  Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4,
+  Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4, Settings,
   Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed
 };
 
@@ -24,8 +24,9 @@ class Menu {
   }
   bool usesCompass() const { return page==Page::Compass || navigationPage(); }
   uint8_t selected = 0;
+  uint8_t zoom = 1;
 
-  void home() { page = Page::Home; selected = 0; }
+  void home() { page = Page::Home; selected = 0; zoom=1; }
   bool list() const { return page == Page::List || page == Page::Hike || page == Page::Power; }
   bool confirming() const {
     return page == Page::Start || page == Page::Finish || page == Page::Resume ||
@@ -73,6 +74,7 @@ class Menu {
 
   void menu(Phase phase) {
     const Page group = section();
+    zoom=1;
     page = Page::List;
     selected = 0;
     if (group == Page::Home) return;
@@ -93,6 +95,10 @@ class Menu {
         else home(); // consume once, even if the caller cannot complete it
         return command;
       }
+      return Key::NONE;
+    }
+    if (page==Page::Track && key==Key::B_LONG) {
+      zoom=zoom==1 ? 2 : zoom==2 ? 4 : 1;
       return Key::NONE;
     }
     if (key == Key::B_LONG) { menu(phase); return Key::NONE; }
@@ -134,7 +140,7 @@ class Menu {
     return Key::NONE;
   }
 
-  const Page items_[9] = {Page::Hike, Page::Path, Page::Compass, Page::Weather, Page::Gps,
-                          Page::Battery, Page::Phone, Page::Checks, Page::Home};
+  const Page items_[10] = {Page::Hike, Page::Path, Page::Compass, Page::Weather, Page::Gps,
+                          Page::Battery, Page::Phone, Page::Checks, Page::Settings, Page::Home};
 };
 } // namespace hike

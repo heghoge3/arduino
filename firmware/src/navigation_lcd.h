@@ -76,7 +76,7 @@ inline void scaleBar(U8G2& d,double metresPerPixel) {
 }
 
 inline void map(U8G2& d,const Track& track,const Coordinate* current,
-                const Coordinate* goal,float heading,const char* reason) {
+                const Coordinate* goal,float heading,const char* reason,uint8_t zoom) {
   if (!current && !track.size()) {
     lcd::normal(d); lcd::center(d,13,"ТРЕК");
     lcd::center(d,30,reason);
@@ -84,7 +84,7 @@ inline void map(U8G2& d,const Track& track,const Coordinate* current,
     return;
   }
   const auto origin=current ? *current : (track.end()-1)->position;
-  const Overview view(track,origin,goal,reason!=nullptr);
+  const Overview view(track,origin,goal,reason!=nullptr,zoom);
   const Pixel here=view.pixel(origin);
   auto clear=[&](Pixel p,int r) {
     d.setDrawColor(0); d.drawDisc(p.x,p.y,r); d.setDrawColor(1);
@@ -96,19 +96,23 @@ inline void map(U8G2& d,const Track& track,const Coordinate* current,
   Pixel prev{};
   for (const auto& point:track) {
     const Pixel p=view.pixel(point.position);
-    if (point.startsSegment) d.drawPixel(p.x,p.y);
-    else d.drawLine(prev.x,prev.y,p.x,p.y);
+    if (point.startsSegment) {
+      if (view.visible(p)) d.drawPixel(p.x,p.y);
+    } else {
+      Pixel from=prev,to=p;
+      if (view.clip(from,to)) d.drawLine(from.x,from.y,to.x,to.y);
+    }
     prev=p;
   }
   if (track.size()) {
     const Pixel p=view.pixel(track.begin()->position);
-    if (apart(p,11)) {
+    if (view.visible(p,4) && apart(p,11)) {
       clear(p,4); d.drawCircle(p.x,p.y,3); d.drawPixel(p.x,p.y);
     }
   }
   if (view.goalVisible()) {
     const Pixel p=view.pixel(*goal);
-    if (apart(p,10)) {
+    if (p.x>=30 && p.x<=119 && p.y>=(reason ? 20 : 10) && p.y<=49 && apart(p,10)) {
       const int x=p.x<here.x ? p.x-7 : p.x+1;
       d.setDrawColor(0); d.drawBox(x-1,p.y-10,9,8); d.setDrawColor(1);
       d.drawVLine(p.x,p.y-9,10); d.drawHLine(p.x-1,p.y,3);
@@ -132,6 +136,9 @@ inline void map(U8G2& d,const Track& track,const Coordinate* current,
   }
   d.drawTriangle(8,1,4,11,12,11);
   lcd::normal(d); d.drawUTF8(6,23,"С");
+  lcd::small(d);
+  lcd::triangle(d,0,27,false);
+  d.drawStr(10,32,zoom==4 ? "x4" : zoom==2 ? "x2" : "x1");
   scaleBar(d,view.metresPerPixel());
   if (reason) {
     d.drawBox(21,0,d.getUTF8Width(reason)+6,10);
@@ -183,7 +190,7 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
   }
 }
 
-inline void draw(U8G2& d,Page page,const Track& track,bool fresh) {
+inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom) {
   const char* reason=nullptr;
   const Coordinate* current=nullptr;
   Coordinate point;
@@ -196,7 +203,7 @@ inline void draw(U8G2& d,Page page,const Track& track,bool fresh) {
     reason=measurementsPaused() ? "Пауза" : H.phase!=hike::ACTIVE ? "Нет записи" :
            N.spoof ? "Риск GPS" : N.recovering ? "Проверка GPS" : N.gpsOn ? "Нет GPS" : "GPS выкл.";
   }
-  if (page==Page::Track) map(d,track,current,navigationTarget(),heading,reason);
+  if (page==Page::Track) map(d,track,current,navigationTarget(),heading,reason,zoom);
   else {
     const bool back=page==Page::Return;
     const auto* goal=back ? (track.size() ? &track.begin()->position : nullptr) : navigationTarget();

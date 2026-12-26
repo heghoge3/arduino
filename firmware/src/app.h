@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "logic.h"
+#include "device_options.h"
 #include "proto.h"
 #include "sensors.h"
 #include "spoof.h"
@@ -17,13 +18,9 @@
 constexpr uint32_t PERSIST_MAGIC = 0x5642473C;  // RTC snapshot includes battery level.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
-// Настройки (NVS): меняются командами с телефона
-struct Settings {
-  uint8_t gpsMode;      // logic::GpsMode
-  uint16_t gpsPulseS;
+// Настройки NVS. Общие поля меняются с прибора и по BLE.
+struct Settings : options::Values {
   uint16_t beaconS;     // 0 — невидимка
-  uint16_t logMovingS;
-  uint16_t logCampS;
   int16_t tzMin;        // часовой пояс телефона — для экрана
   float seaLevelHpa;
   bool baroCalibrated;
@@ -115,6 +112,7 @@ extern Persist P;
 extern hike::State H;
 extern Settings S;
 extern Snapshot N;
+bool saveDeviceOption(options::Item item,uint16_t value);
 
 inline bool measurementsPaused() { return H.phase==hike::ACTIVE && !P.recording; }
 
