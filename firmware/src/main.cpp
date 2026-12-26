@@ -423,7 +423,7 @@ void updatePressureTrend() {
 void readEnvAndPower() {
   N.env = sensors::readEnv();
   g_autonomousPowerSample = radio::state() == radio::State::OFF;
-  N.pwr = sensors::readPower();
+  N.pwr = sensors::readPower(P.batteryLevel);
   if (!N.env.ok && sensors::presence().bme) dlog::counters().envFail++;
   if (!N.pwr.ok && sensors::presence().ina) dlog::counters().powerFail++;
   updatePressureTrend();
@@ -463,7 +463,7 @@ proto::Status makeStatus() {
   m.heading10 = isfinite(heading) ? uint16_t(lroundf(heading * 10) % 3600) : 65535;
   m.distM = (uint32_t)P.distM;
   const float left = N.pwr.batteryKnown() ?
-      BATT_CAPACITY_MAH * N.pwr.pct / 100.0f / P.dischargeAverage.averageMa() : 0.0f;
+      P.dischargeAverage.hoursLeft(N.pwr.pct, BATT_CAPACITY_MAH) : 0.0f;
   m.hoursLeft10 = (uint16_t)fminf(left * 10, 65535);
   m.seq = P.seq++;
   m.alerts = P.alerts.active();
@@ -855,6 +855,7 @@ uint8_t setMeasurementRecording(bool recording) {
     P.measurementGapPending=true;
   } else {
     P.recording=false;
+    P.batteryLevel.interrupt();
     P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);
     gps::power(false);
     sensors::pauseMeasurements();

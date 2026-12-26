@@ -6,7 +6,7 @@
 constexpr uint8_t FW_MAJOR = 0;
 constexpr uint8_t FW_MINOR = 1;
 #ifndef V2_FW_PATCH
-#define V2_FW_PATCH 46
+#define V2_FW_PATCH 47
 #endif
 constexpr uint8_t FW_PATCH = V2_FW_PATCH;
 
@@ -45,7 +45,10 @@ constexpr uint32_t SESSION_TIMEOUT_MS = 60000; // телефон молчит �
 // Батарея
 constexpr float BATT_EMPTY_V = 3.30f;
 constexpr float BATT_FULL_V = 4.15f;
-constexpr float BATT_CAPACITY_MAH = 2000.0f;   // 18650 на тестах ~2000–3000; LiPo в расчётах 2000
+constexpr uint32_t BATT_CAPACITY_MAH = 5000;  // LiPo 105080, номинал установленного пакета
+// Верхняя граница скорости роста показаний, ток зарядного входа не измеряется.
+constexpr uint32_t BATT_RISE_LIMIT_MA = 1000;
+constexpr uint32_t BATT_RISE_STEP_S = (36u * BATT_CAPACITY_MAH + BATT_RISE_LIMIT_MA - 1) / BATT_RISE_LIMIT_MA;
 
 // Перегрев корпуса: поправка температуры = k × (внутренняя температура − BME280)
 constexpr float TEMP_SELF_HEAT_K = 0.0f;       // поправка выключена до калибровки в собранном корпусе

@@ -14,7 +14,7 @@
 #include "altitude_filter.h"
 #include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x5642473B;  // Persists the measurement gap after a pause.
+constexpr uint32_t PERSIST_MAGIC = 0x5642473C;  // RTC snapshot includes battery level.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки (NVS): меняются командами с телефона
@@ -60,6 +60,7 @@ struct Persist {
   double distM;
   float usedMah;
   battery::DischargeAverage dischargeAverage;
+  battery::Level batteryLevel;
   uint16_t seq;
   uint8_t beaconCounter;
   uint8_t spoofMaskLast;

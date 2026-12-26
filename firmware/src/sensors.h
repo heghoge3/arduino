@@ -2,6 +2,7 @@
 // В сборке FAKE_SENSORS все значения эмулируются — для платы без датчиков.
 #pragma once
 #include <stdint.h>
+#include "battery_forecast.h"
 #include "mpu_accel.h"
 
 namespace sensors {
@@ -29,6 +30,16 @@ struct Power {
                    currentMa >= -1.0f && currentMa <= 1.0f;
   }
   bool batteryKnown() const { return ok && !usbUncertain && voltage >= 0.5f && voltage <= 6.0f; }
+  void estimatePercent(battery::Level& level, uint32_t nowS, uint32_t stepS) {
+    // A floating sub-2 V input can precede USB detection on startup. Keep
+    // the low-voltage response without remembering it as an empty pack.
+    if (!batteryKnown() || voltage < 2.0f) {
+      level.interrupt();
+      pct = ok ? 0 : 100; // existing unknown-reading convention
+      return;
+    }
+    pct = level.observe(battery::restPercent(voltage), nowS, stepS);
+  }
   uint16_t reportedMv() const {
     return batteryKnown() ? uint16_t(voltage * 1000.0f + 0.5f) : 0;
   }
@@ -48,7 +59,7 @@ const Presence& presence();
 void rescan();
 
 Env readEnv();
-Power readPower();
+Power readPower(battery::Level& level);
 // Ускорение в g. false — MPU6050 не отвечает
 bool readAccel(float& ax, float& ay, float& az);
 struct MotionSample { float ax, ay, az, gx, gy, gz; bool gyro; };
@@ -79,8 +90,5 @@ bool displayNacksOnly(); // Both LCD address probes returned Wire status 2.
 uint8_t lastDisplayMask(); // Last powered probe, bit 0 = 0x3e, bit 1 = 0x3f.
 bool probeDisplay(); // Only probes while the LCD supply is logically ON.
 uint8_t displayAddress(); // 0 when absent or ambiguous (both 0x3E and 0x3F respond)
-
-// Процент заряда по напряжению Li-ion (в покое)
-uint8_t batteryPercent(float volts);
 
 }  // namespace sensors

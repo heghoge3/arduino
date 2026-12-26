@@ -289,18 +289,7 @@ Env readEnv() {
   return e;
 }
 
-uint8_t batteryPercent(float v) {
-  // Кривая разряда Li-ion в покое: напряжение → %
-  static const float V[] = {3.30f, 3.50f, 3.62f, 3.68f, 3.72f, 3.75f, 3.79f, 3.84f, 3.90f, 3.97f, 4.05f, 4.15f};
-  static const uint8_t P[] = {0, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
-  if (v <= V[0]) return 0;
-  for (int i = 1; i < 12; i++) {
-    if (v <= V[i]) return P[i - 1] + (uint8_t)((v - V[i - 1]) / (V[i] - V[i - 1]) * (P[i] - P[i - 1]));
-  }
-  return 100;
-}
-
-Power readPower() {
+Power readPower(battery::Level& level) {
   Power p{};
 #ifdef FAKE_SENSORS
   p.ok = true;
@@ -312,7 +301,7 @@ Power readPower() {
     p.ok = false;
     p.voltage = NAN;
     p.currentMa = NAN;
-    p.pct = 100;  // не знаем — не уходим в экономию
+    p.estimatePercent(level, clockx::uptimeS(), BATT_RISE_STEP_S);
     return p;
   }
   ina.powerSave(false);
@@ -328,7 +317,7 @@ Power readPower() {
     LOGW(M_SENS, "INA219: ток %.1f мА — отрицательный, VIN+ и VIN- перепутаны?", p.currentMa);
   }
 #endif
-  p.pct = batteryPercent(p.voltage);
+  p.estimatePercent(level, clockx::uptimeS(), BATT_RISE_STEP_S);
   return p;
 }
 
