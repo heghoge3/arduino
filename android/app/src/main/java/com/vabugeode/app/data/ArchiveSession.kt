@@ -12,6 +12,7 @@ data class ArchiveProgress(
     val completed: Int = 0,
     val total: Int = 0,
     val lowSpace: Int = 0,
+    val complete: Boolean = false,
 )
 
 /** One transport epoch. A late reply cannot satisfy a new request. */
@@ -164,7 +165,10 @@ internal class ArchiveSession(
                 failed = true
             }
         }
-        progress(state.copy(active=false, message=if (failed) "Архив загружен не полностью" else "Архив проверен"))
+        progress(state.copy(
+            active = false, complete = !failed,
+            message = if (failed) "Архив загружен не полностью" else "Синхронизация завершена",
+        ))
         return entries.keys
     }
 }

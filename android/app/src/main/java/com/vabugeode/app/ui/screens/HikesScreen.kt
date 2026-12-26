@@ -20,6 +20,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.ui.platform.testTag
+import kotlinx.coroutines.launch
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -140,6 +145,7 @@ internal fun HikesScreen(
     openId: String?,
     onOpenHike: (String?) -> Unit,
     batch: Set<String>,
+    scroll: LazyListState,
     onAchievements: () -> Unit,
 ) {
     val hikes by vm.hikes.collectAsStateWithLifecycle()
@@ -148,8 +154,15 @@ internal fun HikesScreen(
     val achievements by vm.achievements.progress.collectAsStateWithLifecycle()
     var demoExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val list = hikes ?: return Waiting(contentPadding, "Читаем базу походов")
-    val (recorded, demo) = remember(list) { list.partition { !it.demo } }
-    val showDemo = demoExpanded ?: recorded.isEmpty()
+    var query by rememberSaveable { mutableStateOf("") }
+    val searching = query.isNotBlank()
+    val (recorded, demo) = remember(list, query) {
+        val term = query.trim()
+        list.filter { it.title().contains(term, ignoreCase = true) || it.startDate().contains(term, ignoreCase = true) }
+            .partition { !it.demo }
+    }
+    val showDemo = searching || (demoExpanded ?: recorded.isEmpty())
+    val scope = rememberCoroutineScope()
     val open = openId?.let { id -> list.firstOrNull { it.id() == id } }
     LaunchedEffect(openId, open) {
         if (openId != null && open == null) onOpenHike(null)
@@ -163,53 +176,98 @@ internal fun HikesScreen(
     }
 
     val newHikes = remember(list, batch) { if (batch.isEmpty()) emptyList() else list.filter { it.id() in batch } }
-    val scroll = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(batch) { if (batch.isNotEmpty()) scroll.scrollToItem(0) }
-    LazyColumn(
-        Modifier.fillMaxSize(),
-        state = scroll,
-        contentPadding = PaddingValues(
-            start = 12.dp, end = 12.dp,
-            top = contentPadding.calculateTopPadding() + 4.dp,
-            bottom = contentPadding.calculateBottomPadding() + 16.dp,
-        ),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        if (newHikes.size > 1) item { ArchiveReview(newHikes) }
-        item {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Мои походы", Modifier.weight(1f).padding(start = 4.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                TextButton(onClick = onAchievements) {
-                    Text("Полевой архив · ${achievements.count { it.unlocked }}/${AchievementCatalog.total}")
+    val months = remember(recorded) {
+        val month = DateTimeFormatter.ofPattern("LLLL yyyy", Locale("ru"))
+        recorded.groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(ZoneId.systemDefault())) }
+    }
+    Column(Modifier.fillMaxSize().padding(contentPadding)) {
+        if (newHikes.isNotEmpty() && (scroll.canScrollBackward || searching)) {
+            TextButton(
+                onClick = {
+                    query = ""
+                    val arrived = newHikes.singleOrNull()
+                    if (arrived != null) onOpenHike(arrived.id())
+                    else scope.launch { scroll.scrollToItem(0) }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Новые походы · ${newHikes.size} ↑") }
+        }
+        LazyColumn(
+            Modifier.fillMaxSize().testTag("hike-list"),
+            state = scroll,
+            contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (newHikes.size > 1 && !searching) item("batch") { ArchiveReview(newHikes) }
+            item("history-header") {
+                val large = LocalDensity.current.fontScale > 1.25f || LocalConfiguration.current.screenWidthDp < 350
+                val title: @Composable (Modifier) -> Unit = {
+                    Text("Мои походы", it.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                }
+                val achievementsButton: @Composable () -> Unit = {
+                    TextButton(onClick = onAchievements) {
+                        Text("Достижения · ${achievements.count { it.unlocked }}/${AchievementCatalog.total}")
+                    }
+                }
+                if (large) Column { title(Modifier); achievementsButton() }
+                else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    title(Modifier.weight(1f))
+                    achievementsButton()
                 }
             }
-        }
-        if (recorded.isEmpty()) item {
-            Text("Сохранённых походов с прибора пока нет.",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-        }
-        items(recorded, key = { it.id() }) { hike ->
-            HikeCard(hike, hike.id() in deletions) { onOpenHike(hike.id()) }
-        }
-        if (demo.isNotEmpty()) item {
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 36.dp)
-                    .clickable(role = Role.Button, onClick = { demoExpanded = !showDemo })
-                    .semantics { stateDescription = if (showDemo) "Развёрнуты" else "Свёрнуты" }
-                    .padding(horizontal = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Демо-походы", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
-                Icon(
-                    if (showDemo) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null,
-                    tint = Palette.TextDim,
-                    modifier = Modifier.size(18.dp),
+            if (list.size >= 6 || query.isNotEmpty()) item("search") {
+                OutlinedTextField(
+                    query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
+                    label = { Text("Название или дата") },
+                    leadingIcon = { Icon(Icons.Filled.Search, null) },
+                    trailingIcon = if (query.isEmpty()) null else ({
+                        IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Очистить поиск") }
+                    }),
                 )
             }
+            if (recorded.isEmpty() && (!searching || demo.isEmpty())) item("empty") {
+                Text(if (searching) "Походы не найдены" else "Сохранённых походов с прибора пока нет.",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+            }
+            months.forEach { (month, hikes) ->
+                if (months.size > 1 && recorded.size >= 6) item("month-$month") { SectionLabel(month) }
+                items(hikes, key = { it.id() }) { hike ->
+                    HikeListEntry(vm, hike, deletions[hike.id()], onOpenHike)
+                }
+            }
+            if (demo.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
+            if (demo.isNotEmpty() && !searching) item("demo") {
+                Row(
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                        .clickable(role = Role.Button, onClick = { demoExpanded = !showDemo })
+                        .semantics { stateDescription = if (showDemo) "Развёрнуты" else "Свёрнуты" }
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("Демо-походы", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
+                    Icon(
+                        if (showDemo) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = Palette.TextDim,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
+            if (showDemo) items(demo, key = { it.id() }) { hike ->
+                HikeListEntry(vm, hike, deletions[hike.id()], onOpenHike)
+            }
         }
-        if (showDemo) items(demo, key = { it.id() }) { hike ->
-            HikeCard(hike, hike.id() in deletions) { onOpenHike(hike.id()) }
+    }
+}
+
+@Composable
+private fun HikeListEntry(vm: AppViewModel, hike: HikeSummary, sending: Boolean?, onOpen: (String) -> Unit) {
+    Column {
+        HikeCard(hike, sending != null) { onOpen(hike.id()) }
+        if (sending == false) {
+            TextButton(onClick = { vm.cancelDeletion(hike) }, modifier = Modifier.fillMaxWidth()) {
+                Text("Отменить удаление")
+            }
         }
     }
 }
@@ -221,10 +279,13 @@ private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
     val hours = elapsed / 3_600_000L
     val duration = if (hours >= 24) "${hours / 24} д ${hours % 24} ч" else Fmt.duration(elapsed)
     val distance = Fmt.num(h.km)
-    val distanceSize = when {
-        distance.length > 5 -> 34.sp
-        h.demo -> 36.sp
-        else -> 41.sp
+    val large = LocalDensity.current.fontScale > 1.25f || LocalConfiguration.current.screenWidthDp < 350
+    val distanceSize = with(LocalDensity.current) {
+        when {
+            distance.length > 5 || large -> 32.dp
+            h.demo -> 36.dp
+            else -> 41.dp
+        }.toSp()
     }
     val date = if (h.demo && hasTrack) Fmt.dayMonth(h.startMs) else h.startDate()
     val previewHeight = if (h.demo) 72.dp else 88.dp
@@ -236,6 +297,17 @@ private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
     ) {
+        if (large) {
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                HikeCardHeading(h, h.startDate(), pending)
+                if (hasTrack) RouteThumbnail(h, Modifier.fillMaxWidth().height(previewHeight))
+                else Text("Без трека", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
+                BigValue(distance, "км", Palette.Geo, size = distanceSize)
+                Text(duration, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            }
+            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.TextDim)
+            return@Row
+        }
         if (hasTrack) {
             RouteThumbnail(h, Modifier.weight(leftWeight).height(previewHeight))
         } else {
@@ -373,7 +445,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     var menu by remember { mutableStateOf(false) }
     var info by rememberSaveable { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
-    var delete by remember { mutableStateOf(false) }
+    var delete by rememberSaveable { mutableStateOf(false) }
     val currentStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
@@ -500,7 +572,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     if (delete && !protected && !current && deletionSending == null) {
         val connected = vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED
         DeleteHikeSheet(
-            h, busy, connected, !note?.read().isNullOrEmpty(), photo?.read() != null,
+            h, busy, connected, !note?.read().isNullOrEmpty(), photo,
             onDismiss = { delete = false },
         ) {
             delete = false
@@ -511,12 +583,14 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
 
 @Composable
 private fun DeleteHikeSheet(
-    hike: HikeSummary, busy: Boolean, connected: Boolean, hasNote: Boolean, hasPhoto: Boolean,
+    hike: HikeSummary, busy: Boolean, connected: Boolean, hasNote: Boolean, photo: JournalPhoto?,
     onDismiss: () -> Unit, onConfirm: () -> Unit,
 ) {
     val local = hike.device.startsWith("restored:")
-    val narrow = LocalConfiguration.current.screenWidthDp < 348
-    HikeConfirmationSheet(onDismiss) {
+    val narrow = LocalConfiguration.current.screenWidthDp < 348 || LocalDensity.current.fontScale > 1.25f
+    var copying by remember { mutableStateOf(false) }
+    val enabled = !busy && !copying
+    HikeConfirmationSheet({ if (enabled) onDismiss() }) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             Icon(Icons.Filled.DeleteOutline, null, tint = Palette.Bad)
             Text("Удалить поход?", Modifier.semantics { heading() }, style = MaterialTheme.typography.titleLarge)
@@ -527,18 +601,23 @@ private fun DeleteHikeSheet(
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
         Text(when {
-            local -> "Копия похода будет удалена с телефона. Отменить удаление нельзя."
-            connected -> "Поход и его метки будут удалены с Полимера и телефона. Отменить удаление нельзя."
-            else -> "При следующем подключении этого Полимера поход и метки удалятся с прибора и телефона. До отправки команды удаление можно отменить в походе."
+            local -> "Удалится только копия на этом телефоне. Отменить удаление нельзя."
+            connected -> "Поход и метки удалятся с Полимера и телефона. После отправки команды отмена недоступна."
+            else -> "Поход и метки удалятся с прибора и телефона при подключении Полимера. До отправки команды можно отменить удаление в списке походов."
         }, style = MaterialTheme.typography.bodyMedium)
-        if (hasNote) Text("Заметка тоже будет удалена.", color = Palette.Warn)
-        if (hasPhoto) Text("Фотография останется в галерее.", color = Palette.TextDim)
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            CompactHikeButton("Отмена", Icons.Filled.Close, Palette.Geo, !busy, narrow, Modifier.weight(1f), onDismiss)
-            CompactHikeButton(
-                if (busy) "Удаление…" else "Удалить", Icons.Filled.DeleteOutline, Palette.Bad,
-                !busy, narrow, Modifier.weight(1f), onConfirm,
-            )
-        }
+        if (!local) Text("Другие телефоны удалят этот поход при синхронизации с прибором.",
+            style = MaterialTheme.typography.bodyMedium, color = Palette.Warn)
+        if (hasNote) Text("Заметка на этом телефоне тоже удалится.", color = Palette.Warn)
+        if (photo != null) PhotoRemovalWarning(photo, copying) { copying = it }
+        CompactHikeButton("Отмена", Icons.Filled.Close, Palette.Geo, enabled, narrow,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp), onDismiss)
+        CompactHikeButton(
+            when {
+                busy -> "Удаление…"
+                local -> "Удалить с телефона"
+                else -> "Удалить с прибора и телефона"
+            },
+            Icons.Filled.DeleteOutline, Palette.Bad, enabled, narrow, Modifier.fillMaxWidth().heightIn(min = 48.dp), onConfirm,
+        )
     }
 }

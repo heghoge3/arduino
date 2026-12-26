@@ -300,7 +300,8 @@ fun Waiting(contentPadding: PaddingValues, text: String = "Ждём данные
 /** Строка «подпись — значение». */
 @Composable
 fun KeyValue(key: String, value: String, valueColor: Color = Palette.Text) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(key, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim, modifier = Modifier.weight(1f))
         Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor, fontWeight = FontWeight.Medium)
     }

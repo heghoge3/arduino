@@ -58,6 +58,8 @@ internal fun HikeGoalsSheet(
     onMove: (Int, Int) -> Unit,
     onChangeIcon: (Int, GoalIcon) -> Unit,
     onRemove: (Int) -> Unit,
+    addedGoal: Int?,
+    onUndo: (Int) -> Unit,
     onClose: () -> Unit,
 ) {
     ModalBottomSheet(
@@ -78,8 +80,15 @@ internal fun HikeGoalsSheet(
                 Text("Начните поход, чтобы отмечать точки на телефоне.", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
                 return@Column
             }
-            Text("Хранятся на телефоне. Стрелка прибора не меняется.",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+            if (addedGoal != null && plan.goals.any { it.id == addedGoal }) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Точка $addedGoal сохранена на телефоне", Modifier.weight(1f), color = Palette.Good)
+                    TextButton(onClick = { onUndo(addedGoal) }) { Text("Отменить") }
+                }
+            } else {
+                Text("Хранятся на телефоне. Стрелка прибора не меняется.",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+            }
             var pendingRemoval by remember(plan.key) { mutableStateOf<Int?>(null) }
             plan.goals.firstOrNull { it.id == pendingRemoval }?.let { point ->
                 AlertDialog(

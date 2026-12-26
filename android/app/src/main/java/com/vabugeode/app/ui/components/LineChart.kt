@@ -21,6 +21,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -128,9 +130,36 @@ internal fun LineChart(
     }
     val fullStart = recentScale?.startMs ?: timeBounds?.first ?: all.minOf { it.first }
     val minimumDuration = if (timeBounds == null) 60_000L else 1L
-    val fullEnd = max(recentScale?.endMs ?: timeBounds?.last ?: all.maxOf { it.first }, fullStart + minimumDuration)
+    val latestEnd = max(recentScale?.endMs ?: timeBounds?.last ?: all.maxOf { it.first }, fullStart + minimumDuration)
+    // Keep an inspected window stable when new telemetry extends the right edge.
+    val inspectable = readingTimeMs != null
+    var viewport by if (inspectable) {
+        rememberSaveable(fullStart, stateSaver = listSaver(
+            save = { view: ChartViewport -> listOf(view.start, view.span) },
+            restore = { ChartViewport(it[0], it[1]) },
+        )) { mutableStateOf(ChartViewport()) }
+    } else remember(fullStart) { mutableStateOf(ChartViewport()) }
+    var frozenEnd by if (inspectable) rememberSaveable(fullStart) { mutableStateOf<Long?>(null) }
+        else remember { mutableStateOf<Long?>(null) }
+    val selectedTime = if (inspectable) cursorTime?.invoke() else null
+    val fullEnd = frozenEnd?.coerceIn(selectedTime?.coerceIn(fullStart, latestEnd) ?: fullStart, latestEnd) ?: latestEnd
     val fullSpan = fullEnd - fullStart
-    var viewport by remember(fullStart) { mutableStateOf(ChartViewport()) }
+    if (inspectable) {
+        var wasPinned by remember { mutableStateOf(false) }
+        LaunchedEffect(viewport.zoomed, viewport.start + viewport.span < 0.999999, selectedTime, fullStart) {
+            if (wasPinned && selectedTime == null) {
+                frozenEnd = null
+                viewport = viewport.copy(start = 1.0 - viewport.span)
+            }
+            wasPinned = selectedTime != null
+            frozenEnd = if (selectedTime != null || viewport.zoomed && viewport.start + viewport.span < 0.999999) fullEnd else null
+            val focus = selectedTime ?: return@LaunchedEffect
+            val fraction = (focus - fullStart).toDouble() / fullSpan
+            if (fraction !in viewport.start..(viewport.start + viewport.span)) {
+                viewport = viewport.copy(start = (fraction - viewport.span / 2).coerceIn(0.0, 1.0 - viewport.span))
+            }
+        }
+    }
     val minimumSpan = max(1.0 / 64, min(60_000.0 / fullSpan, 1.0))
     val currentMinimum by rememberUpdatedState(minimumSpan)
     val t0 = recentScale?.startMs ?: (fullStart + (viewport.start * fullSpan).toLong())
@@ -251,7 +280,17 @@ internal fun LineChart(
         }
     Canvas(Modifier.weight(1f).fillMaxWidth().then(gestureMod).semantics {
         contentDescription = if (recentSpan != null) "График температуры за ${recentTimeLabel(recentSpan)}" else "График"
-        stateDescription = recentScale?.endLabel ?: "Масштаб ${Fmt.num(viewport.zoom, 1)}"
+        val zoomLabel = "Масштаб ${Fmt.num(viewport.zoom, 1)}"
+        stateDescription = when {
+            recentScale != null -> recentScale.endLabel
+            readingTimeMs != null -> {
+                val sample = chartPointAt(series.first().points, readingTimeMs, restarts)
+                val value = sample?.let { Fmt.num(it.second, digits) }.orEmpty()
+                "${series.first().label}, $value $unit, ${Fmt.dateTime(readingTimeMs)}. " +
+                    "Период с ${Fmt.dateTime(t0)} по ${Fmt.dateTime(t1)}. $zoomLabel"
+            }
+            else -> zoomLabel
+        }
     }) {
 
         val left = if (showAxes) axisWidth else if (recentScale != null) 3.dp.toPx() else 0f
@@ -441,6 +480,11 @@ internal fun LineChart(
         // Ползунок
         cursorTime?.invoke()?.takeIf { it in t0..t1 }?.let {
             drawLine(Palette.Geo, Offset(x(it), top), Offset(x(it), top + h), 1.dp.toPx())
+            if (inspectable) chartPointAt(series.first().points, it, restarts)?.let { sample ->
+                val center = Offset(x(sample.first), y(sample.second))
+                drawCircle(Palette.Bg, 6.dp.toPx(), center)
+                drawCircle(series.first().color, 4.dp.toPx(), center)
+            }
         }
         val tx = touchX
         if (tx != null && tx in left..(left + w)) {

@@ -35,12 +35,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.res.stringResource
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.runtime.produceState
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.vabugeode.app.R
 import com.vabugeode.app.model.DeviceInfo
 import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.model.CheckLevel
@@ -55,7 +59,6 @@ import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.ui.components.PermissionWarning
-import com.vabugeode.app.ui.components.Pill
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.SnrBars
 import com.vabugeode.app.ui.theme.Fonts
@@ -63,7 +66,7 @@ import com.vabugeode.app.ui.theme.Palette
 
 /** Отчёт о работе устройства: самопроверка, питание, GPS, SD (ТЗ, раздел 13). */
 @Composable
-internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issues: List<GadgetIssue>) {
+internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issues: List<GadgetIssue>, onHikes: () -> Unit) {
     val info by vm.repo.info.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
@@ -72,6 +75,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
     val live = link == LinkState.CONNECTED && fresh
     val i = info?.takeIf { live && confirmed }
     val st = status?.takeIf { live }
+    val pages = rememberSaveableStateHolder()
     var page by rememberSaveable { mutableStateOf(DevicePage.OVERVIEW) }
     BackHandler(enabled = page != DevicePage.OVERVIEW) {
         page = if (page == DevicePage.LOG) DevicePage.DIAGNOSTICS else DevicePage.OVERVIEW
@@ -82,7 +86,9 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
             return
         }
         DevicePage.DIAGNOSTICS -> {
-            DeviceDiagnostics(vm, contentPadding, i, st, onBack = { page = DevicePage.OVERVIEW }, onLog = { page = DevicePage.LOG })
+            pages.SaveableStateProvider("diagnostics") {
+                DeviceDiagnostics(vm, contentPadding, i, st, onBack = { page = DevicePage.OVERVIEW }, onLog = { page = DevicePage.LOG })
+            }
             return
         }
         DevicePage.OVERVIEW -> Unit
@@ -98,11 +104,20 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
     ) {
         Spacer(Modifier.height(4.dp))
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
+        val source by vm.link.source.collectAsStateWithLifecycle()
+        LinkPanel(vm, showIndicators = true)
+        if (source == Source.GADGET) PermissionWarning()
         val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
-        if (archive.active || archive.message.isNotBlank() || archive.lowSpace > 0) {
+        val showResult = !archive.complete || (st?.sdOk == true && issues.none { it.key == "sd" })
+        if (link == LinkState.CONNECTED && (archive.active || archive.lowSpace > 0 || showResult && archive.message.isNotBlank())) {
             Panel(fill = Palette.Surface) {
-                SectionLabel("Архив походов")
-                if (archive.message.isNotBlank()) Text(archive.message, color = Palette.Text)
+                if (archive.active) SectionLabel("Синхронизация походов")
+                if (showResult && archive.message.isNotBlank() && (!archive.active || archive.message != "Синхронизация походов")) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (archive.complete) Icon(Icons.Filled.CheckCircle, null, tint = Palette.Good, modifier = Modifier.size(18.dp))
+                        Text(archive.message, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                    }
+                }
                 if (archive.active && archive.total > 0) {
                     Text("Сохранено ${archive.completed} из ${archive.total}", color = Palette.TextDim)
                     androidx.compose.material3.LinearProgressIndicator(
@@ -115,14 +130,19 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
                     val critical = archive.lowSpace >= 2
                     Text(if (critical) "На карте меньше 100 МБ" else "На карте осталось не больше 200 МБ",
                         color = if (critical) Palette.Bad else Palette.Warn)
-                    Text("При очистке карты копии старых походов останутся на телефоне.", color = Palette.TextDim)
+                    Text("Перед очисткой SD проверьте копии походов на этом телефоне.", color = Palette.TextDim)
+                    TextButton(onClick = onHikes) { Text("Проверить походы") }
                 }
             }
         }
-        val source by vm.link.source.collectAsStateWithLifecycle()
-        LinkPanel(vm, showIndicators = true)
-        if (source == Source.GADGET) PermissionWarning()
         if (st != null) DeviceSummary(st, i)
+        val attention = i?.checks.orEmpty().needingAttention()
+        if (attention.isNotEmpty() && issues.isEmpty()) {
+            Panel(fill = Palette.Surface) {
+                SectionLabel(if (attention.size == 1) "Самопроверка" else "Самопроверка · замечаний ${attention.size}")
+                CheckRow(attention.first(), showAddress = false)
+            }
+        }
         OutlinedButton(
             onClick = { page = DevicePage.DIAGNOSTICS },
             modifier = Modifier.fillMaxWidth(),
@@ -134,6 +154,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
 }
 
 /** Статус и данные самопроверки относятся только к текущему подключению. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
     val pw = st.power
@@ -145,12 +166,13 @@ private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
     Panel(fill = Palette.Surface) {
         SectionLabel("Питание")
         Spacer(Modifier.height(4.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        val numberSize = with(LocalDensity.current) { 46.dp.toSp() }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
                 if (pw.batteryKnown) "${pw.percent}%" else "—",
-                fontFamily = Fonts.Pixel, fontSize = 46.sp, lineHeight = 42.sp, color = batteryColor,
+                fontFamily = Fonts.Pixel, fontSize = numberSize, lineHeight = numberSize, color = batteryColor,
             )
-            Text(Fmt.batteryRunTime(pw), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+            Text(Fmt.batteryRunTime(pw), Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
         }
         if (pw.batteryKnown) Meter(pw.percent / 100f, batteryColor, segments = 12)
         Spacer(Modifier.height(8.dp))
@@ -161,14 +183,37 @@ private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
                 KeyValue("Свободно на SD", free)
             }
             KeyValue("Прошивка", info.firmware)
-            if (info.checks.isNotEmpty()) {
-                val errors = info.checks.count { it.level == CheckLevel.ERROR }
-                val warnings = info.checks.count { it.level == CheckLevel.WARN }
-                when {
-                    errors > 0 -> KeyValue("Самопроверка", "Ошибок · $errors", Palette.Bad)
-                    warnings > 0 -> KeyValue("Самопроверка", "Внимание · $warnings", Palette.Warn)
-                    else -> KeyValue("Самопроверка", "Пройдена", Palette.Good)
-                }
+            if (info.checks.isNotEmpty() && info.checks.all { it.level == CheckLevel.OK }) {
+                KeyValue("Самопроверка", "Пройдена", Palette.Good)
+            }
+        }
+    }
+}
+
+private fun List<SelfCheck>.needingAttention() =
+    filter { it.level != CheckLevel.OK }.sortedBy { it.level != CheckLevel.ERROR }
+
+@Composable
+private fun DeviceChecks(i: DeviceInfo) {
+    val attention = i.checks.needingAttention()
+    val normal = i.checks.filter { it.level == CheckLevel.OK }
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Panel {
+        when {
+            i.checks.isEmpty() -> Text("Нет отчёта самопроверки", color = Palette.TextDim)
+            attention.isEmpty() -> Text("Самопроверка пройдена", color = Palette.Good)
+            else -> {
+                SectionLabel("Что требует внимания")
+                attention.forEach { CheckRow(it) }
+            }
+        }
+        if (normal.isNotEmpty()) {
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                Text(if (expanded) "Свернуть датчики" else "Все датчики · ${i.checks.size}")
+            }
+            if (expanded) normal.forEach {
+                HorizontalDivider(color = Palette.Outline)
+                CheckRow(it)
             }
         }
     }
@@ -183,25 +228,6 @@ private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
             KeyValue("Работает", Fmt.duration(i.uptimeSec * 1000))
             KeyValue("Режим", st.mode.title)
             KeyValue("Спутниковые системы", i.gnssSystems)
-        }
-
-        val errors = i.checks.count { it.level == CheckLevel.ERROR }
-        val warns = i.checks.count { it.level == CheckLevel.WARN }
-        Panel {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                SectionLabel("Самопроверка", Modifier.weight(1f))
-                when {
-                    i.checks.isEmpty() -> Pill("нет отчёта", Palette.TextDim)
-                    errors > 0 -> Pill("ошибок: $errors", Palette.Bad)
-                    warns > 0 -> Pill("внимание: $warns", Palette.Warn)
-                    else -> Pill("всё в порядке", Palette.Good)
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            i.checks.forEachIndexed { idx, c ->
-                if (idx > 0) HorizontalDivider(color = Palette.Outline)
-                CheckRow(c)
-            }
         }
 
         val pw = st.power
@@ -287,12 +313,13 @@ private fun DeviceDiagnostics(
             }
             Text("Диагностика", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
         }
-        LogEntryPanel(vm, onLog)
         if (info == null || status == null) {
             Text("Для самопроверки нужны свежие данные прибора.", color = Palette.TextDim)
         } else {
-            DeviceDetails(info, status)
+            DeviceChecks(info)
         }
+        LogEntryPanel(vm, onLog)
+        if (info != null && status != null) DeviceDetails(info, status)
         Panel(title = "Обмен с устройством") {
             KeyValue("Принято пакетов", "${stats.packetsIn} | ${Fmt.num(stats.bytesIn / 1024.0)} КБ")
             KeyValue("Отправлено команд", "${stats.packetsOut}")
@@ -342,7 +369,7 @@ private fun ExchangeLog(vm: AppViewModel) {
 }
 
 @Composable
-private fun CheckRow(c: SelfCheck) {
+private fun CheckRow(c: SelfCheck, showAddress: Boolean = true) {
     val (icon, color) = when (c.level) {
         CheckLevel.OK -> Icons.Filled.CheckCircle to Palette.Good
         CheckLevel.WARN -> Icons.Filled.Warning to Palette.Warn
@@ -355,7 +382,7 @@ private fun CheckRow(c: SelfCheck) {
             Text(c.name, style = MaterialTheme.typography.bodyLarge, color = Palette.Text)
             Text(c.detail, style = MaterialTheme.typography.labelMedium, color = if (c.level == CheckLevel.OK) Palette.TextDim else color)
         }
-        if (c.address != null) {
+        if (showAddress && c.address != null) {
             Text(c.address, fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Palette.TextFaint)
         }
     }
@@ -370,14 +397,21 @@ private fun WherePanel(vm: AppViewModel) {
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val beacon = r.beacon?.let { com.vabugeode.app.protocol.Codec.decodeBeacon(it) }
     Panel {
-        SectionLabel("Где устройство")
+        SectionLabel("Телефон при последнем приёме")
+        val age by produceState(0L, r.beaconMs) {
+            while (true) {
+                value = System.currentTimeMillis() - r.beaconMs
+                delay(60_000)
+            }
+        }
         Spacer(Modifier.height(6.dp))
         KeyValue("Последний маячок", Fmt.dateTime(r.beaconMs))
+        if (age >= 60_000) Text("${Fmt.duration(age)} назад", color = Palette.TextDim)
         beacon?.let { BeaconReadings(it) }
         val lat = r.phoneLat
         val lon = r.phoneLon
         if (lat != null && lon != null) {
-            val label = Uri.encode(stringResource(R.string.app_name))
+            val label = Uri.encode("Телефон при последнем приёме")
             Text("Позиция телефона", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             Text("${Fmt.coord(lat, lon)}${r.phoneAcc?.let { " ±$it м" } ?: ""}", style = MaterialTheme.typography.bodyMedium)
             Spacer(Modifier.height(6.dp))
@@ -387,9 +421,9 @@ private fun WherePanel(vm: AppViewModel) {
                     runCatching { ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, uri)) }
                 },
                 shape = RoundedCornerShape(6.dp),
-            ) { Text("Показать на карте") }
+            ) { Text("Где был телефон") }
             Text(
-                "Точка отмечает телефон в момент приёма сигнала. Прибор был рядом.",
+                "Координаты относятся к телефону в момент приёма сигнала.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
             )
         } else {

@@ -1,6 +1,15 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.background
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -83,12 +92,13 @@ enum class Metric(
 private data class ChartPrompt(
     val title: String, val hint: String,
     val action: Pair<String, () -> Unit>? = null,
+    val offerHistory: Boolean = true,
 )
 
 @Composable
 fun ChartsScreen(
     vm: AppViewModel, contentPadding: PaddingValues, selected: Metric, onSelect: (Metric) -> Unit,
-    onHome: () -> Unit, onHikes: () -> Unit, onDevice: () -> Unit,
+    onHome: () -> Unit, onHikes: () -> Unit, onDevice: () -> Unit, openAtTop: Int = 0,
 ) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
     val sun by vm.sun.collectAsStateWithLifecycle()
@@ -105,7 +115,7 @@ fun ChartsScreen(
             hikeKnown && hike?.phase == HikeStateMsg.RECOVERY ->
                 ChartPrompt("Поход прерван", "Продолжите запись или завершите поход.", "На главную" to onHome)
             hikeKnown && hike?.phase == HikeStateMsg.ENDED ->
-                ChartPrompt("Поход завершён", "Посмотрите сохранённую запись.", "Открыть походы" to onHikes)
+                ChartPrompt("Поход завершён", "Посмотрите сохранённую запись.", "Открыть походы" to onHikes, offerHistory = false)
             hikeKnown && hike?.phase == HikeStateMsg.ERROR ->
                 ChartPrompt("Состояние похода неизвестно", "Проверьте диагностику прибора.", "К устройству" to onDevice)
             link == LinkState.CONNECTING -> ChartPrompt("Подключаем устройство", "Графики появятся после загрузки замеров.")
@@ -118,27 +128,37 @@ fun ChartsScreen(
                 ChartPrompt("Проверяем состояние похода", "Ожидаем ответ устройства.")
             else -> ChartPrompt("Пока мало замеров", "График появится после первых двух замеров.")
         }
-        Box(Modifier.fillMaxSize().padding(contentPadding).padding(20.dp), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().padding(contentPadding).padding(16.dp), contentAlignment = Alignment.TopCenter) {
             Column(
-                Modifier.verticalScroll(rememberScrollState()).readingPanelSurface().padding(16.dp),
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).readingPanelSurface().padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Text(message.title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
                 Text(message.hint, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
                 message.action?.let { (label, action) ->
-                    TextButton(onClick = action, modifier = Modifier.align(Alignment.End)) {
-                        Text(label, color = Palette.Geo)
-                    }
+                    TextButton(onClick = action, modifier = Modifier.fillMaxWidth()) { Text(label, color = Palette.Geo) }
+                }
+                if (message.offerHistory) {
+                    HorizontalDivider(color = Palette.Outline)
+                    TextButton(onClick = onHikes, modifier = Modifier.fillMaxWidth()) { Text("Прошлые походы") }
                 }
             }
         }
         return
     }
 
+    val page = rememberScrollState()
+    var handled by rememberSaveable { mutableStateOf(openAtTop) }
+    LaunchedEffect(openAtTop) {
+        if (handled != openAtTop) {
+            page.scrollTo(0)
+            handled = openAtTop
+        }
+    }
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
+            .verticalScroll(page)
             .padding(contentPadding)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -165,25 +185,28 @@ internal fun ChartsBody(
             if (metric == Metric.BATTERY) dischargeSeries(samples, restarts) else samples
         }
     }
+    val charts = rememberSaveableStateHolder()
     val mainChart = remember { BringIntoViewRequester() }
     var openMainChart by remember { mutableStateOf(false) }
-    LaunchedEffect(selected) {
+    LaunchedEffect(selected, openMainChart) {
         if (openMainChart) {
-            openMainChart = false
             mainChart.bringIntoView()
+            openMainChart = false
         }
     }
     Box(Modifier.fillMaxWidth().bringIntoViewRequester(mainChart)) {
-        BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
+        charts.SaveableStateProvider(selected.name) {
+            BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
+        }
     }
 
-    SectionLabel("Другие показатели", Modifier.padding(top = 4.dp))
+    SectionLabel("Показатели", Modifier.padding(top = 4.dp))
     Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.TextFaint)) {
-        Metric.entries.filter { it != selected }.forEachIndexed { index, metric ->
+        Metric.entries.forEachIndexed { index, metric ->
             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = Palette.Outline)
             val samples = series.getValue(metric)
             val value = Fmt.num(samples.lastOrNull()?.second ?: Double.NaN, metric.digits)
-            ChartThumbnail(metric.title, value, metric.unit, metric.color, onClick = {
+            ChartThumbnail(metric.title, value, metric.unit, metric.color, metric == selected, onClick = {
                 openMainChart = true
                 onSelect(metric)
             }) {
@@ -274,16 +297,23 @@ private fun BigChart(
             return@Column
         }
         val values = remember(samples) { samples.map { it.second } }
+        val restarts = remember(bands) { bands.filter { it.restart }.map { it.endMs }.sorted() }
+        var pinned by rememberSaveable { mutableStateOf<Long?>(null) }
+        val index = pinned?.let { samples.binarySearchBy(it) { point -> point.first } }?.takeIf { it >= 0 }
+        val current = index ?: samples.lastIndex
+        val reading = samples[current]
+        val numberSize = with(LocalDensity.current) { 48.dp.toSp() }
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(end = 8.dp)) {
                 Text(
-                    Fmt.num(values.last(), m.digits),
-                    fontFamily = Fonts.Pixel, fontSize = 48.sp, lineHeight = 48.sp, color = m.color,
+                    Fmt.num(reading.second, m.digits),
+                    fontFamily = Fonts.Pixel, fontSize = numberSize, lineHeight = numberSize, color = m.color,
                 )
                 Spacer(Modifier.width(4.dp))
                 Text(m.unit, color = Palette.TextDim, modifier = Modifier.padding(bottom = 4.dp))
             }
             Column(horizontalAlignment = Alignment.End, modifier = Modifier.align(Alignment.CenterVertically)) {
+                Text("За поход", style = MaterialTheme.typography.labelSmall, color = Palette.Text)
                 Text("макс ${Fmt.num(values.max(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 Text("мин ${Fmt.num(values.min(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
@@ -291,10 +321,31 @@ private fun BigChart(
         LineChart(
             series = listOf(ChartSeries(samples, m.color, m.title.lowercase())),
             modifier = Modifier.fillMaxWidth().height(282.dp),
-            readingTimeMs = samples.last().first,
+            readingTimeMs = reading.first,
+            cursorTime = { pinned },
+            onTimeTap = { time ->
+                val sample = chartPointAt(samples, time, restarts)
+                if (sample != null) pinned = sample.first.takeUnless { it == pinned }
+            },
             unit = m.unit, digits = m.digits,
             sun = sun, bands = bands, timeBounds = track.first().tsUtcMs..track.last().tsUtcMs,
         )
+        if (samples.size > 1) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = current > 0, onClick = { pinned = samples[current - 1].first }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий замер")
+                }
+                if (index != null) {
+                    TextButton(onClick = { pinned = null }, modifier = Modifier.weight(1f)) { Text("К последнему") }
+                } else {
+                    Text("Последний замер", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Palette.TextDim)
+                }
+                IconButton(enabled = current < samples.lastIndex, onClick = { pinned = samples[current + 1].first }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий замер")
+                }
+            }
+        }
         val insight = remember(m, track, startPressure) {
             if (m == Metric.BATTERY) "Колебания оценки заряда сглажены."
             else chartInsight(m.name, track) { Metric.ALTITUDE.value(it, startPressure) }
@@ -328,23 +379,28 @@ private fun BigChart(
 
 @Composable
 private fun ChartThumbnail(
-    title: String, value: String, unit: String, color: Color,
+    title: String, value: String, unit: String, color: Color, selected: Boolean,
     onClick: () -> Unit, preview: @Composable (Modifier) -> Unit,
 ) {
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
-        .clickable(role = Role.Button, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp)) {
+        .background(if (selected) color.copy(alpha = 0.1f) else Color.Transparent)
+        .selectable(selected, role = Role.RadioButton, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
-                Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = if (selected) color else Palette.TextDim)
+                val size = with(LocalDensity.current) { 34.dp.toSp() }
                 Row(verticalAlignment = Alignment.Bottom) {
                     Text(
-                        value, fontFamily = Fonts.Pixel, fontSize = 34.sp, lineHeight = 32.sp, color = color,
+                        value, fontFamily = Fonts.Pixel, fontSize = size, lineHeight = size, color = color,
                     )
                     Spacer(Modifier.width(3.dp))
                     Text(unit, fontSize = 12.sp, color = Palette.TextDim, modifier = Modifier.padding(bottom = 4.dp))
                 }
             }
-            preview(Modifier.weight(1f).height(48.dp))
+            preview(Modifier.weight(if (LocalDensity.current.fontScale > 1.3f) 0.55f else 1f).height(48.dp))
+            Box(Modifier.width(24.dp)) {
+                if (selected) Icon(Icons.Filled.Check, "Выбранный показатель", tint = color)
+            }
         }
     }
 }

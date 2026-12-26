@@ -342,7 +342,7 @@ class ProtocolDeviceRepository(
                 throw e
             } catch (e: Exception) {
                 AppLog.w("SYNC", "Архив не проверен: ${e.message}")
-                if (connected()) _archiveProgress.value = _archiveProgress.value.copy(active=false, message="Архив недоступен")
+                if (connected()) _archiveProgress.value = _archiveProgress.value.copy(active = false, complete = false, message = "Архив недоступен")
             } finally {
                 if (arrivals.isNotEmpty()) _archiveArrivals.tryEmit(arrivals.distinct())
                 if (connected()) archiveSession = null

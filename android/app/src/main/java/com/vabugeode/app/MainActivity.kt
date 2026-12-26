@@ -2,6 +2,7 @@ package com.vabugeode.app
 
 import android.os.Bundle
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.currentStateAsState
@@ -140,7 +141,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val hikeStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     var metric by rememberSaveable(source, selectedId, hikeStart) { mutableStateOf(Metric.TEMP) }
-    val homeState = rememberSaveableStateHolder()
+    val tabs = rememberSaveableStateHolder()
+    val history = rememberLazyListState()
+    var chartRequest by rememberSaveable { mutableIntStateOf(0) }
+    val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
+    val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
     // Keep the scene mounted while the selected transport changes and live data arrives.
@@ -267,7 +272,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         val device = vm.repo.currentTransport.key
         val rows = saved?.filter { "${it.device}|${it.hike}" in ids } ?: return@LaunchedEffect
         if (rows.size != ids.size || ids.any { reviews.getBoolean(it, false) }) return@LaunchedEffect
-        if (autoReview(rows, device, vm.repo.lifecycle.value?.phase, System.currentTimeMillis())) present(ids)
+        if (autoReview(rows, device, vm.repo.lifecycle.value?.phase, System.currentTimeMillis())) {
+            if (tab == Tab.HIKES && openHikeId == null && history.canScrollBackward) {
+                batch = batch + ids
+            } else present(ids)
+        }
     }
     LaunchedEffect(tab, openHikeId) {
         if (tab != Tab.HIKES || openHikeId != null) batch = emptySet()
@@ -305,31 +314,33 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     IconButton(onClick = { if(settings)settings=false else {achievements=false;tab=Tab.HIKES} }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Palette.Text)
                     }
-                    Text(if(settings)"Настройки" else "Достижения", style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+                    val titleStyle = if (LocalDensity.current.fontScale > 1.3f) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
+                    Text(if (settings) "Настройки" else "Достижения", style = titleStyle, color = Palette.Text)
                 } else {
-                    if (tab == Tab.HIKES && openHikeId != null) {
+                    val inDetail = tab == Tab.HIKES && openHikeId != null
+                    if (inDetail) {
                         IconButton(onClick = { openHikeId = null }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
                         }
-                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = 17.sp)
-                        else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, 17.sp) }
-                    } else {
-                        Spacer(Modifier.width(8.dp))
-                        val narrow = LocalConfiguration.current.screenWidthDp < 350
-                        // Reserve space for the source before scaling decorative lettering.
-                        val size = if (tab == Tab.HOME) {
-                            with(LocalDensity.current) { (if (narrow) 17.dp else 20.dp).toSp() }
-                        } else if (narrow) 17.sp else 20.sp
-                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
-                        else CompositionLocalProvider(LocalFinishStage provides stage) {
-                            PocketLogo(vm, size)
-                        }
+                    } else Spacer(Modifier.width(8.dp))
+                    val narrow = LocalConfiguration.current.screenWidthDp < 350
+                    val size = with(LocalDensity.current) {
+                        when {
+                            fontScale > 1.3f && (inDetail || narrow) -> 13.dp
+                            fontScale > 1.3f || inDetail || narrow -> 17.dp
+                            else -> 20.dp
+                        }.toSp()
                     }
+                    if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
+                    else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, size) }
                 }
-                val sourceLabel = when {
-                    tab != Tab.HOME || settings || achievements -> if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title
-                    source == Source.EMULATOR -> "Демо"
-                    else -> "Прибор"
+                val sourceLabel = if (source == Source.EMULATOR) "Демо" else "Прибор"
+                val connection = when {
+                    tab == Tab.HOME || tab == Tab.DEVICE -> null
+                    link == LinkState.DISCONNECTED -> "Нет связи"
+                    link == LinkState.CONNECTING -> "Поиск…"
+                    !fresh -> "Нет данных"
+                    else -> null
                 }
                 val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
                 if (progress.active) {
@@ -348,7 +359,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     }
                 } else ConnectionIndicator(
                     sourceLabel,
-                    gadgetColor, Modifier.weight(1f),
+                    gadgetColor, Modifier.weight(1f), status = connection,
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
@@ -359,7 +370,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         },
         bottomBar = {
             if (!settings) {
-                TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) { achievements=false;tab = it }
+                TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) {
+                    achievements = false
+                    tab = it
+                }
             }
         },
         modifier = Modifier.fillMaxSize().scanlines(),
@@ -374,10 +388,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 MapScreen(vm, padding, onAdded = ::toast)
             } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
                 when (currentTab) {
-                    Tab.HOME -> homeState.SaveableStateProvider("home") {
+                    Tab.HOME -> tabs.SaveableStateProvider("home") {
                         key(source, selectedId, hikeStart) {
                             HomeScreen(vm, padding, issues, onOpenChart = {
                                 metric = it
+                                chartRequest++
                                 tab = Tab.CHARTS
                             }, onOpenGadget = {
                                 gadgetRequest++
@@ -386,16 +401,25 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         }
                     }
                     Tab.MAP -> Unit
-                    Tab.CHARTS -> ChartsScreen(vm, padding, metric, { metric = it },
-                        onHome = { tab = Tab.HOME },
-                        onHikes = { openHikeId = null; tab = Tab.HIKES },
-                        onDevice = { gadgetRequest++; tab = Tab.DEVICE },
-                    )
-                    Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { id ->
-                        if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
-                        else openHikeId = id
-                    }, batch) { achievements = true }
-                    Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }
+                    Tab.CHARTS -> chartState.SaveableStateProvider("charts") {
+                        ChartsScreen(vm, padding, metric, { metric = it },
+                            onHome = { tab = Tab.HOME },
+                            onHikes = { openHikeId = null; tab = Tab.HIKES },
+                            onDevice = { gadgetRequest++; tab = Tab.DEVICE },
+                            openAtTop = chartRequest,
+                        )
+                    }
+                    Tab.HIKES -> tabs.SaveableStateProvider("history") {
+                        HikesScreen(vm, padding, openHikeId, { id ->
+                            if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
+                            else openHikeId = id
+                        }, batch, history) { achievements = true }
+                    }
+                    Tab.DEVICE -> deviceState.SaveableStateProvider("device") {
+                        key(gadgetRequest) {
+                            DeviceScreen(vm, padding, issues) { openHikeId = null; tab = Tab.HIKES }
+                        }
+                    }
                 }
             }
         }
@@ -435,7 +459,7 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
                             contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
                                 if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
                             } else null,
-                            tint = if (t == Tab.DEVICE) gadgetColor ?: Palette.TextDim else tint,
+                            tint = if (t == Tab.DEVICE && gadgetIssue != null) gadgetColor ?: tint else tint,
                             modifier = Modifier.size(22.dp),
                         )
                         BoxWithConstraints {

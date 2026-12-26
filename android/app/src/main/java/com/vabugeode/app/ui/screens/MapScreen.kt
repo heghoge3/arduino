@@ -1,6 +1,10 @@
 package com.vabugeode.app.ui.screens
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import androidx.compose.material3.TextButton
 import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -26,7 +30,14 @@ import com.vabugeode.app.data.correctedRoute
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.ui.platform.LocalConfiguration
+import com.vabugeode.app.model.GpsFix
+import com.vabugeode.app.protocol.Proto
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -141,6 +152,27 @@ import kotlin.math.ceil
  */
 private const val STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
 
+// A style that needs no downloaded sources. MapLibre can still draw the route and pins.
+internal const val TRACK_ONLY_STYLE = """{"version":8,"sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#101b21"}}]}"""
+
+@Composable
+private fun hasInternet(context: Context): Boolean {
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) } ?: return true
+    fun connected() = manager.getNetworkCapabilities(manager.activeNetwork)
+        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    var online by remember(manager) { mutableStateOf(connected()) }
+    DisposableEffect(manager) {
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            }
+            override fun onLost(network: Network) { online = connected() }
+        }
+        manager.registerDefaultNetworkCallback(callback)
+        onDispose { manager.unregisterNetworkCallback(callback) }
+    }
+    return online
+}
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -164,6 +196,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
     var showGoals by rememberSaveable { mutableStateOf(false) }
+    var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
     var chooseGoalFor by remember(selectedDevice, start) { mutableStateOf<HikeGoalKey?>(null) }
     var goalIcon by rememberSaveable { mutableStateOf(GoalIcon.CIRCLE) }
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
@@ -209,10 +242,12 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         }
         PowerMode.MOVING -> false
     }
+    val unreliable = current?.let { it.gps.spoof || it.gps.recovering || it.alerts and Proto.AL_SPOOF != 0 } == true
     val reportedPoint = current?.let { sample ->
         val lat = sample.lat
         val lon = sample.lon
-        if (sample.positionSource == PositionSource.GPS && !sample.gps.spoof && !sample.gps.recovering &&
+        if (sample.positionSource == PositionSource.GPS && !unreliable &&
+            (sample.gps.fix == GpsFix.FIX_2D || sample.gps.fix == GpsFix.FIX_3D) &&
             lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
         ) ReplayPoint(sample.timeUtcMs, lat, lon) else null
     }
@@ -222,7 +257,14 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     }
     val currentPoint = reportedPoint.takeIf { live }
     val position = currentPoint ?: listOfNotNull(reportedPoint, lastPoint).maxByOrNull { it.tsMs }
-    val marker = position?.let { MapPositionPin(it, if (camping) ReviewPin.STOP else ReviewPin.LATEST) }
+    val marker = position?.let {
+        val pin = when {
+            currentPoint == null -> ReviewPin.LAST_KNOWN
+            camping -> ReviewPin.STOP
+            else -> ReviewPin.LATEST
+        }
+        MapPositionPin(it, pin)
+    }
     val route by key(selectedDevice, start) {
         val replay = remember { mutableStateOf(HikeReplay(emptyList(), emptyList())) }
         LaunchedEffect(track, stride.strideCm) {
@@ -254,14 +296,26 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         TrackMap(
             emptyList(), emptyList(),
             Modifier.matchParentSize().testTag("map-viewport").semantics {
-                if (marker?.kind == ReviewPin.STOP) contentDescription = "Стоянка на карте"
+                when (marker?.kind) {
+                    ReviewPin.STOP -> contentDescription = "Стоянка на карте"
+                    ReviewPin.LAST_KNOWN -> contentDescription = "Последняя известная позиция"
+                    ReviewPin.LATEST -> contentDescription = "Текущая позиция GPS"
+                    else -> Unit
+                }
             },
             me = currentPoint?.let { it.lat to it.lon },
             cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
             goalPlan = goals,
             onPickPoint = when {
                 choosingGoal -> { lat, lon ->
-                    chooseGoalFor?.let { vm.hikeGoals.add(it, lat, lon, goalIcon) }
+                    chooseGoalFor?.let { key ->
+                        val previous = vm.hikeGoals.plan.value
+                        vm.hikeGoals.add(key, lat, lon, goalIcon)
+                        val updated = vm.hikeGoals.plan.value
+                        if (updated.key == key && updated.goals.size > previous.goals.size) {
+                            addedGoal = updated.goals.last().id
+                        }
+                    }
                     finishGoalPicking()
                 }
                 choosingTarget && canTarget -> { lat, lon ->
@@ -283,6 +337,8 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             speedKmh = speedKmh,
             modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { readoutHeight = it.height },
             live = live,
+            marker = marker,
+            unreliable = unreliable,
             camping = camping,
             link = link,
             onGoals = {
@@ -292,7 +348,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
                 }
             },
             targetLabel = when {
-                choosingGoal -> "Укажите точку · отмена"
+                choosingGoal -> "Точка на телефоне · отмена"
                 choosingTarget -> "Цель на приборе · отмена"
                 canTarget -> "Цель на приборе"
                 else -> null
@@ -313,11 +369,16 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     if (showGoals) {
         HikeGoalsSheet(
             goals, goalIcon, onNewIcon = { goalIcon = it },
-            onAdd = { chooseGoalFor = goals.key; showGoals = false },
+            onAdd = { addedGoal = null; chooseGoalFor = goals.key; showGoals = false },
             onMove = { id, offset -> goals.key?.let { vm.hikeGoals.move(it, id, offset) } },
             onChangeIcon = { id, icon -> goals.key?.let { vm.hikeGoals.changeIcon(it, id, icon) } },
             onRemove = { id -> goals.key?.let { vm.hikeGoals.remove(it, id) } },
-            onClose = { showGoals = false },
+            addedGoal = addedGoal,
+            onUndo = { id ->
+                goals.key?.let { vm.hikeGoals.remove(it, id) }
+                addedGoal = null
+            },
+            onClose = { addedGoal = null; showGoals = false },
         )
     }
 }
@@ -331,6 +392,8 @@ private fun LiveMapReadings(
     speedKmh: Double?,
     modifier: Modifier,
     live: Boolean,
+    marker: MapPositionPin?,
+    unreliable: Boolean,
     camping: Boolean,
     link: LinkState,
     onGoals: () -> Unit,
@@ -341,20 +404,33 @@ private fun LiveMapReadings(
     val end = finishedAtMs ?: status?.timeUtcMs
     val elapsed = if (startMs != null && end != null && end >= startMs) end - startMs else null
     val elapsedLabel = elapsed?.let { if (it >= 86_400_000) "${it / 86_400_000} д ${Fmt.hikeClock(it % 86_400_000)}" else Fmt.hikeClock(it) }
-    val lampColor = if (live) Palette.Good else if (status != null || link != LinkState.DISCONNECTED) Palette.Warn else Palette.TextFaint
-    val statusText = when {
-        camping -> "Стоянка · сейчас"
-        live -> "Данные актуальны"
-        status != null -> "Последние данные"
-        link != LinkState.DISCONNECTED -> "Ожидаем данные"
-        else -> "Нет связи"
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    val fixTime = marker?.point?.tsMs
+    val located = marker != null && marker.kind != ReviewPin.LAST_KNOWN
+    val reason = when {
+        link == LinkState.DISCONNECTED -> "Нет связи"
+        !live -> if (status == null) "Ожидаем данные" else "Данные устарели"
+        unreliable -> "GPS ненадёжен"
+        camping -> "Стоянка"
+        located -> "GPS"
+        status?.gps?.fix == GpsFix.OFF -> "GPS выключен"
+        else -> "Поиск GPS"
     }
+    val statusText = when {
+        fixTime == null -> "$reason · позиции пока нет"
+        located -> "$reason · ${Fmt.time(fixTime)}"
+        !live || status == null || Fmt.dayMonth(fixTime) != Fmt.dayMonth(status.timeUtcMs) ->
+            "$reason · точка ${Fmt.dateTime(fixTime)}"
+        else -> "$reason · точка в ${Fmt.time(fixTime)}"
+    }
+    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp
     Column(
         modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
             .testTag("live-map-readings")
             // Keep gestures on the panel from reaching the map underneath.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-            .recessedDisplay().padding(horizontal = 12.dp, vertical = 8.dp),
+            .recessedDisplay().heightIn(max = maxHeight).verticalScroll(rememberScrollState())
+            .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
@@ -366,12 +442,12 @@ private fun LiveMapReadings(
         ) {
             Column(Modifier.weight(1f)) {
                 SectionLabel("Пройдено")
-                HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, unit = if (distance != null) "км" else "")
+                HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, compact = true, stale = !live, unit = if (distance != null) "км" else "")
             }
             Column(Modifier.weight(1f).testTag("map-current-speed")) {
                 SectionLabel("Скорость")
                 val speed = speedKmh?.let { if (it == 0.0) "0" else Fmt.num(it) } ?: "—"
-                HikeDisplayValue(speed, "00,0", animate = false, unit = if (speedKmh != null) "км/ч" else "")
+                HikeDisplayValue(speed, "00,0", animate = false, compact = true, unit = if (speedKmh != null) "км/ч" else "")
             }
         }
         HorizontalDivider(color = Palette.Outline)
@@ -380,28 +456,35 @@ private fun LiveMapReadings(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                if (elapsedLabel != null) {
-                    Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    RoutePinLegend(ReviewPin.START, "Старт")
-                    RoutePinLegend(ReviewPin.LATEST, "Точка трека")
-                    RoutePinLegend(ReviewPin.STOP, "Стоянка")
-                    Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-                }
+            Row(
+                Modifier.weight(1f).heightIn(min = 48.dp)
+                    .clickable(onClickLabel = if (expanded) "Свернуть подробности" else "Показать подробности") { expanded = !expanded }
+                    .testTag("map-position"),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SignalLamp(if (located) Palette.Good else Palette.Warn, lit = true, pulsing = link == LinkState.CONNECTING)
+                Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Palette.TextDim)
             }
             OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
                 Text("Точки")
             }
         }
-        HorizontalDivider(color = Palette.Outline)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                SignalLamp(lampColor, lit = live || status != null || link != LinkState.DISCONNECTED, pulsing = link == LinkState.CONNECTING)
-                Text(statusText, style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+        if (expanded) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (elapsedLabel != null) {
+                    Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                }
+                status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
             }
-            status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                RoutePinLegend(ReviewPin.START, "Старт")
+                RoutePinLegend(ReviewPin.LATEST, "Точка трека")
+                RoutePinLegend(ReviewPin.STOP, "Стоянка")
+                RoutePinLegend(ReviewPin.LAST_KNOWN, "Последняя позиция")
+                Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+            }
         }
         if (targetLabel != null) {
             OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
@@ -594,6 +677,7 @@ internal fun TrackMap(
     }
 
     // Подложка: спутник или схема (офлайн-файлы), без файлов — онлайн-схема
+    if (liveMap) LaunchedEffect(context) { withContext(Dispatchers.IO) { OfflineMap.refresh(context) } }
     val schemeState by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
     val satelliteState by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
     val scheme = schemeState as? OfflineMap.State.Ready
@@ -604,17 +688,32 @@ internal fun TrackMap(
     var mode by (sharedBaseMap ?: localBaseMap)
     if (!hasSat) mode = BaseMap.SCHEME
     else if (!hasScheme && mode == BaseMap.HYBRID) mode = BaseMap.SATELLITE
-    LaunchedEffect(map, mode, reviewing, liveMap, gradientIndices.size, scheme, satellite) {
+    val offline = liveMap && mode == BaseMap.SCHEME && !hasScheme && !hasInternet(context)
+    val noScheme = schemeState is OfflineMap.State.None
+    var unreadable by remember(mode, scheme, satellite) { mutableStateOf(false) }
+    var chooseFile by remember { mutableStateOf(false) }
+    if (chooseFile) HikeConfirmationSheet({ chooseFile = false }) {
+        OfflineMapsPanel()
+        TextButton(onClick = { chooseFile = false }, modifier = Modifier.fillMaxWidth()) { Text("К карте") }
+    }
+    LaunchedEffect(map, mode, reviewing, liveMap, gradientIndices.size, scheme, satellite, offline, noScheme) {
         val m = map ?: return@LaunchedEffect
         style = null
-        val json = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            when (mode) {
-                BaseMap.SCHEME -> OfflineMap.styleJson(context)
-                BaseMap.SATELLITE -> OfflineMap.satelliteStyleJson(context)
-                BaseMap.HYBRID -> OfflineMap.satelliteStyleJson(context, hybrid = true)
-            }
+        val json = withContext(Dispatchers.IO) {
+            try {
+                when (mode) {
+                    BaseMap.SCHEME -> if (noScheme) null else OfflineMap.styleJson(context)
+                    BaseMap.SATELLITE -> OfflineMap.satelliteStyleJson(context)
+                    BaseMap.HYBRID -> OfflineMap.satelliteStyleJson(context, hybrid = true)
+                }
+            } catch (_: java.io.IOException) { null }
         }
-        val builder = if (json != null) Style.Builder().fromJson(json) else Style.Builder().fromUri(STYLE_URL)
+        unreadable = liveMap && json == null && (hasScheme || mode != BaseMap.SCHEME)
+        val builder = when {
+            json != null -> Style.Builder().fromJson(json)
+            offline || unreadable -> Style.Builder().fromJson(TRACK_ONLY_STYLE)
+            else -> Style.Builder().fromUri(STYLE_URL)
+        }
         m.setStyle(builder) { s ->
             if (reviewing && mode == BaseMap.SCHEME) applyReviewBasemap(s)
             setupLayers(s, reviewing, gradientIndices.size, liveMap)
@@ -753,7 +852,12 @@ internal fun TrackMap(
                     Modifier.padding(start = 8.dp, end = 72.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
+                    if (offline || unreadable) {
+                        TextButton(onClick = { chooseFile = true }) {
+                            Text(if (unreadable) "Ошибка слоя · выбрать файл" else "Только трек · выбрать файл",
+                                style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
+                        }
+                    } else Text(
                         when {
                             mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
                             reviewing && !liveMap -> "© OpenStreetMap"
@@ -763,7 +867,7 @@ internal fun TrackMap(
                         fontSize = 10.sp, color = Palette.TextDim,
                     )
                     val attachedMap = map
-                    if (attachedMap != null) {
+                    if (attachedMap != null && !offline && !unreadable) {
                         IconButton(onClick = { AttributionDialogManager(context, attachedMap).onClick(mapView) }) {
                             Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
                         }
@@ -925,6 +1029,7 @@ internal enum class ReviewPin(
 ) {
     START("review-start"),
     LATEST("review-latest"),
+    LAST_KNOWN("review-last-known", 24),
     FINISH("review-finish", 28, anchorX = 0.175f, anchorY = 0.9f),
     STOP("review-stop", 22),
 }
@@ -952,6 +1057,14 @@ internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
                 drawCircle(10f, 10f, 6f, paint)
                 paint.color = Palette.Geo.toArgb()
                 drawCircle(10f, 10f, 4f, paint)
+            }
+            ReviewPin.LAST_KNOWN -> {
+                paint.color = reviewMapGround.toArgb()
+                drawCircle(10f, 10f, 8f, paint)
+                paint.color = Palette.Warn.toArgb()
+                paint.style = Paint.Style.STROKE
+                paint.strokeWidth = 2f
+                drawCircle(10f, 10f, 6f, paint)
             }
             ReviewPin.FINISH -> {
                 val flag = android.graphics.Path().apply {

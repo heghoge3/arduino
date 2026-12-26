@@ -20,6 +20,14 @@ class OfflineMapTest {
     private val ctx = RuntimeEnvironment.getApplication()
 
     @Test
+    fun trackOnlyStyleNeedsNoNetworkOrDownloadedSources() {
+        val style = JSONObject(com.vabugeode.app.ui.screens.TRACK_ONLY_STYLE)
+        assertEquals(8, style.getInt("version"))
+        assertEquals(0, style.getJSONObject("sources").length())
+        assertEquals("background", style.getJSONArray("layers").getJSONObject(0).getString("type"))
+    }
+
+    @Test
     fun styleUsesLocalFileAndBundledFonts() {
         File(ctx.filesDir, "maps").deleteRecursively()
         assertNull("без файла — онлайн-карта", OfflineMap.styleJson(ctx))

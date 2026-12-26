@@ -65,7 +65,7 @@ fun LogEntryPanel(vm: AppViewModel, onOpen: () -> Unit) {
     val dayAgo = System.currentTimeMillis() - 24 * 3_600_000L
     val errors = g.count { it.level == 0 && it.timeMs > dayAgo } + a.count { it.level == 0 && it.timeMs > dayAgo }
     val warns = g.count { it.level == 1 && it.timeMs > dayAgo } + a.count { it.level == 1 && it.timeMs > dayAgo }
-    Panel(accent = if (errors > 0) Palette.Bad else if (warns > 0) Palette.Warn else null, title = "Журнал") {
+    Panel(accent = if (errors > 0) Palette.Bad else if (warns > 0) Palette.Warn else null, title = "Журнал событий") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(

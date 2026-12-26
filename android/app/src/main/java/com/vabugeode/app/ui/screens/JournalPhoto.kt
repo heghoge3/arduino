@@ -23,6 +23,8 @@ import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 
 /** Gallery references belong to the user. Imported copies belong to the app. */
 internal class JournalPhoto(context: Context, device: String, hike: Long) {
@@ -38,6 +40,13 @@ internal class JournalPhoto(context: Context, device: String, hike: Long) {
 
     fun isImported(uri: Uri?) = uri != null && uri.authority == contextPackage + ".files" &&
         uri.pathSegments.firstOrNull() == "restored-photos"
+
+    // Use the same ownership and reference rules as replace(null).
+    fun removalEffect(uri: Uri): PhotoRemoval = when {
+        !isImported(uri) -> PhotoRemoval.EXTERNAL
+        prefs.all.any { (other, value) -> other != key && value == uri.toString() } -> PhotoRemoval.SHARED
+        else -> PhotoRemoval.LAST_COPY
+    }
 
     // Serialized on the main thread. Acquire first so that a failed replacement leaves the old link intact.
     fun replace(uri: Uri?): Boolean {
@@ -96,14 +105,16 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
     if (!opened) return
     val current = photo
     var detach by rememberSaveable { mutableStateOf(false) }
+    var copying by remember { mutableStateOf(false) }
     fun close() { opened = false; error = null }
     if (detach) {
         AlertDialog(
             onDismissRequest = { detach = false },
             title = { Text("Убрать фото из похода?") },
-            text = { Text(if (store.isImported(current)) "Фотография из копии будет удалена с телефона." else "Исходный файл останется на месте.") },
+            text = { PhotoRemovalWarning(store, copying) { copying = it } },
             confirmButton = {
-                TextButton(onClick = {
+                TextButton(enabled = !copying, onClick = {
+                    detach = false
                     store.replace(null)
                     photo = null
                     close()
@@ -152,4 +163,61 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
         confirmButton = { TextButton(onClick = { choose() }) { Text(if (current == null) "Выбрать" else "Заменить") } },
         dismissButton = { TextButton(onClick = { close() }) { Text("Закрыть") } },
     )
+}
+
+
+internal enum class PhotoRemoval { EXTERNAL, SHARED, LAST_COPY }
+
+@Composable
+internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopying: (Boolean) -> Unit) {
+    val source = store.read() ?: return
+    when (store.removalEffect(source)) {
+        PhotoRemoval.EXTERNAL -> Text("Исходный файл фото останется на месте.", color = Palette.TextDim)
+        PhotoRemoval.SHARED -> Text("Фото сохранится в других походах.", color = Palette.TextDim)
+        PhotoRemoval.LAST_COPY -> {
+            val resolver = LocalContext.current.contentResolver
+            val mime = remember(source) { resolver.getType(source) ?: "application/octet-stream" }
+            val scope = rememberCoroutineScope()
+            var saved by rememberSaveable(source) { mutableStateOf<Boolean?>(null) }
+            val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { destination ->
+                if (destination == null) return@rememberLauncherForActivityResult
+                onCopying(true)
+                scope.launch {
+                    try {
+                        saved = withContext(Dispatchers.IO) {
+                            require(destination != source)
+                            checkNotNull(resolver.openInputStream(source)).use { input ->
+                                checkNotNull(resolver.openOutputStream(destination)).use { output ->
+                                    input.copyTo(output) > 0
+                                }
+                            }
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        saved = false
+                    } finally {
+                        onCopying(false)
+                    }
+                }
+            }
+            Column {
+                Text("Фото из резервной копии удалится из приложения.", color = Palette.Warn)
+                when {
+                    copying -> Text("Сохраняем фото…")
+                    saved == true -> Text("Отдельная копия сохранена", color = Palette.Good)
+                    else -> {
+                        if (saved == false) Text("Не удалось сохранить фото", color = Palette.BadText)
+                        TextButton(onClick = {
+                            try {
+                                export.launch("Полимер.${source.lastPathSegment?.substringAfterLast('.') ?: "img"}")
+                            } catch (_: android.content.ActivityNotFoundException) {
+                                saved = false
+                            }
+                        }) { Text("Сохранить фото") }
+                    }
+                }
+            }
+        }
+    }
 }

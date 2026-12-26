@@ -39,15 +39,15 @@ fun OfflineMapsPanel() {
     Panel(accent = Palette.Geo, title = "Офлайн-карты") {
         MapSlot(
             OfflineMap.Kind.SCHEME,
-            "Векторный .pmtiles (OpenStreetMap). СПб и Ленобласть ≈ 390 МБ.",
+            "Дороги и тропы OpenStreetMap. Нужен файл .pmtiles.",
         )
         Spacer(Modifier.height(14.dp))
         MapSlot(
             OfflineMap.Kind.SATELLITE,
-            "Растровый .mbtiles или .pmtiles (JPEG/PNG/WebP). Гибрид: снимок + дороги и подписи из схемы.",
+            "Спутниковые снимки .mbtiles или .pmtiles. Для дорог и подписей в гибридном режиме добавьте схему.",
         )
         Spacer(Modifier.height(10.dp))
-        Text("Без файлов карта показывается только с интернетом.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
+        Text("Без файла и интернета на карте останется трек.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
     }
 }
 
@@ -76,6 +76,9 @@ private fun MapSlot(kind: OfflineMap.Kind, hint: String) {
         Meter(s.fraction, Palette.Geo)
     } else {
         Text(hint, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        if (s is OfflineMap.State.Ready) {
+            Text("Покрытие не проверено", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+        }
         if (s is OfflineMap.State.Ready && s.info != null) {
             Text(s.info, style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
         }

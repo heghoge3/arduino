@@ -23,8 +23,10 @@ internal fun HikeTargetForm(
 ) {
     var latitude by rememberSaveable(initialLat) { mutableStateOf(initialLat) }
     var longitude by rememberSaveable(initialLon) { mutableStateOf(initialLon) }
-    val lat=latitude.replace(',','.').toDoubleOrNull()?.takeIf {it.isFinite()&&it in -90.0..90.0}
-    val lon=longitude.replace(',','.').toDoubleOrNull()?.takeIf {it.isFinite()&&it in -180.0..180.0}
+    fun coordinate(input: String, limit: Double) = input.trim().replace(',', '.').replace('−', '-')
+        .toDoubleOrNull()?.takeIf { it in -limit..limit }
+    val lat = coordinate(latitude, 90.0)
+    val lon = coordinate(longitude, 180.0)
     var confirmClear by remember(available) { mutableStateOf(false) }
     if (confirmClear && available) {
         AlertDialog(
@@ -46,10 +48,8 @@ internal fun HikeTargetForm(
             "На приборе стрелка «Трек» покажет направление по прямой к этой цели.",
             color = Palette.TextDim,
         )
-        OutlinedTextField(latitude,{latitude=it},label={Text("Широта")},singleLine=true,
-            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth(),isError=latitude.isNotBlank()&&lat==null)
-        OutlinedTextField(longitude,{longitude=it},label={Text("Долгота")},singleLine=true,
-            keyboardOptions=KeyboardOptions(keyboardType=KeyboardType.Decimal),modifier=Modifier.fillMaxWidth(),isError=longitude.isNotBlank()&&lon==null)
+        CoordinateField("Широта", latitude, 90, lat == null) { latitude = it }
+        CoordinateField("Долгота", longitude, 180, lon == null) { longitude = it }
         TextButton(onClick=onMap) { Text("Выбрать на карте") }
         TextButton(onClick = { confirmClear = true }, enabled = available) { Text("Убрать цель") }
         Row {
@@ -61,4 +61,21 @@ internal fun HikeTargetForm(
             color = Palette.TextDim,
         )
     }
+}
+
+@Composable
+private fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, onChange: (String) -> Unit) {
+    val error = invalid && value.isNotBlank()
+    OutlinedTextField(
+        value, onChange, label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        modifier = Modifier.fillMaxWidth(), isError = error,
+        supportingText = if (error) ({ Text("$label от −$limit до $limit°") }) else null,
+        trailingIcon = {
+            TextButton(onClick = {
+                val input = value.trim().replace('−', '-')
+                onChange(if (input.startsWith("-")) input.drop(1) else "-" + input.removePrefix("+"))
+            }) { Text("±") }
+        },
+    )
 }

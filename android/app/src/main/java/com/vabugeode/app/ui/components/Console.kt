@@ -17,6 +17,7 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -161,20 +162,23 @@ internal fun ConsoleKey(
 }
 
 @Composable
-internal fun ConnectionIndicator(text: String, lampColor: Color?, modifier: Modifier = Modifier) {
+internal fun ConnectionIndicator(text: String, lampColor: Color?, modifier: Modifier = Modifier, status: String? = null) {
     Row(
         modifier.padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         SignalLamp(lampColor ?: Palette.TextDim, lit = lampColor != null)
-        Text(
-            text.uppercase(),
-            style = MaterialTheme.typography.labelMedium,
-            color = if (lampColor == null) Palette.TextDim else Palette.Text,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text.uppercase(), style = MaterialTheme.typography.labelMedium,
+                color = if (lampColor == null) Palette.TextDim else Palette.Text,
+                maxLines = 1, overflow = TextOverflow.Ellipsis,
+            )
+            if (status != null) {
+                Text(status, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+            }
+        }
     }
 }
 

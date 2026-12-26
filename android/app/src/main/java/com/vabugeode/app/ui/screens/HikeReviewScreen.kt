@@ -601,11 +601,12 @@ private fun ReviewMap(
 @Composable
 internal fun ReviewSpeedScale(modifier: Modifier) {
     val style = MaterialTheme.typography.labelSmall
+    val width = with(LocalDensity.current) { (124.dp * fontScale).coerceAtMost(164.dp) }
     Column(
-        modifier.width(124.dp).readingPanelSurface(accent = Palette.TextFaint).padding(horizontal = 8.dp, vertical = 5.dp),
+        modifier.width(width).readingPanelSurface(accent = Palette.TextFaint).padding(horizontal = 8.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("Скорость, км/ч", style = style, color = Palette.Text)
+        Text(if (LocalDensity.current.fontScale > 1.25f) "Скорость,\nкм/ч" else "Скорость, км/ч", style = style, color = Palette.Text)
         Box(Modifier.fillMaxWidth().height(5.dp).background(
             Brush.horizontalGradient(listOf(reviewSpeedColor(2.0), reviewSpeedColor(4.0), reviewSpeedColor(6.0))), CircleShape,
         ))

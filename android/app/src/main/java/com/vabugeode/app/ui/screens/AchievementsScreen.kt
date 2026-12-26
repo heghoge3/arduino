@@ -154,21 +154,36 @@ private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
 }
 
 @Composable
-internal fun HikeStatisticsControl(vm:AppViewModel,h:HikeSummary){
+internal fun HikeStatisticsControl(vm: AppViewModel, h: HikeSummary) {
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
-    val checked=selected.any{it.device==h.device&&it.hike==h.hike}
-    var confirm by remember {mutableStateOf(false)}
-    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()){
-        Checkbox(checked=checked,onCheckedChange={if(it)confirm=true},enabled=!checked&&!h.demo&&!busy)
-        Column(Modifier.weight(1f)){
-            Text("Учитывать в статистике",style=MaterialTheme.typography.labelMedium,color=if(checked)Palette.Good else Palette.TextDim)
-            if(checked)Text("Учёт закреплён · удаление недоступно",style=MaterialTheme.typography.labelSmall,color=Palette.TextFaint)
-            if(h.demo)Text("Эмулятор не участвует",style=MaterialTheme.typography.labelSmall,color=Palette.TextFaint)
+    val checked = selected.any { it.device == h.device && it.hike == h.hike }
+    val local = h.device.startsWith("restored:")
+    var confirm by remember { mutableStateOf(false) }
+    val details = "Поход будет учитываться в достижениях. На этом телефоне его нельзя будет исключить из статистики или удалить." +
+        if (local) "" else " Если удалить поход с прибора через другой телефон, он исчезнет здесь при синхронизации."
+    if (checked) {
+        TextButton(onClick = { confirm = true }) {
+            Icon(Icons.Default.Lock, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("В статистике · закреплён на этом телефоне", color = Palette.TextDim)
         }
-        if(checked)Icon(Icons.Default.Lock,"Поход защищён от удаления",tint=Palette.TextFaint,modifier=Modifier.size(16.dp))
+    } else {
+        OutlinedButton(onClick = { confirm = true }, enabled = !h.demo && !busy, modifier = Modifier.fillMaxWidth()) {
+            Text("Добавить в статистику")
+        }
     }
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Добавить в статистику навсегда?")},text={Text("Поход начнёт учитываться в достижениях. Снять галочку и удалить этот поход через приложение, включая удаление с SD, после этого будет нельзя.")},confirmButton={TextButton(enabled=!busy,onClick={
-        vm.includeStatistics(h);confirm=false
-    }){Text("Учитывать навсегда")}},dismissButton={TextButton(onClick={confirm=false}){Text("Отмена")}})
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(if (checked) "Закреплён на этом телефоне" else "Закрепить на этом телефоне?") },
+        text = { Text(details) },
+        confirmButton = {
+            if (checked) TextButton(onClick = { confirm = false }) { Text("Понятно") }
+            else TextButton(enabled = !busy && !h.demo, onClick = {
+                vm.includeStatistics(h)
+                confirm = false
+            }) { Text("Закрепить") }
+        },
+        dismissButton = { if (!checked) TextButton(onClick = { confirm = false }) { Text("Отмена") } },
+    )
 }
