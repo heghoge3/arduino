@@ -13,6 +13,8 @@ import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
 import java.util.UUID
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -122,6 +124,21 @@ class BleTransportTest {
         assertTrue(stack.isClosed)
         cb.onCharacteristicWrite(g, command, 0)
         assertFalse(t.send(byteArrayOf(3)))
+    }
+
+    @Test fun overflowingReceiverClosesTransferInsteadOfSilentlyDroppingAnEvent() = runTest {
+        enableBluetooth()
+        val t = BleTransport(RuntimeEnvironment.getApplication(), backgroundScope, "AA:BB:CC:DD:EE:02", "test")
+        t.connect()
+        val g = gatt(t)
+        val callback = shadowOf(g).gattCallback
+        val event = BluetoothGattCharacteristic(Proto.CHAR_EVENT, BluetoothGattCharacteristic.PROPERTY_NOTIFY, 0)
+        backgroundScope.launch { t.incoming.collect { awaitCancellation() } }
+        runCurrent()
+        repeat(8193) { callback.onCharacteristicChanged(g, event, byteArrayOf(1)) }
+        assertEquals(LinkState.DISCONNECTED, t.state.value)
+        assertTrue(shadowOf(g).isClosed)
+        assertTrue(t.lastError.value.orEmpty().contains("буфер"))
     }
 
     @Test

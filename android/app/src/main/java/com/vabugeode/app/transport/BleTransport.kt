@@ -103,24 +103,27 @@ class BleTransport(
 
         // Android 13+
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic, value: ByteArray) {
-            if (g === gatt) onNotify(c.uuid, value)
+            if (g === gatt) onNotify(g, c.uuid, value)
         }
 
         // Android 12 и старше
         @Deprecated("Deprecated in Java")
         @Suppress("DEPRECATION")
         override fun onCharacteristicChanged(g: BluetoothGatt, c: BluetoothGattCharacteristic) {
-            if (g === gatt && Build.VERSION.SDK_INT < 33) onNotify(c.uuid, c.value ?: return)
+            if (g === gatt && Build.VERSION.SDK_INT < 33) onNotify(g, c.uuid, c.value ?: return)
         }
     }
 
-    private fun onNotify(uuid: UUID, value: ByteArray) {
+    private fun onNotify(g: BluetoothGatt, uuid: UUID, value: ByteArray) {
         val ch = when (uuid) {
             Proto.CHAR_STATUS -> Channel.STATUS
             Proto.CHAR_EVENT -> Channel.EVENT
             else -> return
         }
-        incoming.tryEmit(Packet(ch, value.copyOf()))
+        if (!incoming.tryEmit(Packet(ch, value.copyOf()))) {
+            // Продолжение с пропущенным пакетом могло бы подтвердить неполную выдачу.
+            fail(g, "Переполнен буфер Bluetooth. Нужна повторная синхронизация.")
+        }
     }
 
     private fun complete(g: BluetoothGatt, kind: Operation, status: Int, attribute: Any? = null) {

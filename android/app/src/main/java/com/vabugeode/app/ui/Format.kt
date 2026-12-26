@@ -48,6 +48,12 @@ object Fmt {
         .format(Instant.ofEpochMilli(ms).atZone(zone))
 
     /** 11 д 5 ч 19 мин / 2 ч 05 мин / 35 мин */
+    fun activityDuration(ms: Long): String = when (ms) {
+        in 1..999 -> "< 1 с"
+        in 1000..59_999 -> "${ms / 1000} с"
+        else -> duration(ms)
+    }
+
     fun duration(ms: Long): String {
         val totalMin = abs(ms) / 60_000
         val h = totalMin / 60

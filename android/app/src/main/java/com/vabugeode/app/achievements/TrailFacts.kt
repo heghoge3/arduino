@@ -66,7 +66,7 @@ object TrailAnalyzer {
         var pressureStart:TrackPoint?=null;var stableStart:TrackPoint?=null;var stableLow=0.0;var stableHigh=0.0
         val stepM=stride.takeIf {it.isFinite()&&it in .3..1.5}?:.75
         val first=track.first();val firstAge=(first.tsUtcMs-hikeMs)/1000.0
-        if(firstAge in 1.0..180.0 && first.steps in 0..(firstAge*6).toInt() && first.src!=PositionSource.PAUSE) add("steps",first.steps.toDouble())
+        if(!first.measurementGap && firstAge in 1.0..180.0 && first.steps in 0..(firstAge*6).toInt() && first.src!=PositionSource.PAUSE) add("steps",first.steps.toDouble())
         track.forEachIndexed { i,p ->
             val date=Instant.ofEpochMilli(p.tsUtcMs).atZone(zone).toLocalDate()
             if(p.src==PositionSource.PAUSE)geographicAnchor=null
@@ -92,7 +92,7 @@ object TrailAnalyzer {
             }
             val a=track.getOrNull(i-1)?:return@forEachIndexed
             val dt=(p.tsUtcMs-a.tsUtcMs)/1000.0
-            val paused=a.src==PositionSource.PAUSE||p.src==PositionSource.PAUSE
+            val paused=p.measurementGap||a.src==PositionSource.PAUSE||p.src==PositionSource.PAUSE
             val continuous=dt in 1.0..180.0 && !paused && p.steps>=a.steps
             val ds=(p.steps.toLong()-a.steps.toLong()).takeIf {!paused && dt>0 && it>=0 && it<=dt*6}?.toDouble()?:0.0
             if(!continuous){
@@ -101,7 +101,7 @@ object TrailAnalyzer {
                 return@forEachIndexed
             }
             add("steps",ds)
-            val pair=good&&gps(a)
+            val pair=good&&gps(a)&&!p.breakBefore
             val d=if(pair) distanceM(a.lat,a.lon,p.lat,p.lon) else 0.0
             val validPair=pair && d<=dt*15+10
             val gpsMeters=if(validPair && (ds>0 || a.speedKmh>=1.5 || p.speedKmh>=1.5) && d>=max(5.0,max(p.hdop,a.hdop)*3))d else 0.0

@@ -180,7 +180,7 @@ internal fun HikeDetailsReview(
     if (stage == FinishStage.ROUTE) return
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
-    PaceHistory(review)
+    PaceHistory(review, hike.km)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
     if (data.second.isNotEmpty()) {
         SectionLabel("Метки · ${data.second.size}")
@@ -242,13 +242,13 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    ReviewLegend("В движении ${Fmt.duration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
-                    ReviewLegend("Стоянки ${Fmt.duration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
+                    ReviewLegend("В движении ${Fmt.activityDuration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
+                    ReviewLegend("Стоянки ${Fmt.activityDuration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
                 }
                 ActivitySummary(activity, elapsed)
             } else if (activity != null && elapsed > 0) {
                 Text(
-                    "Без замеров · ${Fmt.duration(elapsed)}", Modifier.padding(top = 5.dp),
+                    unmeasuredLabel(elapsed, 100), Modifier.padding(top = 5.dp),
                     style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
                 )
             }
@@ -273,20 +273,21 @@ internal fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifi
     }
 }
 
+internal fun unmeasuredLabel(ms: Long, percentage: Int): String =
+    "Без замеров · ${Fmt.activityDuration(ms)} · ${if (percentage == 0) "< 1" else percentage}%"
+
 @Composable
 private fun ActivitySummary(activity: HikeActivity, elapsed: Long) {
     val unknown = (elapsed - activity.knownMs).coerceAtLeast(0)
+    val (movingPercent, stoppedPercent, unknownPercent) = activity.shares(unknown)
     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         ActivityBar(activity, unknown, Modifier.fillMaxWidth().height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val movingPercent = (100.0 * activity.movingMs / elapsed).roundToInt()
-            val stoppedPercent = if (unknown == 0L) 100 - movingPercent
-            else (100.0 * activity.stoppedMs / elapsed).roundToInt()
             Text("$movingPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
             Text("$stoppedPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
-        if (unknown >= 60_000L) Text(
-            "Без замеров · ${Fmt.duration(unknown)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+        if (unknown > 0) Text(
+            unmeasuredLabel(unknown, unknownPercent), style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
         )
     }
 }
@@ -301,7 +302,7 @@ private fun ReviewLegend(text: String, color: Color) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PaceHistory(review: HikeReview) {
+internal fun PaceHistory(review: HikeReview, routeKm: Double? = null) {
     val count = review.kilometerCount
     val average = review.activity.paceSeconds?.let(Fmt::pace)
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
@@ -323,6 +324,10 @@ internal fun PaceHistory(review: HikeReview) {
                 )
             }
             Spacer(Modifier.height(8.dp))
+            if (routeKm != null && kotlin.math.abs(routeKm * 1000 - review.activity.meters) >= 1) {
+                Text("Для темпа учтено ${Fmt.num(review.activity.meters / 1000, 2)} км по замерам движения. Общий путь рассчитан по треку и шагам.",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            }
             HikePaceHistoryChart(review)
         }
 

@@ -1,0 +1,172 @@
+package com.vabugeode.app.data
+
+import androidx.room.Room
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.protocol.*
+import com.vabugeode.app.store.*
+import com.vabugeode.app.transport.*
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.test.*
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@OptIn(ExperimentalCoroutinesApi::class)
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class LogSyncTest {
+    private lateinit var db: StoreDb
+    private val dao get() = db.dao()
+    @Before fun setup() {
+        db = Room.inMemoryDatabaseBuilder(RuntimeEnvironment.getApplication(), StoreDb::class.java)
+            .allowMainThreadQueries().setQueryExecutor { it.run() }.setTransactionExecutor { it.run() }.build()
+    }
+    @After fun close() = db.close()
+
+    private class Device(override val key: String) : Transport {
+        override val deviceName = "test"
+        override val state = MutableStateFlow(LinkState.DISCONNECTED)
+        override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 600)
+        val requests = mutableListOf<Long>()
+        override fun connect() { state.value = LinkState.CONNECTED }
+        override fun disconnect() { state.value = LinkState.DISCONNECTED }
+        suspend fun emit(msg: DeviceMsg) = incoming.emit(Packet(Channel.EVENT, Codec.encode(msg)))
+        suspend fun info() = emit(InfoMsg(0, 1, 21, 1, 10, 100, 90, 0, null, emptyList()))
+        suspend fun row(seq: Long) = emit(LogMsg(seq, 1000, 1, 0, true, 1, "test"))
+        suspend fun done(n: Long) = emit(SyncDoneMsg(Proto.CMD_SYNC_LOG, n))
+        override suspend fun send(data: ByteArray): Boolean {
+            when (val cmd = Codec.decodeCmd(data)) {
+                Cmd.GetInfo -> info()
+                is Cmd.SyncLog -> requests += cmd.sinceSeq
+                else -> Unit
+            }
+            return true
+        }
+    }
+
+    private fun TestScope.start(key: String = "a", store: StoreDao = dao): Device {
+        val device = Device(key)
+        val repo = ProtocolDeviceRepository(backgroundScope, device, emptyList(), store,
+            elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repo.connect()
+        runCurrent()
+        return device
+    }
+
+    @Test fun missingPacketNeverMovesCursorPastTheGapEvenAfterRestart() = runTest {
+        val first = start()
+        assertEquals(listOf(0L), first.requests)
+        first.row(10)
+        first.done(1)
+        first.info()
+        first.row(12)
+        first.done(2)
+        runCurrent()
+        assertEquals(listOf(0L, 10L, 10L), first.requests)
+        assertEquals(10L, dao.logThrough("a"))
+        first.disconnect()
+        runCurrent()
+        assertEquals(12L, dao.maxLogSeq("a"))
+        val next = start()
+        assertEquals(listOf(10L), next.requests)
+        next.row(11)
+        next.row(12)
+        next.done(2)
+        runCurrent()
+        assertEquals(12L, dao.logThrough("a"))
+        assertEquals(listOf(10L, 11L, 12L), dao.allGadgetLog().map { it.seq })
+        assertEquals(listOf(0L), start("b").requests)
+    }
+
+    @Test fun firstWindowMayStartAtAnyNumberAndPendingRequestsDoNotOverlap() = runTest {
+        val device = start()
+        device.info()
+        for (seq in 9001L..9500L) device.row(seq)
+        device.done(500)
+        runCurrent()
+        assertEquals(listOf(0L), device.requests)
+        assertEquals(9500L, dao.logThrough("a"))
+        assertEquals(500, dao.gadgetLogSize())
+        device.info()
+        device.row(9501)
+        runCurrent()
+        advanceTimeBy(30_001)
+        runCurrent()
+        assertEquals(listOf(0L, 9500L, 9500L), device.requests)
+        device.row(9501)
+        device.done(1)
+        runCurrent()
+        assertEquals(9501L, dao.logThrough("a"))
+    }
+
+    @Test fun confirmedDeviceHoleIsRecheckedOnlyOnce() = runTest {
+        val device = start()
+        device.row(10)
+        device.row(12)
+        device.done(2)
+        runCurrent()
+        assertEquals(10L, dao.logThrough("a"))
+        assertEquals(listOf(0L, 10L), device.requests)
+        device.row(12)
+        device.done(1)
+        runCurrent()
+        assertEquals(12L, dao.logThrough("a"))
+        assertEquals(2, device.requests.size)
+    }
+
+    @Test fun duplicatesAndCountMismatchKeepThePreviousCheckpoint() = runTest {
+        val device = start()
+        device.row(10)
+        device.row(10)
+        device.done(2)
+        device.row(10)
+        device.done(2)
+        runCurrent()
+        assertNull(dao.logThrough("a"))
+        assertEquals(listOf(0L, 0L), device.requests)
+        device.info()
+        device.row(10)
+        device.row(11)
+        device.done(2)
+        runCurrent()
+        assertEquals(11L, dao.logThrough("a"))
+    }
+
+    @Test fun writeFailureAndMissingReceiptAreSafeToReplay() = runTest {
+        val store = object : StoreDao by dao {
+            var full = true
+            override suspend fun putGadgetLog(rows: List<GadgetLogRow>) {
+                if (full) throw android.database.sqlite.SQLiteFullException()
+                dao.putGadgetLog(rows)
+            }
+        }
+        val device = start(store = store)
+        device.row(800)
+        device.done(1)
+        runCurrent()
+        assertNull(dao.logThrough("a"))
+        assertEquals(0, dao.gadgetLogSize())
+        store.full = false
+        advanceTimeBy(1_100)
+        runCurrent()
+        assertNull(dao.logThrough("a"))
+        assertEquals(1, dao.gadgetLogSize())
+        device.disconnect()
+        runCurrent()
+        val next = start()
+        assertEquals(listOf(0L), next.requests)
+        next.row(800)
+        next.done(1)
+        runCurrent()
+        assertEquals(800L, dao.logThrough("a"))
+        assertEquals(1, dao.gadgetLogSize())
+    }
+}

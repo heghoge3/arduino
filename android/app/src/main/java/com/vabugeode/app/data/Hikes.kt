@@ -31,6 +31,7 @@ data class HikeSummary(
     val preview: List<List<RoutePreviewPoint>> = emptyList(),
     val number: Int? = null,
     val remoteDeleted: Boolean = false,
+    val contentRevision: Long = 0,
 ) {
     val localOnly get() = remoteDeleted || device.startsWith("restored:")
     val demo get() = device == VIRTUAL_ID
@@ -64,7 +65,7 @@ private fun routePreview(segments: List<RouteSegment>): List<List<RoutePreviewPo
 internal const val MAX_ROUTE_FIX_INTERVAL_MS = 120_000L
 
 private fun continuous(a: TrackPoint, b: TrackPoint): Boolean {
-    if (b.breakBefore || b.tsUtcMs - a.tsUtcMs !in 0..MAX_ROUTE_FIX_INTERVAL_MS) return false
+    if (b.breakBefore || b.measurementGap || b.steps < a.steps || b.tsUtcMs - a.tsUtcMs !in 0..MAX_ROUTE_FIX_INTERVAL_MS) return false
     if (a.src == PositionSource.PDR && b.src == PositionSource.PDR) {
         val steps = b.steps - a.steps
         if (steps < 0 || distanceM(a.lat, a.lon, b.lat, b.lon) > steps * 1.6 + 5) return false
@@ -74,6 +75,7 @@ private fun continuous(a: TrackPoint, b: TrackPoint): Boolean {
 
 /** Только представление: SD и исходные POINT не меняются. Коррекция — лишь к чистому GPS. */
 fun correctedRoute(track: List<TrackPoint>): List<TrackPoint> {
+    if (track.none { it.src == PositionSource.PDR }) return track
     val out = track.toMutableList()
     var i = 0
     while (i < track.size) {
@@ -82,6 +84,8 @@ fun correctedRoute(track: List<TrackPoint>): List<TrackPoint> {
         while (i + 1 < track.size && track[i + 1].src == PositionSource.PDR &&
             track[i + 1].isRoutePoint() && continuous(track[i], track[i + 1])) i++
         val end = i++
+        // После сброса счётчика нельзя трактовать участок как привязанный телефоном.
+        if (start > 0 && track[start].steps < track[start - 1].steps) continue
         val gps = track.getOrNull(end + 1) ?: continue
         if (gps.src != PositionSource.GPS || !gps.isRoutePoint() || !continuous(track[end], gps)) continue
         val anchor = track.getOrNull(start - 1)?.takeIf {
@@ -146,7 +150,7 @@ fun gapSegments(track: List<TrackPoint>): List<RouteSegment> {
     var missing=false
     for (p in track) {
         val prev=previous
-        if (p.breakBefore || p.src==PositionSource.PAUSE || (prev!=null &&
+        if (p.measurementGap || p.breakBefore || p.src==PositionSource.PAUSE || (prev!=null &&
             (p.tsUtcMs-prev.tsUtcMs !in 0..180_000 || p.steps<prev.steps))) { anchor=null; missing=false }
         previous=p
         if (p.src==PositionSource.START && p.isRoutePoint()) { anchor=p; missing=true; continue }
@@ -171,7 +175,8 @@ private fun trackKm(track: List<TrackPoint>, segments: List<RouteSegment>, strid
     for (segment in segments) {
         if (segment.source != PositionSource.GPS && segment.source != PositionSource.PDR) continue
         var prev = segment.points.first()
-        for (p in segment.points.drop(1)) {
+        for (i in 1 until segment.points.size) {
+            val p = segment.points[i]
             val distance = distanceM(prev.lat, prev.lon, p.lat, p.lon)
             val moved = if (segment.source == PositionSource.GPS) {
                 // Как в walking::Distance. Диапазон POINT исключает подстановку 99,9 при отсутствии HDOP.
@@ -186,11 +191,11 @@ private fun trackKm(track: List<TrackPoint>, segments: List<RouteSegment>, strid
             }
         }
     }
-    val stride=strideM.takeIf { it.isFinite() && it in .3..1.5 } ?: .75
-    for ((a,b) in track.zipWithNext()) {
-        if (a.src==PositionSource.PAUSE || b.src==PositionSource.PAUSE || b.steps<a.steps || b.tsUtcMs-a.tsUtcMs !in 0..180_000) continue
-        if (b.breakBefore || a.src==PositionSource.NONE || b.src==PositionSource.NONE || a.src==PositionSource.START ||
-            (a.src==PositionSource.GPS&&(a.spoof||a.uncertain)) || (b.src==PositionSource.GPS&&(b.spoof||b.uncertain))) meters+=(b.steps-a.steps)*stride
+    val stride = validStride(strideM)
+    for (i in 1 until track.size) {
+        val a = track[i - 1]
+        val b = track[i]
+        if (continuousForPace(a, b) && stepsOnly(a, b)) meters += (b.steps - a.steps) * stride
     }
     return meters/1000
 }
@@ -205,7 +210,16 @@ fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
 }
 
 fun summarize(device: String, hike: Long, name: String?, track: List<TrackPoint>, marks: List<Mark>, strideM: Double = .75): HikeSummary {
-    val temps = track.map { it.tempRaw }.filter { it.isFinite() }
+    var low = Double.POSITIVE_INFINITY
+    var high = Double.NEGATIVE_INFINITY
+    var spoofPoints = 0
+    for (p in track) {
+        if (p.tempRaw.isFinite()) {
+            low = minOf(low, p.tempRaw)
+            high = maxOf(high, p.tempRaw)
+        }
+        if (p.spoof) spoofPoints++
+    }
     val segments = routeSegments(track)
     return HikeSummary(
         device = device, hike = hike, name = name,
@@ -213,10 +227,10 @@ fun summarize(device: String, hike: Long, name: String?, track: List<TrackPoint>
         // Конец не раньше начала (старые записи по неверным часам)
         endMs = maxOf(track.lastOrNull()?.tsUtcMs ?: 0L, hike * 1000),
         km = trackKm(track, segments, strideM),
-        tempMin = temps.minOrNull() ?: Double.NaN,
-        tempMax = temps.maxOrNull() ?: Double.NaN,
+        tempMin = low.takeIf { it.isFinite() } ?: Double.NaN,
+        tempMax = high.takeIf { it.isFinite() } ?: Double.NaN,
         marks = marks.size,
-        spoofPoints = track.count { it.spoof },
+        spoofPoints = spoofPoints,
         points = track.size,
         preview = routePreview(segments),
     )

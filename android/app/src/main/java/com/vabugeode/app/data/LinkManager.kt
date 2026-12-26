@@ -181,7 +181,7 @@ class LinkManager(
     /** Выбрать гаджет из найденных и подключиться */
     fun choose(g: FoundGadget) {
         if(repo.ota.busy)return
-        AppLog.i("LINK", "выбрано устройство ${g.name} ${g.id}, сигнал ${g.rssi} дБм")
+        AppLog.i("LINK", "выбрано устройство, сигнал ${g.rssi} дБм")
         if (prefs.gadgetId == null) setFirstConnectionPending(true)
         prefs.gadgetId = g.id
         prefs.gadgetName = g.name

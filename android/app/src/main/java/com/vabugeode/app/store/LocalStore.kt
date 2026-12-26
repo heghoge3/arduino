@@ -38,8 +38,20 @@ class HikePendingRow(val device: String, val data: ByteArray)
 @Entity(tableName = "track_sync", primaryKeys = ["device", "hike"])
 data class TrackSyncRow(val device: String, val hike: Long, val throughUtc: Long)
 
+/** Новая ревизия на партию изменений, в том числе при замене точки в ту же секунду. */
+@Entity(tableName = "hike_content", indices = [androidx.room.Index(value = ["device", "hike"], unique = true)])
+data class HikeContent(
+    val device: String,
+    val hike: Long,
+    @androidx.room.PrimaryKey(autoGenerate = true) val revision: Long = 0,
+)
+
+@Entity(tableName = "log_sync", primaryKeys = ["device"])
+data class LogSyncRow(val device: String, val throughSeq: Long)
+
 /** Строка журнала гаджета (пакет LOG как есть, разобранные поля — для фильтров) */
-@Entity(tableName = "gadget_log", primaryKeys = ["device", "seq"])
+@Entity(tableName = "gadget_log", primaryKeys = ["device", "seq"],
+    indices = [androidx.room.Index(value = ["timeMs", "seq"])])
 class GadgetLogRow(
     val device: String,
     val seq: Long,
@@ -50,6 +62,8 @@ class GadgetLogRow(
     val module: Int,
     val text: String,
 )
+
+data class LogProblems(val errors: Int, val warnings: Int)
 
 /** Строка журнала приложения: подключения, обрывы, ошибки Bluetooth, работа в фоне */
 @Entity(tableName = "app_log")
@@ -62,7 +76,7 @@ class AppLogRow(
 )
 
 /** Поход в базе: сколько точек и за какое время (ts — Unix-с) */
-data class HikeKey(val device: String, val hike: Long, val n: Int, val first: Long, val last: Long, val remoteDeleted: Boolean = false)
+data class HikeKey(val device: String, val hike: Long, val n: Int, val first: Long, val last: Long, val remoteDeleted: Boolean = false, val revision: Long = 0)
 
 /** Только явно выбранные пользователем походы участвуют в достижениях. */
 @Entity(tableName = "achievement_selections", primaryKeys = ["device", "hike"])
@@ -71,7 +85,7 @@ data class AchievementSelection(val device: String, val hike: Long, val enabled:
 @Entity(tableName = "achievement_unlocks", primaryKeys = ["id"])
 data class AchievementUnlock(val id: String, val unlockedMs: Long, val seenMs: Long = 0)
 
-data class AchievementKey(val device: String, val hike: Long, val n: Int, val last: Long, val marks: Int, val lastMark: Int)
+data class AchievementKey(val device: String, val hike: Long, val n: Int, val last: Long, val marks: Int, val lastMark: Int, val revision: Long = 0)
 
 /** Последнее известное состояние гаджета + где его последний раз слышали */
 @Entity(tableName = "gadgets", primaryKeys = ["device"])
@@ -228,6 +242,7 @@ interface StoreDao {
         check(!deletedForBackup(row.device, row.hike))
         publishPoints(row.device, row.hike)
         publishMarks(row.device, row.hike)
+        touchHikes(listOf(HikeContent(row.device, row.hike)))
         putHikeState(state)
         saveArchive(row.copy(complete=true))
         clearStage(row.device, row.hike)
@@ -243,7 +258,7 @@ interface StoreDao {
     @Query("SELECT * FROM achievement_selections WHERE enabled = 1")
     fun achievementSelections(): kotlinx.coroutines.flow.Flow<List<AchievementSelection>>
 
-    @Query("SELECT p.device, p.hike, COUNT(*) AS n, MAX(p.ts) AS last, (SELECT COUNT(*) FROM marks m WHERE m.device=p.device AND m.hike=p.hike) AS marks, COALESCE((SELECT MAX(m.id) FROM marks m WHERE m.device=p.device AND m.hike=p.hike),0) AS lastMark FROM points p INNER JOIN achievement_selections s ON p.device=s.device AND p.hike=s.hike WHERE s.enabled=1 AND p.device != 'virtual' GROUP BY p.device,p.hike ORDER BY p.hike")
+    @Query("SELECT p.device, p.hike, COUNT(*) AS n, MAX(p.ts) AS last, (SELECT COUNT(*) FROM marks m WHERE m.device=p.device AND m.hike=p.hike) AS marks, COALESCE((SELECT MAX(m.id) FROM marks m WHERE m.device=p.device AND m.hike=p.hike),0) AS lastMark, COALESCE((SELECT revision FROM hike_content c WHERE c.device=p.device AND c.hike=p.hike),0) AS revision FROM points p INNER JOIN achievement_selections s ON p.device=s.device AND p.hike=s.hike WHERE s.enabled=1 AND p.device != 'virtual' GROUP BY p.device,p.hike ORDER BY p.hike")
     fun achievementKeys(): kotlinx.coroutines.flow.Flow<List<AchievementKey>>
 
     @Query("SELECT * FROM achievement_unlocks")
@@ -256,7 +271,16 @@ interface StoreDao {
     suspend fun seeAchievement(id: String, now: Long)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putPoints(rows: List<PointRow>)
+    suspend fun touchHikes(rows: List<HikeContent>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun replacePoints(rows: List<PointRow>)
+
+    @Transaction
+    suspend fun putPoints(rows: List<PointRow>) {
+        replacePoints(rows)
+        touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
+    }
 
     @Query("SELECT throughUtc FROM track_sync WHERE device=:device AND hike=:hike")
     suspend fun trackSyncThrough(device: String, hike: Long): Long?
@@ -271,7 +295,13 @@ interface StoreDao {
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun putMarks(rows: List<MarkRow>)
+    suspend fun replaceMarks(rows: List<MarkRow>)
+
+    @Transaction
+    suspend fun putMarks(rows: List<MarkRow>) {
+        replaceMarks(rows)
+        touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
+    }
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun putGadget(row: GadgetRow)
@@ -292,8 +322,17 @@ interface StoreDao {
     @Query("DELETE FROM hike_pending WHERE device=:device")
     suspend fun clearHikePending(device: String)
 
-    /** Все походы всех гаджетов — пересчитывается при каждой записи точек */
-    @Query("SELECT k.device, k.hike, COUNT(p.ts) AS n, COALESCE(MIN(p.ts), k.hike*1000) AS first, COALESCE(MAX(p.ts), k.hike*1000) AS last, EXISTS(SELECT 1 FROM archive_deletes d WHERE d.device=k.device AND d.hike=k.hike AND d.deleted=1) AS remoteDeleted FROM (SELECT device,hike FROM points UNION SELECT device,hike FROM hike_states WHERE hike>0) k LEFT JOIN points p ON p.device=k.device AND p.hike=k.hike GROUP BY k.device,k.hike ORDER BY k.hike DESC")
+    /** Пары ключей берём из реестра, без группировки всех точек в памяти SQLite. */
+    @Query("""SELECT k.device, k.hike,
+        (SELECT COUNT(*) FROM points p WHERE p.device=k.device AND p.hike=k.hike) AS n,
+        COALESCE((SELECT MIN(ts) FROM points p WHERE p.device=k.device AND p.hike=k.hike), k.hike) AS first,
+        COALESCE((SELECT MAX(ts) FROM points p WHERE p.device=k.device AND p.hike=k.hike), k.hike) AS last,
+        EXISTS(SELECT 1 FROM archive_deletes d WHERE d.device=k.device AND d.hike=k.hike AND d.deleted=1) AS remoteDeleted,
+        COALESCE(c.revision,0) AS revision
+        FROM (SELECT device,hike FROM hike_content v WHERE EXISTS
+            (SELECT 1 FROM points p WHERE p.device=v.device AND p.hike=v.hike)
+            UNION SELECT device,hike FROM hike_states WHERE hike>0) k
+        LEFT JOIN hike_content c ON c.device=k.device AND c.hike=k.hike ORDER BY k.hike DESC""")
     fun hikeKeys(): kotlinx.coroutines.flow.Flow<List<HikeKey>>
 
     @Query("SELECT * FROM hikes")
@@ -304,6 +343,9 @@ interface StoreDao {
 
     @Query("DELETE FROM marks WHERE device = :device AND hike = :hike")
     suspend fun deleteMarks(device: String, hike: Long)
+
+    @Query("DELETE FROM hike_content WHERE device=:device AND hike=:hike")
+    suspend fun clearContent(device: String, hike: Long)
 
     @Query("DELETE FROM hikes WHERE device = :device AND hike = :hike")
     suspend fun deleteHikeName(device: String, hike: Long)
@@ -322,6 +364,7 @@ interface StoreDao {
         clearArchive(device, hike)
         deletePoints(device, hike)
         deleteMarks(device, hike)
+        clearContent(device, hike)
         deleteHikeName(device, hike)
         deleteHikeState(device, hike)
         deleteTrackSync(device, hike)
@@ -330,7 +373,23 @@ interface StoreDao {
     // ---- Журналы ----
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun putGadgetLog(rows: List<GadgetLogRow>)
+    suspend fun insertGadgetLog(rows: List<GadgetLogRow>)
+
+    @Query("SELECT COUNT(*) FROM gadget_log")
+    suspend fun gadgetLogSize(): Int
+
+    @Transaction
+    suspend fun putGadgetLog(rows: List<GadgetLogRow>) {
+        insertGadgetLog(rows)
+        val excess = gadgetLogSize() - 50_000
+        if (excess > 0) removeOldestLogs(excess)
+    }
+
+    @Query("SELECT throughSeq FROM log_sync WHERE device = :device")
+    suspend fun logThrough(device: String): Long?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun saveLogThrough(row: LogSyncRow)
 
     @Query("SELECT MAX(seq) FROM gadget_log WHERE device = :device")
     suspend fun maxLogSeq(device: String): Long?
@@ -338,11 +397,25 @@ interface StoreDao {
     @Insert
     suspend fun putAppLog(rows: List<AppLogRow>)
 
-    @Query("SELECT * FROM gadget_log ORDER BY timeMs DESC, seq DESC LIMIT :limit")
-    fun gadgetLogFlow(limit: Int): kotlinx.coroutines.flow.Flow<List<GadgetLogRow>>
+    @Query("""SELECT * FROM gadget_log WHERE device=:device AND (:problems=0 OR level IN (0,1))
+        ORDER BY timeMs DESC, seq DESC LIMIT :limit""")
+    fun gadgetLogFlow(device: String?, problems: Boolean, limit: Int): kotlinx.coroutines.flow.Flow<List<GadgetLogRow>>
 
-    @Query("SELECT * FROM app_log ORDER BY id DESC LIMIT :limit")
-    fun appLogFlow(limit: Int): kotlinx.coroutines.flow.Flow<List<AppLogRow>>
+    @Query("SELECT * FROM app_log WHERE :problems=0 OR level IN (0,1) ORDER BY id DESC LIMIT :limit")
+    fun appLogFlow(limit: Int, problems: Boolean = false): kotlinx.coroutines.flow.Flow<List<AppLogRow>>
+
+    @Query("""SELECT COUNT(CASE WHEN level=0 THEN 1 END) AS errors,
+                     COUNT(CASE WHEN level=1 THEN 1 END) AS warnings FROM (
+        SELECT level FROM gadget_log WHERE device=:device AND timeMs>:now-86400000 AND timeMs<=:now AND timeMs>0 AND level IN (0,1)
+        UNION ALL
+        SELECT level FROM app_log WHERE timeMs>:now-86400000 AND timeMs<=:now AND timeMs>0 AND level IN (0,1))""")
+    suspend fun logProblems(device: String?, now: Long): LogProblems
+
+    /** Сортировка в SQLite, без загрузки обеих таблиц и готового файла в кучу Android. */
+    @Query("""SELECT timeMs, 1 AS gadget, level, module AS tag, text, timeOk, uptimeSec, seq AS serial, device FROM gadget_log
+        UNION ALL SELECT timeMs, 0, level, tag, text, 1, NULL, id, NULL FROM app_log
+        ORDER BY timeMs, gadget, serial, device""")
+    fun logExportCursor(): android.database.Cursor
 
     @Query("SELECT * FROM gadget_log ORDER BY timeMs, seq")
     suspend fun allGadgetLog(): List<GadgetLogRow>
@@ -351,8 +424,8 @@ interface StoreDao {
     suspend fun allAppLog(): List<AppLogRow>
 
     /** Держим журналы в разумных размерах: старые строки удаляем */
-    @Query("DELETE FROM gadget_log WHERE rowid IN (SELECT rowid FROM gadget_log ORDER BY timeMs DESC, seq DESC LIMIT -1 OFFSET :keep)")
-    suspend fun trimGadgetLog(keep: Int)
+    @Query("DELETE FROM gadget_log WHERE rowid IN (SELECT rowid FROM gadget_log ORDER BY timeMs, seq LIMIT :count)")
+    suspend fun removeOldestLogs(count: Int)
 
     @Query("DELETE FROM app_log WHERE id IN (SELECT id FROM app_log ORDER BY id DESC LIMIT -1 OFFSET :keep)")
     suspend fun trimAppLog(keep: Int)
@@ -371,10 +444,22 @@ interface StoreDao {
     suspend fun backupMarks(device: String, other: String, hike: Long): List<MarkRow>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun addMissingPoints(rows: List<PointRow>)
+    suspend fun insertMissingPoints(rows: List<PointRow>)
+
+    @Transaction
+    suspend fun addMissingPoints(rows: List<PointRow>) {
+        insertMissingPoints(rows)
+        touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
+    }
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
-    suspend fun addMissingMarks(rows: List<MarkRow>)
+    suspend fun insertMissingMarks(rows: List<MarkRow>)
+
+    @Transaction
+    suspend fun addMissingMarks(rows: List<MarkRow>) {
+        insertMissingMarks(rows)
+        touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
+    }
 
     @Query("SELECT COUNT(*) FROM marks WHERE device=:device AND hike=:hike")
     suspend fun markCount(device: String, hike: Long): Int
@@ -469,9 +554,23 @@ val MIGRATION_6_7 = object : Migration(6, 7) {
     }
 }
 
+val MIGRATION_7_8 = object : Migration(7, 8) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL("CREATE TABLE hike_content (device TEXT NOT NULL, hike INTEGER NOT NULL, revision INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL)")
+        db.execSQL("CREATE UNIQUE INDEX index_hike_content_device_hike ON hike_content(device,hike)")
+        db.execSQL("INSERT INTO hike_content(device,hike) SELECT DISTINCT device,hike FROM points")
+        db.execSQL("CREATE INDEX IF NOT EXISTS index_gadget_log_timeMs_seq ON gadget_log(timeMs,seq)")
+        db.execSQL("CREATE TABLE log_sync (device TEXT NOT NULL, throughSeq INTEGER NOT NULL, PRIMARY KEY(device))")
+        // Первая строка без непосредственного продолжения, до первого пропуска или конца.
+        db.execSQL("""INSERT INTO log_sync(device,throughSeq)
+            SELECT g.device, MIN(g.seq) FROM gadget_log g WHERE NOT EXISTS
+            (SELECT 1 FROM gadget_log n WHERE n.device=g.device AND n.seq=g.seq+1) GROUP BY g.device""")
+    }
+}
+
 @Database(
-    entities = [PointRow::class, MarkRow::class, GadgetRow::class, HikeRow::class, GadgetLogRow::class, AppLogRow::class, AchievementSelection::class, AchievementUnlock::class, HikeStateRow::class, HikePendingRow::class, TrackSyncRow::class, ArchiveRow::class, ArchiveRecord::class, DeletionRow::class],
-    version = 7,
+    entities = [HikeContent::class, LogSyncRow::class, PointRow::class, MarkRow::class, GadgetRow::class, HikeRow::class, GadgetLogRow::class, AppLogRow::class, AchievementSelection::class, AchievementUnlock::class, HikeStateRow::class, HikePendingRow::class, TrackSyncRow::class, ArchiveRow::class, ArchiveRecord::class, DeletionRow::class],
+    version = 8,
     exportSchema = false,
 )
 abstract class StoreDb : RoomDatabase() {
@@ -483,7 +582,7 @@ abstract class StoreDb : RoomDatabase() {
         /** Одна база на процесс: её пишут и экраны, и фоновое наблюдение */
         fun get(context: Context): StoreDb = instance ?: synchronized(this) {
             instance ?: Room.databaseBuilder(context.applicationContext, StoreDb::class.java, "vabugeode.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                 .build().also { instance = it }
         }
     }

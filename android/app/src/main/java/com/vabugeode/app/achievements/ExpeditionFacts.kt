@@ -72,7 +72,7 @@ internal object ExpeditionAnalyzer {
             val a=track.getOrNull(index-1)
             val good=p.tsUtcMs in goodTimes
             val dt=if(a==null)0.0 else (p.tsUtcMs-a.tsUtcMs)/1000.0
-            val continuous=a!=null&&dt in 1.0..180.0&&a.src!=PositionSource.PAUSE&&p.src!=PositionSource.PAUSE&&p.steps>=a.steps&&p.steps.toLong()-a.steps.toLong()<=dt*6
+            val continuous=a!=null&&!p.measurementGap&&dt in 1.0..180.0&&a.src!=PositionSource.PAUSE&&p.src!=PositionSource.PAUSE&&p.steps>=a.steps&&p.steps.toLong()-a.steps.toLong()<=dt*6
             val ds=if(continuous && p.steps.toLong()-a!!.steps.toLong()<=dt*6)(p.steps-a.steps).toDouble() else 0.0
             if(!continuous){
                 closeBlind(a?.tsUtcMs?:p.tsUtcMs);part++;walked=0.0;rest=0.0;moveRun=0.0;beforeRest=0.0;afterRest=0.0
@@ -81,7 +81,7 @@ internal object ExpeditionAnalyzer {
                 if(good){contourStart=p;contourLast=p}
                 return@forEachIndexed
             }
-            val pair=good&&a!!.tsUtcMs in goodTimes
+            val pair=good&&!p.breakBefore&&a!!.tsUtcMs in goodTimes
             val dm=if(pair)distanceM(a!!.lat,a.lon,p.lat,p.lon)else 0.0
             val gpsMove=pair&&dm>=max(5.0,max(p.hdop,a!!.hdop)*3)&&dm<=dt*15+10&&(ds>0||p.speedKmh>=1.5||a.speedKmh>=1.5)
             val moving=ds>0||(gpsMove&&p.speedKmh>=1.5)

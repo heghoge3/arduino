@@ -54,7 +54,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -438,9 +437,10 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val photo = remember(h.device, h.hike) { if (h.demo) null else JournalPhoto(context, h) }
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val protected=selected.any{it.device==h.device&&it.hike==h.hike}
-    // Перечитываем, когда в текущий поход дописались точки
-    val data by produceState<Pair<List<TrackPoint>, List<Mark>>?>(null, h.device, h.hike, h.points, h.endMs, h.marks) {
-        value = vm.loadHike(h.device, h.hike)
+    // Измениться может содержимое с прежним числом точек и меток.
+    var data by remember(h.device, h.hike) { mutableStateOf<Pair<List<TrackPoint>, List<Mark>>?>(null) }
+    LaunchedEffect(h.device, h.hike, h.contentRevision) {
+        data = vm.loadHike(h.device, h.hike)
     }
     var menu by remember { mutableStateOf(false) }
     var info by rememberSaveable { mutableStateOf(false) }

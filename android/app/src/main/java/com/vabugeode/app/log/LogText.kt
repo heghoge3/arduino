@@ -1,6 +1,12 @@
 package com.vabugeode.app.log
 
 import android.os.Build
+import android.database.Cursor
+import java.io.File
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import androidx.room.withTransaction
+import com.vabugeode.app.store.StoreDb
 import com.vabugeode.app.BuildConfig
 import com.vabugeode.app.store.AppLogRow
 import com.vabugeode.app.store.GadgetLogRow
@@ -46,13 +52,61 @@ object LogText {
         return "$ts ${if (l.gadget) "У" else "Т"} ${levelChar(l.level)} ${l.tag} ${l.text}"
     }
 
-    fun export(g: List<GadgetLogRow>, a: List<AppLogRow>, zone: ZoneId = ZoneId.systemDefault()): String = buildString {
-        appendLine("Журнал vabuGEOde")
-        appendLine("Приложение ${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
-        appendLine("Выгружено ${full.format(Instant.now().atZone(zone))} ($zone)")
-        appendLine("У — устройство, Т — телефон; E ошибка, W внимание, I инфо, D отладка; «?» — время устройства не проверено")
-        appendLine("Строк в журнале устройства — ${g.size}, в журнале телефона — ${a.size}.")
-        appendLine()
-        merge(g, a).asReversed().forEach { appendLine(format(it, zone)) }
+    private val address = Regex("(?i)\\b(?:[0-9a-f]{2}:){5}[0-9a-f]{2}\\b")
+    private fun fileLine(line: Line, zone: ZoneId) = address.replace(format(line, zone), "[адрес скрыт]")
+
+    /** Непустой параметр ленты задаёт снимок экрана. Только явный выбор полного файла передаёт null. */
+    suspend fun writeFile(
+        cacheDir: File, db: StoreDb, visible: List<Line>?, zone: ZoneId = ZoneId.systemDefault(),
+    ): File {
+        val dir = File(cacheDir, "logs")
+        check(dir.isDirectory || dir.mkdirs())
+        val expiry = System.currentTimeMillis() - 24 * 3_600_000L
+        dir.listFiles()?.filter { it.name.startsWith("vabugeode-log-") && it.extension == "txt" &&
+            it.lastModified() in 1 until expiry }?.forEach { it.delete() }
+        val file = File.createTempFile("vabugeode-log-", ".txt", dir)
+        try {
+            file.bufferedWriter().use { out ->
+                out.appendLine("Журнал ПОЛИМЕР")
+                if (visible == null) {
+                    out.appendLine("Приложение ${BuildConfig.VERSION_NAME}, ${Build.MANUFACTURER} ${Build.MODEL}, Android ${Build.VERSION.RELEASE}")
+                    out.appendLine("Выгружено ${full.format(Instant.now().atZone(zone))} ($zone)")
+                } else out.appendLine("Строк в выбранной ленте — ${visible.size}")
+                out.appendLine("У — устройство, Т — телефон. E ошибка, W внимание, I инфо, D отладка. «?» — время устройства не проверено.")
+                out.appendLine()
+                if (visible != null) {
+                    for (line in visible.asReversed()) {
+                        currentCoroutineContext().ensureActive()
+                        out.appendLine(fileLine(line, zone))
+                    }
+                } else {
+                    db.withTransaction {
+                        db.dao().logExportCursor().use { cursor ->
+                            val devices = mutableMapOf<String, Int>()
+                            while (cursor.moveToNext()) {
+                                currentCoroutineContext().ensureActive()
+                                val line = cursor.readLine()
+                                if (line.gadget) {
+                                    val number = devices.getOrPut(cursor.getString(8)) { devices.size + 1 }
+                                    out.append("№$number ")
+                                }
+                                out.appendLine(fileLine(line, zone))
+                            }
+                        }
+                    }
+                }
+            }
+            return file
+        } catch (e: Exception) {
+            file.delete()
+            throw e
+        }
+    }
+
+    // Столбцы запроса StoreDao.logExportCursor, по одной строке из окна SQLite.
+    private fun Cursor.readLine(): Line {
+        val gadget = getInt(1) == 1
+        val tag = if (gadget) MODULES.getOrElse(getInt(3)) { "M${getInt(3)}" } else getString(3)
+        return Line(getLong(0), gadget, getInt(2), tag, getString(4), getInt(5) != 0, getLong(6), "")
     }
 }

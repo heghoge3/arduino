@@ -50,6 +50,7 @@ import com.vabugeode.app.protocol.HikeResultMsg
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.store.HikeStateRow
 import com.vabugeode.app.store.HikePendingRow
+import com.vabugeode.app.store.LogSyncRow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -62,6 +63,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.Locale
+import java.util.concurrent.ConcurrentSkipListMap
+import kotlin.coroutines.CoroutineContext
+import kotlin.coroutines.EmptyCoroutineContext
+import kotlinx.coroutines.withContext
 
 /** Запись журнала обмена с устройством. */
 data class LogEntry(
@@ -95,6 +100,7 @@ class ProtocolDeviceRepository(
     private val initialBlacklist: List<BlacklistPoint>,
     private val store: StoreDao? = null,
     private val elapsedMs: () -> Long = { System.nanoTime() / 1_000_000 },
+    private val trackContext: CoroutineContext = EmptyCoroutineContext,
 ) : DeviceRepository {
 
     private var transport: Transport = initialTransport
@@ -157,8 +163,9 @@ class ProtocolDeviceRepository(
     private val pendingMarks = ArrayList<MarkRow>()
     private val pendingLogs = ArrayList<GadgetLogRow>()
     private val persistLock = Mutex()
-    /** Последняя полученная строка журнала гаджета — догружаем только новые */
+    /** Проверенная граница выдачи журнала. Принятые строки могут опережать её. */
     private var logSeq = 0L
+    private var logTransfer: LogTransfer? = null
 
     /** Подробный журнал на гаджете (отладка). Отправляется при каждом подключении */
     var debugLog: Boolean = true
@@ -262,9 +269,20 @@ class ProtocolDeviceRepository(
 
     // Трек и метки копим во внутренних структурах и публикуем пачками:
     // при синхронизации приходят тысячи точек подряд
-    private val points = java.util.TreeMap<Long, TrackPoint>()
-    private val markMap = java.util.TreeMap<Int, Mark>()
-    private var dirty = false
+    // Во время построения снимка на рабочем потоке поступление новых пакетов продолжается.
+    private var points = ConcurrentSkipListMap<Long, TrackPoint>()
+    private var markMap = ConcurrentSkipListMap<Int, Mark>()
+    private var dirtyPoints = false
+    private var dirtyMarks = false
+
+    private fun clearSamples() {
+        points = ConcurrentSkipListMap()
+        markMap = ConcurrentSkipListMap()
+        dirtyPoints = false
+        dirtyMarks = false
+        track.value = emptyList()
+        marks.value = emptyList()
+    }
     private var lastSats: SatsMsg? = null
     private var lastInfo: InfoMsg? = null
     private var hikeStartSec: Long? = null
@@ -417,10 +435,19 @@ class ProtocolDeviceRepository(
         scope.launch {
             while (isActive) {
                 delay(150)
-                if (dirty) {
-                    dirty = false
-                    track.value = excludeBlacklisted(ArrayList(points.values),blacklist.value)
-                    marks.value = excludeBlacklistedMarks(ArrayList(markMap.values),blacklist.value)
+                if (dirtyPoints) {
+                    dirtyPoints = false
+                    val source = points
+                    val zones = blacklist.value
+                    val snapshot = withContext(trackContext) { excludeBlacklisted(source.values.toList(), zones) }
+                    if (source === points) track.value = snapshot
+                }
+                if (dirtyMarks) {
+                    dirtyMarks = false
+                    val source = markMap
+                    val zones = blacklist.value
+                    val snapshot = withContext(trackContext) { excludeBlacklistedMarks(source.values.toList(), zones) }
+                    if (source === markMap) marks.value = snapshot
                 }
             }
         }
@@ -450,8 +477,7 @@ class ProtocolDeviceRepository(
         // его поход (например, эмулятора) в данные нового гаджета
         restoreJob?.cancel()
         transportJobs.forEach { it.cancel() }
-        points.clear()
-        markMap.clear()
+        clearSamples()
         verifiedMarkTime = 0L
         lastSats = null
         lastInfo = null
@@ -463,11 +489,10 @@ class ProtocolDeviceRepository(
         hikeStartMs.value = null
         status.value = null
         info.value = null
-        track.value = emptyList()
-        marks.value = emptyList()
         stats.value = LinkStats()
         log.value = emptyList()
         logSeq = 0L
+        logTransfer = null
         lastSavedMs = 0L
         lastSeenMs.value = null
         lastStatusBytes = null
@@ -514,10 +539,12 @@ class ProtocolDeviceRepository(
         if (transport.key!=key) return
         lifecycle.value=savedLife?.let { runCatching { Codec.decodeMsg(it.data) as HikeStateMsg }.getOrNull() }
         lifecyclePending.value=pendingLife!=null
+        val confirmedLog = dao.logThrough(key) ?: 0L
+        if (transport.key != key) return
+        logSeq = confirmedLog
         val g = dao.gadget(key) ?: return
         if (transport.key != key) return  // источник сменился, пока читали базу
         lastSeenMs.value = g.lastSeenMs
-        logSeq = dao.maxLogSeq(key) ?: 0
         g.hike?.let { hike ->
             hikeStartSec = hike
             hikeStartMs.value = hike * 1000
@@ -541,17 +568,27 @@ class ProtocolDeviceRepository(
     /** Точки и метки похода из базы в память (то, что уже скачано с гаджета раньше) */
     private suspend fun loadHike(key: String, hike: Long) {
         val dao = store ?: return
-        val rows = dao.points(key, hike)
-        if (transport.key != key) return
-        rows.forEach { row ->
-            (runCatching { Codec.decodeMsg(row.data) }.getOrNull() as? PointMsg)?.let { points[it.timeUtc * 1000] = it.toTrackPoint() }
+        val target = transport
+        val (loaded, loadedMarks) = withContext(trackContext) {
+            val samples = ConcurrentSkipListMap<Long, TrackPoint>()
+            dao.points(key, hike).forEach { row ->
+                (runCatching { Codec.decodeMsg(row.data) }.getOrNull() as? PointMsg)?.let {
+                    samples[it.timeUtc * 1000] = it.toTrackPoint()
+                }
+            }
+            val labels = ConcurrentSkipListMap<Int, Mark>()
+            dao.marks(key, hike).forEach { row ->
+                (runCatching { Codec.decodeMsg(row.data) }.getOrNull() as? MarkMsg)?.let {
+                    labels[it.id] = it.toMark()
+                }
+            }
+            samples to labels
         }
-        val markRows = dao.marks(key, hike)
-        if (transport.key != key) return
-        markRows.forEach { row ->
-            (runCatching { Codec.decodeMsg(row.data) }.getOrNull() as? MarkMsg)?.let { markMap[it.id] = it.toMark() }
-        }
-        dirty = true
+        if (transport !== target || target.key != key || hike != hikeStartSec) return
+        points = loaded
+        markMap = loadedMarks
+        dirtyPoints = true
+        dirtyMarks = true
     }
 
     // Capture the owner and all its readings together, before dispatch or suspension.
@@ -600,10 +637,7 @@ class ProtocolDeviceRepository(
             if (checkpoint != null) dao.saveTrackSync(pts, checkpoint)
             else if (pts.isNotEmpty()) dao.putPoints(pts)
             if (mks.isNotEmpty()) dao.putMarks(mks)
-            if (lgs.isNotEmpty()) {
-                dao.putGadgetLog(lgs)
-                if (lgs.size > 50) dao.trimGadgetLog(50_000)
-            }
+            if (lgs.isNotEmpty()) dao.putGadgetLog(lgs)
         } catch (e: Exception) {
             synchronized(pendingPoints) {
                 pendingPoints.addAll(0, pts)
@@ -646,6 +680,7 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
+                        logTransfer = null
                         finishLifecycleWait()
                         stopArchive()
                         altitudePackets = false
@@ -844,7 +879,8 @@ class ProtocolDeviceRepository(
 
     fun setBlacklistRadius(index: Int, radiusM: Int) {
         require(index in blacklist.value.indices && radiusM in 100..50000)
-        dirty=true
+        dirtyPoints = true
+        dirtyMarks = true
         blacklist.value = blacklist.value.mapIndexed { i, p -> if (i == index) p.copy(radiusM = radiusM) else p }
         if (link.value == LinkState.CONNECTED) {
             send(blacklistCommand())
@@ -882,9 +918,49 @@ class ProtocolDeviceRepository(
         if (!keepSyncing) stats.value = stats.value.copy(syncing = false)
     }
 
+    private fun requestLog(retry: Boolean = false, gap: Long? = null) {
+        if (ota.busy || stats.value.syncing || link.value != LinkState.CONNECTED) return
+        val now = elapsedMs()
+        // При потере SYNC_DONE повторяем с сохранённой границы на ближайшем штатном INFO.
+        if (logTransfer?.let { now - it.lastActivityMs < 30_000 } == true) return
+        logTransfer = LogTransfer(logSeq, now, retry, gap)
+        send(Cmd.SyncLog(logSeq))
+    }
+
+    private suspend fun finishLog(sent: Long) {
+        val batch = logTransfer ?: return
+        logTransfer = null
+        val outcome = batch.finish(sent)
+        val epoch = connectionEpoch
+        val key = transport.key
+        if (outcome.through > logSeq) {
+            // Сначала строки. Сбой между этими записями вызовет только безопасный повтор
+            // (ключ device,seq уникален), но не пропуск после перезапуска.
+            if (!flushPending() || epoch != connectionEpoch) return
+            try {
+                store?.saveLogThrough(LogSyncRow(key, outcome.through))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                AppLog.e("SYNC", "Не удалось сохранить позицию журнала: ${e.javaClass.simpleName}")
+                return
+            }
+            if (epoch != connectionEpoch) return
+            logSeq = outcome.through
+        }
+        when {
+            outcome.repeat -> {
+                AppLog.w("SYNC", "Неполная выгрузка журнала. Повтор после строки $logSeq")
+                requestLog(retry = true, gap = outcome.gap)
+            }
+            outcome.incomplete -> AppLog.w("SYNC", "Журнал получен не полностью. Продолжим со строки $logSeq")
+            outcome.gap != null -> AppLog.w("SYNC", "Прибор повторно не выдал строку журнала ${outcome.gap}")
+        }
+    }
+
     private fun resumeLiveAfterHistory() {
         send(Cmd.Session(live = liveWanted))
-        send(Cmd.SyncLog(logSeq))
+        requestLog()
     }
 
     private suspend fun startHistorySync(hike: Long, allowFollowUp: Boolean = true) {
@@ -1052,8 +1128,8 @@ class ProtocolDeviceRepository(
                         sync.activityAt = elapsedMs()
                     }
                 }
-                markMap[msg.id] = msg.toMark()
-                dirty = true
+                val mark = msg.toMark()
+                if (markMap.put(msg.id, mark) != mark) dirtyMarks = true
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingMarks += MarkRow(transport.key, h, msg.id, p.data) } }
             }
             is PointMsg -> {
@@ -1067,13 +1143,13 @@ class ProtocolDeviceRepository(
                 // В одной секунде обычная запись могла предшествовать ручной привязке.
                 // Поздняя выгрузка старой записи не должна затереть эту привязку.
                 if (points[msg.timeUtc*1000]?.src==PositionSource.START && !msg.startAnchor) return
-                points[msg.timeUtc * 1000] = msg.toTrackPoint()
-                dirty = true
+                val sample = msg.toTrackPoint()
+                if (points.put(msg.timeUtc * 1000, sample) != sample) dirtyPoints = true
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingPoints += PointRow(transport.key, h, msg.timeUtc, p.data) } }
             }
             is SyncDoneMsg -> {
                 if (msg.what != Proto.CMD_SYNC_LOG || msg.count > 0) AppLog.d("SYNC", "${cmdNameByCode(msg.what)}: ${msg.count} записей")
-                onHistoryDone(msg)
+                if (msg.what == Proto.CMD_SYNC_LOG) finishLog(msg.count) else onHistoryDone(msg)
             }
             is AlertMsg -> {
                 // Подмену всплывашкой не показываем — она видна на Главной и на карте
@@ -1083,8 +1159,8 @@ class ProtocolDeviceRepository(
                 }
             }
             is LogMsg -> {
-                if (msg.seq > logSeq) logSeq = msg.seq
-                synchronized(pendingPoints) {
+                logTransfer?.receive(msg.seq, elapsedMs())
+                if (store != null) synchronized(pendingPoints) {
                     pendingLogs += GadgetLogRow(
                         transport.key, msg.seq, msg.timeUtc * 1000, msg.uptimeSec, msg.level, msg.timeOk, msg.module, msg.text,
                     )
@@ -1135,10 +1211,8 @@ class ProtocolDeviceRepository(
             hikeStartSec = m.hikeStartUtc
             hikeStartMs.value = m.hikeStartUtc?.let { it * 1000 }
             if (!firstInfo) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
-            points.clear()
-            markMap.clear()
+            clearSamples()
             verifiedMarkTime = 0L
-            dirty = true
         }
         // После подключения или смены похода догружаем только недостающее — с последней известной записи
         if (syncAfterInfo || newHike) {
@@ -1152,7 +1226,7 @@ class ProtocolDeviceRepository(
             else send(Cmd.Session(live = liveWanted))
         }
         // Журнал гаджета — при каждом INFO (раз в 30 с): только новые строки
-        if (!stats.value.syncing) send(Cmd.SyncLog(logSeq))
+        if (!stats.value.syncing) requestLog()
         info.value = buildInfo(m, status.value)
         if (epoch == connectionEpoch && current.state.value == LinkState.CONNECTED) _firmwareConfirmed.value = true
         if ((firstInfo || newHike) && m.hikeStartUtc == null) syncArchive()

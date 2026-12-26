@@ -17,6 +17,18 @@ internal data class HikeActivity(val movingMs: Long, val stoppedMs: Long, val me
     val paceSeconds: Int? get() = if (movingMs > 0 && meters > 0) (movingMs / meters).roundToInt() else null
     val speedKmh: Double get() = if (movingMs > 0) meters * 3600 / movingMs else 0.0
     val knownMs get() = movingMs + stoppedMs
+
+    /** Распределяем остаток округления между самыми большими дробными частями. */
+    fun shares(unknownMs: Long): Triple<Int, Int, Int> {
+        val total = knownMs + unknownMs
+        if (total <= 0) return Triple(0, 0, 0)
+        val exact = listOf(movingMs, stoppedMs, unknownMs).map { 100.0 * it / total }
+        val rounded = exact.map { it.toInt() }.toMutableList()
+        for (i in exact.indices.sortedByDescending { exact[it] - rounded[it] }.take(100 - rounded.sum())) {
+            rounded[i]++
+        }
+        return Triple(rounded[0], rounded[1], rounded[2])
+    }
 }
 
 internal data class HikeHour(val startMs: Long, val endMs: Long, val activity: HikeActivity) {
@@ -165,7 +177,7 @@ internal fun reviewHike(
 ): HikeReview {
     val samples = ArrayList<ActivitySample>()
     val stops = ArrayList<HikeStop>()
-    val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
+    val stride = validStride(strideMeters)
     val hasSteps = track.any { it.steps > 0 }
     var lastPosition: TrackPoint? = null
     var stop: HikeStop? = null

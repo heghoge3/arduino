@@ -18,12 +18,15 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,12 +46,9 @@ import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.TermButton
 import com.vabugeode.app.ui.theme.Palette
-import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.io.File
-import java.time.LocalDateTime
-import java.time.format.DateTimeFormatter
 
 private fun levelColor(level: Int): Color = when (level) {
     0 -> Palette.Bad
@@ -60,20 +60,18 @@ private fun levelColor(level: Int): Color = when (level) {
 /** Сводка ошибок и предупреждений за сутки в диагностике. */
 @Composable
 fun LogEntryPanel(vm: AppViewModel, onOpen: () -> Unit) {
-    val g by vm.gadgetLog.collectAsStateWithLifecycle()
-    val a by vm.appLog.collectAsStateWithLifecycle()
-    val dayAgo = System.currentTimeMillis() - 24 * 3_600_000L
-    val errors = g.count { it.level == 0 && it.timeMs > dayAgo } + a.count { it.level == 0 && it.timeMs > dayAgo }
-    val warns = g.count { it.level == 1 && it.timeMs > dayAgo } + a.count { it.level == 1 && it.timeMs > dayAgo }
+    val counts by vm.logProblems.collectAsStateWithLifecycle(initialValue = null)
+    val errors = counts?.errors ?: 0
+    val warns = counts?.warnings ?: 0
     Panel(accent = if (errors > 0) Palette.Bad else if (warns > 0) Palette.Warn else null, title = "Журнал событий") {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(
-                    "Ошибки $errors · предупреждения $warns",
+                    if (counts == null) "Подсчёт…" else "Ошибки $errors · предупреждения $warns",
                     style = MaterialTheme.typography.bodyMedium,
                     color = if (errors > 0) Palette.Bad else if (warns > 0) Palette.Warn else Palette.Text,
                 )
-                Text("За последние сутки", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
+                Text("За сутки · по сохранённым записям", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
             }
             TermButton("Открыть", Palette.Geo, onClick = onOpen)
         }
@@ -83,8 +81,7 @@ fun LogEntryPanel(vm: AppViewModel, onOpen: () -> Unit) {
 /** Журнал гаджета и телефона: фильтры, отладочный режим, «поделиться» файлом */
 @Composable
 fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Unit) {
-    val g by vm.gadgetLog.collectAsStateWithLifecycle()
-    val a by vm.appLog.collectAsStateWithLifecycle()
+    val device by vm.link.selectedId.collectAsStateWithLifecycle()
     val debug by vm.debugLog.collectAsStateWithLifecycle()
     var source by rememberSaveable { mutableStateOf(0) }      // 0 всё, 1 гаджет, 2 телефон
     var problems by rememberSaveable { mutableStateOf(false) } // только ошибки и внимание
@@ -92,11 +89,54 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val lines = remember(g, a, source, problems) {
-        LogText.merge(if (source == 2) emptyList() else g, if (source == 1) emptyList() else a)
-            .filter { !problems || it.level <= 1 }
+    val filters = listOf("Всё", "Устройство", "Телефон")
+    val lines = key(device, source, problems) {
+        val feed = remember { vm.logLines(device, source, problems) }
+        val items by feed.collectAsStateWithLifecycle(initialValue = emptyList())
+        items
+    }
+    var snapshot by remember(device, source, problems) { mutableStateOf<List<LogText.Line>?>(null) }
+    var failure by remember { mutableStateOf(false) }
+
+    fun share(visible: List<LogText.Line>?) {
+        if (sharing) return
+        snapshot = null
+        failure = false
+        sharing = true
+        scope.launch {
+            try {
+                shareLog(context, vm.exportLogs(visible))
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failure = true
+            } finally {
+                sharing = false
+            }
+        }
     }
 
+    snapshot?.let { selected ->
+        AlertDialog(
+            onDismissRequest = { snapshot = null },
+            title = { Text("Какие записи передать?") },
+            text = {
+                Column {
+                    val mode = filters[source] + if (problems) " · Только проблемы" else ""
+                    Text("Лента «$mode» содержит ${selected.size} строк. В ней до 3000 записей от каждого выбранного источника.")
+                    Spacer(Modifier.height(8.dp))
+                    Text("Полный журнал включает все сохранённые строки телефона и всех приборов, модель телефона, версии ПО и часовой пояс.")
+                    Spacer(Modifier.height(8.dp))
+                    Text("Записи могут содержать личные данные. Получателя вы выберете в следующем окне.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { share(selected) }, enabled = selected.isNotEmpty()) { Text("Только лента") } },
+            dismissButton = {
+                TextButton(onClick = { snapshot = null }) { Text("Отмена") }
+                TextButton(onClick = { share(null) }) { Text("Полный журнал") }
+            },
+        )
+    }
     Column(Modifier.fillMaxSize().padding(contentPadding)) {
         Column(
             Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
@@ -106,16 +146,13 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
                 TermButton("← Диагностика", Palette.TextDim, onClick = onClose)
                 Spacer(Modifier.weight(1f))
                 TermButton(if (sharing) "Готовим…" else "↗ Поделиться", Palette.Geo) {
-                    if (sharing) return@TermButton
-                    sharing = true
-                    scope.launch {
-                        runCatching { shareLog(context, vm.exportLogs()) }
-                        sharing = false
-                    }
+                    if (!sharing) snapshot = lines
                 }
             }
+            if (failure) Text("Не удалось подготовить файл или открыть меню отправки. Попробуйте ещё раз.",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Bad)
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf("Всё", "Устройство", "Телефон").forEachIndexed { i, t ->
+                filters.forEachIndexed { i, t ->
                     TermButton(t, Palette.Geo, selected = source == i) { source = i }
                 }
                 TermButton("Только проблемы", Palette.Warn, selected = problems) { problems = !problems }
@@ -174,14 +211,8 @@ private fun LogLineRow(l: LogText.Line) {
 }
 
 /** Журнал — файлом через «Поделиться» (Telegram, почта…): текст бывает длинным для обычной отправки */
-private suspend fun shareLog(context: Context, text: String) {
+private fun shareLog(context: Context, file: File) {
     val title = "Журнал «${context.getString(R.string.app_name)}»"
-    val file = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "logs").apply { mkdirs() }
-        dir.listFiles()?.forEach { it.delete() }
-        val name = "vabugeode-log-" + LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyyMMdd-HHmm")) + ".txt"
-        File(dir, name).apply { writeText(text) }
-    }
     val uri = FileProvider.getUriForFile(context, context.packageName + ".files", file)
     val send = Intent(Intent.ACTION_SEND).apply {
         type = "text/plain"

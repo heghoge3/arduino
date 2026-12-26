@@ -11,6 +11,11 @@ import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.data.HikeGoals
 import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.log.LogText
+import androidx.room.invalidationTrackerFlow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.merge
+import kotlinx.coroutines.flow.conflate
+import kotlinx.coroutines.delay
 import com.vabugeode.app.data.PhoneLocation
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.protocol.Codec
@@ -51,7 +56,7 @@ import kotlin.math.roundToInt
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.data.loadMarks
 import com.vabugeode.app.data.loadTrack
-import com.vabugeode.app.data.summarize
+import com.vabugeode.app.data.HikeSummaryCache
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.store.HikeRow
@@ -97,7 +102,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private val virtualTransport = VirtualTransport(viewModelScope, demo)
 
-    private val dao = StoreDb.get(app).dao().also { AppLog.start(it) }
+    private val database = StoreDb.get(app)
+    private val dao = database.dao().also { AppLog.start(it) }
     private val blacklistSettings = BlacklistSettings(app.getSharedPreferences("blacklist", 0))
 
     val repo = ProtocolDeviceRepository(
@@ -108,6 +114,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         )),
         store = dao,
         elapsedMs = android.os.SystemClock::elapsedRealtime,
+        trackContext = Dispatchers.Default,
     )
 
     internal val hikeGoals = HikeGoals(app.getSharedPreferences("hike-goals", 0))
@@ -219,12 +226,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         AppLog.i("APP", if (on) "подробный журнал включён" else "подробный журнал выключен")
     }
 
-    /** Журналы для экрана: последние строки гаджета и телефона */
-    val gadgetLog = dao.gadgetLogFlow(3000).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-    val appLog = dao.appLogFlow(3000).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+    /** Считаем по всей сохранённой истории, даже когда экранная лента уже короче суток. */
+    private val minuteTicks = flow {
+        while (true) {
+            delay(60_000)
+            emit(Unit)
+        }
+    }
+    val logProblems = combine(link.selectedId, merge(
+        database.invalidationTrackerFlow("gadget_log", "app_log").map { Unit }, minuteTicks,
+    ).conflate()) { id, _ -> dao.logProblems(id, System.currentTimeMillis()) }
+        .distinctUntilChanged()
 
-    /** Оба журнала целиком одним текстом — чтобы поделиться */
-    suspend fun exportLogs(): String = withContext(Dispatchers.IO) { LogText.export(dao.allGadgetLog(), dao.allAppLog()) }
+    fun logLines(device: String?, source: Int, problems: Boolean) = combine(
+        if (source == 2) flowOf(emptyList()) else dao.gadgetLogFlow(device, problems, 3000),
+        if (source == 1) flowOf(emptyList()) else dao.appLogFlow(3000, problems),
+    ) { g, a -> LogText.merge(g, a) }.flowOn(Dispatchers.Default)
+
+    suspend fun exportLogs(visible: List<LogText.Line>?) = withContext(Dispatchers.IO) {
+        LogText.writeFile(getApplication<Application>().cacheDir, database, visible)
+    }
 
     /** Прогноз погоды для места телефона: последний скачанный (в походе интернета может не быть) */
     val weather = MutableStateFlow(com.vabugeode.app.data.Weather.cached(app))
@@ -279,27 +300,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---- Походы ----
 
-    private val summaryCache = HashMap<Pair<String, Long>, Pair<Int, HikeSummary>>()
+    private val summaryCache = HikeSummaryCache(dao)
     private val hikeNumbers = HikeNumbers(app.getSharedPreferences("hike-numbers", 0))
-    private var summaryConfig: Pair<List<BlacklistPoint>,Int>?=null
 
-    /** Все сохранённые походы. Сводку пересчитываем только у тех, где прибавились точки */
+    /** Замена точки или метки меняет ревизию, даже если число записей прежнее. */
     @OptIn(ExperimentalCoroutinesApi::class)
-    val hikes: StateFlow<List<HikeSummary>?> = combine(dao.hikeKeys(), dao.hikeNames()) { keys, names -> keys to names }
+    val hikes: StateFlow<List<HikeSummary>?> = combine(dao.hikeKeys().distinctUntilChanged(), dao.hikeNames()) { keys, names -> keys to names }
         .combine(repo.blacklist) { pair, zones -> Triple(pair.first,pair.second,zones) }
         .combine(pdrSettings) { inputs, settings -> inputs to settings.strideCm }
         .mapLatest { (inputs, strideCm) ->
             val (keys,names,zones)=inputs
-            if(summaryConfig != (zones to strideCm)) {summaryCache.clear();summaryConfig=zones to strideCm}
             val named = names.associate { (it.device to it.hike) to it.name }
             val numbers = hikeNumbers.assign(keys)
-            keys.map { k ->
-                val id = k.device to k.hike
-                val cached = summaryCache[id]
-                val sum = if (cached != null && cached.first == k.n) cached.second
-                else summarize(k.device, k.hike, null, com.vabugeode.app.data.excludeBlacklisted(dao.loadTrack(k.device, k.hike),zones), dao.loadMarks(k.device, k.hike),strideCm/100.0)
-                    .also { summaryCache[id] = k.n to it }
-                sum.copy(name = named[id], number = numbers.getValue(id), remoteDeleted = k.remoteDeleted)
+            summaryCache.summaries(keys, zones, strideCm).mapIndexed { index, sum ->
+                val id = sum.device to sum.hike
+                sum.copy(name = named[id], number = numbers.getValue(id), remoteDeleted = keys[index].remoteDeleted)
             }
         }
         .combine(dao.hikeStates()) { summaries, rows ->

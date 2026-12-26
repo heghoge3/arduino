@@ -80,6 +80,23 @@ internal fun HomeScreen(
     val st = status
     val roomy = LocalConfiguration.current.screenHeightDp >= 850 && LocalDensity.current.fontScale <= 1.15f
 
+    val hike = lifecycle
+    val from = start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
+    val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
+        ?.times(1000L) ?: Long.MAX_VALUE
+    val activity = remember(track, from, end, pdrSettings.strideCm) {
+        from?.let { measuredActivity(track, it, end, pdrSettings.strideCm / 100.0) }
+    }
+    // Оставляем место для подписи короткого пропуска выше панели навигации.
+    val measuredUntil = if (end != Long.MAX_VALUE) end else track.lastOrNull()?.tsUtcMs
+    val elapsed = if (from != null && measuredUntil != null) (measuredUntil - from).coerceAtLeast(0) else 0L
+    val hasGap = activity != null && activity.knownMs < elapsed
+    val spacing = when {
+        roomy && hasGap -> 8.dp
+        roomy -> 10.dp
+        hasGap -> 4.dp
+        else -> 5.dp
+    }
     val scroll = rememberScrollState()
     val critical = issues.any { it.critical }
     // A new recording failure or lost link must be visible even when details were open.
@@ -92,7 +109,7 @@ internal fun HomeScreen(
             .verticalScroll(scroll)
             .padding(contentPadding)
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(if (roomy) 10.dp else 5.dp),
+        verticalArrangement = Arrangement.spacedBy(spacing),
     ) {
         if (roomy) Spacer(Modifier.height(4.dp))
         if (!live || st == null) {
@@ -144,25 +161,14 @@ internal fun HomeScreen(
             stopped = stopped, quiet = critical || !live, onOpenChart = charts)
         DeviceReadings(st, live, paused, lifecycle?.phase, charts)
         WeatherPanel(vm)
-        val hike = lifecycle
-        val from = start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
-        val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
-            ?.times(1000L) ?: Long.MAX_VALUE
         val totals = remember(track, from, end) {
             from?.let { reviewAltitude(track, it, end, includeSamples = false) }
-        }
-        val activity = remember(track, from, end, pdrSettings.strideCm) {
-            from?.let { measuredActivity(track, it, end, pdrSettings.strideCm / 100.0) }
         }
         val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
             cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
         val average = activity?.takeIf { it.movingMs > 0 }?.speedKmh
         SensorReadouts(st, startPressure, live, totals, average, cadence, charts)
-        if (activity != null && activity.knownMs > 0 && from != null) {
-            // The interval after the latest sample is still being recorded.
-            val last = minOf(end, track.last().tsUtcMs)
-            MotionSummary(activity, last - from, live)
-        }
+        if (activity != null && elapsed > 0) MotionSummary(activity, elapsed, live)
         Spacer(Modifier.height(4.dp))
     }
 }
@@ -173,7 +179,7 @@ private fun MotionSummary(activity: HikeActivity, elapsed: Long, live: Boolean) 
     val gap = (elapsed - activity.knownMs).coerceAtLeast(0)
     @Composable
     fun Duration(label: String, ms: Long, color: Color) {
-        val time = if (ms in 1..59_999) "< 1 мин" else Fmt.duration(ms).removeSuffix(" 00 мин")
+        val time = Fmt.activityDuration(ms).removeSuffix(" 00 мин")
         Text(buildAnnotatedString {
             append("$label ")
             withStyle(SpanStyle(color = color)) { append(time.replace(' ', ' ')) }
@@ -182,7 +188,7 @@ private fun MotionSummary(activity: HikeActivity, elapsed: Long, live: Boolean) 
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp)
             .testTag("home-motion-summary").alpha(if (live) 1f else .78f),
-        verticalArrangement = Arrangement.spacedBy(7.dp),
+        verticalArrangement = Arrangement.spacedBy(if (gap > 0) 4.dp else 7.dp),
     ) {
         FlowRow(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
@@ -192,8 +198,8 @@ private fun MotionSummary(activity: HikeActivity, elapsed: Long, live: Boolean) 
             Duration("Стоянки", activity.stoppedMs, Palette.Warn)
         }
         ActivityBar(activity, gap, Modifier.fillMaxWidth().height(5.dp))
-        if (gap >= 60_000) {
-            Text("Без замеров · ${Fmt.duration(gap)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        if (gap > 0) {
+            Text(unmeasuredLabel(gap, activity.shares(gap).third), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
     }
 }

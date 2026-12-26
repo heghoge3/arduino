@@ -11,7 +11,7 @@ private const val PACE_WINDOW_METERS = 3_000.0
 internal data class HikePace(val distanceMeters: Double, val secondsPerKm: Int)
 
 internal fun movingPace(track: List<TrackPoint>, strideMeters: Double): HikePace? {
-    val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
+    val stride = validStride(strideMeters)
     var distance = 0.0
     var movingMs = 0.0
     for (index in track.lastIndex downTo 1) {
@@ -44,8 +44,17 @@ internal fun stoppedDurationMs(track: List<TrackPoint>, steps: Int, nowMs: Long)
 }
 
 internal fun continuousForPace(from: TrackPoint, to: TrackPoint): Boolean =
-    !to.breakBefore && !to.measurementGap && from.src != PositionSource.PAUSE &&
-        to.src != PositionSource.PAUSE && to.steps >= from.steps && to.tsUtcMs - from.tsUtcMs in 1..MAX_SAMPLE_GAP_MS
+    !to.measurementGap && from.src != PositionSource.PAUSE && to.src != PositionSource.PAUSE &&
+        to.steps >= from.steps && (!to.breakBefore || to.steps > from.steps) &&
+        to.tsUtcMs - from.tsUtcMs in 1..MAX_SAMPLE_GAP_MS
+
+// Разрыв линии GPS сам по себе не прерывает счёт шагов. Явная пауза измерений прерывает.
+internal fun stepsOnly(from: TrackPoint, to: TrackPoint): Boolean =
+    to.breakBefore || to.tsUtcMs - from.tsUtcMs > MAX_ROUTE_FIX_INTERVAL_MS ||
+        from.src == PositionSource.START || to.src == PositionSource.START ||
+        !from.isRoutePoint() || !to.isRoutePoint()
+
+internal fun validStride(meters: Double) = meters.takeIf { it in .3..1.5 } ?: .75
 
 internal fun movingSampleMeters(from: TrackPoint, to: TrackPoint, stride: Double): Double {
     val steps = to.steps - from.steps
@@ -57,7 +66,7 @@ private fun gpsMotionDistance(from: TrackPoint, to: TrackPoint): Double? =
     if (from.speedKmh >= 1.0 && to.speedKmh >= 1.0) gpsDistance(from, to) else null
 
 private fun gpsDistance(from: TrackPoint, to: TrackPoint): Double? {
-    if (from.src != PositionSource.GPS || to.src != PositionSource.GPS || !from.isRoutePoint() || !to.isRoutePoint()) return null
+    if (from.src != PositionSource.GPS || to.src != PositionSource.GPS || stepsOnly(from, to)) return null
     val hdop = maxOf(from.hdop, to.hdop)
     val meters = distanceM(from.lat, from.lon, to.lat, to.lon)
     return meters.takeIf { hdop in 0.0..25.4 && it > maxOf(5.0, hdop * 3) }
@@ -75,7 +84,7 @@ internal fun recordedMeters(a: TrackPoint, b: TrackPoint, stride: Double, hasSte
 
 /** Single pass for the Home summary and average speed, without constructing a full review. */
 internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, strideMeters: Double): HikeActivity {
-    val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
+    val stride = validStride(strideMeters)
     val hasSteps = track.any { it.steps > 0 }
     var distance = 0.0
     var movingMs = 0L
