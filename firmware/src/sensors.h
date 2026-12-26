@@ -1,4 +1,4 @@
-// Датчики на общей шине I²C: BME280, INA219, MPU6050, компас (только наличие), LCD ST7567 (ACK или программная передача кадра).
+// Датчики на общей шине I²C: BME280, INA219, MPU6050, компас QMC5883P по запросу, LCD ST7567 (ACK или программная передача кадра).
 // В сборке FAKE_SENSORS все значения эмулируются — для платы без датчиков.
 #pragma once
 #include <stdint.h>
@@ -53,14 +53,6 @@ Power readPower();
 bool readAccel(float& ax, float& ay, float& az);
 struct MotionSample { float ax, ay, az, gx, gy, gz; bool gyro; };
 bool readMotionSample(MotionSample& sample);
-// Дополнительный магнитный компас; для автоматического PDR не требуется.
-// Пока поддерживается QMC5883P. Для направления плата компаса должна быть горизонтальна.
-void pollCompass(float offsetDeg, bool inverted);
-float compassHeading(); // NAN — нет калибровки, сильный наклон, помеха или устаревшее чтение
-bool calibrateCompass(bool start);
-bool compassCalibrating();
-bool compassReady();
-
 // Проверка защёлкнутого прерывания движения без сна ESP32.
 bool armMotion(bool sensitive = false);
 struct MotionStatus { uint8_t enabled, config, power, status, who, accel, threshold, duration, control; };

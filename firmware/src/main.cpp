@@ -17,6 +17,7 @@
 #include "blacklist_defaults.h"
 #include "clock.h"
 #include "config.h"
+#include "compass_usb.h"
 #include "current_sync.h"
 #include "dlog.h"
 #include "gps.h"
@@ -460,8 +461,8 @@ proto::Status makeStatus() {
   m.battPct = N.pwr.pct;
   m.usedMah = (uint16_t)P.usedMah;
   m.steps = P.stepDet.count();
-  float heading = NAN;
-  m.heading10 = isfinite(heading) ? (uint16_t)lroundf(heading * 10) : 65535;
+  const float heading = compassusb::heading();
+  m.heading10 = isfinite(heading) ? uint16_t(lroundf(heading * 10) % 3600) : 65535;
   m.distM = (uint32_t)P.distM;
   const float left = N.pwr.batteryKnown() ?
       BATT_CAPACITY_MAH * N.pwr.pct / 100.0f / P.dischargeAverage.averageMa() : 0.0f;
@@ -1671,6 +1672,7 @@ void secondTick(uint32_t elapsedMs) {
 // ---------------------------------------------------------------------------
 
 bool canSleep(uint32_t ms) {
+  if (compassusb::active()) return false;
   if(ota::exclusive())return false;
   // The bench has no switch GPIO and cannot wake on a virtual OFF.
   if(powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask()))return false;
@@ -1795,6 +1797,7 @@ void printHardware() {
     if (extra.ready() && sensors::readAccel(x,y,z))
       Serial.printf("ACCEL72 X=%.3f Y=%.3f Z=%.3f |a|=%.3f g\n", x, y, z, sqrtf(x*x+y*y+z*z));
   }
+  compassusb::diagnostics();
   Serial.printf("INA219 raw=%.3fV current=%.2fmA host=%d battery=%s\n",
       N.pwr.voltage, N.pwr.currentMa, HWCDC::isPlugged(),
       N.pwr.usbUncertain ? "USB_UNKNOWN" : (N.pwr.batteryKnown() ? "MEASURED" : "UNKNOWN"));
@@ -1826,6 +1829,7 @@ void console() {
     if ((int32_t)(millis() + 600000 - g_awakeUntil) > 0) g_awakeUntil = millis() + 600000;
     if(!strcmp(line,"ota provision")){Serial.println(ota::provision()?"V2 OTA commissioned":"OTA commissioning refused");continue;}
     if(ota::exclusive()){Serial.println("OTA busy");continue;}
+    if (compassusb::command(line, measurementsPaused())) continue;
     if (!strcmp(line, "diag")) {
       printHardware();
     } else if (!strcmp(line, "keytest")) {
@@ -1835,6 +1839,7 @@ void console() {
       Serial.println("KEY BEGIN 15000");
       reportKeys();
     } else if (!strcmp(line, "help")) {
+      Serial.println("compass — показания 20 с, compass cal — сбор, compass save — сохранить, compass cancel — отменить");
       Serial.println("diag — LCD и WHO_AM_I MPU, keytest — тест A/B на 15 секунд без команд меню");
       Serial.println("st — состояние; i2c — сканер шины; gps on|off|auto|echo — GPS; gpsdiag on|off — запись диагностического trace; pcas <тело> — команда модулю;"
                      " win — окно BLE; info — чип и SD; log — сбросить журнал на SD; debug on|off — подробный журнал");
@@ -1993,6 +1998,7 @@ bool serviceSliderOff(uint32_t ms){
   }
   if(!g_sliderQuiesced){
     g_sliderQuiesced=true;
+    compassusb::stop();
     g_archive.cancel();
     g_sync.active=false;for(auto& job:g_syncWait)job.active=false;
     radio::disconnect();radio::shutdown();
@@ -2035,7 +2041,7 @@ uint8_t buildChecks(proto::Check* c) {
   c[n++] = {1, (uint8_t)(pr.display ? 0 : 2), (uint8_t)(pr.display ? 0 : 1), sensors::displayAddress()};
   c[n++] = {2, (uint8_t)(pr.ina ? 0 : 2), (uint8_t)(pr.ina ? 0 : 1), 0x40};
   c[n++] = {3, (uint8_t)(pr.mpu ? 0 : 2), (uint8_t)(pr.mpu ? 0 : 1), 0x69};
-  c[n++]={4,(uint8_t)(pr.compass?0:1),(uint8_t)(pr.compass?18:1),pr.compassAddr};
+  c[n++]={4,(uint8_t)(pr.compass?0:1),compassusb::checkCode(),pr.compassAddr};
   if (!pr.bme) c[n++] = {5, 2, 1, 0x76};
   else if (!pr.bmeIdOk) c[n++] = {5, 2, 2, pr.bmeAddr};
   else c[n++] = {5, 0, 0, pr.bmeAddr};
@@ -2283,8 +2289,21 @@ void loop() {
   if (ui::buttonPressed()) openButtonReconnectWindow();
   if(!actionsBlocked)handleButton(button);
 
+  if (ota::exclusive() || measurementsPaused()) compassusb::stop();
+  else compassusb::poll(S.headingOffset, S.compassInverted);
+
+  // Вращение при калибровке не должно добавлять шаги или имитировать ходьбу.
+  static bool wasCalibrating = false;
+  const bool calibrating = compassusb::calibrating();
+  if (wasCalibrating != calibrating) {
+    P.stepDet.resume();
+    g_altitudeAccelSeen = false;
+    g_altitudeQuietSamples = 0;
+    P.altitudeQuietSleep = false;
+    wasCalibrating = calibrating;
+  }
   // Акселерометр 25 Гц — шаги
-  if (!measurementsPaused() && ms - g_lastAccelMs >= 40) {
+  if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= 40) {
     g_lastAccelMs = ms;
     float ax,ay,az;
     if (sensors::readAccel(ax,ay,az)) {

@@ -12,7 +12,8 @@
 #include "dlog.h"
 #include "config.h"
 #include "pins.h"
-#include "compass.h"
+#include "compass_usb.h"
+#include "qmc5883p.h"
 
 namespace sensors {
 
@@ -42,7 +43,7 @@ bool detectDisplay() {
   return g_displayAddress!=0;
 }
 constexpr uint8_t ADDR_QMC = 0x0D;
-constexpr uint8_t ADDR_QMC_P = 0x2C;
+constexpr uint8_t ADDR_QMC_P = qmc::Address;
 constexpr uint8_t ADDR_HMC = 0x1E;
 
 Adafruit_BME280 bme;
@@ -50,11 +51,6 @@ Adafruit_INA219 ina(ADDR_INA);
 Presence g_pres{};
 float g_seaLevel = DEF_SEA_LEVEL_HPA;
 float g_temperatureOffset=0;
-compass::Calibration g_compassCal;
-compass::Recorder g_compassRecorder;
-bool g_calibrating = false;
-uint32_t g_calStarted = 0, g_headingAt = 0;
-float g_heading = NAN;
 bool g_gyroRunning=false;
 mpu::Accel72 g_accel72;
 struct MpuBus {
@@ -151,7 +147,7 @@ void detect() {
     }
   }
   if (i2cProbe(ADDR_QMC)) { g_pres.compass = true; g_pres.compassAddr = ADDR_QMC; }
-  else if (i2cProbe(ADDR_QMC_P) && readReg(ADDR_QMC_P, 0x00) == 0x80) {
+  else if (i2cProbe(ADDR_QMC_P) && readReg(ADDR_QMC_P, 0x00) == qmc::ChipId) {
     g_pres.compass = true;
     g_pres.compassAddr = ADDR_QMC_P;
   }
@@ -219,16 +215,7 @@ void begin(bool coldBoot) {
     writeReg(ADDR_QMC, 0x0B, 0x01);
     writeReg(ADDR_QMC, 0x09, 0x00);
   }
-  if (g_pres.compass && g_pres.compassAddr == ADDR_QMC_P) {
-    // Экономный режим: магнитометр не нужен для GPS/шагов.
-    writeReg(ADDR_QMC_P, 0x0A, 0x00);
-    Preferences prefs;
-    if (prefs.begin("compass", true)) {
-      if (prefs.getBytesLength("cal") == sizeof(g_compassCal)) prefs.getBytes("cal", &g_compassCal, sizeof(g_compassCal));
-      prefs.end();
-    }
-    g_heading = NAN;
-  }
+  compassusb::begin();
   (void)coldBoot;
 #endif
 }
@@ -236,6 +223,7 @@ void begin(bool coldBoot) {
 const Presence& presence() { return g_pres; }
 
 void pauseMeasurements() {
+  compassusb::stop();
 #ifndef FAKE_SENSORS
   if (g_accel72.ready()) {
     g_accel72.stop(mpuBus);
@@ -384,59 +372,6 @@ bool readMotionSample(MotionSample& s) {
   return true;
 #endif
 }
-void pollCompass(float offset, bool inverted) {
-#ifndef FAKE_SENSORS
-  if (g_calibrating && millis() - g_calStarted > 180000) {
-    g_calibrating = false; LOGW(M_SENS, "калибровка компаса отменена: тайм-аут");
-  }
-  if (!g_pres.compass || g_pres.compassAddr != ADDR_QMC_P) return;
-  uint8_t status = readReg(ADDR_QMC_P, 0x09);
-  if (status & 0x02) { g_heading = NAN; return; }
-  if (!(status & 0x01)) return;
-  Wire.beginTransmission(ADDR_QMC_P); Wire.write(0x01);
-  if (Wire.endTransmission(false) || Wire.requestFrom(ADDR_QMC_P, (uint8_t)6) != 6) { g_heading = NAN; return; }
-  float m[3];
-  for (int i = 0; i < 3; i++) {
-    uint8_t lo = Wire.read(), hi = Wire.read();
-    m[i] = (int16_t)((uint16_t)hi << 8 | lo);
-    if (fabsf(m[i]) >= 32760) { g_heading = NAN; return; }
-  }
-  if (g_calibrating) {
-    g_compassRecorder.add(m);
-    g_heading = NAN;
-    return;
-  }
-  float gravity[3];
-  if (!readAccel(gravity[0], gravity[1], gravity[2])) { g_heading = NAN; return; }
-  float candidate = compass::heading(g_compassCal, m, gravity, offset, inverted);
-  if (isfinite(candidate)) { g_heading = candidate; g_headingAt = millis(); }
-#else
-  (void)offset; (void)inverted;
-#endif
-}
-
-float compassHeading() { return !g_calibrating && millis() - g_headingAt <= 2000 ? g_heading : NAN; }
-bool compassCalibrating() { return g_calibrating; }
-bool compassReady() { return g_pres.compass && g_pres.compassAddr == ADDR_QMC_P && compass::valid(g_compassCal); }
-bool calibrateCompass(bool start) {
-  if (!g_pres.compass || g_pres.compassAddr != ADDR_QMC_P) return false;
-  if (start) {
-    g_compassRecorder.reset(); g_calibrating = true; g_calStarted = millis(); g_heading = NAN;
-    return true;
-  }
-  if (!g_calibrating || millis() - g_calStarted < 20000) return false;
-  float g[3]; compass::Calibration candidate;
-  if (!readAccel(g[0], g[1], g[2]) || !g_compassRecorder.finish(g, candidate)) return false;
-  Preferences prefs;
-  if (!prefs.begin("compass", false)) return false;
-  bool saved = prefs.putBytes("cal", &candidate, sizeof(candidate)) == sizeof(candidate);
-  prefs.end();
-  if (!saved) return false;
-  g_compassCal = candidate; g_calibrating = false; g_heading = NAN;
-  LOGI(M_SENS, "калибровка компаса сохранена: %lu отсчётов", (unsigned long)g_compassRecorder.samples());
-  return true;
-}
-
 bool armMotion(bool sensitive) {
 #ifndef FAKE_SENSORS
   if (!g_pres.mpu || g_accel72.ready()) return false;
@@ -482,7 +417,7 @@ void stopMotion() { clearMotion(); }
 
 bool prepareSleep() {
 #ifndef FAKE_SENSORS
-  if (g_pres.compass && g_pres.compassAddr == ADDR_QMC_P) writeReg(ADDR_QMC_P, 0x0A, 0x00);
+  compassusb::stop();
   const bool armed = armMotion(true);  // тот же детектор, для которого на плате подтверждены MOT=1 и INT=HIGH
   if (g_accel72.ready()) {
     g_accel72.stop(mpuBus);
