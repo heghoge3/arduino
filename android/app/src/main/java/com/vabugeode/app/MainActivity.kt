@@ -1,6 +1,11 @@
 package com.vabugeode.app
 
 import android.os.Bundle
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import com.vabugeode.app.ui.screens.LocalImprintProgress
+import com.vabugeode.app.ui.screens.LocalSkipFinish
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.CircularProgressIndicator
@@ -224,11 +229,17 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
 
     var celebration by remember { mutableStateOf<String?>(null) }
     var stage by remember { mutableStateOf(FinishStage.DONE) }
+    val imprintProgress = remember(celebration) { Animatable(0f) }
     val motion = finishMotion()
     val eyes = companionVisible()
     var batch by remember { mutableStateOf(emptySet<String>()) }
+    fun hasImprint(id: String?) = id != null && vm.hikes.value?.any {
+        "${it.device}|${it.hike}" == id && it.imprint != null
+    } == true
+
     fun present(ids: Set<String>) {
-        reviews.edit().apply { ids.forEach { putBoolean(it, true) } }.apply()
+        // The batch summary does not consume each individual first opening.
+        ids.singleOrNull()?.let { reviews.edit().putBoolean(it, true).apply() }
         snackbar.currentSnackbarData?.takeIf {
             it.visuals.message == "Поход завершён и сохранён на устройстве"
         }?.dismiss()
@@ -236,7 +247,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         batch = if (ids.size > 1) ids else emptySet()
         tab = Tab.HIKES
         if (motion) {
-            stage = if (eyes) FinishStage.JOY else FinishStage.TOTALS
+            stage = when {
+                eyes -> FinishStage.JOY
+                hasImprint(openHikeId) -> FinishStage.IMPRINT
+                else -> FinishStage.TOTALS
+            }
             celebration = openHikeId ?: "batch"
         }
     }
@@ -287,14 +302,20 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     LaunchedEffect(tab, openHikeId) {
         if (tab != Tab.HIKES || openHikeId != null) batch = emptySet()
     }
-    LaunchedEffect(celebration, tab, openHikeId, settings, achievements) {
+    LaunchedEffect(celebration, tab, openHikeId, settings, achievements, motion, foreground) {
         if (celebration == null) return@LaunchedEffect
         val visible = if (batch.isNotEmpty()) openHikeId == null else celebration == openHikeId
-        if (tab == Tab.HIKES && visible && !settings && !achievements) {
+        if (motion && tab == Tab.HIKES && visible && !settings && !achievements &&
+            foreground == androidx.lifecycle.Lifecycle.State.RESUMED) {
+            val hasPrint = hasImprint(openHikeId)
             if (stage == FinishStage.JOY) {
-                kotlinx.coroutines.delay(1120)
+                kotlinx.coroutines.delay(if (hasPrint) 880 else 1120)
                 stage = FinishStage.BLINK
                 kotlinx.coroutines.delay(160)
+            }
+            if (hasPrint) {
+                stage = FinishStage.IMPRINT
+                imprintProgress.animateTo(1f, tween(3890, easing = LinearEasing))
             }
             stage = FinishStage.TOTALS
             kotlinx.coroutines.delay(460)
@@ -392,7 +413,12 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         },
         modifier = Modifier.fillMaxSize().scanlines(),
     ) { padding ->
-        CompositionLocalProvider(LocalAppPermissions provides permissions, LocalFinished provides finish, LocalFinishScope provides scope, LocalFinishStage provides stage) {
+        CompositionLocalProvider(
+            LocalAppPermissions provides permissions, LocalFinished provides finish,
+            LocalFinishScope provides scope, LocalFinishStage provides stage,
+            LocalImprintProgress provides { imprintProgress.value },
+            LocalSkipFinish provides { stage = FinishStage.DONE; celebration = null },
+        ) {
             if (settings) {
                 SettingsScreen(vm, padding)
             } else if (achievements) {

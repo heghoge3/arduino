@@ -144,6 +144,7 @@ internal fun HikeDetailsReview(
     data: Pair<List<TrackPoint>, List<Mark>>?,
     strideMeters: Double,
     completed: Boolean,
+    imprint: @Composable () -> Unit,
     afterSummary: @Composable () -> Unit,
     compare: @Composable () -> Unit,
     journal: @Composable () -> Unit,
@@ -164,7 +165,7 @@ internal fun HikeDetailsReview(
         }
     }
     val content = result
-    ReviewGlass(hike, end, content?.review?.activity)
+    ReviewGlass(hike, end, content?.review?.activity, imprint)
     afterSummary()
     if (content == null || data == null) {
         if (LocalFinishStage.current == FinishStage.DONE) Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -197,7 +198,7 @@ internal fun HikeDetailsReview(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?) {
+private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?, imprint: @Composable () -> Unit) {
     val elapsed = endMs - hike.startMs
     val days = elapsed / 86_400_000L
     val (hours, minutes) = Fmt.hikeClock(elapsed % 86_400_000L).split(":")
@@ -206,12 +207,18 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
     else reviewReading(hours.trimStart('0').ifEmpty { "0" } to "ч", minutes to "мин")
     val stage = LocalFinishStage.current
     val showingEyes = stage == FinishStage.JOY || stage == FinishStage.BLINK
-    val reveal = animateFloatAsState(if (showingEyes) 0f else 1f, androidx.compose.animation.core.tween(420), label = "Итоги")
+    val intro = stage <= FinishStage.IMPRINT
+    val skip = LocalSkipFinish.current
+    val reveal = animateFloatAsState(if (intro) 0f else 1f,
+        if (stage == FinishStage.DONE) snap() else androidx.compose.animation.core.tween(420), label = "Итоги")
+    val height by androidx.compose.animation.core.animateDpAsState(
+        if (intro) if (hike.imprint == null) 144.dp else 270.dp else 0.dp,
+        if (stage == FinishStage.DONE) snap() else androidx.compose.animation.core.tween(390), label = "Стекло")
     Box(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay()
         .padding(horizontal = 18.dp, vertical = 23.dp)
-        .heightIn(min = if (stage != FinishStage.DONE) 144.dp else 0.dp), contentAlignment = Alignment.Center) {
+        .heightIn(min = height), contentAlignment = Alignment.Center) {
         if (showingEyes) FinishEyes(Modifier.matchParentSize())
-        Column(Modifier.fillMaxWidth().graphicsLayer {
+        if (!intro) Column(Modifier.fillMaxWidth().graphicsLayer {
             alpha = reveal.value
             translationY = (1 - alpha) * 10.dp.toPx()
         }) {
@@ -252,6 +259,11 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
                     style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
                 )
             }
+        }
+        if (stage == FinishStage.IMPRINT) imprint()
+        if (intro) Box(Modifier.matchParentSize().clickable(onClick = skip)) {
+            Text("Пропустить", Modifier.align(Alignment.BottomEnd),
+                color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
         }
     }
 }

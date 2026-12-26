@@ -940,7 +940,15 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(350)
         capture("finish-companion")
         compose.onNodeWithTag("logo-eyes").assertDoesNotExist()
-        compose.mainClock.advanceTimeBy(4000)
+        compose.mainClock.advanceTimeBy(2000)
+        compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Открыть отпечаток похода").assertDoesNotExist()
+        capture("finish-imprint-reveal")
+        compose.mainClock.advanceTimeBy(1900)
+        capture("finish-imprint")
+        compose.mainClock.advanceTimeBy(3800)
+        compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Открыть отпечаток похода").assertIsDisplayed()
         compose.onNodeWithTag("logo-eyes").assertExists()
         compose.onNodeWithTag("finish-eyes").assertDoesNotExist()
         compose.onNodeWithTag("review-glass").assertIsDisplayed()
@@ -1217,6 +1225,11 @@ class ScreenshotTest {
             compose.mainClock.advanceTimeBy(100)
             compose.onAllNodesWithText("Название или дата").fetchSemanticsNodes().isNotEmpty()
         }
+        compose.waitUntil(10_000) {
+            settleHomeTransition()
+            compose.onAllNodesWithTag("archive-imprint", useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithTag("archive-imprint-loading", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
+        }
         capture("$name-list")
         compose.runOnIdle { vm.repo.status.value = original.copy(sdOk = false) }
         select("Устройство")
@@ -1398,6 +1411,83 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun archiveShowsDistinctImprintsAndSkipsTheIntroOnlyOnce() {
+        val app = RuntimeEnvironment.getApplication()
+        val sample = com.vabugeode.app.data.HikeImprintTest()
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val point = demo.recorded().first.last()
+        val device = "imprint-demo"
+        val names = listOf("Ночная петля", "Три подъёма", "За околицей", "Летняя тропа", "На перевал")
+        val dao = StoreDb.get(app).dao()
+        app.getSharedPreferences("demo", 0).edit().putBoolean("seeded", true).commit()
+        val reviews = app.getSharedPreferences("finish-reviews", 0)
+        runBlocking(Dispatchers.IO) {
+            StoreDb.get(app).clearAllTables()
+            listOf(4, 3, 0, 2, 1).forEachIndexed { index, kind ->
+                val track = sample.walk(kind).take(if (kind == 0) 15 else 181)
+                val shift = 86400L * index
+                val start = track.first().tsUtcMs / 1000 - shift
+                val end = track.last().tsUtcMs / 1000 - shift
+                dao.putPoints(track.map { p ->
+                    val time = p.tsUtcMs / 1000 - shift
+                    val record = point.copy(
+                        timeUtc = time, lat = p.lat, lon = p.lon, src = 1, steps = p.steps.toLong(),
+                        speedKmh = p.speedKmh, hdop = 1.0, tempRaw = p.tempRaw,
+                        altitude = PointAltitude(p.relativeAltitudeM, null, null, 0, 3, null),
+                        breakBefore = false, measurementGap = false, uncertain = false, spoof = false,
+                    )
+                    PointRow(device, start, time, Codec.encode(record))
+                })
+                dao.putHike(HikeRow(device, start, names[index]))
+                val state = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, start, end, 0)
+                dao.putHikeState(HikeStateRow(device, start, state.revision, Codec.encode(state)))
+                if (index < 2) reviews.edit().putBoolean("$device|$start", false).commit()
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("Походы").performClick()
+        compose.waitUntil(15_000) {
+            settleHomeTransition()
+            compose.onAllNodesWithTag("archive-imprint", useUnmergedTree = true).fetchSemanticsNodes().size >= 5
+        }
+        capture("imprint-archive")
+        compose.onNodeWithText(names.first()).performClick()
+        compose.mainClock.advanceTimeBy(1630)
+        compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertIsDisplayed()
+        compose.onNodeWithText("Пропустить").performClick()
+        settleHomeTransition()
+        compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Открыть отпечаток похода").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад к походам").performClick()
+        settleHomeTransition()
+        compose.onNodeWithText(names.first()).performClick()
+        compose.mainClock.advanceTimeBy(1600)
+        compose.onNodeWithText("Пропустить").assertDoesNotExist()
+        compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Открыть отпечаток похода").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад к походам").performClick()
+        app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", false).commit()
+        settleHomeTransition()
+        compose.onNodeWithText(names[1]).performClick()
+        settleHomeTransition()
+        compose.onNodeWithTag("finish-eyes").assertDoesNotExist()
+        compose.onNodeWithText("Пропустить").assertDoesNotExist()
+        compose.waitUntil(10_000) {
+            settleHomeTransition()
+            compose.onAllNodes(androidx.compose.ui.test.hasContentDescription("Открыть отпечаток похода") and
+                androidx.compose.ui.test.isEnabled()).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Открыть отпечаток похода").performClick()
+        shot("imprint-motion-off", withDialog = true)
+        compose.onNodeWithTag("imprint-dial").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Остановить волны").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun completedHikeShowsPaceReplayAndElevation() {
         val app = RuntimeEnvironment.getApplication()
         val start = LocalDateTime.parse("2026-11-29T22:00:00").atZone(ZoneId.systemDefault()).toEpochSecond()
@@ -1462,6 +1552,23 @@ class ScreenshotTest {
         compose.onNode(glass and androidx.compose.ui.test.hasText("67%")).assertIsDisplayed()
         compose.onNode(glass and androidx.compose.ui.test.hasText("33%")).assertIsDisplayed()
         capture("completed-review-summary")
+        compose.onNodeWithContentDescription("Открыть отпечаток похода").performClick()
+        shot("imprint-moving", withDialog = true)
+        compose.onNodeWithText("Отпечаток похода").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Остановить волны").performClick()
+        compose.mainClock.advanceTimeBy(180)
+        capture("imprint-inspect", withDialog = true)
+        compose.onNodeWithTag("imprint-dial").performTouchInput {
+            click(Offset(width * .48f, height * .83f))
+        }
+        compose.mainClock.advanceTimeBy(180)
+        settleHomeTransition()
+        compose.onNodeWithText("На месте ", substring = true).assertIsDisplayed()
+        capture("imprint-stop", withDialog = true)
+        compose.onNodeWithContentDescription("Следующий отрезок").performClick()
+        compose.onNodeWithContentDescription("Включить волны").performClick()
+        compose.onNodeWithContentDescription("Закрыть отпечаток").performClick()
+        compose.mainClock.advanceTimeBy(300)
 
         compose.mainClock.autoAdvance = true
         compose.onNodeWithContentDescription("Действия с походом").performClick()

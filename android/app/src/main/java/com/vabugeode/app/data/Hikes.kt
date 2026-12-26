@@ -32,6 +32,7 @@ data class HikeSummary(
     val number: Int? = null,
     val remoteDeleted: Boolean = false,
     val contentRevision: Long = 0,
+    val imprint: HikeImprint? = null,
 ) {
     val localOnly get() = remoteDeleted || device.startsWith("restored:")
     val demo get() = device == VIRTUAL_ID
@@ -62,7 +63,7 @@ private fun routePreview(segments: List<RouteSegment>): List<List<RoutePreviewPo
         .sortedByDescending { it.points.size }.take(16)
     val origin = visible.firstOrNull()?.points?.first() ?: return emptyList()
     val longitudeScale = cos(Math.toRadians(origin.lat))
-    val paths = visible.map { segment ->
+    val paths = visible.sortedBy { it.points.first().tsUtcMs }.map { segment ->
         val count = minOf(64, segment.points.size)
         List(count) { index ->
             val p = segment.points[(index * segment.points.lastIndex.toLong() / (count - 1)).toInt()]
@@ -233,18 +234,21 @@ fun summarize(device: String, hike: Long, name: String?, track: List<TrackPoint>
         if (p.spoof) spoofPoints++
     }
     val segments = routeSegments(track)
+    val preview = routePreview(segments)
+    val km = trackKm(track, segments, strideM)
     return HikeSummary(
         device = device, hike = hike, name = name,
         startMs = hike * 1000,
         // Конец не раньше начала (старые записи по неверным часам)
         endMs = maxOf(track.lastOrNull()?.tsUtcMs ?: 0L, hike * 1000),
-        km = trackKm(track, segments, strideM),
+        km = km,
         tempMin = low.takeIf { it.isFinite() } ?: Double.NaN,
         tempMax = high.takeIf { it.isFinite() } ?: Double.NaN,
         marks = marks.size,
         spoofPoints = spoofPoints,
         points = track.size,
-        preview = routePreview(segments),
+        preview = preview,
+        imprint = hikeImprint(track, hike * 1000, preview, km),
     )
 }
 

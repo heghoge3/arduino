@@ -65,6 +65,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.Role
@@ -163,6 +166,7 @@ internal fun HikesScreen(
     }
     val showDemo = searching || (demoExpanded ?: recorded.isEmpty())
     val scope = rememberCoroutineScope()
+    val thumbnails = remember { ImprintThumbnails() }
     val open = openId?.let { id -> list.firstOrNull { it.id() == id } }
     LaunchedEffect(openId, open) {
         if (openId != null && open == null) onOpenHike(null)
@@ -237,7 +241,7 @@ internal fun HikesScreen(
             months.forEach { (month, hikes) ->
                 if (months.size > 1 && recorded.size >= 6) item("month-$month") { SectionLabel(month) }
                 items(hikes, key = { it.id() }) { hike ->
-                    HikeListEntry(vm, hike, deletions[hike.id()], onOpenHike)
+                    HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, onOpenHike)
                 }
             }
             if (demo.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
@@ -259,16 +263,20 @@ internal fun HikesScreen(
                 }
             }
             if (showDemo) items(demo, key = { it.id() }) { hike ->
-                HikeListEntry(vm, hike, deletions[hike.id()], onOpenHike)
+                HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, onOpenHike)
             }
         }
     }
 }
 
 @Composable
-private fun HikeListEntry(vm: AppViewModel, hike: HikeSummary, sending: Boolean?, onOpen: (String) -> Unit) {
+private fun HikeListEntry(
+    vm: AppViewModel, hike: HikeSummary, sending: Boolean?, thumbnails: ImprintThumbnails, onOpen: (String) -> Unit,
+) {
     Column {
-        HikeCard(hike, sending != null) { onOpen(hike.id()) }
+        val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
+        val current = vm.repo.currentTransport.key == hike.device && start == hike.hike * 1000
+        HikeCard(hike, sending != null, current, thumbnails) { onOpen(hike.id()) }
         if (sending == false) {
             TextButton(onClick = { vm.cancelDeletion(hike) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Отменить удаление")
@@ -278,8 +286,22 @@ private fun HikeListEntry(vm: AppViewModel, hike: HikeSummary, sending: Boolean?
 }
 
 @Composable
-private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
+private fun HikeCard(
+    h: HikeSummary, pending: Boolean, current: Boolean, thumbnails: ImprintThumbnails, onClick: () -> Unit,
+) {
+    val print = h.imprint?.takeIf { h.phase == HikeStateMsg.ENDED || h.phase == null && !current }
     val hasTrack = h.preview.isNotEmpty()
+    val hasPreview = print != null || hasTrack
+    val thumbnail: @Composable (Modifier) -> Unit = { modifier ->
+        when {
+            print != null -> {
+                val art = rememberImprintArt(print, thumbnails)
+                if (art != null) ImprintPicture(art, modifier.testTag("archive-imprint"))
+                else Spacer(modifier.testTag("archive-imprint-loading"))
+            }
+            hasTrack -> RouteThumbnail(h, modifier)
+        }
+    }
     val elapsed = ((h.completedAtMs ?: h.endMs) - h.startMs).coerceAtLeast(0)
     val hours = elapsed / 3_600_000L
     val duration = if (hours >= 24) "${hours / 24} д ${hours % 24} ч" else Fmt.duration(elapsed)
@@ -292,9 +314,13 @@ private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
             else -> 41.dp
         }.toSp()
     }
-    val date = if (h.demo && hasTrack) Fmt.dayMonth(h.startMs) else h.startDate()
-    val previewHeight = if (h.demo) 72.dp else 88.dp
-    val leftWeight = if (h.demo && hasTrack) 0.85f else 1.13f
+    val date = if (h.demo && hasPreview) Fmt.dayMonth(h.startMs) else h.startDate()
+    val previewHeight = when {
+        print != null -> if (h.demo) 88.dp else 101.dp
+        h.demo -> 72.dp
+        else -> 88.dp
+    }
+    val leftWeight = if (h.demo && hasPreview) .85f else if (print != null) .90f else 1.13f
     val frameAccent = if (h.demo) Palette.Outline else Palette.Geo
     Row(
         Modifier.fillMaxWidth().readingPanelSurface(frameAccent).clickable(role = Role.Button, onClick = onClick)
@@ -305,7 +331,7 @@ private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
         if (large) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 HikeCardHeading(h, h.startDate(), pending)
-                if (hasTrack) RouteThumbnail(h, Modifier.fillMaxWidth().height(previewHeight))
+                if (hasPreview) thumbnail(Modifier.fillMaxWidth().height(previewHeight))
                 else Text("Без трека", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
                 BigValue(distance, "км", Palette.Geo, size = distanceSize)
                 Text(duration, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -313,29 +339,24 @@ private fun HikeCard(h: HikeSummary, pending: Boolean, onClick: () -> Unit) {
             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.TextDim)
             return@Row
         }
-        if (hasTrack) {
-            RouteThumbnail(h, Modifier.weight(leftWeight).height(previewHeight))
+        if (hasPreview) {
+            thumbnail(Modifier.weight(leftWeight).height(previewHeight))
         } else {
             Column(Modifier.weight(leftWeight).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 HikeCardHeading(h, date, pending)
                 Text("Без трека", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
             }
         }
-        VerticalDivider(Modifier.height(if (hasTrack) previewHeight else 46.dp), color = Palette.Outline)
+        VerticalDivider(Modifier.height(if (hasPreview) previewHeight else 46.dp), color = Palette.Outline)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (hasTrack) HikeCardHeading(h, date, pending)
+            if (hasPreview) HikeCardHeading(h, date, pending)
             BigValue(distance, "км", Palette.Geo, size = distanceSize)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Timer, null, tint = Palette.TextDim, modifier = Modifier.size(14.dp))
                 Text(duration, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
         }
-        Icon(
-            Icons.AutoMirrored.Filled.KeyboardArrowRight,
-            contentDescription = null,
-            tint = Palette.TextDim,
-            modifier = Modifier.size(16.dp),
-        )
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
     }
 }
 
@@ -463,6 +484,12 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
         fresh && status?.recording == false
     } else false
+    val stage = LocalFinishStage.current
+    val print = if (stage == FinishStage.IMPRINT) remember { h.imprint } else h.imprint
+    val art = if (completed) print?.let { rememberImprintArt(it) } else null
+    var inspect by rememberSaveable { mutableStateOf(false) }
+    var target by remember { mutableStateOf(Offset.Unspecified) }
+    if (inspect && art != null) ImprintSheet(art) { inspect = false }
     val headerButtonSize = 48.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 29.sp)
     val titleInset = with(LocalDensity.current) { ((headerButtonSize - titleStyle.lineHeight.toDp()) / 2).coerceAtLeast(0.dp) }
@@ -478,6 +505,15 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         Column(Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
             Row(verticalAlignment = Alignment.Top) {
                 Text(h.title(), Modifier.weight(1f).padding(top = titleInset), style = titleStyle, color = Palette.Text)
+                if (completed && h.imprint != null) {
+                    Box(Modifier.size(52.dp).onGloballyPositioned {
+                        target = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f)
+                    }) {
+                        if (stage >= FinishStage.TOTALS) ImprintPicture(art, Modifier.matchParentSize()
+                            .semantics { contentDescription = "Открыть отпечаток похода" }
+                            .clickable(role = Role.Button, enabled = art != null) { inspect = true })
+                    }
+                }
                 Box {
                     IconButton(onClick = { menu = true }, modifier = Modifier.size(headerButtonSize)) {
                         Icon(Icons.Filled.MoreVert, "Действия с походом", tint = Palette.TextDim)
@@ -526,6 +562,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             }
         }
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed,
+            imprint = { FinishImprint(art) { target } },
             afterSummary = {
                 if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
             },

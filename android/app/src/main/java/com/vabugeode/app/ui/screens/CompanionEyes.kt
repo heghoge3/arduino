@@ -137,7 +137,9 @@ internal fun StandbyEyes(vm: AppViewModel, modifier: Modifier) {
     EyeWindow(vm, pocketPreferences().observe(MOTION), modifier.testTag("standby-eyes"), large = true)
 }
 
-internal enum class FinishStage { JOY, BLINK, TOTALS, ROUTE, DONE }
+internal enum class FinishStage { JOY, BLINK, IMPRINT, TOTALS, ROUTE, DONE }
+internal val LocalImprintProgress = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
+internal val LocalSkipFinish = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
 internal val LocalFinishStage = androidx.compose.runtime.compositionLocalOf { FinishStage.DONE }
 internal val LocalFinishScope = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.coroutines.CoroutineScope?> { null }
 internal val LocalFinished = androidx.compose.runtime.staticCompositionLocalOf<(String, Long) -> Unit> { { _, _ -> } }
