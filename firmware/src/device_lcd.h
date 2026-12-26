@@ -10,6 +10,7 @@
 #include "gps.h"
 #include "hike_menu.h"
 #include "lcd_widgets.h"
+#include "navigation_lcd.h"
 #include "radio.h"
 
 namespace panel {
@@ -23,6 +24,7 @@ inline const char* label(Page p) {
     case Page::Hike: return "Поход";
     case Page::Path: return "Путь и трек";
     case Page::Track: return "Трек";
+    case Page::Target: return "К цели";
     case Page::Return: return "К началу";
     case Page::Compass: return "Компас";
     case Page::Weather: return "Погода";
@@ -395,86 +397,17 @@ inline void splash(U8G2& d, const char* message) {
   small(d); center(d,60,b);
 }
 
-inline void trackPage(U8G2& d, bool toFirst) {
-  head(d,toFirst ? "К НАЧАЛУ" : navigationTarget() ? "ТРЕК И ЦЕЛЬ" : "ТРЕК","Север вверх");
-  const auto& track=navigationTrack();
-  const bool fresh=H.phase==hike::ACTIVE && P.recording && freshGps();
-  navigation::Coordinate current{};
-  if (fresh) current={int32_t(lround(N.lat*1e7)),int32_t(lround(N.lon*1e7))};
-  const auto* target=toFirst ? (track.size() ? &track.begin()->position : nullptr) : navigationTarget();
-  small(d);
-  if (!toFirst) {
-    if (!track.size() && !fresh) d.drawUTF8(12,34,"Нет трека");
-    else {
-      const auto origin=fresh ? current : (track.end()-1)->position;
-      const double factor=cos(origin.lat7/1e7*M_PI/180);
-      const auto east=[&](navigation::Coordinate p) { return navigation::longitudeDelta(origin,p)*factor; };
-      const auto north=[&](navigation::Coordinate p) { return (double(p.lat7)-origin.lat7)/1e7; };
-      double westEdge=0, eastEdge=0, southEdge=0, northEdge=0;
-      for (const auto& point : track) {
-        const double x=east(point.position), y=north(point.position);
-        westEdge=fmin(westEdge,x); eastEdge=fmax(eastEdge,x);
-        southEdge=fmin(southEdge,y); northEdge=fmax(northEdge,y);
-      }
-      const double scale=fmin(69/fmax(eastEdge-westEdge,.00002),
-                              27/fmax(northEdge-southEdge,.00002));
-      const auto px=[&](navigation::Coordinate p) { return 38+lround((east(p)-(westEdge+eastEdge)/2)*scale); };
-      const auto py=[&](navigation::Coordinate p) { return 31-lround((north(p)-(southEdge+northEdge)/2)*scale); };
-      for (auto* point=track.begin(); point!=track.end(); ++point) {
-        const auto x=px(point->position), y=py(point->position);
-        if (point->startsSegment) d.drawPixel(x,y);
-        else d.drawLine(px((point-1)->position),py((point-1)->position),x,y);
-      }
-      if (fresh) d.drawCircle(px(current),py(current),3);
-    }
-    d.drawVLine(78,15,33);
-  }
-  if (!target || !fresh) {
-    const char* reason=measurementsPaused() ? "Пауза" : H.phase!=hike::ACTIVE ?
-        "Нет зап." : N.spoof ? "Риск GPS" : "Жду GPS";
-    if (toFirst) {
-      normal(d);
-      center(d,28,target ? reason : "Нет точек GPS");
-      small(d); center(d,43,"Нужны трек и свежий GPS");
-    } else {
-      d.drawUTF8(82,26,target || navigationTargetPrepared() ? "Цель" : "Нет цели");
-      d.drawUTF8(82,40,target ? reason : navigationTargetPrepared() ? "Задана" : "");
-    }
-    return;
-  }
-  const auto direct=navigation::direction(current,*target);
-  if (direct.meters<1) {
-    if (toFirst) center(d,33,"Первая точка рядом");
-    else { d.drawUTF8(87,27,"Цель"); d.drawUTF8(87,40,"рядом"); }
-    return;
-  }
-  const int x=toFirst ? 20 : 90, y=toFirst ? 31 : 26;
-  const double rad=direct.degrees*M_PI/180;
-  const auto dx=[&](int r) { return lround(sin(rad)*r); };
-  const auto dy=[&](int r) { return -lround(cos(rad)*r); };
-  const int length=toFirst ? 12 : 8, half=toFirst ? 6 : 4;
-  if (toFirst) d.drawCircle(x,y,16);
-  d.drawTriangle(x+dx(length),y+dy(length),x+dy(half),y-dx(half),x-dy(half),y+dx(half));
-  d.drawLine(x,y,x-dx(length),y-dy(length));
-  char b[28];
-  snprintf(b,sizeof(b),"%03d",int(lround(direct.degrees))%360);
-  if (toFirst) { d.drawUTF8(44,23,"Первая точка GPS"); normal(d); }
-  d.drawStr(toFirst ? 44 : 105,toFirst ? 39 : 29,b);
-  d.drawCircle(toFirst ? 65 : 123,toFirst ? 31 : 23,1);
-  if (direct.meters<999.5) snprintf(b,sizeof(b),"%ld м",lround(direct.meters));
-  else if (direct.meters<10000) snprintf(b,sizeof(b),"%.1f км",direct.meters/1000);
-  else snprintf(b,sizeof(b),"%.0f км",direct.meters/1000);
-  if (!toFirst || d.getUTF8Width(b)>54) small(d);
-  right(d,toFirst ? 39 : 45,b);
-}
-
 inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
   if (m.list()) { list(d,m); return; }
   if (m.confirming()) { confirm(d,m.page,heldMs); return; }
   switch (m.page) {
     case Page::Home: home(d); return;
     case Page::Path: path(d); break;
-    case Page::Track: case Page::Return: trackPage(d,m.page==Page::Return); break;
+    case Page::Track: case Page::Target: case Page::Return: {
+      const auto& track=navigationTrack();
+      navlcd::draw(d,m.page,track,freshGps());
+      break;
+    }
     case Page::Weather: weather(d); break;
     case Page::Altitude: altitude(d); break;
     case Page::Sunset: sunset(d); break;

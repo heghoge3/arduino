@@ -4,6 +4,7 @@
 #include <Wire.h>
 #include "qmc5883p.h"
 #include "sensors.h"
+#include "body_navigation.h"
 
 namespace compassusb {
 namespace {
@@ -28,6 +29,7 @@ struct Bus {
   }
 } bus;
 qmc::Session session;
+navigation::BearingFilter navFilter;
 compass::Calibration cal;
 uint32_t polledAt, reportedAt, lastAccelAt;
 using compasspage::State;
@@ -109,6 +111,7 @@ void start(bool calibration, bool onPage = false) {
       return;
     }
   }
+  navFilter.reset();
   local = onPage;
   savedOnPage = saveError = haveSample = haveAccel = false;
   inactiveState = State::Stopped;
@@ -138,6 +141,9 @@ void begin() {
 bool active() { return session.active(); }
 bool calibrating() { return session.calibrating(); }
 float heading() { return session.angle(millis()); }
+float navigationHeading() {
+  return local && !calibrating() && isfinite(heading()) ? navFilter.read(millis()) : NAN;
+}
 uint8_t checkCode() {
   if (!sensors::presence().compass) return 1;
   if (!detected()) return 18;
@@ -151,6 +157,7 @@ void diagnostics() {
 }
 void stop() {
   if (!active()) return;
+  navFilter.reset();
   session.stop();
   local = false;
   if (!qmc::standby(bus)) Serial.println("COMPASS STANDBY_ERROR");
@@ -241,6 +248,7 @@ void poll(float offset, bool inverted) {
   if (result != qmc::Result::Ok) {
     if (result != qmc::Result::Waiting) {
       session.invalidate();
+      navFilter.reset();
       haveSample = false;
     }
     if (session.stalled(now)) {
@@ -261,6 +269,7 @@ void poll(float offset, bool inverted) {
   session.add(now, m, accel ? g : nullptr, cal, offset, inverted);
   haveSample = true;
   haveAccel = accel;
+  if (local && !calibrating()) navFilter.add(session.angle(now),now);
   if (local || now - reportedAt < 1000) return;
   reportedAt = now;
   if (calibrating()) { progress(now); return; }

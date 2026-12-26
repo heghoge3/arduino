@@ -178,6 +178,30 @@ void data_pages_return_to_their_section() {
     }
   }
 }
+void target_page_is_optional_and_keeps_the_same_compass_session() {
+  hike::Menu m;
+  m.page=Page::Path;
+  TEST_ASSERT_FALSE(m.usesCompass());
+  m.input(Button::B_SHORT,hike::ACTIVE);
+  TEST_ASSERT_EQUAL(Page::Track,m.page);
+  TEST_ASSERT_EQUAL(Page::Return,m.next());
+  m.hasTarget=true;
+  for (auto page : {Page::Track,Page::Target,Page::Return}) {
+    TEST_ASSERT_EQUAL(page,m.page);
+    TEST_ASSERT_TRUE(m.usesCompass());
+    TEST_ASSERT_TRUE(m.navigationPage());
+    auto copy=m;
+    copy.input(Button::A_SHORT,hike::ACTIVE);
+    TEST_ASSERT_FALSE(copy.usesCompass());
+    TEST_ASSERT_EQUAL(Page::Path,copy.item(copy.selected,hike::ACTIVE));
+    m.input(Button::B_SHORT,hike::ACTIVE);
+  }
+  TEST_ASSERT_EQUAL(Page::Path,m.page);
+  TEST_ASSERT_FALSE(m.usesCompass());
+  m.page=Page::Compass;
+  TEST_ASSERT_TRUE(m.usesCompass());
+  TEST_ASSERT_FALSE(m.navigationPage());
+}
 void lifecycle_wire_vectors_and_reject_truncation() {
   const uint8_t command[]={2,0x1c,2,100,0,0,0,7,0,0,0,44,0,0,0};
   proto::Command c{};
@@ -200,6 +224,7 @@ int main(int,char**) {
   RUN_TEST(hike_commands_depend_on_phase_and_confirmation);
   RUN_TEST(short_browsing_cannot_pair_or_finish_and_up_hold_returns_home);
   RUN_TEST(data_pages_return_to_their_section);
+  RUN_TEST(target_page_is_optional_and_keeps_the_same_compass_session);
   RUN_TEST(menu_requires_a_new_hold_and_allows_cancel);
   RUN_TEST(lifecycle_wire_vectors_and_reject_truncation);
   return UNITY_END();

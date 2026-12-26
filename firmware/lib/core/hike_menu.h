@@ -8,7 +8,7 @@ namespace hike {
 // Each destination is also the item displayed in a list. The same lookup
 // supplies the renderer and the button handler, including the live hike state.
 enum class Page : uint8_t {
-  Home, List, Hike, Path, Track, Return, Compass, Weather, Altitude, Sunset,
+  Home, List, Hike, Path, Track, Target, Return, Compass, Weather, Altitude, Sunset,
   Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4,
   Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed
 };
@@ -18,6 +18,11 @@ class Menu {
   using Key = screeninput::Button;
   Page page = Page::Home;
   bool powerAvailable = false;
+  bool hasTarget = false;
+  bool navigationPage() const {
+    return page==Page::Track || page==Page::Target || page==Page::Return;
+  }
+  bool usesCompass() const { return page==Page::Compass || navigationPage(); }
   uint8_t selected = 0;
 
   void home() { page = Page::Home; selected = 0; }
@@ -49,7 +54,8 @@ class Menu {
     switch (page) {
       case Page::Home: return Page::Compass;
       case Page::Path: return Page::Track;
-      case Page::Track: return Page::Return;
+      case Page::Track: return hasTarget ? Page::Target : Page::Return;
+      case Page::Target: return Page::Return;
       case Page::Return: return Page::Path;
       case Page::Weather: return Page::Altitude;
       case Page::Altitude: return Page::Sunset;
@@ -108,7 +114,7 @@ class Menu {
     switch (page) {
       case Page::Start: case Page::Resume: case Page::Finish: case Page::Failed: return Page::Hike;
       case Page::PowerKeep: case Page::PowerEnd: return Page::Power;
-      case Page::Track: case Page::Return: return Page::Path;
+      case Page::Track: case Page::Target: case Page::Return: return Page::Path;
       case Page::Altitude: case Page::Sunset: return Page::Weather;
       case Page::Coordinates: return Page::Gps;
       case Page::Pair: return Page::Phone;

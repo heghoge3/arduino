@@ -1,6 +1,7 @@
 #include "ui.h"
 
 #include <Arduino.h>
+#include <string.h>
 #include <U8g2lib.h>
 
 
@@ -99,7 +100,7 @@ compasspage::View g_compassFrame;
 uint32_t g_compassDrawAt=0;
 
 void resetMenu() {
-  if (g_menu.page==Page::Compass) compassusb::closePage();
+  if (g_menu.usesCompass()) compassusb::closePage();
   g_menu.home();
   if (H.phase==hike::RECOVERY) g_menu.page=Page::Hike;
   g_menu.powerAvailable=powergate::available() && !powergate::sliderProfile();
@@ -197,7 +198,8 @@ Button poll(bool actionsBlocked) {
   // BLE may change pause without a new hike revision. Drop the entire pending
   // gesture so an old "resume" can never pause a newly resumed recording.
   const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
-  if (changed) {
+  // Do not leave a frozen navigation arrow on screen during an exclusive operation.
+  if (changed || (actionsBlocked && g_menu.navigationPage())) {
     resetMenu();
     if (g_screenOn && g_displayOk) draw();
   }
@@ -242,13 +244,18 @@ Button menuButton(Button e) {
     draw();
     return Button::NONE;
   }
-  if (page==Page::Compass) compassusb::closePage();
   if (page==Page::Phone && e==Button::B_SHORT &&
       (radio::connected() || radio::pairingOpen())) {
     g_menu.home(); draw(); return Button::NONE;
   }
+  const bool usedCompass=g_menu.usesCompass();
   const Button command=g_menu.input(e,phase);
-  if (g_menu.page==Page::Compass) compassusb::openPage(measurementsPaused());
+  if (usedCompass && !g_menu.usesCompass()) compassusb::closePage();
+  if (!usedCompass && g_menu.usesCompass()) {
+    if (g_menu.navigationPage()) (void)navigationTrack(); // warm the SD cache before sampling
+    if (g_menu.page==Page::Compass || H.phase==hike::ACTIVE)
+      compassusb::openPage(measurementsPaused());
+  }
   if (command==Button::NONE) draw();
   return command;
 }
@@ -307,14 +314,14 @@ const char* lastLcdResult() {
 }
 
 void refreshCompass() {
-  if (g_screenOn && g_displayOk && g_menu.page==Page::Compass &&
+  if (g_screenOn && g_displayOk && g_menu.usesCompass() &&
       !compassusb::pageCalibrating())
     draw(true);
 }
 
 void draw(bool periodic) {
   if (!g_screenOn) return;
-  if (periodic && g_menu.page==Page::Compass && millis()-g_compassDrawAt < 400) return;
+  if (periodic && g_menu.usesCompass() && millis()-g_compassDrawAt < 400) return;
   if (!ensureLcd()) { g_displayOk = false; compassusb::closePage(); return; }
   const bool software = displayPower.state() == lcdpower::State::SoftReady;
   if (g_menu.page==Page::Compass && !g_pendingSplash[0]) {
@@ -329,6 +336,10 @@ void draw(bool periodic) {
   }
   if (periodic && g_displayOk && !g_splashVisible && (g_menu.list() || g_menu.confirming())) return;
   const bool firstFrame=!g_displayOk || g_splashVisible;
+  // Compare the actual pixels, including GPS validity and the next key label.
+  static uint8_t previous[128*64/8];
+  const bool compare=periodic && !firstFrame && g_menu.navigationPage() && !g_pendingSplash[0];
+  if (compare) memcpy(previous,oled.getBufferPtr(),sizeof(previous));
   oled.clearBuffer();
   g_splashVisible=g_pendingSplash[0]!=0;
   if (g_splashVisible) {
@@ -337,8 +348,13 @@ void draw(bool periodic) {
   } else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
   else {
     g_progressAt=millis();
+    if (g_menu.navigationPage()) {
+      g_compassDrawAt=g_progressAt;
+      g_menu.hasTarget=navigationTarget()!=nullptr;
+    }
     panel::draw(oled,g_menu,g_controls.lowerHeldMs(g_progressAt));
   }
+  if (compare && !memcmp(previous,oled.getBufferPtr(),sizeof(previous))) return;
   if (lcdBackend.gm) {
     if (!lcdBackend.gmTransfer(software, false)) {
       sensors::displayTransfer(false, software);

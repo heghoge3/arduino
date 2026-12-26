@@ -17,6 +17,7 @@ void stop();
 bool active();
 bool calibrating();
 float heading();
+float navigationHeading(); // filtered magnetic angle, local display session only
 uint8_t checkCode();
 void diagnostics();
 }
