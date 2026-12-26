@@ -70,6 +70,52 @@ class OtaTest {
    return true
   }
  }
+ @Test fun offerRequiresAnOlderCompatibleDeviceAndNeverBeginsByItself()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  peer.ready=false
+  client.check();runCurrent()
+  assertFalse(client.state.value.offer)
+  peer.ready=true
+  client.check();runCurrent()
+  val approved=client.state.value
+  assertTrue(approved.offer)
+  assertEquals(0,peer.beginCount)
+  peer.deviceId="second"
+  client.check();runCurrent()
+  client.start(approved);runCurrent()
+  assertEquals(0,peer.beginCount)
+  for(version in listOf(bundle().release, bundle().release+1, bundle().minimumRelease-1)){
+   peer.release=version
+   client.check();runCurrent()
+   assertFalse(client.state.value.offer)
+   assertFalse(client.state.value.canUpdate)
+  }
+  assertEquals(0,peer.beginCount)
+ }
+
+ @Test fun expectedRebootDisconnectWaitsForVerifiedImageOnReconnect()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  client.check();runCurrent()
+  client.start(client.state.value);runCurrent()
+  assertTrue(client.state.value.awaitingBoot)
+  peer.connected=false
+  client.connection(false);runCurrent()
+  assertFalse(client.busy)
+  assertTrue(client.state.value.awaitingBoot)
+  assertNotNull(peer.journal["test-device"])
+  assertFalse(client.state.value.text.startsWith("Обновление подтверждено"))
+  peer.connected=true
+  client.connection(true)
+  client.check();runCurrent()
+  assertTrue(client.state.value.text.startsWith("Обновление подтверждено"))
+  assertFalse(client.state.value.awaitingBoot)
+  assertFalse(client.state.value.offer)
+  assertNull(peer.journal["test-device"])
+  assertEquals(1,peer.beginCount)
+ }
+
  @Test fun successfulUpdateRequiresActualValidHash()=runTest {
   val peer=Peer(this);val client=peer.newClient();client.check();runCurrent();assertTrue(client.state.value.canUpdate)
   client.start();runCurrent();assertEquals(100,client.state.value.progress);assertTrue(client.state.value.busy)

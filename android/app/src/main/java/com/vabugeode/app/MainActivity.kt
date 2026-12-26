@@ -15,6 +15,7 @@ import com.vabugeode.app.ui.screens.autoReview
 import androidx.compose.ui.platform.LocalConfiguration
 import com.vabugeode.app.ui.screens.PocketLogo
 import com.vabugeode.app.ui.screens.FinishStage
+import com.vabugeode.app.ui.screens.FirmwareUpdates
 import com.vabugeode.app.ui.screens.LocalFinishStage
 import com.vabugeode.app.ui.screens.LocalFinishScope
 import com.vabugeode.app.ui.screens.LocalFinished
@@ -257,6 +258,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     }
 
     val foreground by lifecycle.currentStateAsState()
+    if (source == Source.GADGET && selectedId != null) key(selectedId) {
+        FirmwareUpdates(vm, canPrompt = foreground == androidx.lifecycle.Lifecycle.State.RESUMED &&
+            !settings && !achievements && !firstConnection && celebration == null &&
+            (tab == Tab.HOME || tab == Tab.DEVICE))
+    }
     val finish: (String, Long) -> Unit = { device, hike ->
         scope.launch {
             val id = "$device|$hike"

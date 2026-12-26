@@ -146,8 +146,9 @@ class ProtocolDeviceRepository(
             transport.key != VIRTUAL_ID && link.value == LinkState.CONNECTED &&
                 transport.state.value == LinkState.CONNECTED
         },
-        ready={foreground&&hasFreshStatus()&&lifecycleFresh.value&&
-            lifecycle.value?.phase in listOf(HikeStateMsg.IDLE,HikeStateMsg.ENDED)&&!stats.value.syncing&&!hikeBusy.value&&!settingBusy.value})
+        ready={foreground && hasFreshStatus() && lifecycleFresh.value && !lifecyclePending.value &&
+            lifecycle.value?.phase in listOf(HikeStateMsg.IDLE,HikeStateMsg.ENDED) &&
+            !stats.value.syncing && archiveJob?.isActive != true && !hikeBusy.value && !settingBusy.value})
 
     /** Живой сеанс (STATUS раз в секунду) или тихий (только метки и тревоги) */
     private var liveWanted = true

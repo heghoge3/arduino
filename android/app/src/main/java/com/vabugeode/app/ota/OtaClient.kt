@@ -7,7 +7,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import java.security.SecureRandom
 
 interface OtaJournal {fun read(device:String):String?;fun write(device:String,value:String?)}
-data class OtaUi(val busy:Boolean=false,val progress:Int=0,val text:String="Подключите прибор и проверьте обновление",val caps:OtaStatus?=null,val canUpdate:Boolean=false,val target:String?=null)
+data class OtaUi(
+ val busy:Boolean=false,val progress:Int=0,val text:String="Подключите прибор и проверьте обновление",
+ val caps:OtaStatus?=null,val canUpdate:Boolean=false,val target:String?=null,
+ val offer:Boolean=false,val awaitingBoot:Boolean=false,
+)
 class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteArray)->Boolean,
  private val connected:()->Boolean,private val ready:()->Boolean){
  val state=MutableStateFlow(OtaUi())
@@ -24,10 +28,21 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
  fun receive(p:OtaStatus){val w=waiter;if(w!=null&&w.first==p.request&&(p.result!=0||w.second(p)))w.third.complete(p)}
  fun unsupported(){waiter?.third?.completeExceptionally(IllegalStateException("Нужна однократная подготовка прибора по USB"))}
  fun connection(on:Boolean){
-  if(!on){waiter?.third?.completeExceptionally(IllegalStateException("Связь потеряна"));if(busy)interrupt();state.value=state.value.copy(caps=null,canUpdate=false)}
+  if(on)return
+  if(state.value.awaitingBoot){
+   // An expected reset ends this GATT session. Let the usual reconnect + INFO/QUERY
+   // path verify the journal without blocking the next connection's history sync.
+   job?.cancel()
+   state.value=state.value.copy(busy=false,caps=null,canUpdate=false,offer=false,
+    text="Прибор перезапускается. Ожидаем подключения для проверки версии")
+   return
+  }
+  waiter?.third?.completeExceptionally(IllegalStateException("Связь потеряна"))
+  if(busy)interrupt()
+  state.value=state.value.copy(caps=null,canUpdate=false,offer=false)
  }
  fun background(){if(busy)interrupt()}
- fun interrupt(){job?.cancel();waiter?.third?.cancel();state.value=state.value.copy(busy=false,canUpdate=false,text="Передача прервана. Подключитесь и проверьте результат")}
+ fun interrupt(){job?.cancel();waiter?.third?.cancel();state.value=state.value.copy(busy=false,canUpdate=false,offer=false,awaitingBoot=false,text="Передача прервана. Подключитесь и проверьте результат")}
  private fun remember(value:String?){journal?.write(device,value);pending=value}
  private fun failure(result:Int)=when(result){
   1->"Прибор отклонил формат обновления"
@@ -67,7 +82,7 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
     }while(connected())
    }
    catch(e:CancellationException){throw e}
-   catch(e:Exception){state.value=state.value.copy(text=e.message?:"Проверка недоступна",canUpdate=false)}
+   catch(e:Exception){state.value=state.value.copy(text=e.message?:"Проверка недоступна",canUpdate=false,offer=false,awaitingBoot=false)}
   }
  }
  // Одна и та же проверка для кнопки, повтора после отката и свежего QUERY перед BEGIN.
@@ -107,18 +122,19 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
   }
   val reason=blockReason(c,b)
   state.value=OtaUi(text=reason ?: "Доступна прошивка ${b?.version}. Установлена ${c.version}",
-   caps=c,canUpdate=reason==null,target=b?.version)
+   caps=c,canUpdate=reason==null,target=b?.version,offer=reason==null&&record==null&&c.phase!=5)
  }
- fun start(){
+ fun start(approved:OtaUi=state.value){
   val b=bundle?:return;val c=state.value.caps?:return
-  if(busy||!state.value.canUpdate)return
+  if(busy||!state.value.canUpdate||!approved.canUpdate||approved.caps?.deviceId!=c.deviceId||
+     approved.caps.release!=c.release||approved.target!=b.version)return
   if(!connected()||!ready()||state.value.target!=b.version){
    state.value=state.value.copy(canUpdate=false,text="Условия изменились. Повторите проверку обновления")
    return
   }
   job?.cancel()
   val expectedDevice=device
-  state.value=state.value.copy(busy=true,progress=0,canUpdate=false,text="Подготовка обновления")
+  state.value=state.value.copy(busy=true,progress=0,canUpdate=false,offer=false,awaitingBoot=false,text="Подготовка обновления")
   job=scope.launch {
    val op=id()
    var abortOnFailure=false
@@ -131,6 +147,7 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
      state.value=state.value.copy(caps=fresh,text=reason)
      return@launch
     }
+    check(fresh.release==c.release){"Версия на приборе изменилась. Повторите проверку обновления"}
     // До принятия решения не меняем журнал предыдущей операции и не посылаем ABORT.
     remember("$op|${b.hash.hex()}|${b.release}|${c.deviceId}|receiving")
     abortOnFailure=true
@@ -149,7 +166,7 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
     // FINISH may select the slot even if its answer is lost. Persist intent before sending.
     remember("$op|${b.hash.hex()}|${b.release}|${c.deviceId}|selected");abortOnFailure=false
     rpc(OtaWire.packet(OtaWire.FINISH,op)){it.operation==op&&it.phase==2&&it.pendingHash.contentEquals(b.hash)}
-    state.value=state.value.copy(text="Перезапуск. Ожидаем подтверждение прибора")
+    state.value=state.value.copy(awaitingBoot=true,text="Перезапуск. Ожидаем подтверждение прибора")
     rpc(OtaWire.packet(OtaWire.REBOOT,op)){it.operation==op&&it.phase==2}
     // Reconnect is owned by the existing LinkManager; no second GATT client.
     withTimeout(60000){
@@ -161,9 +178,9 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
      }
     }
    }catch(e:CancellationException){
-    if(device==expectedDevice)state.value=state.value.copy(text="Результат не подтверждён. Включите прибор, подключитесь и проверьте")
+    if(device==expectedDevice&&!state.value.awaitingBoot)state.value=state.value.copy(text="Результат не подтверждён. Включите прибор, подключитесь и проверьте")
     throw e
-   }catch(e:Exception){if(device==expectedDevice)state.value=state.value.copy(text=e.message?:"Обновление не подтверждено")}
+   }catch(e:Exception){if(device==expectedDevice)state.value=state.value.copy(awaitingBoot=false,text=e.message?:"Обновление не подтверждено")}
    finally{
     if(abortOnFailure&&connected()&&device==expectedDevice)withContext(NonCancellable){
      withTimeoutOrNull(2000){runCatching { send(OtaWire.packet(OtaWire.ABORT,op)) }}

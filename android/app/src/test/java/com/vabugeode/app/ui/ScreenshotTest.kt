@@ -141,6 +141,47 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun firmwareOfferCanBeDeferredAndNeedsApprovalForEachDevice() {
+        val vectors = File("../../docs/ota-vectors.txt").readLines()
+        val sample = com.vabugeode.app.protocol.OtaWire.decode(
+            vectors[3].chunked(2).map { it.toInt(16).toByte() }.toByteArray())
+        val caps = sample.copy(metadata = sample.metadata.copyOf().also { it[9] = 3; it[16] = 39; it[22] = 39 })
+        val state = androidx.compose.runtime.mutableStateOf(com.vabugeode.app.ota.OtaUi(
+            canUpdate = true, caps = caps, offer = true, target = "0.1.40"))
+        val allowed = androidx.compose.runtime.mutableStateOf(false)
+        var calls = 0
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    com.vabugeode.app.ui.screens.UpdateOffer(state.value, allowed.value) { approved ->
+                        calls++
+                        org.junit.Assert.assertEquals("second", approved.caps?.deviceId)
+                        state.value = approved.copy(busy = true, canUpdate = false, offer = false,
+                            progress = 43, text = "Передача прошивки")
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Обновить").assertDoesNotExist()
+        compose.runOnIdle { allowed.value = true }
+        compose.onNodeWithText("Обновить").assertIsDisplayed()
+        capture("firmware-offer", withDialog = true)
+        compose.onNodeWithText("Позже").performClick()
+        compose.runOnIdle { allowed.value = false }
+        compose.runOnIdle { allowed.value = true }
+        compose.onNodeWithText("Обновить").assertDoesNotExist()
+        org.junit.Assert.assertEquals(0, calls)
+        compose.runOnIdle { state.value = state.value.copy(caps = caps.copy(deviceId = "second")) }
+        compose.onNodeWithText("Обновить").performClick()
+        compose.onNodeWithText("Передано 43%").assertIsDisplayed()
+        org.junit.Assert.assertEquals(1, calls)
+        compose.runOnIdle { state.value = state.value.copy(busy = false, text = "Проверка завершена") }
+        compose.onNodeWithText("Закрыть").performClick()
+        compose.onNodeWithText("Передано 43%").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
     fun undoTargetsOnlyThePointJustAddedOnPhone() {
         val key = HikeGoalKey("test", 42)
         val points = com.vabugeode.app.data.HikeGoals(RuntimeEnvironment.getApplication().getSharedPreferences("test-goals", 0))
@@ -1412,6 +1453,7 @@ class ScreenshotTest {
     @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun archiveShowsDistinctImprintsAndSkipsTheIntroOnlyOnce() {
+        RuntimeEnvironment.setFontScale(1f)
         val app = RuntimeEnvironment.getApplication()
         val sample = com.vabugeode.app.data.HikeImprintTest()
         val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
@@ -1451,9 +1493,23 @@ class ScreenshotTest {
         compose.onNodeWithText("Походы").performClick()
         compose.waitUntil(15_000) {
             settleHomeTransition()
-            compose.onAllNodesWithTag("archive-imprint", useUnmergedTree = true).fetchSemanticsNodes().size >= 5
+            compose.onAllNodesWithText(names.first()).fetchSemanticsNodes().isNotEmpty() &&
+                compose.onAllNodesWithTag("archive-imprint-loading", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
         }
         capture("imprint-archive")
+        // LazyColumn only composes visible rows. Check every fixture, including rows below the fold.
+        compose.mainClock.autoAdvance = true
+        for (name in names.reversed()) {
+            val title = androidx.compose.ui.test.hasText(name)
+            compose.onNodeWithTag("hike-list").performScrollToNode(title)
+            val row = androidx.compose.ui.test.hasParent(androidx.compose.ui.test.hasAnyDescendant(title))
+            val stamp = hasTestTag("archive-imprint") and row
+            compose.waitUntil(10_000) {
+                compose.onAllNodes(stamp, useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNode(stamp, useUnmergedTree = true).assertIsDisplayed()
+        }
+        compose.mainClock.autoAdvance = false
         compose.onNodeWithText(names.first()).performClick()
         compose.mainClock.advanceTimeBy(1630)
         compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertIsDisplayed()
@@ -2015,7 +2071,9 @@ class ScreenshotTest {
 
     private fun captureFinishSheet(name: String) {
         compose.onNodeWithContentDescription("Завершить поход").assertIsEnabled().performClick()
-        shot(name, withDialog = true)
+        // Let the sheet settle without advancing beyond the five-second STATUS lifetime.
+        settleHomeTransition()
+        capture(name, withDialog = true)
         compose.onNodeWithText("Завершить поход?").assertIsDisplayed()
         compose.onNodeWithText("Длительность").assertIsDisplayed()
         val finish = compose.onNodeWithTag("finish-hike-confirm").assertIsEnabled().assertIsDisplayed()
