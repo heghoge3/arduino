@@ -67,6 +67,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +91,7 @@ import com.vabugeode.app.ui.screens.ChartsScreen
 import com.vabugeode.app.ui.screens.DeviceScreen
 import com.vabugeode.app.ui.screens.FirstConnectionScreen
 import com.vabugeode.app.ui.screens.HomeScreen
+import com.vabugeode.app.ui.screens.Metric
 import com.vabugeode.app.ui.screens.MapScreen
 import com.vabugeode.app.ui.screens.HikesScreen
 import com.vabugeode.app.ui.screens.SettingsScreen
@@ -136,6 +138,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
+    val hikeStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
+    var metric by rememberSaveable(source, selectedId, hikeStart) { mutableStateOf(Metric.TEMP) }
+    val homeState = rememberSaveableStateHolder()
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
     // Keep the scene mounted while the selected transport changes and live data arrives.
@@ -311,11 +316,20 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     } else {
                         Spacer(Modifier.width(8.dp))
                         val narrow = LocalConfiguration.current.screenWidthDp < 350
-                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = if (narrow) 17.sp else 20.sp)
+                        // Reserve space for the source before scaling decorative lettering.
+                        val size = if (tab == Tab.HOME) {
+                            with(LocalDensity.current) { (if (narrow) 17.dp else 20.dp).toSp() }
+                        } else if (narrow) 17.sp else 20.sp
+                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
                         else CompositionLocalProvider(LocalFinishStage provides stage) {
-                            PocketLogo(vm, if (narrow) 17.sp else 20.sp)
+                            PocketLogo(vm, size)
                         }
                     }
+                }
+                val sourceLabel = when {
+                    tab != Tab.HOME || settings || achievements -> if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title
+                    source == Source.EMULATOR -> "Демо"
+                    else -> "Прибор"
                 }
                 val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
                 if (progress.active) {
@@ -330,10 +344,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
-                        ConnectionIndicator(source.title, gadgetColor)
+                        ConnectionIndicator(sourceLabel, gadgetColor)
                     }
                 } else ConnectionIndicator(
-                    if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
+                    sourceLabel,
                     gadgetColor, Modifier.weight(1f),
                 )
                 if (!settings) {
@@ -360,14 +374,19 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 MapScreen(vm, padding, onAdded = ::toast)
             } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
                 when (currentTab) {
-                    Tab.HOME -> {
-                        HomeScreen(vm, padding, issues, onOpenGadget = {
-                            gadgetRequest++
-                            tab = Tab.DEVICE
-                        })
+                    Tab.HOME -> homeState.SaveableStateProvider("home") {
+                        key(source, selectedId, hikeStart) {
+                            HomeScreen(vm, padding, issues, onOpenChart = {
+                                metric = it
+                                tab = Tab.CHARTS
+                            }, onOpenGadget = {
+                                gadgetRequest++
+                                tab = Tab.DEVICE
+                            })
+                        }
                     }
                     Tab.MAP -> Unit
-                    Tab.CHARTS -> ChartsScreen(vm, padding,
+                    Tab.CHARTS -> ChartsScreen(vm, padding, metric, { metric = it },
                         onHome = { tab = Tab.HOME },
                         onHikes = { openHikeId = null; tab = Tab.HIKES },
                         onDevice = { gadgetRequest++; tab = Tab.DEVICE },

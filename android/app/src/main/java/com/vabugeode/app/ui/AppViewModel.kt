@@ -247,7 +247,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val age = System.currentTimeMillis() - (weather.value?.fetchedMs ?: 0)
                 if (age > 30 * 60_000) {
                     PhoneLocation.last(app, maxAgeMs = 6 * 60 * 60_000)?.let { pos ->
-                        com.vabugeode.app.data.Weather.refresh(app, pos.lat, pos.lon)?.let { weather.value = it }
+                        com.vabugeode.app.data.Weather.refresh(app, pos)?.let { weather.value = it }
                     }
                 }
                 kotlinx.coroutines.delay(10 * 60_000)

@@ -87,7 +87,7 @@ private data class ChartPrompt(
 
 @Composable
 fun ChartsScreen(
-    vm: AppViewModel, contentPadding: PaddingValues,
+    vm: AppViewModel, contentPadding: PaddingValues, selected: Metric, onSelect: (Metric) -> Unit,
     onHome: () -> Unit, onHikes: () -> Unit, onDevice: () -> Unit,
 ) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
@@ -144,7 +144,7 @@ fun ChartsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
-        ChartsBody(track, start, sun, "Сводка похода")
+        ChartsBody(track, start, sun, "Сводка похода", selected, onSelect)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -152,8 +152,10 @@ fun ChartsScreen(
 /** Сводка и графики текущей записи. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun ChartsBody(track: List<TrackPoint>, start: Long?, sun: SunSchedule?, summaryTitle: String) {
-    var selected by rememberSaveable { mutableStateOf(Metric.TEMP) }
+internal fun ChartsBody(
+    track: List<TrackPoint>, start: Long?, sun: SunSchedule?, summaryTitle: String,
+    selected: Metric, onSelect: (Metric) -> Unit,
+) {
     val startPressure = remember(track, start) { hikeStartPressure(track, start) }
     val bands = remember(track) { chartBands(track) }
     val series = remember(track, startPressure, bands) {
@@ -183,7 +185,7 @@ internal fun ChartsBody(track: List<TrackPoint>, start: Long?, sun: SunSchedule?
             val value = Fmt.num(samples.lastOrNull()?.second ?: Double.NaN, metric.digits)
             ChartThumbnail(metric.title, value, metric.unit, metric.color, onClick = {
                 openMainChart = true
-                selected = metric
+                onSelect(metric)
             }) {
                 LineChart(listOf(ChartSeries(samples, metric.color, metric.title)), it,
                     sun = sun, showAxes = false, interactive = false, bands = bands,

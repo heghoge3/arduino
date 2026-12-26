@@ -46,7 +46,7 @@ class HikeControlsTest {
             compose.onNodeWithText("Завершить поход").performClick()
             compose.onNodeWithText("Завершить поход?").assertIsDisplayed()
             assertEquals(0, gadget.actions)
-            compose.onNodeWithText("Продолжить").performClick()
+            compose.onNodeWithText("Вернуться").performClick()
             compose.onNodeWithText("Завершить поход?").assertDoesNotExist()
             assertEquals(0, gadget.actions)
             compose.onNodeWithText("Завершить поход").performClick()

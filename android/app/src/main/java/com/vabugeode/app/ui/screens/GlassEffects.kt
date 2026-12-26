@@ -326,8 +326,8 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
             val frost = lazy { frostPaths(w, h, d) }
             val drops = lazy { GlassRain(w, h, d) }
             val shadeLabels = Brush.verticalGradient(
-                0f to Color.Transparent, .12f to Color(0x63030a11), .26f to Color.Transparent,
-                .79f to Color.Transparent, .91f to Color(0x50030a11), 1f to Color.Transparent
+                0f to Color.Transparent, .10f to Color(0x79030a11), .28f to Color(0x5C030a11),
+                .76f to Color(0x5C030a11), .91f to Color(0x79030a11), 1f to Color.Transparent
             )
             onDrawBehind {
                 val offset = tilt.value
@@ -395,10 +395,11 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
                             }
                         }
                     }
-                    val haze = maxOf(growth, fog.value, dew.value, dawn.value, dusk.value, snow.value)
-                    if (haze > 0) drawRect(shadeLabels, alpha = haze)
                     val intensity = rain.value
                     if (intensity > 0f) drops.value.draw(this, rainTime.floatValue, offset, intensity, wind.value, crystal)
+                    // Keep the frame bright, shade the weather *behind* the text and graph.
+                    val haze = maxOf(growth, fog.value, dew.value, snow.value, intensity, storm.value)
+                    if (haze > 0) drawRect(shadeLabels, alpha = haze)
                 }
             }
         }

@@ -19,10 +19,13 @@ internal data class Air(
     val wind: Float = 0f, val clouds: Float = 0f, val storm: Boolean = false, val heat: Float = 0f,
 )
 
+internal fun Weather.Forecast.recentObservation(now: Long) = current?.takeIf {
+    hasRecentLocation(now) && now - fetchedMs in 0L..45 * 60_000L &&
+        now - it.timeMs in -60_000L..60 * 60_000L
+}
+
 internal fun currentAir(forecast: Weather.Forecast?, now: Long): Air {
-    val c = forecast?.current ?: return Air()
-    if (now - forecast.fetchedMs !in 0L..45 * 60_000L ||
-        now - c.timeMs !in -60_000L..60 * 60_000L) return Air()
+    val c = forecast?.recentObservation(now) ?: return Air()
     return Air(
         rain = when (c.code) {
             51, 53, 55, 56, 57 -> .28f

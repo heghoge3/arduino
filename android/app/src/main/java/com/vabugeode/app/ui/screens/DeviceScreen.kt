@@ -97,6 +97,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
+        if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
         if (archive.active || archive.message.isNotBlank() || archive.lowSpace > 0) {
             Panel(fill = Palette.Surface) {
@@ -118,7 +119,6 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
                 }
             }
         }
-        if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val source by vm.link.source.collectAsStateWithLifecycle()
         LinkPanel(vm, showIndicators = true)
         if (source == Source.GADGET) PermissionWarning()

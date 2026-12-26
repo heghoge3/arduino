@@ -184,9 +184,9 @@ private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceSt
     }
     val recording = when {
         status == null -> unknown
+        status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
         paused -> IndicatorState("На паузе", Palette.Warn)
         !status.recording -> IndicatorState("Выключена", Palette.TextDim, lit = false)
-        status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
         else -> IndicatorState("Идёт", Palette.Good)
     }
     val card = when (status?.sdOk) {

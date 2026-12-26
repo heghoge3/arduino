@@ -330,8 +330,10 @@ internal fun LineChart(
             val first = measurer.measure(if (span < 1_000) "0 с" else "−${recentTimeLabel(span)}", recentLabelStyle)
             val last = measurer.measure(recentScale.endLabel, recentLabelStyle)
             val rightX = left + w - last.size.width
-            drawText(first, topLeft = Offset(left, labelTop))
-            drawText(last, topLeft = Offset(rightX, labelTop))
+            if (first.size.width <= w) drawText(first, topLeft = Offset(left, labelTop))
+            if (rightX >= left + first.size.width + 6.dp.toPx()) {
+                drawText(last, topLeft = Offset(rightX, labelTop))
+            }
         }
         if (showAxes) {
             val step = niceStep((vMax - vMin) / 4)

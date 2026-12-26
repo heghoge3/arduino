@@ -24,7 +24,12 @@ object Weather {
         val place: String?,
         val zone: ZoneId = ZoneId.systemDefault(),
         val current: Current? = null,
-    )
+        // Time of the phone fix, distinct from the server observation and download.
+        val locationMs: Long? = null,
+    ) {
+        fun hasRecentLocation(now: Long): Boolean =
+            locationMs != null && now - locationMs in 0L..60 * 60_000L
+    }
 
     private const val PREFS = "weather"
     private val coordinateLabel = Regex("""[+-]?\d+(?:[.,]\d+)?\s*[,;]\s*[+-]?\d+(?:[.,]\d+)?""")
@@ -35,7 +40,10 @@ object Weather {
     fun cached(ctx: Context): Forecast? {
         val p = ctx.getSharedPreferences(PREFS, 0)
         val json = p.getString("json", null) ?: return null
-        return runCatching { parse(json, p.getLong("at", 0), readablePlace(p.getString("place", null))) }.getOrNull()
+        return runCatching {
+            parse(json, p.getLong("at", 0), readablePlace(p.getString("place", null)))
+                .copy(locationMs = p.getLong("location_at", 0).takeIf { it > 0 })
+        }.getOrNull()
     }
 
     @Suppress("DEPRECATION")
@@ -51,7 +59,12 @@ object Weather {
         ).flatten().mapNotNull(::readablePlace).firstOrNull()
     }
 
-    suspend fun refresh(ctx: Context, lat: Double, lon: Double): Forecast? = withContext(Dispatchers.IO) {
+    suspend fun refresh(ctx: Context, fix: PhoneLocation.Fix): Forecast? {
+        val locationMs = System.currentTimeMillis() - fix.ageMs
+        return download(ctx, fix.lat, fix.lon, locationMs)
+    }
+
+    private suspend fun download(ctx: Context, lat: Double, lon: Double, locationMs: Long): Forecast? = withContext(Dispatchers.IO) {
         val location = String.format(Locale.US, "latitude=%.3f&longitude=%.3f", lat, lon)
         val url = "https://api.open-meteo.com/v1/forecast?$location" +
             "&current=weather_code,wind_speed_10m,cloud_cover" +
@@ -67,9 +80,9 @@ object Weather {
             val prefs = ctx.getSharedPreferences(PREFS, 0)
             val place = placeName(ctx, lat, lon) ?: readablePlace(prefs.getString("place", null))
                 .takeIf { prefs.getString("forecast_location", null) == location }
-            val f = parse(body, now, place)
+            val f = parse(body, now, place).copy(locationMs = locationMs)
             prefs.edit().putString("json", body).putLong("at", now)
-                .putString("place", place).putString("forecast_location", location).apply()
+                .putLong("location_at", locationMs).putString("place", place).putString("forecast_location", location).apply()
             AppLog.d("WEATHER", "прогноз обновлён")
             f
         } catch (e: Exception) {

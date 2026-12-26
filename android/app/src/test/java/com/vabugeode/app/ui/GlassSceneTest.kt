@@ -18,7 +18,7 @@ class GlassSceneTest {
     private val rain = Weather.Forecast(now, listOf(
         Weather.Day("2026-10-28", 0, 0.0, 4.0, 0, 4.0),
         Weather.Day("2026-10-29", 61, 0.0, 4.0, 80, 4.0),
-    ), "Санкт-Петербург", ZoneOffset.ofHours(3))
+    ), "Санкт-Петербург", ZoneOffset.ofHours(3), locationMs = now)
 
     @Test fun onlyFreshCurrentObservationsDriveWeather() {
         fun scene(time: Long, code: Int, temp: Double = 8.0) =
@@ -34,6 +34,15 @@ class GlassSceneTest {
         assertTrue(scene(now, 51).air.rain < scene(now, 82).air.rain)
         assertEquals(.65f, scene(now, 2).air.clouds, 0f)
         assertEquals(1f, scene(now, 0, 40.0).air.heat, 0f)
+    }
+
+    @Test fun aNewDownloadDoesNotMakeAnOldPhonePositionFresh() {
+        val forecast = rain.copy(current = Weather.Current(now, 95, 4.0, 40))
+        for (fix in listOf(null, now - 3_600_001, now + 60_000)) {
+            val scene = glassScene(null, 0, 8.0, true, forecast.copy(locationMs = fix), now)
+            assertEquals(GlassSurface.CLEAR, scene.surface)
+            assertTrue(!scene.air.storm)
+        }
     }
 
     @Test fun solarLightUsesDeviceClockWithoutInventingCoordinates() {

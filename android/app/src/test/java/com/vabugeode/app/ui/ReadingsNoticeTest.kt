@@ -4,6 +4,9 @@ import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.performClick
 import com.vabugeode.app.model.*
 import com.vabugeode.app.transport.NoTransport
 import com.vabugeode.app.ui.screens.HomeScreen
@@ -69,7 +72,8 @@ class ReadingsNoticeTest {
         compose.onNodeWithText("Последние данные", substring = true).assertExists()
         compose.onNodeWithText("Переподключаемся…").assertExists()
         compose.onNodeWithText("нажмите любую кнопку", substring = true).assertExists()
-        compose.onNodeWithText("Температура", ignoreCase = true).assertExists()
+        compose.onNodeWithContentDescription("Температура").assertExists()
+        compose.onNodeWithText("НА ПРИБОРЕ").assertExists()
         compose.onNodeWithText("49,3", substring = true).assertExists()
         compose.onNodeWithText("МЕТКА").assertDoesNotExist()
         compose.onNodeWithText("ПАУЗА").assertDoesNotExist()
@@ -82,6 +86,7 @@ class ReadingsNoticeTest {
         val reading = compose.onNodeWithText("−0,1°").getUnclippedBoundsInRoot()
         assertEquals(sunsetPosition, sunset.getUnclippedBoundsInRoot())
         assertTrue(sunsetPosition.top >= reading.bottom)
+        compose.onNodeWithTag("home-sensors").performClick()
         for ((left, right) in listOf("ДАВЛЕНИЕ" to "ВЛАЖНОСТЬ", "ВЫСОТА" to "НАБОР", "ШАГИ" to "СКОРОСТЬ")) {
             val leftCard = compose.onNodeWithText(left).getUnclippedBoundsInRoot()
             val rightCard = compose.onNodeWithText(right).getUnclippedBoundsInRoot()

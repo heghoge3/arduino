@@ -15,6 +15,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -24,6 +25,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
@@ -52,6 +54,7 @@ internal fun HikeControls(
     issues: List<GadgetIssue> = emptyList(),
     onOpenGadget: (() -> Unit)? = null,
     allowStart: Boolean = true,
+    atRest: Boolean = false,
 ) {
     val state by repo.lifecycle.collectAsStateWithLifecycle()
     val confirmed by repo.lifecycleFresh.collectAsStateWithLifecycle()
@@ -115,6 +118,18 @@ internal fun HikeControls(
             "battery-low", "battery-critical" -> battery?.let { "Заряд ${it.percent} %" } ?: issue.title
             else -> issue?.title
         }
+        // RECORD is acknowledged by the next status, unlike a lifecycle command.
+        var request by rememberSaveable(repo.currentTransport.key, state?.hike) { mutableStateOf<Boolean?>(null) }
+        var timedOut by remember { mutableStateOf(false) }
+        val awaiting = request != null && request != status?.recording && online
+        LaunchedEffect(request, awaiting) {
+            if (awaiting) {
+                kotlinx.coroutines.delay(ProtocolDeviceRepository.STATUS_FRESH_MS)
+                timedOut = true
+            }
+            request = null
+        }
+        LaunchedEffect(status?.recording, online) { timedOut = false }
         val recordingUncertain = issues.any { it.recordingUncertain }
         val recording = online && status?.recording == true && !recordingUncertain
         Column {
@@ -123,27 +138,37 @@ internal fun HikeControls(
                     link == LinkState.DISCONNECTED -> "Нет связи"
                     !online -> "Ждём показания"
                     recordingUncertain -> "Запись не подтверждена"
-                    paused -> "На паузе"
+                    awaiting -> "Ждём ответ…"
+                    paused -> "Запись на паузе"
+                    recording && atRest -> "Стоянка · запись идёт"
                     recording -> "Идёт запись"
                     else -> "Запись не подтверждена"
                 },
                 subtitle = warning,
                 lamp = issue?.color ?: when {
+                    awaiting -> Palette.Warn
                     recording -> Palette.Good
                     online && paused -> Palette.Warn
                     else -> Palette.TextDim
                 },
                 lampLit = issue != null || recording || (online && paused),
-                flickering = recording && issue == null,
+                flickering = recording && !awaiting && issue == null,
                 onOpenGadget = onOpenGadget?.takeIf { issue != null },
                 starting = false,
-                enabled = enabled,
+                enabled = enabled && !awaiting,
                 paused = paused,
-                onAction = if (legacyRecording) null else ({ showFinish = true }),
-                onPause = if (fullPause && !legacyRecording) ({ repo.setRecording(paused) }) else null,
+                onAction = if (legacyRecording) null else ({ if (request == null) showFinish = true }),
+                onPause = if (fullPause && !legacyRecording) ({
+                    if (enabled && request == null) {
+                        timedOut = false
+                        request = paused
+                        repo.setRecording(paused)
+                    }
+                }) else null,
             )
             val note = when {
                 commandMessage != null -> commandMessage
+                timedOut -> "Прибор не подтвердил смену режима."
                 online && unsupported -> "Для управления походом нужна прошивка 0.1.21 или новее."
                 online && firmwareConfirmed && !fullPause && !legacyRecording -> "Полная пауза доступна с прошивкой 0.1.35."
                 else -> null
@@ -168,7 +193,22 @@ internal fun HikeControls(
         }, style=MaterialTheme.typography.titleMedium, color=Palette.Text)
         val detail = when {
             commandMessage != null -> commandMessage
-            phase==HikeStateMsg.RECOVERY -> "Запись прерывалась. Продолжите тот же поход или завершите его."
+            phase == HikeStateMsg.RECOVERY -> {
+                val track by repo.track.collectAsStateWithLifecycle()
+                val start = startMs
+                val last = start?.takeIf { it > 0 }?.let { since ->
+                    track.lastOrNull { it.tsUtcMs >= since }?.tsUtcMs
+                }
+                val distance = status?.distanceKm?.takeIf { it.isFinite() && it >= 0 }
+                buildString {
+                    if (last == null) append("Время последнего замера неизвестно")
+                    else {
+                        append("Последний замер · ${Fmt.dateTime(last)}\n")
+                        append(Fmt.duration(last - start))
+                    }
+                    if (distance != null) append(" · ${Fmt.num(distance)} км")
+                }
+            }
             phase==HikeStateMsg.ERROR -> "Проверьте память устройства. Новый поход не создаётся поверх неизвестного состояния."
             unsupported -> "Для управления походом нужна прошивка 0.1.21 или новее."
             !confirmed -> if (link == LinkState.CONNECTED) "Проверяем состояние похода…" else "Состояние обновится при подключении."
@@ -202,7 +242,6 @@ internal fun HikeControls(
         FinishHikeSheet(
             distanceKm = status?.distanceKm?.takeIf { phase == HikeStateMsg.ACTIVE && fresh && it.isFinite() && it >= 0 },
             elapsedMs = status?.timeUtcMs?.let { now -> startMs?.takeIf { phase == HikeStateMsg.ACTIVE && fresh && it <= now }?.let { now - it } },
-            recording = status?.recording == true && phase == HikeStateMsg.ACTIVE,
             enabled = enabled,
             onDismiss = { showFinish = false },
             onConfirm = { sendAction(HikeStateMsg.FINISH) },
@@ -227,46 +266,43 @@ private fun CompactHikeHeader(
 ) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 308.dp
-        val tight = narrow && onPause != null
-        val buttonMaxWidth = maxWidth * 0.54f
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(if (narrow) 6.dp else 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
+        val stacked = maxWidth / LocalDensity.current.fontScale < 280.dp ||
+            title.length > 16 || (subtitle != null && (onOpenGadget != null || narrow))
+        val actionSize = if (stacked) Modifier.fillMaxWidth() else Modifier.widthIn(max = maxWidth * .54f)
+
+        @Composable
+        fun Status(modifier: Modifier) {
             val details = if (onOpenGadget != null) {
                 Modifier.heightIn(min = 48.dp).clickable(
                     role = Role.Button, onClickLabel = "Открыть предупреждения устройства", onClick = onOpenGadget,
                 )
             } else Modifier
-            Row(Modifier.weight(1f).then(details), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
-                    SignalLamp(lamp, lit = lampLit, flickering = flickering)
-                }
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    val titleStyle = MaterialTheme.typography.titleMedium
-                    val compactTitle = if (title.length > 14) 13.sp else 14.sp
-                    Text(title, style = if (tight) titleStyle.copy(fontSize = compactTitle) else titleStyle, color = Palette.Text)
-                    val subtitleStyle = if (narrow || onPause != null) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (subtitle != null) {
-                            val link = onOpenGadget != null
-                            Text(if (link) "$subtitle →" else subtitle, style = subtitleStyle,
-                                color = if (link) lamp else Palette.TextDim)
-                        }
+            Row(modifier.then(details), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                SignalLamp(lamp, lit = lampLit, flickering = flickering)
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                    if (subtitle != null) {
+                        Text(if (onOpenGadget != null) "$subtitle →" else subtitle,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (onOpenGadget != null) lamp else Palette.TextDim)
                     }
                 }
             }
+        }
+
+        @Composable
+        fun Actions() {
             if (onPause != null && onAction != null) {
-                RecordingControls(paused, enabled, onPause, onAction)
+                RecordingControls(paused, enabled, onPause, onAction, stacked)
             } else if (starting && onAction != null) {
                 val tint = if (enabled) Palette.Geo else Palette.TextDim
                 Row(
-                    Modifier.widthIn(max = buttonMaxWidth).heightIn(min = 48.dp)
+                    actionSize.heightIn(min = 48.dp)
                         .controlSurface(enabled)
                         .clickable(enabled = enabled, role = Role.Button, onClick = onAction)
                         .padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Icon(Icons.Filled.PlayArrow, null, Modifier.size(18.dp), tint = tint)
@@ -279,9 +315,21 @@ private fun CompactHikeHeader(
                     color = Palette.Bad,
                     enabled = enabled,
                     narrow = narrow,
-                    modifier = Modifier.widthIn(max = buttonMaxWidth),
+                    modifier = actionSize,
                     onClick = onAction,
                 )
+            }
+        }
+        if (stacked) {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Status(Modifier.fillMaxWidth())
+                Actions()
+            }
+        } else {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Status(Modifier.weight(1f))
+                Actions()
             }
         }
     }
@@ -305,9 +353,9 @@ private fun Modifier.controlSurface(enabled: Boolean) = drawBehind {
 private val RecordingStopTint = Color(0xFFFF998B)
 
 @Composable
-private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> Unit, onFinish: () -> Unit) {
+private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> Unit, onFinish: () -> Unit, wide: Boolean) {
     Row(
-        Modifier.controlSurface(enabled),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         RecordingAction(
@@ -315,12 +363,11 @@ private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> 
             icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
             color = Palette.Geo,
             enabled = enabled,
-            modifier = Modifier.widthIn(min = 92.dp),
+            modifier = (if (wide) Modifier.weight(1f) else Modifier.widthIn(min = 88.dp)).controlSurface(enabled),
             onClick = onPause,
         )
-        Spacer(Modifier.width(1.dp).height(20.dp).background(Color(0xFF354D64)))
         Box(
-            Modifier.size(48.dp).clickable(enabled = enabled, role = Role.Button, onClick = onFinish),
+            Modifier.size(48.dp).controlSurface(enabled).clickable(enabled = enabled, role = Role.Button, onClick = onFinish),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Stop, "Завершить поход", Modifier.size(22.dp),
@@ -408,7 +455,6 @@ internal fun HikeConfirmationSheet(onDismiss: () -> Unit, content: @Composable C
 private fun FinishHikeSheet(
     distanceKm: Double?,
     elapsedMs: Long?,
-    recording: Boolean,
     enabled: Boolean,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
@@ -423,27 +469,25 @@ private fun FinishHikeSheet(
         if (distanceKm != null || elapsedMs != null) {
             FinishHikeSummary(distanceKm, elapsedMs, columnGap)
         }
-        Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(columnGap),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            RecordingAction(
-                text = if (recording) "Продолжить" else "Отмена",
-                icon = if (recording) Icons.Filled.PlayArrow else Icons.Filled.Close,
-                color = Palette.Geo,
-                enabled = true,
-                modifier = Modifier.weight(1f).controlSurface(enabled = true),
-                onClick = onDismiss,
-            )
-            RecordingAction(
-                text = "Завершить",
-                icon = Icons.Filled.Stop,
-                color = RecordingStopTint,
-                enabled = enabled,
-                modifier = Modifier.weight(1f).controlSurface(enabled).testTag("finish-hike-confirm"),
-                onClick = onConfirm,
-            )
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stack = maxWidth / LocalDensity.current.fontScale < 275.dp
+            @Composable
+            fun Buttons(modifier: Modifier) {
+                RecordingAction(
+                    text = "Вернуться", icon = Icons.Filled.Close, color = Palette.Geo,
+                    enabled = true, modifier = modifier.controlSurface(enabled = true), onClick = onDismiss,
+                )
+                RecordingAction(
+                    text = "Завершить", icon = Icons.Filled.Stop, color = RecordingStopTint,
+                    enabled = enabled, modifier = modifier.controlSurface(enabled).testTag("finish-hike-confirm"),
+                    onClick = onConfirm,
+                )
+            }
+            if (stack) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Buttons(Modifier.fillMaxWidth())
+            } else Row(horizontalArrangement = Arrangement.spacedBy(columnGap)) {
+                Buttons(Modifier.weight(1f))
+            }
         }
     }
 }
@@ -451,6 +495,12 @@ private fun FinishHikeSheet(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FinishHikeSummary(distanceKm: Double?, elapsedMs: Long?, columnGap: Dp) {
+    if (LocalDensity.current.fontScale > 1.15f) {
+        Text("Пройдено · " + (distanceKm?.let { "${Fmt.num(it)} км" } ?: "—"))
+        val time = elapsedMs?.let { Fmt.duration(it).replace(' ', ' ') } ?: "—"
+        Text("Длительность · $time")
+        return
+    }
     Row(
         Modifier.fillMaxWidth().drawBehind {
             drawLine(Palette.Outline, Offset(center.x, 0f), Offset(center.x, size.height), 1.dp.toPx())
