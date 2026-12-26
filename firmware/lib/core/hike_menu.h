@@ -1,41 +1,134 @@
 #pragma once
+
 #include "hike_state.h"
 #include "screen_input.h"
 
 namespace hike {
+
+// Each destination is also the item displayed in a list. The same lookup
+// supplies the renderer and the button handler, including the live hike state.
+enum class Page : uint8_t {
+  Home, List, Hike, Path, Track, Return, Compass, Weather, Altitude, Sunset,
+  Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4,
+  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed
+};
+
 class Menu {
  public:
-  bool powerAvailable=false;
-  uint8_t selected=0;
-  bool confirming=false;
-  void reset() { selected=0; confirming=false; }
-  static constexpr uint8_t TOGGLE_PAUSE = 6;
-  static constexpr uint8_t COMPASS = 7;
-  uint8_t count(Phase phase) const { return (phase==RECOVERY || phase==ACTIVE ? 5 : (phase==ERROR ? 3 : 4))+(powerAvailable?1:0); }
-  // 0=data, 4=pairing, 5=power. 1–3 are lifecycle actions.
-  uint8_t action(Phase phase) const {
-    if (selected==count(phase)-1) return 4;
-    if (selected==count(phase)-2) return COMPASS;
-    if (selected==count(phase)-3) return 0;
-    if (powerAvailable && selected==count(phase)-4)return 5;
-    if (phase==RECOVERY) return selected==0 ? RESUME : FINISH;
-    return phase==ACTIVE ? (selected==0 ? static_cast<uint8_t>(FINISH) : TOGGLE_PAUSE) : START;
+  using Key = screeninput::Button;
+  Page page = Page::Home;
+  bool powerAvailable = false;
+  uint8_t selected = 0;
+
+  void home() { page = Page::Home; selected = 0; }
+  bool list() const { return page == Page::List || page == Page::Hike || page == Page::Power; }
+  bool confirming() const {
+    return page == Page::Start || page == Page::Finish || page == Page::Resume ||
+           page == Page::PowerEnd || page == Page::PowerKeep || page == Page::Pair;
   }
-  screeninput::Button input(screeninput::Button e,Phase phase) {
-    using screeninput::Button;
-    if (confirming) {
-      if (e==Button::A_SHORT || e==Button::A_LONG) confirming=false;
-      else if (e==Button::B_LONG) {
-        confirming=false;
-        return action(phase)==START ? Button::HIKE_START :
-            (action(phase)==FINISH ? Button::HIKE_FINISH : Button::HIKE_RESUME);
-      }
-    } else {
-      if (e==Button::A_SHORT) selected=(selected+1)%count(phase);
-      else if (e==Button::B_SHORT && action(phase)==TOGGLE_PAUSE) return Button::HIKE_PAUSE;
-      else if (e==Button::B_SHORT && action(phase)>=1 && action(phase)<=3) confirming=true;
+
+  uint8_t count(Phase phase) const {
+    if (page == Page::Hike || page == Page::Power) return open(phase) ? 3 : 2;
+    return sizeof(items_) / sizeof(items_[0]) + (powerAvailable && phase != ERROR ? 1 : 0);
+  }
+
+  Page item(uint8_t index, Phase phase) const {
+    if (page == Page::Hike || page == Page::Power) {
+      if (index == count(phase)-1) return Page::List;
+      if (page == Page::Power) return index == 0 ? Page::PowerKeep : Page::PowerEnd;
+      if (phase == ERROR) return Page::Checks;
+      if (index == 1) return Page::Finish;
+      if (phase == RECOVERY) return Page::Resume;
+      return phase == ACTIVE ? Page::Pause : Page::Start;
     }
-    return Button::NONE;
+    return index < sizeof(items_) / sizeof(items_[0]) ? items_[index] : Page::Power;
   }
+
+  // Short down always goes to the destination printed next to its triangle.
+  Page next() const {
+    switch (page) {
+      case Page::Home: return Page::Compass;
+      case Page::Path: return Page::Track;
+      case Page::Track: return Page::Return;
+      case Page::Return: return Page::Path;
+      case Page::Weather: return Page::Altitude;
+      case Page::Altitude: return Page::Sunset;
+      case Page::Sunset: return Page::Weather;
+      case Page::Gps: return Page::Coordinates;
+      case Page::Coordinates: return Page::Gps;
+      case Page::Phone: return Page::Pair;
+      case Page::Checks: return Page::Checks2;
+      case Page::Checks2: return Page::Checks3;
+      case Page::Checks3: return Page::Checks4;
+      case Page::Checks4: return Page::Checks;
+      default: return Page::Home;
+    }
+  }
+
+  void menu(Phase phase) {
+    const Page group = section();
+    page = Page::List;
+    selected = 0;
+    if (group == Page::Home) return;
+    for (uint8_t i = 0; i < count(phase); ++i) {
+      if (item(i, phase) == group) selected = i;
+    }
+  }
+
+  Key input(Key key, Phase phase) {
+    if (key == Key::A_LONG) { home(); return Key::NONE; }
+    if (confirming()) {
+      if (key == Key::A_SHORT) {
+        page = section();
+        selected = 0;
+      } else if (key == Key::B_LONG) {
+        const auto command = confirmed(phase);
+        if (page == Page::Pair) page = Page::Phone;
+        else home(); // consume once, even if the caller cannot complete it
+        return command;
+      }
+      return Key::NONE;
+    }
+    if (key == Key::B_LONG) { menu(phase); return Key::NONE; }
+    if (list()) {
+      if (key == Key::B_SHORT) selected = (selected+1) % count(phase);
+      if (key != Key::A_SHORT) return Key::NONE;
+      const Page choice = item(selected, phase);
+      if (choice == Page::List) menu(phase);
+      else if (choice == Page::Pause) return Key::HIKE_PAUSE;
+      else { page = choice; selected = 0; }
+    } else if (key == Key::A_SHORT) menu(phase);
+    else if (key == Key::B_SHORT) page = next();
+    return Key::NONE;
+  }
+
+ private:
+  static bool open(Phase phase) { return phase == ACTIVE || phase == RECOVERY; }
+  Page section() const {
+    switch (page) {
+      case Page::Start: case Page::Resume: case Page::Finish: case Page::Failed: return Page::Hike;
+      case Page::PowerKeep: case Page::PowerEnd: return Page::Power;
+      case Page::Track: case Page::Return: return Page::Path;
+      case Page::Altitude: case Page::Sunset: return Page::Weather;
+      case Page::Coordinates: return Page::Gps;
+      case Page::Pair: return Page::Phone;
+      case Page::Checks2: case Page::Checks3: case Page::Checks4: return Page::Checks;
+      default: return page;
+    }
+  }
+  Key confirmed(Phase phase) const {
+    if (page == Page::Start && (phase == IDLE || phase == ENDED)) return Key::HIKE_START;
+    if (page == Page::Resume && phase == RECOVERY) return Key::HIKE_RESUME;
+    if (page == Page::Finish && open(phase)) return Key::HIKE_FINISH;
+    if (page == Page::Pair) return Key::PAIR;
+    if (powerAvailable && phase != ERROR) {
+      if (page == Page::PowerEnd && open(phase)) return Key::POWER_FINISH;
+      if (page == Page::PowerKeep) return Key::POWER_OPEN;
+    }
+    return Key::NONE;
+  }
+
+  const Page items_[9] = {Page::Hike, Page::Path, Page::Compass, Page::Weather, Page::Gps,
+                          Page::Battery, Page::Phone, Page::Checks, Page::Home};
 };
 } // namespace hike

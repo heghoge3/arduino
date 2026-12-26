@@ -7,7 +7,7 @@ enum class State : uint8_t {
   Waiting, Uncalibrated, Bearing, Level, Field, Collecting,
   Paused, UsbBusy, Missing, NoAccel, Failed, Timeout, Stopped
 };
-enum class Action : uint8_t { None, Next, Menu, Start, Cancel, Save, Retry };
+enum class Action : uint8_t { None, Menu, Start, Cancel, Save, Retry };
 
 struct View {
   State state = State::Waiting;
@@ -22,7 +22,7 @@ struct View {
   Action action(screeninput::Button key) const {
     using screeninput::Button;
     if (key == Button::B_LONG) return Action::Menu;
-    if (key == Button::B_SHORT) return state == State::Collecting ? Action::Cancel : Action::Next;
+    if (key == Button::B_SHORT) return state == State::Collecting ? Action::Cancel : Action::Menu;
     if (key != Button::A_SHORT) return Action::None;
     switch (state) {
       case State::Collecting: return check == qmc::Check::Ready ? Action::Save : Action::None;

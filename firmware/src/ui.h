@@ -22,7 +22,7 @@ enum class Sound : uint8_t {
 void begin(bool coldBoot, int wakePin = -1);
 // Опрос кнопок (с антидребезгом). Вызывать каждую итерацию
 Button poll(bool actionsBlocked = false);
-Button hikeButton(Button event);
+Button menuButton(Button event);
 void hikeResult(bool ok);
 bool anyHeld();
 bool buttonPressed();
@@ -32,7 +32,6 @@ void play(Sound s);
 bool busy();  // играет звук или горит светодиод
 
 void screenOn();
-void nextPage();
 bool screenActive();
 const char* lastLcdResult();
 uint8_t lcdAttempts();

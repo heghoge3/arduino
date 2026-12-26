@@ -159,6 +159,7 @@ bool connected() { return g_state == State::CONNECTED; }
 bool live() { return connected() && g_live; }
 bool secured() { return connected() && g_secured; }
 bool windowOpen() { return g_state == State::WINDOW; }
+bool pairingOpen() { return windowOpen() && g_pairing; }
 
 void beacon(const proto::Beacon& b) {
   if (g_state == State::CONNECTED || g_state == State::WINDOW) return;

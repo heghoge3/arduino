@@ -16,10 +16,11 @@ bool connected();
 bool live();            // живой сеанс: STATUS раз в секунду
 bool secured();         // связь зашифрована и телефон сопряжён — можно слать данные
 bool windowOpen();
+bool pairingOpen();
 
 // Короткий выход в эфир со сводкой (~300 мс)
 void beacon(const proto::Beacon& b);
-// Окно на 2 мин. pairing — разрешить сопряжение нового телефона (только по кнопке B)
+// Окно на 2 мин. pairing — разрешить сопряжение нового телефона (только по запросу с кнопок)
 void openWindow(const proto::Beacon& b, bool pairing);
 // Обновить данные маячка, если сейчас в эфире
 void updateBeacon(const proto::Beacon& b);

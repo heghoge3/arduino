@@ -16,12 +16,13 @@ void either_button_wakes_without_action() {
     TEST_ASSERT_FALSE(c.pressed());
     TEST_ASSERT_EQUAL(Button::NONE, c.poll(a, !a, 130));
     TEST_ASSERT_TRUE(c.active());
-    TEST_ASSERT_TRUE(c.pressed());
+    TEST_ASSERT_FALSE(c.pressed()); // no BLE reconnect on the wake-only press
     TEST_ASSERT_EQUAL(Button::NONE, c.poll(a, !a, 5000)); // long wake is not a command
     TEST_ASSERT_FALSE(c.pressed());
     c.poll(false, false, 5010);
     TEST_ASSERT_EQUAL(Button::NONE, c.poll(false, false, 5040));
     c.poll(a, !a, 5100); c.poll(a, !a, 5130);
+    TEST_ASSERT_TRUE(c.pressed());
     c.poll(false, false, 5200);
     TEST_ASSERT_EQUAL(a ? Button::A_SHORT : Button::B_SHORT, c.poll(false, false, 5230));
   }
@@ -136,8 +137,49 @@ void key_test_reports_both_debounced_inputs_without_menu_actions() {
   TEST_ASSERT_EQUAL(Button::NONE,c.poll(false,false,600));
 }
 
+void press_during_first_frame_is_also_wake_only() {
+  Controls c(15000,30,1500);
+  for (bool upper : {true,false}) {
+    c.begin(0,true);
+    c.show(0);
+    c.waitForRelease(); // physical key now down, not yet sampled by poll()
+    for (unsigned t : {500,540,2200}) {
+      TEST_ASSERT_EQUAL(Button::NONE,c.poll(upper,!upper,t));
+      TEST_ASSERT_FALSE(c.pressed());
+      TEST_ASSERT_EQUAL(0,c.lowerHeldMs(t));
+    }
+    c.poll(false,false,2300); c.poll(false,false,2330);
+    c.poll(upper,!upper,2400); c.poll(upper,!upper,2430);
+    TEST_ASSERT_TRUE(c.pressed());
+    c.poll(false,false,2500);
+    TEST_ASSERT_EQUAL(upper ? Button::A_SHORT : Button::B_SHORT,c.poll(false,false,2530));
+  }
+}
+
+void overlapping_gestures_cannot_confirm() {
+  Controls c(15000,30,1500);
+  c.begin(0,true); c.show(0);
+  c.poll(false,true,100); c.poll(false,true,130);
+  TEST_ASSERT_EQUAL_UINT32(800,c.lowerHeldMs(930));
+  TEST_ASSERT_EQUAL(Button::NONE,c.poll(true,true,1000));
+  TEST_ASSERT_EQUAL_UINT32(0,c.lowerHeldMs(1000));
+  c.poll(true,true,1040);
+  TEST_ASSERT_EQUAL(Button::NONE,c.poll(false,true,1500));
+  TEST_ASSERT_EQUAL(Button::NONE,c.poll(false,true,1540));
+  TEST_ASSERT_EQUAL(Button::NONE,c.poll(false,true,2000));
+  c.poll(false,false,2010); c.poll(false,false,2050);
+  TEST_ASSERT_FALSE(c.held());
+  // A release in the last debounce interval is still a short press.
+  c.poll(false,true,3000); c.poll(false,true,3030);
+  c.poll(false,false,4529);
+  TEST_ASSERT_EQUAL(Button::NONE,c.poll(false,false,4530));
+  TEST_ASSERT_EQUAL(Button::B_SHORT,c.poll(false,false,4560));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(press_during_first_frame_is_also_wake_only);
+  RUN_TEST(overlapping_gestures_cannot_confirm);
   RUN_TEST(key_test_reports_both_debounced_inputs_without_menu_actions);
   RUN_TEST(either_button_wakes_without_action);
   RUN_TEST(inactivity_and_rollover);

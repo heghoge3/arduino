@@ -1310,7 +1310,7 @@ void openButtonReconnectWindow() {
 
 void handleButton(ui::Button e) {
   if(powergate::sliderProfile() && (!powergate::switchOn() || g_sliderOff.busy()))return;
-  e=ui::hikeButton(e);
+  e=ui::menuButton(e);
   if (e != ui::Button::NONE) LOGD(M_UI, "кнопка %u", (unsigned)e);
   switch (e) {
     case ui::Button::POWER_FINISH:
@@ -1349,23 +1349,12 @@ void handleButton(ui::Button e) {
     case ui::Button::HIKE_PAUSE:
       ui::hikeResult(setMeasurementRecording(!P.recording)==proto::ACK_OK);
       break;
-    case ui::Button::A_SHORT:  // метка
-      if (H.phase!=hike::ACTIVE || measurementsPaused()) break;
-      addMark(0, "", 0);
-      ui::play(ui::Sound::MARK);
-      break;
-    case ui::Button::A_LONG:  // хлопушка
-      if (H.phase!=hike::ACTIVE || measurementsPaused()) break;
-      ui::play(ui::Sound::CLAP);
-      addMark(5, "", 0);
-      break;
-    case ui::Button::B_SHORT:  // экран / листать
-      ui::nextPage();
-      break;
     case ui::Button::PAIR:
-    case ui::Button::B_LONG:  // окно подключения + сопряжение нового телефона
-      radio::openWindow(makeBeacon(), true);
-      ui::play(ui::Sound::WINDOW);
+      if (!radio::connected()) {
+        radio::openWindow(makeBeacon(), true);
+        ui::play(ui::Sound::WINDOW);
+      }
+      ui::draw();
       break;
     default:
       break;
@@ -2254,7 +2243,6 @@ void setup() {
   }
   if (!cold && !bootPaused) readEnvAndPower();
   ota::begin();
-  if (!cold && wakePin >= 0) openButtonReconnectWindow();
   g_lastSecondMs = millis() - 1000;  // первый тик — сразу, не ждать секунду
 }
 

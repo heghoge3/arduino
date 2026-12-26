@@ -2,22 +2,19 @@
 
 #include <Arduino.h>
 #include <U8g2lib.h>
-#include <math.h>
-#include <utility>
+
 
 #include "app.h"
 #include "backlight.h"
 #include "lcd_power.h"
 #include "lcd_bus.h"
-#include "clock.h"
 #include "compass_lcd.h"
 #include "compass_usb.h"
 #include "config.h"
-#include "gps.h"
+#include "device_lcd.h"
 #include "pins.h"
 #include "power.h"
 #include "radio.h"
-#include "storage.h"
 #include "hike_menu.h"
 
 namespace ui {
@@ -94,24 +91,22 @@ bool g_screenOn = false;
 // A slider ON while USB keeps the CPU alive can request a splash during POR.
 char g_pendingSplash[64]{};
 screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
-uint8_t g_page = 0;
-constexpr uint8_t HIKE_PAGE = 4;
-constexpr uint8_t TRACK_PAGE = 5;
-constexpr uint8_t COMPASS_PAGE = 6;
+using hike::Page;
+hike::Menu g_menu;
+uint32_t g_revision=0, g_phase=0, g_progressAt=0;
+bool g_recording=false, g_splashVisible=false;
 compasspage::View g_compassFrame;
-uint32_t g_compassDrawAt = 0;
+uint32_t g_compassDrawAt=0;
 
-void openCompass() {
-  g_page = COMPASS_PAGE;
-  compassusb::openPage(measurementsPaused());
-  g_controls.show(millis());
-  draw();
+void resetMenu() {
+  if (g_menu.page==Page::Compass) compassusb::closePage();
+  g_menu.home();
+  if (H.phase==hike::RECOVERY) g_menu.page=Page::Hike;
+  g_menu.powerAvailable=powergate::available() && !powergate::sliderProfile();
+  g_revision=H.revision;
+  g_phase=H.phase;
+  g_recording=P.recording;
 }
-
-hike::Menu g_hikeMenu;
-uint32_t g_menuRevision=0;
-bool g_hikeError=false;
-bool g_shutdown=false,g_finishOnShutdown=true;
 
 // ---- Звук и свет: шаги «вкл мс, выкл мс, цвет» ----
 struct Step {
@@ -170,194 +165,6 @@ void tickPattern() {
   }
 }
 
-// ---- Экран ----
-void fmtLocalTime(uint32_t utc, char* out, size_t cap) {
-  uint32_t t = utc + S.tzMin * 60;
-  snprintf(out, cap, "%02lu:%02lu", (t / 3600) % 24, (t / 60) % 60);
-}
-
-void drawHeader(const char* title) {
-  char tm[8];
-  fmtLocalTime(N.now, tm, sizeof(tm));
-  oled.setFont(u8g2_font_6x13_t_cyrillic);
-  oled.drawUTF8(0, 10, tm);
-  oled.drawUTF8(40, 10, title);
-  char batt[8];
-  if (N.pwr.batteryKnown()) snprintf(batt, sizeof(batt), "%u%%", N.pwr.pct);
-  else snprintf(batt, sizeof(batt), "—");
-  oled.drawUTF8(128 - oled.getUTF8Width(batt), 10, batt);
-  oled.drawHLine(0, 13, 128);
-}
-
-void drawPage1() {
-  drawHeader(P.recording ? "запись" : "пауза");
-  oled.setFont(u8g2_font_logisoso24_tn);
-  char t[12];
-  if (isnan(N.env.tempCorr)) snprintf(t, sizeof(t), "--");
-  else snprintf(t, sizeof(t), "%.1f", N.env.tempCorr);
-  oled.drawStr(0, 44, t);
-  int w = oled.getStrWidth(t);
-  oled.setFont(u8g2_font_6x13_t_cyrillic);
-  oled.drawUTF8(w + 2, 26, "°C");
-  char g[32];
-  if (N.spoof) snprintf(g, sizeof(g), "ПОДМЕНА GPS!");
-  else if (N.recovering) snprintf(g, sizeof(g), "GPS: не подтверждён");
-  else if (!N.gpsOn) snprintf(g, sizeof(g), "GPS выкл (стоянка)");
-  else if (!N.fix) snprintf(g, sizeof(g), "GPS: поиск, %u сп.", N.satsView);
-  else snprintf(g, sizeof(g), "GPS: %u сп. HDOP %.1f", N.satsUsed, N.hdop);
-  oled.drawUTF8(0, 62, g);
-}
-
-void drawPage2() {
-  drawHeader("погода");
-  char l[32];
-  oled.setFont(u8g2_font_6x13_t_cyrillic);
-  snprintf(l, sizeof(l), "Давл. %.0f гПа", N.env.pressHpa);
-  oled.drawUTF8(0, 28, l);
-  if (isnan(N.trend3h)) snprintf(l, sizeof(l), "Тренд: копим данные");
-  else snprintf(l, sizeof(l), "За 3 ч: %+.1f%s", N.trend3h, N.trend3h <= -3 ? " ненаст." : "");
-  oled.drawUTF8(0, 41, l);
-  if (!P.altitudeEnabled)
-    snprintf(l, sizeof(l), "Выс. %.0f м  Вл. %.0f%%", N.env.altBaro, N.env.hum);
-  else if (isfinite(P.altitudeEstimate.relativeM))
-    snprintf(l, sizeof(l), "От ст. %+.0f м Вл. %.0f%%", P.altitudeEstimate.relativeM, N.env.hum);
-  else
-    snprintf(l, sizeof(l), "От ст. -- м  Вл. %.0f%%", N.env.hum);
-  oled.drawUTF8(0, 54, l);
-}
-
-void drawPage3() {
-  drawHeader("путь");
-  char l[32], tm[8];
-  oled.setFont(u8g2_font_6x13_t_cyrillic);
-  if (N.sunsetUtc) {
-    fmtLocalTime(N.sunsetUtc, tm, sizeof(tm));
-    int32_t d = (int32_t)N.sunsetUtc - (int32_t)N.now;
-    uint32_t a = d < 0 ? -d : d;
-    snprintf(l, sizeof(l), "Закат %s %s%lu:%02lu", tm, d < 0 ? "+" : "-", a / 3600, (a / 60) % 60);
-  } else {
-    snprintf(l, sizeof(l), "Закат: нет координат");
-  }
-  oled.drawUTF8(0, 28, l);
-  snprintf(l, sizeof(l), "Пройдено %.2f км", P.distM / 1000.0);
-  oled.drawUTF8(0, 41, l);
-  snprintf(l, sizeof(l), "Шагов %lu", (unsigned long)P.stepDet.count());
-  oled.drawUTF8(0, 54, l);
-}
-
-void drawPage4() {
-  drawHeader("проверка");
-  proto::Check c[proto::MAX_CHECKS];
-  uint8_t n = buildChecks(c);
-  static const char* names[] = {"", "Экр", "INA", "MPU", "Комп", "BME", "SD", "GPS", "АКБ", "Часы", "Нав"};
-  oled.setFont(u8g2_font_6x13_t_cyrillic);
-  for (uint8_t i = 0; i < n; i++) {
-    char l[16];
-    const char* mark = c[i].level == 0 ? "+" : (c[i].level == 1 ? "!" : "x");
-    snprintf(l, sizeof(l), "%s%s", mark, c[i].id < 11 ? names[c[i].id] : "?");
-    oled.drawUTF8((i % 3) * 43, 23 + (i / 3) * (n > 9 ? 10 : 13), l);
-  }
-}
-
-void drawTrack() {
-  drawHeader("трек");
-  const auto& track = navigationTrack();
-  const bool fresh = H.phase == hike::ACTIVE && P.recording && N.fix && N.src == 1 &&
-      N.haveLat && !N.spoof && !N.recovering && gps::fixFresh();
-  navigation::Coordinate current{};
-  if (fresh) {
-    current = {int32_t(lround(N.lat * 1e7)), int32_t(lround(N.lon * 1e7))};
-  }
-  const auto* target = navigationTarget();
-  if (track.size() || fresh) {
-    const auto origin = fresh ? current : (track.end() - 1)->position;
-    const double lonFactor = cos(origin.lat7 / 1e7 * M_PI / 180);
-    const auto east = [&](navigation::Coordinate point) { return navigation::longitudeDelta(origin, point) * lonFactor; };
-    const auto north = [&](navigation::Coordinate point) { return (double(point.lat7) - origin.lat7) / 1e7; };
-    double westEdge = 0, eastEdge = 0, southEdge = 0, northEdge = 0;
-    for (const auto& point : track) {
-      const double x = east(point.position), y = north(point.position);
-      westEdge = fmin(westEdge, x); eastEdge = fmax(eastEdge, x);
-      southEdge = fmin(southEdge, y); northEdge = fmax(northEdge, y);
-    }
-    const double scale = fmin(76 / fmax(eastEdge - westEdge, .00002),
-                              38 / fmax(northEdge - southEdge, .00002));
-    const auto xPixel = [&](navigation::Coordinate p) { return 47 + lround((east(p) - (westEdge + eastEdge) / 2) * scale); };
-    const auto yPixel = [&](navigation::Coordinate p) { return 42 - lround((north(p) - (southEdge + northEdge) / 2) * scale); };
-    for (const auto* point = track.begin(); point != track.end(); ++point) {
-      const auto x = xPixel(point->position), y = yPixel(point->position);
-      if (point->startsSegment) oled.drawPixel(x, y);
-      else oled.drawLine(xPixel((point - 1)->position), yPixel((point - 1)->position), x, y);
-    }
-    if (fresh) oled.drawCircle(xPixel(current), yPixel(current), 3);
-  } else {
-    oled.drawUTF8(0, 40, "Нет трека");
-  }
-  oled.drawUTF8(0, 25, "С");
-  oled.drawVLine(88, 17, 47);
-
-  if (navigationTargetPrepared()) {
-    oled.drawUTF8(91, 32, "Цель");
-    oled.drawUTF8(91, 47, "задана");
-  } else if (!target) {
-    oled.drawUTF8(91, 32, "Цели");
-    oled.drawUTF8(91, 47, "нет");
-  } else if (!fresh) {
-    oled.drawStr(96, 32, "GPS");
-    oled.drawUTF8(91, 47, "жду");
-  } else {
-    const auto direct = navigation::direction(current, *target);
-    if (direct.meters < 1) {
-      oled.drawUTF8(91, 33, "Цель");
-      oled.drawUTF8(91, 49, "рядом");
-      return;
-    }
-    const auto ray = [&](double degrees, int length) {
-      const double rad = degrees * M_PI / 180;
-      return std::pair<int, int>{lround(sin(rad) * length), -lround(cos(rad) * length)};
-    };
-    const auto tip = ray(direct.degrees, 9);
-    const auto left = ray(direct.degrees - 150, 6), right = ray(direct.degrees + 150, 6);
-    const int tx = 108 + tip.first, ty = 28 + tip.second;
-    oled.drawLine(108 - tip.first, 28 - tip.second, tx, ty);
-    oled.drawLine(tx, ty, tx + left.first, ty + left.second);
-    oled.drawLine(tx, ty, tx + right.first, ty + right.second);
-    char label[16];
-    snprintf(label, sizeof(label), "%03d", int(lround(direct.degrees)) % 360);
-    oled.drawStr(91, 50, label);
-    oled.drawCircle(112, 42, 1);
-    if (direct.meters < 999.5) snprintf(label, sizeof(label), "%ld м", lround(direct.meters));
-    else if (direct.meters < 10000) snprintf(label, sizeof(label), "%.1f км", direct.meters / 1000);
-    else snprintf(label, sizeof(label), "%.0f км", direct.meters / 1000);
-    oled.setFont(u8g2_font_5x8_t_cyrillic);
-    oled.drawUTF8(128 - oled.getUTF8Width(label), 63, label);
-  }
-}
-
-void drawHike() {
-  const auto phase=static_cast<hike::Phase>(H.phase);
-  drawHeader("поход");
-  if(g_shutdown){
-    const bool open=phase==hike::ACTIVE||phase==hike::RECOVERY;
-    oled.drawUTF8(0,27,open?"Завершить поход?":"Выключить прибор?");
-    oled.drawUTF8(0,41,open?(g_finishOnShutdown?"> Да":" > Нет, сохранить"):"B держать 1,5с");
-    oled.drawUTF8(0,53,open?"A: да/нет B: 1,5с":"");
-    oled.drawUTF8(0,64,"A долго: отмена");return;
-  }
-  const char* state=phase==hike::ACTIVE ? (P.recording ? "Идёт запись" : "Замеры на паузе") :
-      (phase==hike::ENDED ? "Поход завершён" :
-      (phase==hike::RECOVERY ? "Поход прерван" : (phase==hike::IDLE ? "Готов к походу" : "Ошибка хранения")));
-  oled.drawUTF8(0,27,g_hikeError ? "Не сохранено!" : state);
-  const auto action=g_hikeMenu.action(phase);
-  const char* label=action==hike::Menu::COMPASS ? "Компас" :
-      action==hike::Menu::TOGGLE_PAUSE ? (P.recording ? "Пауза замеров" : "Возобновить") :
-      action==5 ? "Выключить прибор" : action==hike::START ? "Начать поход" : (action==hike::FINISH ? "Завершить поход" :
-      (action==hike::RESUME ? "Продолжить поход" : (action==4 ? "Подключить телефон" : "Показать данные")));
-  oled.drawUTF8(0,41,label);
-  oled.drawUTF8(0,53,g_hikeMenu.confirming ? "B держать 1,5с" : "A: выбор  B: OK");
-  oled.drawUTF8(0,64,g_hikeMenu.confirming ? "A: отмена" : "");
-}
-
 }  // namespace
 
 void begin(bool coldBoot, int wakePin) {
@@ -378,34 +185,41 @@ void begin(bool coldBoot, int wakePin) {
                    (wakePin == PIN_BTN_B ? Button::B_SHORT : Button::NONE));
   if (coldBoot) g_controls.show(millis());
   g_screenOn = g_controls.active();
-  g_page=H.phase==hike::ACTIVE ? 0 : HIKE_PAGE;
-  g_menuRevision=H.revision;
+  resetMenu();
   if (g_screenOn) draw();
   else displayPower.off();
-  (void)coldBoot;
 }
 
 Button poll(bool actionsBlocked) {
   tickPattern();
-  if (g_screenOn && g_displayOk && g_page==COMPASS_PAGE && compassusb::pageCalibrating())
+  if (g_screenOn && g_displayOk && g_menu.page==Page::Compass && compassusb::pageCalibrating())
     g_controls.show(millis()); // bounded by the three-minute calibration timeout
-  if (g_menuRevision!=H.revision) {
-    g_hikeMenu.reset(); g_shutdown=false; g_menuRevision=H.revision; g_hikeError=false;
+  // BLE may change pause without a new hike revision. Drop the entire pending
+  // gesture so an old "resume" can never pause a newly resumed recording.
+  const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
+  if (changed) {
+    resetMenu();
+    if (g_screenOn && g_displayOk) draw();
   }
-  const Button event = g_controls.poll(digitalRead(PIN_BTN_A) == LOW,
-                                       digitalRead(PIN_BTN_B) == LOW, millis(), actionsBlocked);
+  const uint32_t now=millis();
+  const bool starting=g_screenOn && (!g_displayOk || g_splashVisible);
+  const Button event = g_controls.poll(digitalRead(PIN_BTN_A)==LOW,
+                                       digitalRead(PIN_BTN_B)==LOW, now,
+                                       actionsBlocked || changed || starting);
   if (g_screenOn != g_controls.active()) {
-    g_screenOn = g_controls.active();
-    if (!g_screenOn) {
-      compassusb::closePage();
-      g_pendingSplash[0] = 0;
-      g_displayOk = false;
+    g_screenOn=g_controls.active();
+    resetMenu();
+    if (g_screenOn) draw();
+    else {
+      g_pendingSplash[0]=0;
+      g_displayOk=false;
       displayPower.off();
     }
-    g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false;
-    if (g_screenOn) { g_page = H.phase==hike::ACTIVE ? 0 : HIKE_PAGE; draw(); }
   } else if (g_screenOn && displayPower.probeDue()) {
-    draw(); // Retry without waiting for the 1 Hz redraw or blocking the loop.
+    draw();
+  } else if (g_screenOn && g_displayOk && g_menu.confirming() && event==Button::NONE &&
+             g_controls.lowerHeldMs(now) && now-g_progressAt>=250) {
+    draw(); // bound the extra transfers on the shared bus
   }
   return event;
 }
@@ -414,47 +228,36 @@ bool anyHeld() { return g_controls.held(); }
 uint8_t buttonMask() { return g_controls.downMask(); }
 bool buttonPressed() { return g_controls.pressed(); }
 
-Button hikeButton(Button e) {
-  if (g_screenOn && g_page==COMPASS_PAGE) {
-    using compasspage::Action;
-    if (!g_displayOk) return Button::NONE;
-    const auto action=g_compassFrame.action(e);
-    if (action==Action::Next) nextPage();
-    else if (action==Action::Menu) {
-      compassusb::closePage();
-      g_page=HIKE_PAGE; g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false;
-      draw();
-    } else if (action!=Action::None) {
-      compassusb::pageAction(action, measurementsPaused());
-      draw();
-    }
-    return Button::NONE; // never emit a mark, clap or hike command here
-  }
-  if (g_displayOk && g_screenOn && g_page!=HIKE_PAGE && e==Button::B_LONG) {
-    g_page=HIKE_PAGE; g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false; draw(); return Button::NONE;
-  }
-  if (g_page!=HIKE_PAGE || !g_displayOk || !g_screenOn) return e;
+Button menuButton(Button e) {
+  if (!g_screenOn || !g_displayOk || g_splashVisible || e==Button::NONE) return Button::NONE;
+  const Page page=g_menu.page;
   const auto phase=static_cast<hike::Phase>(H.phase);
-  g_hikeMenu.powerAvailable=powergate::available()&&!powergate::sliderProfile()&&phase!=hike::ERROR;
-  if(g_shutdown){
-    if(e==Button::A_LONG)g_shutdown=false;
-    if(e==Button::A_SHORT)g_finishOnShutdown=!g_finishOnShutdown;
-    if(e==Button::B_LONG){g_shutdown=false;return g_finishOnShutdown?Button::POWER_FINISH:Button::POWER_OPEN;}
-    if(e!=Button::NONE)draw();return Button::NONE;
+  if (page==Page::Compass && e!=Button::A_LONG) {
+    using compasspage::Action;
+    const auto action=g_compassFrame.action(e);
+    if (action==Action::Menu) {
+      compassusb::closePage();
+      g_menu.menu(phase);
+    } else if (action!=Action::None) compassusb::pageAction(action,measurementsPaused());
+    draw();
+    return Button::NONE;
   }
-  if (!g_hikeMenu.confirming && e==Button::B_SHORT) {
-    auto action=g_hikeMenu.action(phase);
-    if (action==hike::Menu::COMPASS) { openCompass(); return Button::NONE; }
-    if (action==5){g_shutdown=true;g_finishOnShutdown=true;draw();return Button::NONE;}
-    if (action==0) { g_page=0; draw(); return Button::NONE; }
-    if (action==4) { draw(); return Button::PAIR; }
+  if (page==Page::Compass) compassusb::closePage();
+  if (page==Page::Phone && e==Button::B_SHORT &&
+      (radio::connected() || radio::pairingOpen())) {
+    g_menu.home(); draw(); return Button::NONE;
   }
-  auto result=g_hikeMenu.input(e,phase);
-  if (e!=Button::NONE) { g_hikeError=false; draw(); }
-  return result;
+  const Button command=g_menu.input(e,phase);
+  if (g_menu.page==Page::Compass) compassusb::openPage(measurementsPaused());
+  if (command==Button::NONE) draw();
+  return command;
 }
 
-void hikeResult(bool ok) { g_hikeError=!ok; g_hikeMenu.reset(); g_menuRevision=H.revision; draw(); }
+void hikeResult(bool ok) {
+  resetMenu();
+  if (!ok) g_menu.page=Page::Failed;
+  draw();
+}
 
 void play(Sound s) {
   switch (s) {
@@ -478,27 +281,8 @@ void play(Sound s) {
 bool busy() { return g_pattern != nullptr; }
 
 void screenOn() {
-  if (!g_screenOn) {
-    g_page = H.phase==hike::ACTIVE ? 0 : HIKE_PAGE;
-  }
+  if (!g_screenOn) resetMenu();
   g_screenOn = true;
-  g_controls.show(millis());
-  draw();
-}
-
-void nextPage() {
-  if (!g_screenOn) {
-    screenOn();
-    return;
-  }
-  switch (g_page) {
-    case 0: openCompass(); return;
-    case COMPASS_PAGE: compassusb::closePage(); g_page = 1; break;
-    case 2: g_page = TRACK_PAGE; break;
-    case TRACK_PAGE: g_page = 3; break;
-    case HIKE_PAGE: g_page = 0; break;
-    default: ++g_page; break;
-  }
   g_controls.show(millis());
   draw();
 }
@@ -523,17 +307,17 @@ const char* lastLcdResult() {
 }
 
 void refreshCompass() {
-  if (g_screenOn && g_displayOk && g_page==COMPASS_PAGE &&
+  if (g_screenOn && g_displayOk && g_menu.page==Page::Compass &&
       !compassusb::pageCalibrating())
     draw(true);
 }
 
 void draw(bool periodic) {
   if (!g_screenOn) return;
-  if (periodic && g_page==COMPASS_PAGE && millis()-g_compassDrawAt < 400) return;
+  if (periodic && g_menu.page==Page::Compass && millis()-g_compassDrawAt < 400) return;
   if (!ensureLcd()) { g_displayOk = false; compassusb::closePage(); return; }
   const bool software = displayPower.state() == lcdpower::State::SoftReady;
-  if (g_page==COMPASS_PAGE && !g_pendingSplash[0]) {
+  if (g_menu.page==Page::Compass && !g_pendingSplash[0]) {
     g_compassDrawAt = millis();
     const auto next = compassusb::pageView(measurementsPaused());
     // A full GM12864 software frame ties up the shared bus. Leave static
@@ -543,21 +327,17 @@ void draw(bool periodic) {
         next.saved == g_compassFrame.saved) return;
     g_compassFrame = next;
   }
+  if (periodic && g_displayOk && !g_splashVisible && (g_menu.list() || g_menu.confirming())) return;
+  const bool firstFrame=!g_displayOk || g_splashVisible;
   oled.clearBuffer();
-  if (g_pendingSplash[0]) {
-    oled.setFont(u8g2_font_10x20_t_cyrillic);
-    oled.drawUTF8(14, 28, "vabuGEOde");
-    oled.setFont(u8g2_font_6x13_t_cyrillic);
-    oled.drawUTF8(0, 52, g_pendingSplash);
-    g_pendingSplash[0] = 0;
-  } else switch (g_page) {
-    case 0: drawPage1(); break;
-    case 1: drawPage2(); break;
-    case 2: drawPage3(); break;
-    case 3: drawPage4(); break;
-    case HIKE_PAGE: drawHike(); break;
-    case TRACK_PAGE: drawTrack(); break;
-    case COMPASS_PAGE: compasslcd::draw(oled,g_compassFrame); break;
+  g_splashVisible=g_pendingSplash[0]!=0;
+  if (g_splashVisible) {
+    panel::splash(oled,g_pendingSplash);
+    g_pendingSplash[0]=0;
+  } else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
+  else {
+    g_progressAt=millis();
+    panel::draw(oled,g_menu,g_controls.lowerHeldMs(g_progressAt));
   }
   if (lcdBackend.gm) {
     if (!lcdBackend.gmTransfer(software, false)) {
@@ -574,13 +354,12 @@ void draw(bool periodic) {
   }
   sensors::displayTransfer(true, software);
   g_displayOk = true;
+  if (firstFrame && (digitalRead(PIN_BTN_A)==LOW || digitalRead(PIN_BTN_B)==LOW))
+    g_controls.waitForRelease();
 }
 
 void splash(const char* line2) {
-  if (g_page==COMPASS_PAGE) {
-    compassusb::closePage();
-    g_page=H.phase==hike::ACTIVE ? 0 : HIKE_PAGE;
-  }
+  resetMenu();
   // Copy the text because the actual frame may follow the delayed probe.
   strlcpy(g_pendingSplash, line2, sizeof(g_pendingSplash));
   g_screenOn = true;

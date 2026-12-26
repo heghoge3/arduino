@@ -2,19 +2,12 @@
 #include <U8g2lib.h>
 #include <stdio.h>
 #include "compass_page.h"
+#include "lcd_widgets.h"
 
 // One 128 x 64 monochrome framebuffer. No sensor access or persistence here.
 namespace compasslcd {
 inline void centered(U8G2& d, int x, int y, const char* text) {
   d.drawUTF8(x - d.getUTF8Width(text)/2, y, text);
-}
-
-inline void key(U8G2& d, int x, char letter, const char* caption) {
-  d.drawBox(x, 53, 11, 11);
-  d.setDrawColor(0);
-  d.drawGlyph(x+3, 62, letter);
-  d.setDrawColor(1);
-  d.drawUTF8(x+14, 62, caption);
 }
 
 inline void dial(U8G2& d, unsigned bearing) {
@@ -118,12 +111,10 @@ inline void draw(U8G2& d, const compasspage::View& v) {
   if (v.state==State::Bearing) bearing(d,v);
   else if (v.state==State::Collecting) collect(d,v);
   else message(d,v);
-  d.drawHLine(0,50,128);
-  d.setFont(u8g2_font_6x13_t_cyrillic);
   const Action a=v.action(screeninput::Button::A_SHORT);
-  if (a==Action::Start) key(d,0,'A',"Калибровка");
-  if (a==Action::Save) key(d,0,'A',v.saveError ? "Повторить" : "Сохранить");
-  if (a==Action::Retry) key(d,0,'A',"Повторить");
-  key(d,78,'B',v.state==State::Collecting ? "Отмена" : "Дальше");
+  const char* up = a==Action::Start ? "Калибровка" :
+      a==Action::Save ? (v.saveError ? "Повторить" : "Сохранить") :
+      a==Action::Retry ? "Повторить" : "";
+  lcd::footer(d,up,v.state==State::Collecting ? "Отмена" : "Меню");
 }
 }

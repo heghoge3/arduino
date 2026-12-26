@@ -17,23 +17,28 @@ void compass_selectable_without_hike_changes() {
     for (bool power : {false,true}) {
       hike::Menu menu;
       menu.powerAvailable = power;
+      TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_SHORT,phase));
+      TEST_ASSERT_EQUAL(hike::Page::Compass,menu.page);
+      menu.menu(phase);
+      TEST_ASSERT_EQUAL(hike::Page::Compass,menu.item(menu.selected,phase));
+      TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::A_SHORT,phase));
+      TEST_ASSERT_EQUAL(hike::Page::Compass,menu.page);
+      menu.home();
+      menu.input(Button::A_SHORT,phase);
       unsigned compass=0, data=0, pair=0, shutdown=0;
       for (unsigned i=0; i<menu.count(phase); ++i) {
-        const auto a=menu.action(phase);
-        if (a==hike::Menu::COMPASS) {
-          ++compass;
-          TEST_ASSERT_EQUAL(Button::NONE, menu.input(Button::B_SHORT,phase));
-          TEST_ASSERT_FALSE(menu.confirming);
-        }
-        if (a==0) ++data;
-        if (a==4) ++pair;
-        if (a==5) ++shutdown;
-        menu.input(Button::A_SHORT,phase);
+        const auto a=menu.item(menu.selected,phase);
+        if (a==hike::Page::Compass) ++compass;
+        if (a==hike::Page::Home) ++data;
+        if (a==hike::Page::Phone) ++pair;
+        if (a==hike::Page::Power) ++shutdown;
+        TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_SHORT,phase));
+        TEST_ASSERT_FALSE(menu.confirming());
       }
       TEST_ASSERT_EQUAL(1,compass);
       TEST_ASSERT_EQUAL(1,data);
       TEST_ASSERT_EQUAL(1,pair);
-      TEST_ASSERT_EQUAL(power,shutdown);
+      TEST_ASSERT_EQUAL(power && phase!=hike::ERROR,shutdown);
       TEST_ASSERT_EQUAL(0,menu.selected);
     }
   }
@@ -57,19 +62,19 @@ void preview_pause_and_failure_actions() {
   for (auto state : {State::Uncalibrated,State::Bearing,State::Level,State::Field}) {
     view.state=state;
     TEST_ASSERT_TRUE(view.action(Button::A_SHORT)==Action::Start);
-    TEST_ASSERT_TRUE(view.action(Button::B_SHORT)==Action::Next);
+    TEST_ASSERT_TRUE(view.action(Button::B_SHORT)==Action::Menu);
     TEST_ASSERT_TRUE(view.action(Button::B_LONG)==Action::Menu);
     TEST_ASSERT_TRUE(view.action(Button::A_LONG)==Action::None);
   }
   for (auto state : {State::Paused,State::UsbBusy,State::Waiting}) {
     view.state=state;
     TEST_ASSERT_TRUE(view.action(Button::A_SHORT)==Action::None);
-    TEST_ASSERT_TRUE(view.action(Button::B_SHORT)==Action::Next);
+    TEST_ASSERT_TRUE(view.action(Button::B_SHORT)==Action::Menu);
   }
   for (auto state : {State::Timeout,State::Failed,State::Missing,State::Stopped,State::NoAccel}) {
     view.state=state;
     TEST_ASSERT_TRUE(view.action(Button::A_SHORT)==Action::Retry);
-    TEST_ASSERT_TRUE(view.action(Button::B_SHORT)==Action::Next);
+    TEST_ASSERT_TRUE(view.action(Button::B_SHORT)==Action::Menu);
   }
 }
 

@@ -31,6 +31,11 @@ class Controls {
   void hide() { active_ = false; }
   bool active() const { return active_; }
   uint8_t downMask() const { return (a_.down ? 1 : 0) | (b_.down ? 2 : 0); }
+  uint32_t lowerHeldMs(uint32_t now) const {
+    return !suppress_ && b_.raw && b_.down && !b_.longFired ? now-b_.downAt : 0;
+  }
+  // A key can go down while the first LCD frame is being transferred.
+  void waitForRelease() { suppress_=true; releasing_=false; pressed_=false; }
   bool pressed() const { return pressed_; }
   bool held() const { return a_.raw || b_.raw || a_.down || b_.down || suppress_; }
 
@@ -39,13 +44,17 @@ class Controls {
     const Button ea = update(a_, a, now, Button::A_SHORT, Button::A_LONG);
     const Button eb = update(b_, b, now, Button::B_SHORT, Button::B_LONG);
     pressed_ = !actionsBlocked && !suppress_ && ((!aWasDown && a_.down) || (!bWasDown && b_.down));
-    // OTA / shutdown error: wake is allowed, commands are not. Consume the whole
-    // gesture even if exclusive mode ends before the buttons are released.
+    // Two overlapping gestures cannot select an item and confirm it with
+    // an already held key. Keep the real pin mask for diagnostic keytest.
+    if (display_ && active_ && (a || aWasDown) && (b || bWasDown)) {
+      waitForRelease();
+    }
+    // OTA, LCD startup or a changed screen: block the entire gesture even
+    // if the device becomes ready before the buttons are released.
     if (actionsBlocked && (a_.raw || b_.raw || a_.down || b_.down ||
                            ea != Button::NONE || eb != Button::NONE)) {
       if (display_ && (a_.down || b_.down)) show(now);
-      suppress_ = true;
-      releasing_ = false;
+      waitForRelease();
     }
     if (suppress_) {
       if (a || b) releasing_ = false;
@@ -60,9 +69,7 @@ class Controls {
     // A hidden display consumes the whole gesture, including the other button.
     if (display_ && !active_ && (a_.down || b_.down)) {
       show(now);
-      suppress_ = true;
-      releasedAt_ = now;
-      releasing_ = false;
+      waitForRelease();
       return Button::NONE;
     }
     if (active_ && !held() && now - lastActivity_ >= timeout_) hide();
@@ -84,7 +91,7 @@ class Controls {
         key.longFired = false;
       } else if (!key.longFired) return shortEvent;
     }
-    if (key.down && !key.longFired && now - key.downAt >= longPress_) {
+    if (key.raw && key.down && !key.longFired && now - key.downAt >= longPress_) {
       key.longFired = true;
       lastActivity_ = now;
       return longEvent;

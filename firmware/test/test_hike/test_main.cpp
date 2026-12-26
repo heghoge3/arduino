@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <initializer_list>
 #include "hike_state.h"
 #include "hike_menu.h"
 
@@ -84,21 +85,98 @@ void corrupt_metadata_is_not_an_empty_hike() {
   State n;
   TEST_ASSERT_EQUAL(proto::ACK_BAD_ARGS,hike::transition(s,hike::START,s.id,s.revision,9,200,0,n));
 }
+using hike::Page;
 void menu_requires_a_new_hold_and_allows_cancel() {
   hike::Menu menu;
-  TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_LONG,hike::ACTIVE));
-  TEST_ASSERT_FALSE(menu.confirming);
-  menu.input(Button::B_SHORT,hike::ACTIVE);
-  TEST_ASSERT_TRUE(menu.confirming);
-  menu.input(Button::A_SHORT,hike::ACTIVE);
-  TEST_ASSERT_FALSE(menu.confirming);
-  menu.input(Button::B_SHORT,hike::ACTIVE);
-  TEST_ASSERT_EQUAL(Button::HIKE_FINISH,menu.input(Button::B_LONG,hike::ACTIVE));
-  menu.input(Button::B_SHORT,hike::ACTIVE); menu.reset(); // screen timeout / revision changed
-  TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_LONG,hike::ACTIVE));
-  menu.input(Button::A_SHORT,hike::ACTIVE);
-  TEST_ASSERT_EQUAL(Button::HIKE_PAUSE,menu.input(Button::B_SHORT,hike::ACTIVE));
-  TEST_ASSERT_FALSE(menu.confirming);
+  const auto key=[&](Button b){return menu.input(b,hike::ACTIVE);};
+  key(Button::A_SHORT); key(Button::A_SHORT);
+  TEST_ASSERT_EQUAL(Page::Hike,menu.page);
+  TEST_ASSERT_EQUAL(Button::HIKE_PAUSE,key(Button::A_SHORT));
+  key(Button::B_SHORT); // choose finish, no command
+  key(Button::A_SHORT);
+  TEST_ASSERT_EQUAL(Page::Finish,menu.page);
+  TEST_ASSERT_TRUE(menu.confirming());
+  TEST_ASSERT_EQUAL(Button::NONE,key(Button::B_SHORT));
+  key(Button::A_SHORT);
+  TEST_ASSERT_EQUAL(Page::Hike,menu.page);
+  TEST_ASSERT_FALSE(menu.confirming());
+  key(Button::B_SHORT); key(Button::A_SHORT);
+  TEST_ASSERT_EQUAL(Button::HIKE_FINISH,key(Button::B_LONG));
+  TEST_ASSERT_EQUAL(Button::NONE,key(Button::B_LONG));
+  TEST_ASSERT_FALSE(menu.confirming());
+  menu.page=Page::Finish;
+  menu.home(); // timeout / state changed on phone
+  TEST_ASSERT_EQUAL(Button::NONE,key(Button::B_LONG));
+}
+
+void hike_commands_depend_on_phase_and_confirmation() {
+  for (auto phase : {hike::IDLE,hike::ENDED,hike::ERROR,hike::RECOVERY}) {
+    hike::Menu menu;
+    for (int i=0;i<3;++i) TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::A_SHORT,phase));
+    if (phase==hike::ERROR) {
+      TEST_ASSERT_EQUAL(Page::Checks,menu.page);
+      TEST_ASSERT_FALSE(menu.confirming());
+    } else {
+      TEST_ASSERT_TRUE(menu.confirming());
+      TEST_ASSERT_EQUAL(phase==hike::RECOVERY ? Button::HIKE_RESUME : Button::HIKE_START,
+                        menu.input(Button::B_LONG,phase));
+    }
+    menu.page=Page::Finish;
+    TEST_ASSERT_EQUAL(phase==hike::RECOVERY ? Button::HIKE_FINISH : Button::NONE,
+                      menu.input(Button::B_LONG,phase));
+  }
+  hike::Menu m;
+  m.page=Page::Start;
+  TEST_ASSERT_EQUAL(Button::NONE,m.input(Button::B_LONG,hike::ACTIVE));
+  m.page=Page::PowerKeep;
+  TEST_ASSERT_EQUAL(Button::NONE,m.input(Button::B_LONG,hike::ACTIVE));
+  m.powerAvailable=true;
+  m.page=Page::PowerKeep;
+  TEST_ASSERT_EQUAL(Button::POWER_OPEN,m.input(Button::B_LONG,hike::ACTIVE));
+  m.page=Page::PowerEnd;
+  TEST_ASSERT_EQUAL(Button::POWER_FINISH,m.input(Button::B_LONG,hike::RECOVERY));
+}
+
+void short_browsing_cannot_pair_or_finish_and_up_hold_returns_home() {
+  for (auto phase : {hike::IDLE,hike::ACTIVE,hike::ENDED,hike::RECOVERY,hike::ERROR}) {
+    hike::Menu menu;
+    menu.menu(phase);
+    for (int i=0;i<menu.count(phase);++i) {
+      menu.selected=i;
+      const Page item=menu.item(i,phase);
+      TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::A_SHORT,phase));
+      TEST_ASSERT_EQUAL(item,menu.page);
+      if (item==Page::Home) break;
+      for (int j=0;j<5;++j) TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_SHORT,phase));
+      TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::A_LONG,phase));
+      TEST_ASSERT_EQUAL(Page::Home,menu.page);
+      menu.input(Button::A_SHORT,phase);
+    }
+  }
+  hike::Menu menu;
+  menu.page=Page::Phone;
+  TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_SHORT,hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Page::Pair,menu.page);
+  TEST_ASSERT_EQUAL(Button::PAIR,menu.input(Button::B_LONG,hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Page::Phone,menu.page);
+}
+
+void data_pages_return_to_their_section() {
+  for (auto group : {Page::Weather,Page::Path,Page::Gps,Page::Checks}) {
+    hike::Menu m;
+    m.page=group;
+    const unsigned count=group==Page::Checks ? 4 : group==Page::Gps ? 2 : 3;
+    for (unsigned i=0;i<count;++i) {
+      const Page next=m.next();
+      TEST_ASSERT_EQUAL(Button::NONE,m.input(Button::B_SHORT,hike::ACTIVE));
+      TEST_ASSERT_EQUAL(next,m.page);
+      TEST_ASSERT_EQUAL(i+1==count,m.page==group);
+      auto copy=m;
+      copy.input(Button::A_SHORT,hike::ACTIVE);
+      TEST_ASSERT_EQUAL(Page::List,copy.page);
+      TEST_ASSERT_EQUAL(group,copy.item(copy.selected,hike::ACTIVE));
+    }
+  }
 }
 void lifecycle_wire_vectors_and_reject_truncation() {
   const uint8_t command[]={2,0x1c,2,100,0,0,0,7,0,0,0,44,0,0,0};
@@ -119,6 +197,9 @@ int main(int,char**) {
   RUN_TEST(commit_failure_does_not_publish_and_reboot_uses_durable_record);
   RUN_TEST(recent_interruption_preserves_hike_and_requires_trusted_time);
   RUN_TEST(corrupt_metadata_is_not_an_empty_hike);
+  RUN_TEST(hike_commands_depend_on_phase_and_confirmation);
+  RUN_TEST(short_browsing_cannot_pair_or_finish_and_up_hold_returns_home);
+  RUN_TEST(data_pages_return_to_their_section);
   RUN_TEST(menu_requires_a_new_hold_and_allows_cancel);
   RUN_TEST(lifecycle_wire_vectors_and_reject_truncation);
   return UNITY_END();
