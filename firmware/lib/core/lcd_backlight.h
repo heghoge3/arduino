@@ -1,4 +1,5 @@
 #pragma once
+#include <stdint.h>
 
 namespace lcdbacklight {
 
@@ -24,8 +25,11 @@ template<class Output> class Driver {
       if (!output_.prepareOff() || !output_.releaseHold()) return fail();
       held_ = false;
     }
-    if (on != on_ && !output_.write(on)) return fail();
-    on_ = on;
+    if (on != on_) {
+      if (!output_.write(on)) return fail();
+      if (on) enabledAt_ = output_.now();
+      on_ = on;
+    }
     return true;
   }
   bool sleep() {
@@ -35,6 +39,11 @@ template<class Output> class Driver {
     return true;
   }
   bool on() const { return on_; }
+  uint32_t settleRemainingMs(uint32_t interval) const {
+    if (!on_) return 0;
+    const uint32_t elapsed = output_.now() - enabledAt_;
+    return elapsed < interval ? interval - elapsed : 0;
+  }
  private:
   bool fail() {
     output_.write(false); // Best effort; gate-to-source pull-up is still required.
@@ -42,6 +51,7 @@ template<class Output> class Driver {
     return false;
   }
   Output& output_;
+  uint32_t enabledAt_ = 0;
   bool ready_ = false, on_ = false, held_ = false;
 };
 

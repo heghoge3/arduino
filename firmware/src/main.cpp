@@ -1769,11 +1769,11 @@ void reportKeys() {
 
 void printHardware() {
   const auto id = sensors::probeMpuIdentity();
-  const uint8_t mask = sensors::lastDisplayMask();
+  const uint8_t mask = ui::lcdAttempts() ? sensors::lastDisplayMask() : 0;
   Serial.printf("BOARD FW=%u.%u.%u SDA=%d SCL=%d A=%d B=%d\n",
       FW_MAJOR, FW_MINOR, FW_PATCH, PIN_SDA, PIN_SCL, PIN_BTN_A, PIN_BTN_B);
-  Serial.printf("LCD last=%s ACK_3E=%d ACK_3F=%d power_now=%d\n",
-      ui::lastLcdResult(), mask & 1, (mask >> 1) & 1, backlight::on());
+  Serial.printf("LCD last=%s ACK_3E=%d ACK_3F=%d power_now=%d attempts=%u\n",
+      ui::lastLcdResult(), mask & 1, (mask >> 1) & 1, backlight::on(), unsigned(ui::lcdAttempts()));
   Serial.printf("MPU ACK_69=%d WHO_AM_I=", id.ack);
   if (id.read) Serial.printf("0x%02X", id.who);
   else Serial.print("UNREADABLE");
@@ -2123,14 +2123,18 @@ void setup() {
   P.stepDet.resume();
   P.bootCount++;
 
-  loadSettings();
-  applySettings();
-  // Cold start / button wake needs a powered LCD before ANY shared-bus probe.
+  // Start the LCD rail early. Loading settings counts towards the 500 ms POR.
   // Timer, motion and OFF-switch wake leave it unpowered: no night-time flashes.
   const uint64_t displayWakeMask = (1ULL<<PIN_BTN_A) | (1ULL<<PIN_BTN_B);
   const bool displayWake = cold || (wake==ESP_SLEEP_WAKEUP_EXT1 &&
       (esp_sleep_get_ext1_wakeup_status() & displayWakeMask));
-  if(displayWake && backlight::set(true)) delay(LCD_POWER_SETTLE_MS);
+  if (displayWake && powergate::switchOn()) backlight::set(true);
+  loadSettings();
+  applySettings();
+  // Only boot waits before opening the shared bus. All later UI wakes and
+  // retries use millis() so buttons, BLE and the power switch keep working.
+  const uint32_t remaining = backlight::settleRemainingMs();
+  if (remaining) delay(remaining);
   Wire.begin(PIN_SDA,PIN_SCL,100000);
   Wire.setTimeOut(50);
   bool rtcOk = clockx::begin(cold);

@@ -27,7 +27,8 @@ struct LcdBackend {
   bool powered() { return backlight::on(); }
   bool powerOn() { return backlight::set(true); }
   void powerOff() { backlight::set(false); }
-  void settle() { delay(LCD_POWER_SETTLE_MS); }
+  bool settled() { return powered() && !backlight::settleRemainingMs(); }
+  uint32_t now() { return millis(); }
   uint8_t probe() { return sensors::probeDisplay() ? sensors::displayAddress() : 0; }
   bool initialize(uint8_t address) {
     oled.setI2CAddress(address<<1);
@@ -37,15 +38,20 @@ struct LcdBackend {
     return true;
   }
 } lcdBackend;
-lcdpower::Controller<LcdBackend> displayPower(lcdBackend);
+lcdpower::Controller<LcdBackend> displayPower(lcdBackend, LCD_RETRY_MS);
 lcdpower::State lastAttempt = lcdpower::State::Idle;
 bool ensureLcd() {
+  // A shutdown message may reuse a ready display, but must not start a wake.
+  if (!powergate::switchOn() &&
+      (!backlight::on() || displayPower.state() != lcdpower::State::Ready)) return false;
   const bool ready = displayPower.ensureOn();
   lastAttempt = displayPower.state();
   return ready;
 }
 bool g_displayOk = false;
 bool g_screenOn = false;
+// A slider ON while USB keeps the CPU alive can request a splash during POR.
+char g_pendingSplash[64]{};
 screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
 uint8_t g_page = 0;
 constexpr uint8_t HIKE_PAGE = 4;
@@ -335,9 +341,15 @@ Button poll(bool actionsBlocked) {
                                        digitalRead(PIN_BTN_B) == LOW, millis(), actionsBlocked);
   if (g_screenOn != g_controls.active()) {
     g_screenOn = g_controls.active();
-    if (!g_screenOn) displayPower.off();
+    if (!g_screenOn) {
+      g_pendingSplash[0] = 0;
+      if (powergate::switchOn()) displayPower.idle();
+      else displayPower.off();
+    }
     g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false;
     if (g_screenOn) { g_page = H.phase==hike::ACTIVE ? 0 : HIKE_PAGE; draw(); }
+  } else if (g_screenOn && displayPower.probeDue()) {
+    draw(); // Retry without waiting for the 1 Hz redraw or blocking the loop.
   }
   return event;
 }
@@ -419,8 +431,11 @@ void nextPage() {
 
 bool screenActive() { return g_screenOn; }
 
+uint8_t lcdAttempts() { return displayPower.attempts(); }
+
 const char* lastLcdResult() {
   switch (lastAttempt) {
+    case lcdpower::State::Settling: return "SETTLING";
     case lcdpower::State::Ready: return "INIT_OK";
     case lcdpower::State::GateFailed: return "GATE_ERROR";
     case lcdpower::State::NoAddress: return "NO_UNIQUE_ADDR";
@@ -434,7 +449,13 @@ void draw() {
   g_displayOk = ensureLcd();
   if (!g_displayOk) return;
   oled.clearBuffer();
-  switch (g_page) {
+  if (g_pendingSplash[0]) {
+    oled.setFont(u8g2_font_10x20_t_cyrillic);
+    oled.drawUTF8(14, 28, "vabuGEOde");
+    oled.setFont(u8g2_font_6x13_t_cyrillic);
+    oled.drawUTF8(0, 52, g_pendingSplash);
+    g_pendingSplash[0] = 0;
+  } else switch (g_page) {
     case 0: drawPage1(); break;
     case 1: drawPage2(); break;
     case 2: drawPage3(); break;
@@ -447,19 +468,15 @@ void draw() {
 }
 
 void splash(const char* line2) {
-  g_displayOk = ensureLcd();
-  if (!g_displayOk) return;
-  oled.clearBuffer();
-  oled.setFont(u8g2_font_10x20_t_cyrillic);
-  oled.drawUTF8(14, 28, "vabuGEOde");
-  oled.setFont(u8g2_font_6x13_t_cyrillic);
-  oled.drawUTF8(0, 52, line2);
-  oled.sendBuffer();
+  // Copy the text because the actual frame may follow the delayed probe.
+  strlcpy(g_pendingSplash, line2, sizeof(g_pendingSplash));
   g_screenOn = true;
   g_controls.show(millis());
+  draw();
 }
 
 void sleep() {
+  g_pendingSplash[0] = 0;
   displayPower.off(); // No I2C calls to LCD after the supply is removed.
   backlight::sleep(); // Retain HIGH through deep sleep/reset.
   buzzer(false);

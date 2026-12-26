@@ -25,7 +25,7 @@ constexpr uint8_t ADDR_MPU = mpu::Address; // V2: AD0 must be HIGH; 0x68 belongs
 RTC_DATA_ATTR uint8_t g_displayAddress=0;
 uint8_t g_displayMask=0;
 bool detectDisplay() {
-  if (!backlight::on()) return g_displayAddress!=0; // No probe of an unpowered LCD.
+  if (!backlight::on() || backlight::settleRemainingMs()) return g_displayAddress!=0;
   const bool a=i2cProbe(0x3E),b=i2cProbe(0x3F);
   g_displayMask = (a ? 1 : 0) | (b ? 2 : 0);
   g_displayAddress=(a!=b)?(a?0x3E:0x3F):0;
@@ -84,7 +84,8 @@ float mpuTemp() {
 
 void detect() {
   g_pres = Presence{};
-  g_pres.display = detectDisplay();
+  // The UI owns discovery and its delayed retry. Use its last result here.
+  g_pres.display = g_displayAddress != 0;
   g_pres.ina = i2cProbe(ADDR_INA);
   g_pres.mpu = probeMpuIdentity().recognized();
   for (uint8_t a : {(uint8_t)0x76, (uint8_t)0x77}) {
@@ -140,7 +141,8 @@ uint8_t displayAddress() { return g_displayAddress; }
 bool probeDisplay() { g_pres.display=detectDisplay(); return g_pres.display; }
 
 bool i2cProbe(uint8_t addr) {
-  if ((addr==0x3e || addr==0x3f) && !backlight::on()) return false;
+  if ((addr==0x3e || addr==0x3f) &&
+      (!backlight::on() || backlight::settleRemainingMs())) return false;
   Wire.beginTransmission(addr);
   return Wire.endTransmission() == 0;
 }
@@ -148,7 +150,7 @@ bool i2cProbe(uint8_t addr) {
 void begin(bool coldBoot) {
   // Shared I2C is initialized before clockx::begin; do not reset it here.
 #ifdef FAKE_SENSORS
-  g_pres = Presence{true, true, true, true, detectDisplay(), true, 0x76, ADDR_QMC, 0x60};
+  g_pres = Presence{true, true, true, true, g_displayAddress != 0, true, 0x76, ADDR_QMC, 0x60};
   (void)coldBoot;
   return;
 #else
@@ -201,6 +203,9 @@ void rescan() {
   bool hadBme = g_pres.bme && g_pres.bmeIdOk;
   bool hadIna = g_pres.ina;
   bool hadMpu = g_pres.mpu;
+  // Retain the minute health check for an already detected, powered display.
+  // Never bypass the two-attempt limit while waiting for a missing LCD.
+  if (g_pres.display && backlight::on() && !backlight::settleRemainingMs()) probeDisplay();
   detect();
   // Датчик появился (переподключили провод) — запустить заново
   if ((!hadBme && g_pres.bme && g_pres.bmeIdOk) || (!hadIna && g_pres.ina) || (!hadMpu && g_pres.mpu)) begin(false);

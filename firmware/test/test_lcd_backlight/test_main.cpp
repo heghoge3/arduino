@@ -7,6 +7,7 @@ struct Pin {
   bool latch = false, physical = true, held = true, initialized = false;
   bool fault = false, flash = false;
   int onWrites = 0;
+  uint32_t now() { return 0; }
   bool prepareOff() {
     if (fault) return false;
     latch = lcdbacklight::levelFor(false);
@@ -44,7 +45,7 @@ void boot_is_dark_even_with_stale_low_latch() {
   TEST_ASSERT_TRUE(p.initialized);
   TEST_ASSERT_TRUE(p.physical);
   TEST_ASSERT_FALSE(p.flash);
-  TEST_ASSERT_EQUAL(0, p.onWrites); // Missing LCD never requests ON.
+  TEST_ASSERT_EQUAL(0, p.onWrites); // begin alone only prepares OFF.
   TEST_ASSERT_TRUE(d.set(true));
   TEST_ASSERT_FALSE(p.physical);
   TEST_ASSERT_TRUE(d.set(false));
