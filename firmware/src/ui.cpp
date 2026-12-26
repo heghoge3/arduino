@@ -8,6 +8,7 @@
 #include "app.h"
 #include "backlight.h"
 #include "lcd_power.h"
+#include "lcd_bus.h"
 #include "clock.h"
 #include "config.h"
 #include "gps.h"
@@ -21,7 +22,8 @@ namespace ui {
 
 namespace {
 
-// Candidate ST7567 init profile; verify orientation/contrast/offset on GM12864-59N.
+// The full R0 framebuffer is set up by U8g2's constructor. For GM12864
+// use our own init and page transfers, without a second JLX reset.
 U8G2_ST7567_JLX12864_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE);
 struct LcdBackend {
   bool powered() { return backlight::on(); }
@@ -29,8 +31,42 @@ struct LcdBackend {
   void powerOff() { backlight::set(false); }
   bool settled() { return powered() && !backlight::settleRemainingMs(); }
   uint32_t now() { return millis(); }
-  uint8_t probe() { return sensors::probeDisplay() ? sensors::displayAddress() : 0; }
+  uint32_t frames = 0;
+  uint16_t softAcks = 0;
+  bool gm = false;
+  uint8_t probe() {
+    frames = softAcks = 0;
+    gm = false;
+    return sensors::probeDisplay() ? sensors::displayAddress() : 0;
+  }
+  bool nacksOnly() { return sensors::displayNacksOnly(); }
+  bool gmTransfer(bool software, bool init) {
+    if (!settled() || !oled.getBufferPtr() ||
+        oled.getBufferTileWidth() != 16 || oled.getBufferTileHeight() != 8) return false;
+    if (!software) {
+      lcdbus::WireBus bus;
+      return init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr());
+    }
+    if (!powergate::switchOn()) return false;
+    lcdbus::ScopedPins pins;
+    if (!pins.active()) return false;
+    gm12864::SoftwareBus<lcdbus::ScopedPins> bus(pins);
+    const bool ok = init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr());
+    softAcks = bus.addressAcks();
+    return ok;
+  }
+  bool initializeFallback() {
+    gm = true;
+    oled.enableUTF8Print();
+    return gmTransfer(true, true);
+  }
   bool initialize(uint8_t address) {
+    gm = address == gm12864::Address;
+    if (gm) {
+      oled.enableUTF8Print();
+      return gmTransfer(false, true);
+    }
+    // Preserve the previous U8g2 path for a confirmed 0x3e module.
     oled.setI2CAddress(address<<1);
     oled.setBusClock(100000);
     if (!oled.begin()) return false;
@@ -432,11 +468,15 @@ void nextPage() {
 bool screenActive() { return g_screenOn; }
 
 uint8_t lcdAttempts() { return displayPower.attempts(); }
+uint32_t lcdFrames() { return lcdAttempts() ? lcdBackend.frames : 0; }
+uint16_t lcdSoftAcks() { return lcdAttempts() ? lcdBackend.softAcks : 0; }
 
 const char* lastLcdResult() {
   switch (lastAttempt) {
     case lcdpower::State::Settling: return "SETTLING";
     case lcdpower::State::Ready: return "INIT_OK";
+    case lcdpower::State::Unconfirmed: return "TX_UNCONFIRMED";
+    case lcdpower::State::TxFailed: return "TX_ERROR";
     case lcdpower::State::GateFailed: return "GATE_ERROR";
     case lcdpower::State::NoAddress: return "NO_UNIQUE_ADDR";
     case lcdpower::State::InitFailed: return "INIT_ERROR";
@@ -446,8 +486,12 @@ const char* lastLcdResult() {
 
 void draw() {
   if (!g_screenOn) return;
-  g_displayOk = ensureLcd();
-  if (!g_displayOk) return;
+  const bool ready = ensureLcd();
+  const bool unconfirmed = displayPower.state() == lcdpower::State::Unconfirmed;
+  // Keep no-display button handling until the module is actually detected.
+  g_displayOk = ready && !unconfirmed;
+  if (!ready) return;
+  if (unconfirmed && g_page == HIKE_PAGE) g_page = 0;
   oled.clearBuffer();
   if (g_pendingSplash[0]) {
     oled.setFont(u8g2_font_10x20_t_cyrillic);
@@ -463,8 +507,17 @@ void draw() {
     case HIKE_PAGE: drawHike(); break;
     case TRACK_PAGE: drawTrack(); break;
   }
-  oled.sendBuffer();
-  // Supply was enabled and controller initialized before the first LCD command.
+  if (lcdBackend.gm) {
+    if (!lcdBackend.gmTransfer(unconfirmed, false)) {
+      g_displayOk = false;
+      displayPower.txFailed();
+      lastAttempt = displayPower.state();
+      return;
+    }
+    ++lcdBackend.frames;
+  } else {
+    oled.sendBuffer();
+  }
 }
 
 void splash(const char* line2) {

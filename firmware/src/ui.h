@@ -36,6 +36,8 @@ void nextPage();
 bool screenActive();
 const char* lastLcdResult();
 uint8_t lcdAttempts();
+uint32_t lcdFrames();
+uint16_t lcdSoftAcks();
 // Перерисовать экран (раз в секунду, если включён)
 void draw();
 void splash(const char* line2);

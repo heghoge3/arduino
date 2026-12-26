@@ -1772,8 +1772,9 @@ void printHardware() {
   const uint8_t mask = ui::lcdAttempts() ? sensors::lastDisplayMask() : 0;
   Serial.printf("BOARD FW=%u.%u.%u SDA=%d SCL=%d A=%d B=%d\n",
       FW_MAJOR, FW_MINOR, FW_PATCH, PIN_SDA, PIN_SCL, PIN_BTN_A, PIN_BTN_B);
-  Serial.printf("LCD last=%s ACK_3E=%d ACK_3F=%d power_now=%d attempts=%u\n",
-      ui::lastLcdResult(), mask & 1, (mask >> 1) & 1, backlight::on(), unsigned(ui::lcdAttempts()));
+  Serial.printf("LCD last=%s ACK_3E=%d ACK_3F=%d power_now=%d attempts=%u frames_tx=%lu soft_addr_ack=%u\n",
+      ui::lastLcdResult(), mask & 1, (mask >> 1) & 1, backlight::on(), unsigned(ui::lcdAttempts()),
+      static_cast<unsigned long>(ui::lcdFrames()), unsigned(ui::lcdSoftAcks()));
   Serial.printf("MPU ACK_69=%d WHO_AM_I=", id.ack);
   if (id.read) Serial.printf("0x%02X", id.who);
   else Serial.print("UNREADABLE");

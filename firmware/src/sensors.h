@@ -72,6 +72,7 @@ float seaLevel();
 
 bool i2cProbe(uint8_t addr);
 mpu::Identity probeMpuIdentity();
+bool displayNacksOnly(); // Both LCD address probes returned Wire status 2.
 uint8_t lastDisplayMask(); // Last powered probe, bit 0 = 0x3e, bit 1 = 0x3f.
 bool probeDisplay(); // Only probes while the LCD supply is logically ON.
 uint8_t displayAddress(); // 0 when absent or ambiguous (both 0x3E and 0x3F respond)

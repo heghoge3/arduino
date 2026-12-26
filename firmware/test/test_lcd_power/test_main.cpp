@@ -26,6 +26,13 @@ struct Board {
     events += 'Q';
     return address;
   }
+  bool nacks = false;
+  bool nacksOnly() { return nacks; }
+  bool initializeFallback() {
+    if (!settled()) unsafe = true;
+    events += 'F';
+    return initOk;
+  }
   bool initialize(uint8_t a) {
     if (!settled()) unsafe = true;
     events += 'I';
@@ -177,6 +184,53 @@ void failed_init_shuts_supply_down() {
   TEST_ASSERT_EQUAL_STRING("PQIO", b.events.c_str());
 }
 
+void only_two_clean_nack_pairs_allow_unconfirmed_tx() {
+  for (unsigned mask = 0; mask < 4; ++mask) {
+    Board b;
+    b.address = 0;
+    b.nacks = mask & 1;
+    b.lcd.ensureOn();
+    b.ms = 500;
+    TEST_ASSERT_FALSE(b.lcd.ensureOn());
+    b.nacks = mask & 2;
+    b.ms = 3499;
+    TEST_ASSERT_FALSE(b.lcd.ensureOn());
+    b.ms = 3500;
+    TEST_ASSERT_EQUAL(mask == 3, b.lcd.ensureOn());
+    b.ms = 8000;
+    TEST_ASSERT_EQUAL(mask == 3, b.lcd.ensureOn());
+    TEST_ASSERT_TRUE(b.lcd.state() == (mask == 3 ? lcdpower::State::Unconfirmed : lcdpower::State::NoAddress));
+    TEST_ASSERT_EQUAL_STRING(mask == 3 ? "PQQF" : "PQQ", b.events.c_str());
+    TEST_ASSERT_FALSE(b.unsafe);
+    b.lcd.idle();
+    TEST_ASSERT_TRUE(b.powered());
+    b.address = 0x3f;
+    TEST_ASSERT_TRUE(b.lcd.ensureOn());
+    TEST_ASSERT_TRUE(b.lcd.state() == lcdpower::State::Ready);
+    b.lcd.off();
+    TEST_ASSERT_FALSE(b.powered());
+  }
+}
+
+void software_failure_stops_until_next_wake() {
+  for (bool frame : {false, true}) {
+    Board b;
+    b.address = 0;
+    b.nacks = true;
+    b.initOk = frame;
+    b.lcd.ensureOn();
+    b.ms = 500; b.lcd.ensureOn();
+    b.ms = 3500;
+    TEST_ASSERT_EQUAL(frame, b.lcd.ensureOn());
+    if (frame) b.lcd.txFailed();
+    b.ms = 10000;
+    TEST_ASSERT_FALSE(b.lcd.ensureOn());
+    TEST_ASSERT_TRUE(b.lcd.state() == lcdpower::State::TxFailed);
+    TEST_ASSERT_FALSE(b.powered());
+    TEST_ASSERT_EQUAL_STRING("PQQFO", b.events.c_str());
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(boot_uses_existing_power_and_waits_once);
@@ -188,5 +242,7 @@ int main() {
   RUN_TEST(retry_and_settle_survive_millis_wrap);
   RUN_TEST(failed_gate_never_probes_or_initializes);
   RUN_TEST(failed_init_shuts_supply_down);
+  RUN_TEST(only_two_clean_nack_pairs_allow_unconfirmed_tx);
+  RUN_TEST(software_failure_stops_until_next_wake);
   return UNITY_END();
 }

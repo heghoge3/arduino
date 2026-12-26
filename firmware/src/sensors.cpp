@@ -24,9 +24,18 @@ constexpr uint8_t ADDR_MPU = mpu::Address; // V2: AD0 must be HIGH; 0x68 belongs
 // absence; a visible-screen request always performs a fresh powered probe.
 RTC_DATA_ATTR uint8_t g_displayAddress=0;
 uint8_t g_displayMask=0;
+bool g_displayNacksOnly=false;
+uint8_t probeStatus(uint8_t addr) {
+  Wire.beginTransmission(addr);
+  return Wire.endTransmission();
+}
 bool detectDisplay() {
+  g_displayNacksOnly=false;
   if (!backlight::on() || backlight::settleRemainingMs()) return g_displayAddress!=0;
-  const bool a=i2cProbe(0x3E),b=i2cProbe(0x3F);
+  const uint8_t left=probeStatus(0x3e), right=probeStatus(0x3f);
+  // Arduino-ESP32 Wire: 2 = address NACK, 4/5 = error or timeout.
+  g_displayNacksOnly = left == 2 && right == 2;
+  const bool a=left==0, b=right==0;
   g_displayMask = (a ? 1 : 0) | (b ? 2 : 0);
   g_displayAddress=(a!=b)?(a?0x3E:0x3F):0;
   return g_displayAddress!=0;
@@ -136,6 +145,7 @@ mpu::Identity probeMpuIdentity() {
   return mpu::identify(bus);
 }
 
+bool displayNacksOnly() { return g_displayNacksOnly; }
 uint8_t lastDisplayMask() { return g_displayMask; }
 uint8_t displayAddress() { return g_displayAddress; }
 bool probeDisplay() { g_pres.display=detectDisplay(); return g_pres.display; }
@@ -143,8 +153,7 @@ bool probeDisplay() { g_pres.display=detectDisplay(); return g_pres.display; }
 bool i2cProbe(uint8_t addr) {
   if ((addr==0x3e || addr==0x3f) &&
       (!backlight::on() || backlight::settleRemainingMs())) return false;
-  Wire.beginTransmission(addr);
-  return Wire.endTransmission() == 0;
+  return probeStatus(addr) == 0;
 }
 
 void begin(bool coldBoot) {
