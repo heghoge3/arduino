@@ -28,7 +28,7 @@ struct Board {
   }
   bool nacks = false;
   bool nacksOnly() { return nacks; }
-  bool initializeFallback() {
+  bool initializeSoft() {
     if (!settled()) unsafe = true;
     events += 'F';
     return initOk;
@@ -84,40 +84,42 @@ void retry_finds_slow_display_without_power_cycle() {
   TEST_ASSERT_FALSE(b.unsafe);
 }
 
-void missing_display_stays_powered_after_ui_timeout_until_shutdown() {
+void no_address_shuts_down_after_ui_timeout() {
   Board b;
   b.address = 0; // no unique address, including two ACKs
   for (b.ms = 0; b.ms <= SCREEN_ON_MS; b.ms += 500) b.lcd.ensureOn();
   TEST_ASSERT_EQUAL_STRING("PQQ", b.events.c_str());
   TEST_ASSERT_EQUAL_UINT8(2, b.lcd.attempts());
   TEST_ASSERT_FALSE(b.lcd.probeDue());
-  b.lcd.idle();
+  b.lcd.off();
   b.ms = 60000;
-  TEST_ASSERT_TRUE(b.powered());
+  TEST_ASSERT_FALSE(b.powered());
   TEST_ASSERT_FALSE(b.lcd.probeDue());
   b.lcd.off();
   TEST_ASSERT_FALSE(b.powered());
   TEST_ASSERT_EQUAL_STRING("PQQO", b.events.c_str());
 }
 
-void next_wake_can_retry_without_restarting_the_supply() {
+void next_wake_probes_again_after_new_settle() {
   Board b;
   b.address = 0;
   b.powerOn();
   b.ms = 500; b.lcd.ensureOn();
   b.ms = 3500; b.lcd.ensureOn();
-  b.ms = SCREEN_ON_MS; b.lcd.idle();
+  b.ms = SCREEN_ON_MS; b.lcd.off();
   b.address = 0x3e;
+  TEST_ASSERT_FALSE(b.lcd.ensureOn());
+  b.ms += LCD_POWER_SETTLE_MS;
   TEST_ASSERT_TRUE(b.lcd.ensureOn());
   TEST_ASSERT_EQUAL_UINT8(1, b.lcd.attempts());
-  TEST_ASSERT_EQUAL_STRING("PQQQI", b.events.c_str());
+  TEST_ASSERT_EQUAL_STRING("PQQOPQI", b.events.c_str());
 }
 
 void healthy_display_sleeps_and_reinitializes_after_idle_or_reset() {
   Board b;
   b.lcd.ensureOn();
   b.ms = 500; b.lcd.ensureOn();
-  b.ms = SCREEN_ON_MS; b.lcd.idle();
+  b.ms = SCREEN_ON_MS; b.lcd.off();
   TEST_ASSERT_FALSE(b.powered());
   TEST_ASSERT_FALSE(b.lcd.ensureOn());
   b.ms += 500;
@@ -184,32 +186,38 @@ void failed_init_shuts_supply_down() {
   TEST_ASSERT_EQUAL_STRING("PQIO", b.events.c_str());
 }
 
-void only_two_clean_nack_pairs_allow_unconfirmed_tx() {
-  for (unsigned mask = 0; mask < 4; ++mask) {
-    Board b;
-    b.address = 0;
-    b.nacks = mask & 1;
-    b.lcd.ensureOn();
-    b.ms = 500;
+void clean_nack_pair_starts_soft_immediately_and_sleeps() {
+  Board b;
+  b.address = 0;
+  b.nacks = true;
+  for (unsigned wake = 0; wake < 2; ++wake) {
     TEST_ASSERT_FALSE(b.lcd.ensureOn());
-    b.nacks = mask & 2;
-    b.ms = 3499;
-    TEST_ASSERT_FALSE(b.lcd.ensureOn());
-    b.ms = 3500;
-    TEST_ASSERT_EQUAL(mask == 3, b.lcd.ensureOn());
-    b.ms = 8000;
-    TEST_ASSERT_EQUAL(mask == 3, b.lcd.ensureOn());
-    TEST_ASSERT_TRUE(b.lcd.state() == (mask == 3 ? lcdpower::State::Unconfirmed : lcdpower::State::NoAddress));
-    TEST_ASSERT_EQUAL_STRING(mask == 3 ? "PQQF" : "PQQ", b.events.c_str());
-    TEST_ASSERT_FALSE(b.unsafe);
-    b.lcd.idle();
-    TEST_ASSERT_TRUE(b.powered());
-    b.address = 0x3f;
+    b.ms += LCD_POWER_SETTLE_MS;
     TEST_ASSERT_TRUE(b.lcd.ensureOn());
-    TEST_ASSERT_TRUE(b.lcd.state() == lcdpower::State::Ready);
+    TEST_ASSERT_TRUE(b.lcd.state() == lcdpower::State::SoftReady);
+    TEST_ASSERT_EQUAL(1, b.lcd.attempts());
+    b.ms += LCD_RETRY_MS;
+    TEST_ASSERT_FALSE(b.lcd.probeDue());
+    TEST_ASSERT_TRUE(b.lcd.ensureOn());
     b.lcd.off();
     TEST_ASSERT_FALSE(b.powered());
   }
+  TEST_ASSERT_EQUAL_STRING("PQFOPQFO", b.events.c_str());
+  TEST_ASSERT_FALSE(b.unsafe);
+}
+
+void ambiguous_or_timeout_blocks_soft_even_if_retry_nacks() {
+  Board b;
+  b.address = 0;
+  b.lcd.ensureOn();
+  b.ms = 500;
+  TEST_ASSERT_FALSE(b.lcd.ensureOn());
+  b.nacks = true;
+  b.ms = 3500;
+  TEST_ASSERT_FALSE(b.lcd.ensureOn());
+  TEST_ASSERT_TRUE(b.lcd.state() == lcdpower::State::NoAddress);
+  TEST_ASSERT_FALSE(b.lcd.probeDue());
+  TEST_ASSERT_EQUAL_STRING("PQQ", b.events.c_str());
 }
 
 void software_failure_stops_until_next_wake() {
@@ -219,15 +227,14 @@ void software_failure_stops_until_next_wake() {
     b.nacks = true;
     b.initOk = frame;
     b.lcd.ensureOn();
-    b.ms = 500; b.lcd.ensureOn();
-    b.ms = 3500;
+    b.ms = 500;
     TEST_ASSERT_EQUAL(frame, b.lcd.ensureOn());
     if (frame) b.lcd.txFailed();
     b.ms = 10000;
     TEST_ASSERT_FALSE(b.lcd.ensureOn());
     TEST_ASSERT_TRUE(b.lcd.state() == lcdpower::State::TxFailed);
     TEST_ASSERT_FALSE(b.powered());
-    TEST_ASSERT_EQUAL_STRING("PQQFO", b.events.c_str());
+    TEST_ASSERT_EQUAL_STRING("PQFO", b.events.c_str());
   }
 }
 
@@ -235,14 +242,15 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(boot_uses_existing_power_and_waits_once);
   RUN_TEST(retry_finds_slow_display_without_power_cycle);
-  RUN_TEST(missing_display_stays_powered_after_ui_timeout_until_shutdown);
-  RUN_TEST(next_wake_can_retry_without_restarting_the_supply);
+  RUN_TEST(no_address_shuts_down_after_ui_timeout);
+  RUN_TEST(next_wake_probes_again_after_new_settle);
   RUN_TEST(healthy_display_sleeps_and_reinitializes_after_idle_or_reset);
   RUN_TEST(shutdown_cancels_pending_settle_and_retry);
   RUN_TEST(retry_and_settle_survive_millis_wrap);
   RUN_TEST(failed_gate_never_probes_or_initializes);
   RUN_TEST(failed_init_shuts_supply_down);
-  RUN_TEST(only_two_clean_nack_pairs_allow_unconfirmed_tx);
+  RUN_TEST(clean_nack_pair_starts_soft_immediately_and_sleeps);
+  RUN_TEST(ambiguous_or_timeout_blocks_soft_even_if_retry_nacks);
   RUN_TEST(software_failure_stops_until_next_wake);
   return UNITY_END();
 }

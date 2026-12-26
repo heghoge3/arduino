@@ -1,8 +1,8 @@
-// Датчики на общей шине I²C: BME280, INA219, MPU6050, компас (только наличие), LCD ST7567 (наличие по I2C, тип не подтверждается ACK).
+// Датчики на общей шине I²C: BME280, INA219, MPU6050, компас (только наличие), LCD ST7567 (ACK или программная передача кадра).
 // В сборке FAKE_SENSORS все значения эмулируются — для платы без датчиков.
 #pragma once
 #include <stdint.h>
-#include "mpu_identity.h"
+#include "mpu_accel.h"
 
 namespace sensors {
 
@@ -21,9 +21,17 @@ struct Power {
   float voltage;
   float currentMa;   // плюс — разряд
   uint8_t pct;
-  // Около нуля бывает при USB-питании без аккумулятора или обрыве измерительной цепи.
-  // Это неизвестный заряд, а не разряженная батарея; источник питания так не определяем.
-  bool batteryKnown() const { return ok && voltage >= 0.5f && voltage <= 6.0f; }
+  bool usbUncertain;
+  // An open input on the prototype floated around 1.5–1.7 V on ESP USB.
+  // Keep the raw measurement, and do not infer battery presence or allow OTA.
+  void checkUsbInput(bool usbHost) {
+    usbUncertain = ok && usbHost && voltage >= 0.5f && voltage < 2.0f &&
+                   currentMa >= -1.0f && currentMa <= 1.0f;
+  }
+  bool batteryKnown() const { return ok && !usbUncertain && voltage >= 0.5f && voltage <= 6.0f; }
+  uint16_t reportedMv() const {
+    return batteryKnown() ? uint16_t(voltage * 1000.0f + 0.5f) : 0;
+  }
   uint8_t controlPercent() const { return batteryKnown() ? pct : 100; }
 };
 
@@ -72,6 +80,9 @@ float seaLevel();
 
 bool i2cProbe(uint8_t addr);
 mpu::Identity probeMpuIdentity();
+const mpu::Accel72& accel72();
+void displayTransfer(bool ok, bool software);
+bool softDisplay();
 bool displayNacksOnly(); // Both LCD address probes returned Wire status 2.
 uint8_t lastDisplayMask(); // Last powered probe, bit 0 = 0x3e, bit 1 = 0x3f.
 bool probeDisplay(); // Only probes while the LCD supply is logically ON.

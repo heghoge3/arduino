@@ -153,8 +153,9 @@ void begin(){
   cache.release==release&&cache.crc==crc32(reinterpret_cast<uint8_t*>(&cache),sizeof(cache)-4);
  if(cached){currentSize=cache.size;memcpy(currentHash,cache.hash,32);healthyBoot=true;transfer.phase=VALID;}
  bootFault=bootFault||!ok||(!cached&&!imageInfo());
- if(prefs.isKey("tx")&&prefs.getBytesLength("tx")!=sizeof(transaction))bootFault=true;
- if(prefs.getBytesLength("tx")==sizeof(transaction)){
+ // A fresh USB installation has no pending OTA transaction.
+ if(ok && prefs.isKey("tx")){
+  if(prefs.getBytesLength("tx")!=sizeof(transaction)){bootFault=true;return;}
   Transaction t{};Manifest m;
   if(prefs.getBytes("tx",&t,sizeof(t))==sizeof(t)&&t.crc==crc32(reinterpret_cast<uint8_t*>(&t),sizeof(t)-4)&&m.parse(t.manifest,MANIFEST)&&verifySignature(m)){
    transaction=t;transfer.operation=t.op;transfer.manifest=m;

@@ -47,7 +47,7 @@ struct LcdBackend {
       lcdbus::WireBus bus;
       return init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr());
     }
-    if (!powergate::switchOn()) return false;
+    if (init && !powergate::switchOn()) return false;
     lcdbus::ScopedPins pins;
     if (!pins.active()) return false;
     gm12864::SoftwareBus<lcdbus::ScopedPins> bus(pins);
@@ -55,7 +55,7 @@ struct LcdBackend {
     softAcks = bus.addressAcks();
     return ok;
   }
-  bool initializeFallback() {
+  bool initializeSoft() {
     gm = true;
     oled.enableUTF8Print();
     return gmTransfer(true, true);
@@ -78,10 +78,13 @@ lcdpower::Controller<LcdBackend> displayPower(lcdBackend, LCD_RETRY_MS);
 lcdpower::State lastAttempt = lcdpower::State::Idle;
 bool ensureLcd() {
   // A shutdown message may reuse a ready display, but must not start a wake.
-  if (!powergate::switchOn() &&
-      (!backlight::on() || displayPower.state() != lcdpower::State::Ready)) return false;
+  const auto previous = displayPower.state();
+  if (!powergate::switchOn() && (!backlight::on() ||
+      (previous != lcdpower::State::Ready && previous != lcdpower::State::SoftReady))) return false;
   const bool ready = displayPower.ensureOn();
   lastAttempt = displayPower.state();
+  if (!ready && lastAttempt != lcdpower::State::Settling)
+    sensors::displayTransfer(false, false);
   return ready;
 }
 bool g_displayOk = false;
@@ -379,8 +382,8 @@ Button poll(bool actionsBlocked) {
     g_screenOn = g_controls.active();
     if (!g_screenOn) {
       g_pendingSplash[0] = 0;
-      if (powergate::switchOn()) displayPower.idle();
-      else displayPower.off();
+      g_displayOk = false;
+      displayPower.off();
     }
     g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false;
     if (g_screenOn) { g_page = H.phase==hike::ACTIVE ? 0 : HIKE_PAGE; draw(); }
@@ -475,7 +478,7 @@ const char* lastLcdResult() {
   switch (lastAttempt) {
     case lcdpower::State::Settling: return "SETTLING";
     case lcdpower::State::Ready: return "INIT_OK";
-    case lcdpower::State::Unconfirmed: return "TX_UNCONFIRMED";
+    case lcdpower::State::SoftReady: return "SOFT_OK";
     case lcdpower::State::TxFailed: return "TX_ERROR";
     case lcdpower::State::GateFailed: return "GATE_ERROR";
     case lcdpower::State::NoAddress: return "NO_UNIQUE_ADDR";
@@ -486,12 +489,8 @@ const char* lastLcdResult() {
 
 void draw() {
   if (!g_screenOn) return;
-  const bool ready = ensureLcd();
-  const bool unconfirmed = displayPower.state() == lcdpower::State::Unconfirmed;
-  // Keep no-display button handling until the module is actually detected.
-  g_displayOk = ready && !unconfirmed;
-  if (!ready) return;
-  if (unconfirmed && g_page == HIKE_PAGE) g_page = 0;
+  if (!ensureLcd()) { g_displayOk = false; return; }
+  const bool software = displayPower.state() == lcdpower::State::SoftReady;
   oled.clearBuffer();
   if (g_pendingSplash[0]) {
     oled.setFont(u8g2_font_10x20_t_cyrillic);
@@ -508,7 +507,8 @@ void draw() {
     case TRACK_PAGE: drawTrack(); break;
   }
   if (lcdBackend.gm) {
-    if (!lcdBackend.gmTransfer(unconfirmed, false)) {
+    if (!lcdBackend.gmTransfer(software, false)) {
+      sensors::displayTransfer(false, software);
       g_displayOk = false;
       displayPower.txFailed();
       lastAttempt = displayPower.state();
@@ -518,6 +518,8 @@ void draw() {
   } else {
     oled.sendBuffer();
   }
+  sensors::displayTransfer(true, software);
+  g_displayOk = true;
 }
 
 void splash(const char* line2) {

@@ -22,7 +22,7 @@ int main() {
   assert(gps.wanted(false, false, 100));
   assert(!gps.wanted(false, false, 600000));
   puts("PASS: manual GPS survives camp policy, expires across millis wrap and respects critical battery");
-  sensors::Power p{true, 0.0f, 0.0f, 0};
+  sensors::Power p{true, 0.0f, 0.0f, 0, false};
   logic::PowerLogic policy;
   assert(!p.batteryKnown());
   assert(policy.update(1, p.controlPercent(), 0) == logic::CAMP);
@@ -31,15 +31,35 @@ int main() {
   assert(!policy.low());
   puts("PASS: zero battery input does not disable movement/GPS or trigger battery alerts");
 
-  p.voltage = 3.3f;
+  p.voltage = 1.66f;
+  p.checkUsbInput(true);
+  assert(p.usbUncertain && !p.batteryKnown() && p.reportedMv() == 0);
+  assert(policy.update(3, p.controlPercent(), 12) == logic::MOVING);
+  p.checkUsbInput(false);
+  assert(p.batteryKnown() && p.reportedMv() == 1660);
+  assert(policy.update(4, p.controlPercent(), 12) == logic::CRITICAL);
+  p.currentMa = 4.0f;
+  p.checkUsbInput(true);
+  assert(!p.usbUncertain && p.batteryKnown());
+  p.currentMa = -5.0f;
+  p.checkUsbInput(true);
   assert(p.batteryKnown());
-  assert(policy.update(3, p.controlPercent(), 12) == logic::CRITICAL);
+  p.currentMa = 0;
+  p.voltage = 2.0f;
+  p.checkUsbInput(true);
+  assert(p.batteryKnown() && p.reportedMv() == 2000);
+  puts("PASS: floating input requires USB host, sub-2V and near-zero current");
+
+  p.voltage = 3.3f;
+  p.checkUsbInput(true);
+  assert(p.batteryKnown());
+  assert(policy.update(5, p.controlPercent(), 12) == logic::CRITICAL);
   assert(!policy.gpsContinuous(logic::GPS_ALWAYS));
   puts("PASS: a real depleted battery still triggers protection");
 
   p.voltage = NAN;
   assert(!p.batteryKnown());
-  assert(policy.update(4, p.controlPercent(), 12) == logic::MOVING);
+  assert(policy.update(6, p.controlPercent(), 12) == logic::MOVING);
   p.voltage = 4.0f;
   p.ok = false;
   assert(!p.batteryKnown());

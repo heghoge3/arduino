@@ -22,7 +22,8 @@ constexpr uint8_t ADDR_INA = 0x40;
 constexpr uint8_t ADDR_MPU = mpu::Address; // V2: AD0 must be HIGH; 0x68 belongs exclusively to DS3231.
 // Last known discovery survives timer/motion deep sleep. OFF is not evidence of
 // absence; a visible-screen request always performs a fresh powered probe.
-RTC_DATA_ATTR uint8_t g_displayAddress=0;
+RTC_DATA_ATTR uint8_t g_displayAddress=0; // Actual ACK only.
+RTC_DATA_ATTR bool g_softDisplay=false;    // Completed a write-only frame.
 uint8_t g_displayMask=0;
 bool g_displayNacksOnly=false;
 uint8_t probeStatus(uint8_t addr) {
@@ -55,6 +56,43 @@ bool g_calibrating = false;
 uint32_t g_calStarted = 0, g_headingAt = 0;
 float g_heading = NAN;
 bool g_gyroRunning=false;
+mpu::Accel72 g_accel72;
+struct MpuBus {
+  void wait() { delay(10); }
+  void waitMs(unsigned ms) { delay(ms); }
+  bool probe(uint8_t addr) { return i2cProbe(addr); }
+  bool select(uint8_t reg, bool stop, uint8_t count) {
+    Wire.beginTransmission(ADDR_MPU);
+    Wire.write(reg);
+    if (Wire.endTransmission(stop) != 0) return false;
+    if (stop) delay(1);
+    return Wire.requestFrom(ADDR_MPU, count) == count;
+  }
+  bool read(uint8_t addr, uint8_t r, bool stop, uint8_t& result) {
+    if (addr != ADDR_MPU || !select(r, stop, 1)) return false;
+    const int value = Wire.read();
+    if (value < 0) return false;
+    result = uint8_t(value);
+    return true;
+  }
+  bool reg(uint8_t r, uint8_t& value) { return read(ADDR_MPU, r, false, value); }
+  bool setPower(uint8_t value) {
+    Wire.beginTransmission(ADDR_MPU);
+    Wire.write(0x6b);
+    Wire.write(value);
+    return Wire.endTransmission() == 0;
+  }
+  bool axes(mpu::Axes& a) {
+    if (!select(0x3b, false, 6)) return false;
+    auto axis = []() -> int16_t {
+      const uint8_t hi = Wire.read();
+      const uint8_t lo = Wire.read();
+      return int16_t((uint16_t(hi) << 8) | lo);
+    };
+    a = {axis(), axis(), axis()};
+    return true;
+  }
+} mpuBus;
 
 uint8_t readReg(uint8_t addr, uint8_t reg) {
   Wire.beginTransmission(addr);
@@ -94,9 +132,15 @@ float mpuTemp() {
 void detect() {
   g_pres = Presence{};
   // The UI owns discovery and its delayed retry. Use its last result here.
-  g_pres.display = g_displayAddress != 0;
+  g_pres.display = g_displayAddress != 0 || g_softDisplay;
   g_pres.ina = i2cProbe(ADDR_INA);
-  g_pres.mpu = probeMpuIdentity().recognized();
+  const auto id = probeMpuIdentity();
+  if (id.candidate72() && g_accel72.ready()) {
+    // A minute check during a hike must not require the board to be at rest.
+    g_pres.mpu = g_accel72.recheck(mpuBus);
+  } else {
+    g_pres.mpu = g_accel72.begin(mpuBus, id) || id.recognized();
+  }
   for (uint8_t a : {(uint8_t)0x76, (uint8_t)0x77}) {
     if (i2cProbe(a)) {
       g_pres.bme = true;
@@ -127,28 +171,27 @@ float fakeTemp() {
 }  // namespace
 
 mpu::Identity probeMpuIdentity() {
-  struct Bus {
-    void wait() { delay(10); }
-    bool probe(uint8_t addr) { return i2cProbe(addr); }
-    bool read(uint8_t addr, uint8_t reg, bool stop, uint8_t& result) {
-      Wire.beginTransmission(addr);
-      Wire.write(reg);
-      if (Wire.endTransmission(stop) != 0) return false;
-      if (stop) delay(1);
-      if (Wire.requestFrom(addr, (uint8_t)1) != 1) return false;
-      const int value = Wire.read();
-      if (value < 0) return false;
-      result = (uint8_t)value;
-      return true;
-    }
-  } bus;
-  return mpu::identify(bus);
+  return mpu::identify(mpuBus);
 }
+
+const mpu::Accel72& accel72() { return g_accel72; }
 
 bool displayNacksOnly() { return g_displayNacksOnly; }
 uint8_t lastDisplayMask() { return g_displayMask; }
 uint8_t displayAddress() { return g_displayAddress; }
-bool probeDisplay() { g_pres.display=detectDisplay(); return g_pres.display; }
+bool probeDisplay() {
+  g_softDisplay = false;
+  g_pres.display = detectDisplay();
+  return g_pres.display;
+}
+
+void displayTransfer(bool ok, bool software) {
+  if (!ok) g_displayAddress = 0;
+  g_softDisplay = ok && software;
+  g_pres.display = ok;
+}
+
+bool softDisplay() { return g_softDisplay; }
 
 bool i2cProbe(uint8_t addr) {
   if ((addr==0x3e || addr==0x3f) &&
@@ -159,7 +202,7 @@ bool i2cProbe(uint8_t addr) {
 void begin(bool coldBoot) {
   // Shared I2C is initialized before clockx::begin; do not reset it here.
 #ifdef FAKE_SENSORS
-  g_pres = Presence{true, true, true, true, g_displayAddress != 0, true, 0x76, ADDR_QMC, 0x60};
+  g_pres = Presence{true, true, true, true, g_displayAddress != 0 || g_softDisplay, true, 0x76, ADDR_QMC, 0x60};
   (void)coldBoot;
   return;
 #else
@@ -170,7 +213,7 @@ void begin(bool coldBoot) {
                     Adafruit_BME280::SAMPLING_X1, Adafruit_BME280::FILTER_OFF);
   }
   if (g_pres.ina && ina.begin(&Wire)) ina.setCalibration_16V_400mA();
-  if (g_pres.mpu) mpuInit();
+  if (g_pres.mpu && !g_accel72.ready()) mpuInit();
   if (g_pres.compass && g_pres.compassAddr == ADDR_QMC) {
     // Компас пока не используется (счисление по шагам — следующий этап): держим в standby
     writeReg(ADDR_QMC, 0x0B, 0x01);
@@ -194,7 +237,10 @@ const Presence& presence() { return g_pres; }
 
 void pauseMeasurements() {
 #ifndef FAKE_SENSORS
-  if (g_pres.mpu) {
+  if (g_accel72.ready()) {
+    g_accel72.stop(mpuBus);
+    g_pres.mpu = false;
+  } else if (g_pres.mpu) {
     writeReg(ADDR_MPU, 0x38, 0x00);
     writeReg(ADDR_MPU, 0x6B, 0x40);
   }
@@ -211,13 +257,14 @@ void rescan() {
 #ifndef FAKE_SENSORS
   bool hadBme = g_pres.bme && g_pres.bmeIdOk;
   bool hadIna = g_pres.ina;
-  bool hadMpu = g_pres.mpu;
-  // Retain the minute health check for an already detected, powered display.
-  // Never bypass the two-attempt limit while waiting for a missing LCD.
-  if (g_pres.display && backlight::on() && !backlight::settleRemainingMs()) probeDisplay();
+  const bool hadFullMpu = g_pres.mpu && !g_accel72.ready();
+  // A write-only display has no address response. Its health follows
+  // completed frames instead, including across idle and timer wakes.
+  if (g_pres.display && !g_softDisplay && backlight::on() && !backlight::settleRemainingMs()) probeDisplay();
   detect();
   // Датчик появился (переподключили провод) — запустить заново
-  if ((!hadBme && g_pres.bme && g_pres.bmeIdOk) || (!hadIna && g_pres.ina) || (!hadMpu && g_pres.mpu)) begin(false);
+  if ((!hadBme && g_pres.bme && g_pres.bmeIdOk) || (!hadIna && g_pres.ina)) begin(false);
+  else if (!hadFullMpu && g_pres.mpu && !g_accel72.ready()) mpuInit();
 #endif
 }
 
@@ -243,7 +290,7 @@ Env readEnv() {
   // Перегрев корпуса: оцениваем по внутренним датчикам (ESP32-S3 и MPU6050) против BME280.
   // Коэффициент — стартовый, подобрать по замерам (ТЗ, раздел 5)
   float inner = e.tempInternal;
-  float mt = g_pres.mpu ? mpuTemp() : NAN;
+  float mt = g_pres.mpu && !g_accel72.ready() ? mpuTemp() : NAN;
   if (!isnan(mt)) inner = (inner + mt) / 2;
   float heat = TEMP_SELF_HEAT_K * (inner - e.tempRaw);
   if (heat < 0 || isnan(heat)) heat = 0;
@@ -286,6 +333,7 @@ Power readPower() {
   // Напряжение на аккумуляторе = после шунта + падение на шунте
   p.voltage = ina.getBusVoltage_V() + ina.getShuntVoltage_mV() / 1000.0f;
   p.currentMa = ina.getCurrent_mA();
+  p.checkUsbInput(HWCDC::isPlugged());
   static bool warned = false;
   if (p.currentMa < -5 && !warned) {
     warned = true;
@@ -307,19 +355,12 @@ bool readAccel(float& ax, float& ay, float& az) {
   return true;
 #else
   if (!g_pres.mpu) return false;
-  Wire.beginTransmission(ADDR_MPU);
-  Wire.write(0x3B);
-  if (Wire.endTransmission(false) != 0 || Wire.requestFrom(ADDR_MPU, (uint8_t)6) != 6) return false;
-  // Sequence byte reads explicitly. Operand evaluation order of | is unspecified.
-  auto axis = []() -> int16_t {
-    const uint8_t hi = Wire.read();
-    const uint8_t lo = Wire.read();
-    return (int16_t)((uint16_t(hi) << 8) | lo);
-  };
-  const int16_t x = axis(), y = axis(), z = axis();
-  ax = x / 16384.0f;
-  ay = y / 16384.0f;
-  az = z / 16384.0f;
+  mpu::Axes sample;
+  if (!mpuBus.axes(sample) || (g_accel72.ready() && !sample.valid())) return false;
+  const float scale = g_accel72.ready() ? g_accel72.scale() : 16384.0f;
+  ax = sample.x / scale;
+  ay = sample.y / scale;
+  az = sample.z / scale;
   return true;
 #endif
 }
@@ -330,6 +371,10 @@ bool readMotionSample(MotionSample& s) {
   return readAccel(s.ax,s.ay,s.az);
 #else
   if (!g_pres.mpu) return false;
+  if (g_accel72.ready()) {
+    s = {};
+    return readAccel(s.ax, s.ay, s.az);
+  }
   Wire.beginTransmission(ADDR_MPU); Wire.write(0x3B);
   if (Wire.endTransmission(false) || Wire.requestFrom(ADDR_MPU,(uint8_t)14)!=14) return false;
   int16_t raw[7];
@@ -394,7 +439,7 @@ bool calibrateCompass(bool start) {
 
 bool armMotion(bool sensitive) {
 #ifndef FAKE_SENSORS
-  if (!g_pres.mpu) return false;
+  if (!g_pres.mpu || g_accel72.ready()) return false;
   mpuInit();
   writeReg(ADDR_MPU, 0x6C, 0x07); g_gyroRunning=false; // сон/диагностика MOT — без гироскопа
   // Сначала проверяем обычный motion detector без CYCLE/LP_WAKE 1,25 Гц.
@@ -416,7 +461,7 @@ bool armMotion(bool sensitive) {
 
 bool readMotion(MotionStatus& out) {
 #ifndef FAKE_SENSORS
-  if (!g_pres.mpu) return false;
+  if (!g_pres.mpu || g_accel72.ready()) return false;
   out.enabled = readReg(ADDR_MPU, 0x38);
   out.config = readReg(ADDR_MPU, 0x37);
   out.power = readReg(ADDR_MPU, 0x6B);
@@ -439,6 +484,10 @@ bool prepareSleep() {
 #ifndef FAKE_SENSORS
   if (g_pres.compass && g_pres.compassAddr == ADDR_QMC_P) writeReg(ADDR_QMC_P, 0x0A, 0x00);
   const bool armed = armMotion(true);  // тот же детектор, для которого на плате подтверждены MOT=1 и INT=HIGH
+  if (g_accel72.ready()) {
+    g_accel72.stop(mpuBus);
+    g_pres.mpu = false;
+  }
   if (g_pres.ina) ina.powerSave(true);
   return armed;
 #else
@@ -448,7 +497,7 @@ bool prepareSleep() {
 
 void clearMotion() {
 #ifndef FAKE_SENSORS
-  if (g_pres.mpu) {
+  if (g_pres.mpu && !g_accel72.ready()) {
     readReg(ADDR_MPU, 0x3A);
     mpuInit();
   }

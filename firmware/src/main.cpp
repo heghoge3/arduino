@@ -455,7 +455,7 @@ proto::Status makeStatus() {
   m.altBaro10 = s16(N.env.altBaro, 10);
   if (P.altitudeEnabled) m.relativeAltM = s16(P.altitudeEstimate.relativeM, 1);
   m.trend100 = s16(N.trend3h, 100);
-  m.battMv = isnan(N.pwr.voltage) ? 0 : (uint16_t)lroundf(N.pwr.voltage * 1000);
+  m.battMv = N.pwr.reportedMv();
   m.battMa10 = s16(N.pwr.currentMa, 10);
   m.battPct = N.pwr.pct;
   m.usedMah = (uint16_t)P.usedMah;
@@ -744,7 +744,7 @@ void logPoint(bool startAnchor=false, bool gap=false) {
       }
     }
   }
-  p.battMv = isnan(N.pwr.voltage) ? 0 : (uint16_t)lroundf(N.pwr.voltage * 1000);
+  p.battMv = N.pwr.reportedMv();
   p.battPct = N.pwr.pct;
   p.sats = N.fix ? N.satsUsed : 0;
   p.hdop10 = N.fix ? hdop10(N.hdop) : proto::HDOP_NA;
@@ -1500,7 +1500,7 @@ void watchState() {
   edge(!pr.bme, g_w.noBme, logbuf::WARN, logbuf::M_SENS, "BME280 пропал с шины I2C", "BME280 нашёлся на шине");
   edge(!pr.ina, g_w.noIna, logbuf::WARN, logbuf::M_SENS, "INA219 пропал с шины I2C", "INA219 нашёлся на шине");
   edge(!pr.mpu, g_w.noMpu, logbuf::WARN, logbuf::M_SENS, "MPU6050 пропал с шины I2C", "MPU6050 нашёлся на шине");
-  edge(!pr.display, g_w.noOled, logbuf::WARN, logbuf::M_SENS, "экран пропал с шины I2C", "экран нашёлся на шине");
+  edge(!pr.display, g_w.noOled, logbuf::WARN, logbuf::M_SENS, "ошибка передачи на LCD", "передача на LCD восстановлена");
   edge(!pr.compass, g_w.noCompass, logbuf::WARN, logbuf::M_SENS, "компас пропал с шины I2C", "компас нашёлся на шине");
   if (g_storageReady) edge(!storage::sdOk(), g_w.sdBad, logbuf::ERR, logbuf::M_SD, "SD недоступна", "SD снова доступна");
   // Время и батарея
@@ -1562,7 +1562,7 @@ void secondTick(uint32_t elapsedMs) {
   }
   if (radio::state() != radio::State::OFF) g_autonomousPowerSample = false;
   P.dischargeAverage.observe(N.pwr.currentMa, elapsedMs, g_autonomousPowerSample && N.pwr.batteryKnown());
-  if (N.pwr.ok && isfinite(N.pwr.currentMa)) P.usedMah += fmaxf(0,N.pwr.currentMa) / 3600.0f;
+  if (N.pwr.batteryKnown() && isfinite(N.pwr.currentMa)) P.usedMah += fmaxf(0,N.pwr.currentMa) / 3600.0f;
 
   // Состояние питания и GPS
   logic::Power before = P.power.state();
@@ -1678,6 +1678,8 @@ bool canSleep(uint32_t ms) {
   (void)ms;
   return false;  // плата на USB, записи в PSRAM — не спим
 #else
+  if (sensors::accel72().needsPolling(H.phase == hike::ACTIVE && P.recording,
+                                      P.power.low() || P.power.critical())) return false;
   bool resting = measurementsPaused() || P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
                  (P.power.state() == logic::ECONOMY && !P.power.moving());
   return resting && radio::state() == radio::State::OFF && !gps::isOn() && !ui::busy() && !ui::screenActive() &&
@@ -1728,7 +1730,7 @@ void goToSleep(int32_t forceS = 0) {
   }
   esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_B) | sliderMask, ESP_EXT1_WAKEUP_ANY_LOW);
 #ifndef FAKE_SENSORS  // в эмуляции MPU нет, вывод INT висит в воздухе — будил бы сразу
-  if (!measurementsPaused() && sensors::presence().mpu) {
+  if (motionArmed) {
     gpio_num_t pin = (gpio_num_t)PIN_MPU_INT;
     esp_err_t init = rtc_gpio_init(pin);
     esp_err_t dir = rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY);
@@ -1778,7 +1780,24 @@ void printHardware() {
   Serial.printf("MPU ACK_69=%d WHO_AM_I=", id.ack);
   if (id.read) Serial.printf("0x%02X", id.who);
   else Serial.print("UNREADABLE");
-  Serial.printf(" compatible=%d driver=%d\n", id.recognized(), sensors::presence().mpu);
+  const auto& extra = sensors::accel72();
+  Serial.printf(" id_std=%d driver=%d mode=%s\n", id.recognized(), sensors::presence().mpu,
+      extra.ready() ? "ACCEL_72" : (sensors::presence().mpu ? "MPU6050" : "OFF"));
+  if (id.who == 0x72 || extra.ready()) {
+    Serial.printf("ACCEL72 id_reads=%u check=%s pwr=0x%02X cfg=0x%02X gravity=%u/6\n",
+        unsigned(id.matches72), extra.result(), extra.power(), extra.config(), unsigned(extra.plausible()));
+    if (extra.sampled()) {
+      const auto& a = extra.lastSample();
+      Serial.printf("ACCEL72 last_check_raw=%d,%d,%d counts_per_g=%u\n",
+          int(a.x), int(a.y), int(a.z), unsigned(extra.scale()));
+    }
+    float x, y, z;
+    if (extra.ready() && sensors::readAccel(x,y,z))
+      Serial.printf("ACCEL72 X=%.3f Y=%.3f Z=%.3f |a|=%.3f g\n", x, y, z, sqrtf(x*x+y*y+z*z));
+  }
+  Serial.printf("INA219 raw=%.3fV current=%.2fmA host=%d battery=%s\n",
+      N.pwr.voltage, N.pwr.currentMa, HWCDC::isPlugged(),
+      N.pwr.usbUncertain ? "USB_UNKNOWN" : (N.pwr.batteryKnown() ? "MEASURED" : "UNKNOWN"));
 }
 
 void console() {
@@ -1859,11 +1878,11 @@ void console() {
     } else if (!strcmp(line, "accel")) {
       float ax, ay, az;
       if (sensors::readAccel(ax, ay, az)) {
-        Serial.printf("MPU6050%s X=%.3f Y=%.3f Z=%.3f |a|=%.3f g шаги=%lu\n",
+        Serial.printf("ACCEL%s X=%.3f Y=%.3f Z=%.3f |a|=%.3f g шаги=%lu\n",
 #ifdef FAKE_SENSORS
                       " [FAKE_SENSORS]",
 #else
-                      "",
+                      sensors::accel72().ready() ? " [0x72]" : " [MPU6050]",
 #endif
                       ax, ay, az, sqrtf(ax * ax + ay * ay + az * az), (unsigned long)P.stepDet.count());
       } else {
@@ -2160,7 +2179,7 @@ void setup() {
   if (bootPaused) {
     if (cold) sensors::pauseMeasurements();
     N.env={false,NAN,NAN,NAN,NAN,NAN,NAN};
-    N.pwr={false,NAN,NAN,0xFF};
+    N.pwr={false,NAN,NAN,0xFF,false};
     N.trend3h=NAN;
   } else {
     sensors::begin(cold);
@@ -2194,8 +2213,8 @@ void setup() {
       if (storage::sdOk()) LOGI(M_SD, "SD %lu МБ, свободно %lu МБ", (unsigned long)storage::totalMb(), (unsigned long)storage::freeMb());
       else LOGE(M_SD, "SD не найдена — трек только в памяти");
       LOGI(M_SENS, "I2C: BME280 %s%s, INA219 %s, MPU6050 %s, компас %s, экран %s", pr.bme ? "да" : "НЕТ",
-           pr.bme && !pr.bmeIdOk ? " (не BME!)" : "", pr.ina ? "да" : "НЕТ", pr.mpu ? "да" : "НЕТ",
-           pr.compass ? "да" : "НЕТ", pr.display ? "да" : "НЕТ");
+           pr.bme && !pr.bmeIdOk ? " (не BME!)" : "", pr.ina ? "да" : "НЕТ", sensors::accel72().ready() ? "ускорение 0x72" : (pr.mpu ? "да" : "НЕТ"),
+           pr.compass ? "да" : "НЕТ", sensors::softDisplay() ? "программный без ACK" : (pr.display ? "да" : "НЕТ"));
       LOGI(M_SYS, "настройки: GPS %s/%u с, маячок %u с, запись %u/%u с, отладка %s", S.gpsMode ? "импульсы" : "всегда",
            S.gpsPulseS, S.beaconS, S.logMovingS, S.logCampS, S.debug ? "вкл" : "выкл");
     }

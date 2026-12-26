@@ -6,7 +6,7 @@
 constexpr uint8_t FW_MAJOR = 0;
 constexpr uint8_t FW_MINOR = 1;
 #ifndef V2_FW_PATCH
-#define V2_FW_PATCH 43
+#define V2_FW_PATCH 44
 #endif
 constexpr uint8_t FW_PATCH = V2_FW_PATCH;
 
@@ -21,7 +21,7 @@ constexpr uint16_t BUZZER_TONE_HZ = 2700;  // для пассивной
 constexpr uint32_t BTN_LONG_MS = 1500;
 constexpr uint32_t BTN_DEBOUNCE_MS = 30;
 
-// Любая кнопка будит экран. При отсутствии адреса сохраняем VCC до сна или OFF.
+// Любая кнопка будит экран. Гасим через 15 с и при OFF.
 constexpr uint32_t SCREEN_ON_MS = 15000;
 // Conservative prototype interval, NOT a measured/published guarantee for the
 // purchased board. Verify rail ramp, POR and first I2C transaction on V2.
