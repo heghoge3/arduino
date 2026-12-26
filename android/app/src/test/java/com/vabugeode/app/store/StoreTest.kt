@@ -190,6 +190,32 @@ class StoreTest {
         assertEquals(listOf(1,2), db.dao().marks(gadget.key, gadget.hike).map { it.id })
     }
 
+    @Test
+    fun largeHistoryCoalescesPreviewsButSavesAllPointsAndPublishesTheTail() = runTest {
+        val gadget = OfflineGadget()
+        gadget.holdTrack = true
+        gadget.times = List(10_000) { gadget.hike + it }
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), db.dao(),
+            elapsedMs = { testScheduler.currentTime })
+        repo.connect()
+        advanceTimeBy(250)
+        assertTrue(repo.stats.value.syncing)
+        assertEquals(10_000, repo.track.value.size)
+        val first = repo.track.value
+        gadget.emit(gadget.point(gadget.hike + 10_000))
+        advanceTimeBy(500)
+        assertTrue(first === repo.track.value)
+        advanceTimeBy(600)
+        assertEquals(10_001, repo.track.value.size)
+        gadget.emit(gadget.point(gadget.hike + 10_001))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 10_002))
+        advanceTimeBy(200)
+        assertTrue(!repo.stats.value.syncing)
+        assertEquals(10_002, repo.track.value.size)
+        assertEquals(10_002, db.dao().points(gadget.key, gadget.hike).size)
+        assertEquals(gadget.hike + 10_001, db.dao().trackSyncThrough(gadget.key, gadget.hike))
+    }
+
     private class OfflineGadget(override val key: String = "offline-test") : Transport {
         override val deviceName = "Offline gadget"
         override val state = MutableStateFlow(LinkState.DISCONNECTED)
@@ -202,6 +228,7 @@ class StoreTest {
         val requests = mutableListOf<Long>()
         val markRequests = mutableListOf<Long>()
         var loseMark = false
+        var holdTrack = false
 
         override fun connect() { state.value = LinkState.CONNECTED }
         override fun disconnect() {
@@ -212,7 +239,7 @@ class StoreTest {
         fun point(time: Long) = PointMsg(time, null, null, 0, false, 0, null, null,
             20.0, 20.0, 50.0, 1000.0, null, null, 3200, 3, 0, null, 0, 0.0, 0.0)
 
-        private suspend fun emit(msg: DeviceMsg) {
+        suspend fun emit(msg: DeviceMsg) {
             incoming.emit(Packet(Channel.EVENT, Codec.encode(msg)))
         }
 
@@ -230,7 +257,7 @@ class StoreTest {
                             p.copy(altitude = PointAltitude(if (time == hike) 0.0 else 42.0, 0.0, null, 0, 0, null))
                         else p)
                     }
-                    emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, batch.size.toLong()))
+                    if (!holdTrack) emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, batch.size.toLong()))
                 }
                 is Cmd.SyncMarks -> if (loseMark) {
                     markRequests += cmd.sinceUtc

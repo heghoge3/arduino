@@ -145,6 +145,7 @@ internal fun HikesScreen(
     onOpenHike: (String?) -> Unit,
     batch: Set<String>,
     scroll: LazyListState,
+    localArchive: Boolean,
     onAchievements: () -> Unit,
 ) {
     val hikes by vm.hikes.collectAsStateWithLifecycle()
@@ -214,6 +215,7 @@ internal fun HikesScreen(
                     achievementsButton()
                 }
             }
+            if (localArchive) item("local-backups") { BackupPanel(localArchive = true) }
             if (list.size >= 6 || query.isNotEmpty()) item("search") {
                 OutlinedTextField(
                     query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
@@ -225,7 +227,11 @@ internal fun HikesScreen(
                 )
             }
             if (recorded.isEmpty() && (!searching || demo.isEmpty())) item("empty") {
-                Text(if (searching) "Походы не найдены" else "Сохранённых походов с прибора пока нет.",
+                Text(when {
+                    searching -> "Походы не найдены"
+                    localArchive -> "На телефоне пока нет походов. Выберите файл .polymer, чтобы восстановить их."
+                    else -> "Сохранённых походов с прибора пока нет."
+                },
                     style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             }
             months.forEach { (month, hikes) ->

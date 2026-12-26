@@ -160,6 +160,24 @@ class HikeReviewTest {
     }
 
     @Test
+    fun replayBoundsCoverAllSegmentsIncludingGapsAndInteriorExtremes() {
+        val empty = HikeReplay(emptyList(), emptyList())
+        assertNull(empty.bounds)
+        val a = ReplayPoint(0, 0.0, 3.0)
+        val b = ReplayPoint(100, 4.0, -5.0)
+        val c = ReplayPoint(200, -1.0, 2.0)
+        val gap = ReplayLine(listOf(a, b, c), PositionSource.NONE)
+        val gps = ReplayLine(listOf(c, ReplayPoint(300, -6.0, 1.0)), PositionSource.GPS)
+        val replay = HikeReplay(listOf(gap, gps), emptyList())
+        assertEquals(ReplayBounds(-6.0, -5.0, 4.0, 3.0), replay.bounds)
+        assertEquals(listOf(1), replay.gradientIndices)
+        val samePosition = HikeReplay(listOf(ReplayLine(listOf(a, a.copy(tsMs = 100)), PositionSource.GPS)), emptyList())
+        assertEquals(ReplayBounds(0.0, 3.0, 0.0, 3.0), samePosition.bounds)
+        val many = HikeReplay(List(70) { gps } + gps.copy(points = listOf(a, b, c)), emptyList())
+        assertEquals(listOf(70) + (0..62), many.gradientIndices)
+    }
+
+    @Test
     fun steppedDisplayKeepsSpeedAndBuildsRightAngleCorners() {
         val start = ReplayPoint(0, 60.0, 30.0, 2.0)
         val end = ReplayPoint(10_000, 60.0004, 30.0002, 6.0)

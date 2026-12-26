@@ -21,6 +21,19 @@ class RouteTest {
     )
 
     @Test
+    fun publishedTrackHasTheLatestValidGpsWithoutWaitingForRouteGeometry() {
+        val gps = point(1.0)
+        val invalid = listOf(point(2.0, PositionSource.NONE), point(3.0, PositionSource.PDR),
+            point(4.0, spoof = true), point(5.0).copy(uncertain = true))
+        val list = listOf(gps) + invalid
+        val published = PublishedTrack(list)
+        assertEquals(list, published)
+        assertTrue(published.lastGpsPoint() === gps)
+        assertEquals(null, PublishedTrack(invalid).lastGpsPoint())
+        assertEquals(null, PublishedTrack(emptyList()).lastGpsPoint())
+    }
+
+    @Test
     fun invalidPositionsBreakLineAndDistance() {
         val invalid = listOf(point(60.5, PositionSource.NONE), point(60.5, spoof = true),
             point(60.5, PositionSource.PAUSE), point(Double.NaN))

@@ -674,15 +674,22 @@ object Codec {
         if (v == null) Proto.NA16 else (v * k).roundToInt().coerceIn(-32767, 32767)
     private fun hdop(v: Double?): Int = if (v == null) Proto.HDOP_NA else (v * 10).roundToInt().coerceIn(0, 254)
 
-    /** UTF-8 не длиннее max байт, не разрезая символы. */
+    /** Точный размер перед отправкой. Незавершённую пару UTF-16 не заменяем знаком вопроса. */
+    fun markTextBytes(text: String): Int? = try {
+        text.encodeToByteArray(throwOnInvalidSequence = true).size
+    } catch (_: java.nio.charset.CharacterCodingException) {
+        null
+    }
+
+    /** Ограничение пакета по целым кодовым точкам UTF-8, включая символы вне BMP. */
     fun utf8Limited(s: String, max: Int = Proto.MAX_TEXT): ByteArray {
-        var b = s.toByteArray(Charsets.UTF_8)
-        var cut = s
-        while (b.size > max) {
-            cut = cut.dropLast(1)
-            b = cut.toByteArray(Charsets.UTF_8)
-        }
-        return b
+        require(max >= 0)
+        val bytes = s.encodeToByteArray()
+        if (bytes.size <= max) return bytes
+        var end = max
+        // Если первый исключённый байт продолжает символ, исключаем весь символ.
+        while (end > 0 && (bytes[end].toInt() and 0xc0) == 0x80) end--
+        return bytes.copyOf(end)
     }
 }
 

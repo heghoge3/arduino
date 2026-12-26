@@ -25,6 +25,7 @@ import com.vabugeode.app.data.HikeGoalPlan
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.ReplayLine
 import com.vabugeode.app.data.isRoutePoint
+import com.vabugeode.app.data.lastGpsPoint
 import com.vabugeode.app.data.routeSegments
 import com.vabugeode.app.data.correctedRoute
 import androidx.compose.ui.platform.LocalDensity
@@ -252,7 +253,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         ) ReplayPoint(sample.timeUtcMs, lat, lon) else null
     }
     val lastPoint = remember(track) {
-        track.lastOrNull { it.isRoutePoint() && it.src == PositionSource.GPS }
+        track.lastGpsPoint()
             ?.let { ReplayPoint(it.tsUtcMs, it.lat, it.lon) }
     }
     val currentPoint = reportedPoint.takeIf { live }
@@ -611,7 +612,9 @@ internal fun TrackMap(
     val liveMap = cursor?.liveMap == true
     val routeFitPoints = remember(cursor?.route, marks) {
         cursor?.route?.let { route ->
-            route.lines.flatMap { it.points }.map { LatLng(it.lat, it.lon) }.ifEmpty {
+            route.bounds?.let { bounds ->
+                listOf(LatLng(bounds.south, bounds.west), LatLng(bounds.north, bounds.east))
+            } ?: run {
                 route.stops.mapNotNull { it.position?.let { point -> LatLng(point.lat, point.lon) } } +
                     marks.mapNotNull { mark -> mark.lat?.let { lat -> mark.lon?.let { lon -> LatLng(lat, lon) } } }
             }
@@ -623,11 +626,7 @@ internal fun TrackMap(
                 .ifEmpty { goalPlan.goals.map { LatLng(it.lat, it.lon) } }
         }
     }
-    val gradientIndices = remember(cursor?.route) {
-        cursor?.route?.lines?.let { lines ->
-            lines.indices.filter { !lines[it].estimated }.sortedByDescending { lines[it].points.size }.take(64)
-        }.orEmpty()
-    }
+    val gradientIndices = cursor?.route?.gradientIndices.orEmpty()
 
     DisposableEffect(lifecycle) {
         val observer = LifecycleEventObserver { _, e ->

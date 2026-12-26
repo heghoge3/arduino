@@ -157,6 +157,8 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val gadgetIssue = issues.firstOrNull()
     val gadgetColor = if (link == LinkState.CONNECTED && fresh) gadgetIssue?.color ?: Palette.Good else null
     var gadgetRequest by rememberSaveable { mutableIntStateOf(0) }
+    val localArchive = tab == Tab.HIKES && source == Source.GADGET && selectedId == null
+    androidx.compose.runtime.SideEffect { vm.link.setLocalArchive(localArchive) }
     val permissions = rememberAppPermissions { vm.link.restartScan(); vm.refreshWatch() }
 
     fun toast(text: String) {
@@ -208,7 +210,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
 
     if ((intro || (source == Source.GADGET && selectedId == null)) &&
         !settings && !achievements && tab == Tab.HOME) {
-        FirstConnectionScreen(vm, permissions) { intro = false }
+        FirstConnectionScreen(vm, permissions, onArchive = {
+            openHikeId = null
+            tab = Tab.HIKES
+        }) { intro = false }
         return
     }
 
@@ -323,6 +328,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         IconButton(onClick = { openHikeId = null }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
                         }
+                    } else if (localArchive) {
+                        IconButton(onClick = { tab = Tab.HOME }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "К подключению", tint = Palette.TextDim)
+                        }
                     } else Spacer(Modifier.width(8.dp))
                     val narrow = LocalConfiguration.current.screenWidthDp < 350
                     val size = with(LocalDensity.current) {
@@ -335,9 +344,13 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
                     else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, size) }
                 }
-                val sourceLabel = if (source == Source.EMULATOR) "Демо" else "Прибор"
+                val sourceLabel = when {
+                    localArchive -> "Архив"
+                    source == Source.EMULATOR -> "Демо"
+                    else -> "Прибор"
+                }
                 val connection = when {
-                    tab == Tab.HOME || tab == Tab.DEVICE -> null
+                    localArchive || tab == Tab.HOME || tab == Tab.DEVICE -> null
                     link == LinkState.DISCONNECTED -> "Нет связи"
                     link == LinkState.CONNECTING -> "Поиск…"
                     !fresh -> "Нет данных"
@@ -414,7 +427,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         HikesScreen(vm, padding, openHikeId, { id ->
                             if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
                             else openHikeId = id
-                        }, batch, history) { achievements = true }
+                        }, batch, history, localArchive) { achievements = true }
                     }
                     Tab.DEVICE -> deviceState.SaveableStateProvider("device") {
                         key(gadgetRequest) {

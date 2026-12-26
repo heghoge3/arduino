@@ -100,7 +100,29 @@ internal data class ReplayLine(val points: List<ReplayPoint>, val source: Positi
     }
 }
 
-internal data class HikeReplay(val lines: List<ReplayLine>, val stops: List<HikeStop>) {
+internal data class ReplayBounds(val south: Double, val west: Double, val north: Double, val east: Double)
+
+private fun routeBounds(lines: List<ReplayLine>): ReplayBounds? {
+    if (lines.isEmpty()) return null
+    var south = Double.POSITIVE_INFINITY
+    var west = Double.POSITIVE_INFINITY
+    var north = Double.NEGATIVE_INFINITY
+    var east = Double.NEGATIVE_INFINITY
+    for (line in lines) for (point in line.points) {
+        south = minOf(south, point.lat)
+        west = minOf(west, point.lon)
+        north = maxOf(north, point.lat)
+        east = maxOf(east, point.lon)
+    }
+    return ReplayBounds(south, west, north, east)
+}
+
+// Снимок строится на рабочем потоке. Ключи Compose сравнивают экземпляры,
+// не проходя все точки заново при каждом изменении времени воспроизведения.
+internal class HikeReplay(val lines: List<ReplayLine>, val stops: List<HikeStop>) {
+    val bounds = routeBounds(lines)
+    val gradientIndices = lines.indices.filter { !lines[it].estimated }
+        .sortedByDescending { lines[it].points.size }.take(64)
     fun linesUntil(timeMs: Long) = lines.mapNotNull { it.until(timeMs) }
     val startPoint = lines.minByOrNull { it.points.first().tsMs }?.points?.first()
     val endPoint = lines.maxByOrNull { it.points.last().tsMs }?.points?.last()

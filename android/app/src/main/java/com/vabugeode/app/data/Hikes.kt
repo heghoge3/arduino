@@ -42,6 +42,18 @@ fun TrackPoint.isRoutePoint(): Boolean = !uncertain && lat.isFinite() && lon.isF
     lat in -90.0..90.0 && lon in -180.0..180.0 &&
     (src == PositionSource.START || src == PositionSource.PDR || (src == PositionSource.GPS && !spoof))
 
+// Позиция и точки относятся к одному снимку. Даже после долгой потери GPS
+// маркер доступен сразу, пока линии карты ещё рассчитываются.
+internal class PublishedTrack(private val samples: List<TrackPoint>) : AbstractList<TrackPoint>(), RandomAccess {
+    override val size get() = samples.size
+    override fun get(index: Int) = samples[index]
+    val lastGps = samples.findGpsPoint()
+}
+
+private fun List<TrackPoint>.findGpsPoint() = lastOrNull { it.src == PositionSource.GPS && it.isRoutePoint() }
+
+internal fun List<TrackPoint>.lastGpsPoint() = if (this is PublishedTrack) lastGps else findGpsPoint()
+
 data class RouteSegment(val points: List<TrackPoint>, val source: PositionSource)
 data class RoutePreviewPoint(val x: Float, val y: Float)
 

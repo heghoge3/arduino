@@ -59,6 +59,18 @@ class StatusFreshnessTest {
         assertEquals(3, g.controls().size)
     }
 
+    @Test fun invalidMarksCannotBeSentEvenBypassingTheDialog() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        runCurrent(); r.connect(); runCurrent(); g.packet("status"); runCurrent()
+        r.addMark(MarkType.TEXT, "я".repeat(29) + "!🌲")
+        r.addMark(MarkType.TEXT, "🌲".take(1))
+        val valid = "я".repeat(28) + "🌲"
+        r.addMark(MarkType.TEXT, valid)
+        runCurrent()
+        assertEquals(listOf(Cmd.Mark(MarkType.TEXT.ordinal, valid)), g.controls())
+    }
+
     @Test fun statusExpiresDespiteOtherPacketsAndBecomesFreshAgain() = runTest {
         val g = Gadget()
         var elapsed = 100L

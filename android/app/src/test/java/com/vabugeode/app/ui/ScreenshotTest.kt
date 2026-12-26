@@ -22,6 +22,7 @@ import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTouchInput
@@ -418,6 +419,100 @@ class ScreenshotTest {
         shot("5_settings")
         compose.onNodeWithText("Оформление и отклик").performClick()
         shot("preferences")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun markDialogKeepsOverlongInputAndCountsBytes() {
+        var sent: String? = null
+        compose.setContent {
+            VabuTheme { com.vabugeode.app.ui.screens.MarkTextDialog({}) { sent = it } }
+        }
+        val submit = compose.onNodeWithText("Поставить")
+        val input = compose.onNode(hasSetTextAction())
+        submit.assertIsNotEnabled()
+        val overflow = "я".repeat(29) + "!🌲"
+        input.performTextReplacement(overflow)
+        compose.onNodeWithText(overflow).assertExists()
+        compose.onNodeWithText("Превышен лимит · 63/60 байт", substring = true).assertIsDisplayed()
+        submit.assertIsNotEnabled()
+        val exact = "я".repeat(28) + "🌲"
+        input.performTextReplacement(exact)
+        compose.onNodeWithText("Осталось 0 из 60 байт").assertIsDisplayed()
+        submit.assertIsEnabled().performClick()
+        org.junit.Assert.assertEquals(exact, sent)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun firstOpenRestoresAndReadsLocalHikeWithoutBluetooth() {
+        val app = RuntimeEnvironment.getApplication()
+        runBlocking(Dispatchers.IO) { StoreDb.get(app).clearAllTables() }
+        app.getSharedPreferences("link", 0).edit().clear().commit()
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT,
+            Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.ACCESS_FINE_LOCATION)
+        android.provider.Settings.Global.putInt(app.contentResolver, android.provider.Settings.Global.AIRPLANE_MODE_ON, 1)
+        val title = "Пробный маршрут"
+        val copy = File(app.cacheDir, "test.polymer")
+        val source = androidx.room.Room.inMemoryDatabaseBuilder(app, StoreDb::class.java)
+            .allowMainThreadQueries().build()
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 10, live = false)
+        val points = demo.recorded().first
+        val start = demo.hikeStartUtcSec
+        runBlocking(Dispatchers.IO) {
+            source.dao().putPoints(points.map { PointRow("test", start, it.timeUtc, Codec.encode(it)) })
+            source.dao().putHike(HikeRow("test", start, title))
+            com.vabugeode.app.backup.HikeSnapshot(app, source).save(copy)
+        }
+        source.close()
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        val entry = compose.onNodeWithText("Походы и копии без прибора")
+        entry.assertIsDisplayed()
+        capture("first-archive-entry")
+        entry.performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            vm.hikes.value != null
+        }
+        compose.mainClock.advanceTimeBy(500)
+        org.junit.Assert.assertTrue(vm.hikes.value.orEmpty().isEmpty())
+        compose.onNodeWithText("Восстановить из файла").assertIsDisplayed().performClick()
+        val activity = Shadows.shadowOf(compose.activity)
+        val cancelled = activity.nextStartedActivityForResult
+        compose.runOnUiThread {
+            activity.receiveResult(cancelled.intent, android.app.Activity.RESULT_CANCELED, null)
+        }
+        compose.onNodeWithText("Восстановить походы?").assertDoesNotExist()
+        compose.onNodeWithText("Восстановить из файла").performClick()
+        val request = activity.nextStartedActivityForResult
+        org.junit.Assert.assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, request.intent.action)
+        val uri = android.net.Uri.parse("content://test.documents/archive.polymer")
+        Shadows.shadowOf(app.contentResolver).registerInputStream(uri, copy.readBytes().inputStream())
+        compose.runOnUiThread {
+            activity.receiveResult(request.intent, android.app.Activity.RESULT_OK, android.content.Intent().setData(uri))
+        }
+        compose.onNodeWithText("Восстановить походы?").assertIsDisplayed()
+        compose.onNodeWithText("Восстановить").performClick()
+        compose.waitUntil(15_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            vm.hikes.value?.singleOrNull()?.name == title
+        }
+        compose.mainClock.advanceTimeBy(500)
+        org.junit.Assert.assertEquals(points.size, vm.hikes.value!!.single().points)
+        org.junit.Assert.assertEquals("restored:test", vm.hikes.value!!.single().device)
+        org.junit.Assert.assertNull(vm.link.selectedId.value)
+        org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.GADGET, vm.link.source.value)
+        org.junit.Assert.assertEquals(LinkState.DISCONNECTED, vm.repo.link.value)
+        capture("first-archive-restored")
+        compose.onNodeWithText(title).performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithContentDescription("Назад к походам").performClick()
+        compose.onNodeWithContentDescription("К подключению").performClick()
+        compose.onNodeWithTag("first-connection").assertIsDisplayed()
     }
 
     @Test

@@ -387,6 +387,7 @@ class ProtocolDeviceRepository(
         val allowFollowUp: Boolean,
     ) {
         var activityAt = startedAt
+        var lastPreviewAt: Long? = null
         var pointsReceived = 0L
         var through = since
         var trackDone = false
@@ -435,11 +436,19 @@ class ProtocolDeviceRepository(
         scope.launch {
             while (isActive) {
                 delay(150)
-                if (dirtyPoints) {
+                // Ограничиваем только промежуточные снимки большой выгрузки.
+                // Запись в Room, подсчёт пакетов и метки продолжаются независимо.
+                val sync = historySync
+                val deferPreview = sync != null && !sync.trackDone && track.value.size >= 10_000 &&
+                    sync.lastPreviewAt?.let { elapsedMs() - it < 1_000 } == true
+                if (dirtyPoints && !deferPreview) {
                     dirtyPoints = false
+                    sync?.lastPreviewAt = elapsedMs()
                     val source = points
                     val zones = blacklist.value
-                    val snapshot = withContext(trackContext) { excludeBlacklisted(source.values.toList(), zones) }
+                    val snapshot = withContext(trackContext) {
+                        PublishedTrack(excludeBlacklisted(source.values.toList(), zones))
+                    }
                     if (source === points) track.value = snapshot
                 }
                 if (dirtyMarks) {
@@ -859,7 +868,15 @@ class ProtocolDeviceRepository(
         }
     }
 
-    override fun addMark(type: MarkType, text: String) = send(Cmd.Mark(type.ordinal, text), requireFreshStatus = true)
+    override fun addMark(type: MarkType, text: String) {
+        val size = Codec.markTextBytes(text)
+        if (size == null || size > Proto.MAX_TEXT) {
+            _notices.tryEmit(if (size == null) "В тексте метки есть некорректный символ"
+                else "Сократите метку до ${Proto.MAX_TEXT} байт")
+            return
+        }
+        send(Cmd.Mark(type.ordinal, text), requireFreshStatus = true)
+    }
     override fun clap() = send(Cmd.Clap, requireFreshStatus = true)
     override fun setRecording(on: Boolean) {
         if (!hasFreshStatus() || !recordControlsAllowed()) {

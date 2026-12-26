@@ -12,7 +12,8 @@ import com.vabugeode.app.ui.components.SectionLabel
 @Composable fun OtaPanel(vm:AppViewModel){
  val state by vm.repo.ota.state.collectAsStateWithLifecycle()
  val link by vm.repo.link.collectAsStateWithLifecycle()
- var confirm by remember { mutableStateOf(false) }
+ // Подтверждение относится к одному прибору и одной версии.
+ var confirm by remember(state.caps?.deviceId, state.target, state.canUpdate) { mutableStateOf(false) }
  if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Обновить прошивку прибора?")},
   text={Text("Версия ${state.target}. Завершите поход, обеспечьте питание и оставьте приложение открытым. Прибор перезапустится; результат будет проверен после подключения.")},
   confirmButton={TextButton(onClick={confirm=false;vm.repo.ota.start()}){Text("Обновить")}},

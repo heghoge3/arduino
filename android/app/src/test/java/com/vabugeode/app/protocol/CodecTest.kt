@@ -146,6 +146,26 @@ class CodecTest {
     }
 
     @Test
+    fun markAndLogLimitsPreserveWholeCodePoints() {
+        val prefix = "я".repeat(29) + "!"
+        val mark = Codec.decodeCmd(Codec.encode(Cmd.Mark(0, prefix + "🌲"))) as Cmd.Mark
+        assertEquals(prefix, mark.text)
+        val exact = "я".repeat(28) + "🌲"
+        assertEquals(60, Codec.markTextBytes(exact))
+        assertEquals(exact, Codec.utf8Limited(exact).decodeToString())
+        assertEquals(63, Codec.markTextBytes(prefix + "🌲"))
+        assertNull(Codec.markTextBytes("🌲".take(1)))
+        for (symbol in listOf("a", "я", "雪", "🌲")) {
+            val length = symbol.encodeToByteArray().size
+            for (limit in 0..length) {
+                assertEquals(if (limit == length) symbol else "", Codec.utf8Limited(symbol, limit).decodeToString())
+            }
+        }
+        val log = "z".repeat(Proto.MAX_LOG_TEXT - 1)
+        assertEquals(log, Codec.utf8Limited(log + "🌲", Proto.MAX_LOG_TEXT).decodeToString())
+    }
+
+    @Test
     fun beaconRoundTrip() {
         val m = BeaconMsg(1, 0b101, 2, -3.5, 14, 0, null, 1_793_000_000, 0xFFFF, 255)
         val b = Codec.encodeBeacon(m)

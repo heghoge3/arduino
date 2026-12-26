@@ -74,6 +74,16 @@ class LinkManager(
     val lastBeacon = MutableStateFlow<FoundGadget?>(null)
 
     private var foreground = false
+    private var localArchive = false
+
+    /** На новом телефоне чтение архива не требует ни сканирования, ни выбора прибора. */
+    fun setLocalArchive(on: Boolean) {
+        if (localArchive == on) return
+        localArchive = on
+        if (foreground && selectedId.value == null) {
+            if (on) _scanner.value.stop() else _scanner.value.start()
+        }
+    }
     private var backgroundJob: Job? = null
     private var reconnectJob: Job? = null
 
@@ -118,7 +128,7 @@ class LinkManager(
         reconnectJob?.cancel()
         if (on) {
             repo.setLive(true)
-            _scanner.value.start()
+            if (!localArchive || selectedId.value != null) _scanner.value.start()
             maybeConnect()
             reconnectJob = scope.launch {
                 while (isActive) {
@@ -221,7 +231,7 @@ class LinkManager(
     /** Перезапустить поиск (после выдачи разрешений или включения Bluetooth) */
     fun restartScan() {
         _scanner.value.stop()
-        if (foreground) _scanner.value.start()
+        if (foreground && (!localArchive || selectedId.value != null)) _scanner.value.start()
     }
 
     companion object {

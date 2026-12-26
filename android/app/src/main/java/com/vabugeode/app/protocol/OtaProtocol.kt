@@ -50,6 +50,7 @@ data class OtaStatus(val request:Long,val operation:Long,val phase:Int,val resul
 }
 class OtaBundle(val manifest:ByteArray,val image:ByteArray,publicKey:ByteArray){
  val release get()=OtaWire.u32(manifest,16)
+ val minimumRelease get()=OtaWire.u32(manifest,28)
  val version get()="${manifest[20].toInt() and 255}.${manifest[21].toInt() and 255}.${manifest[22].toInt() and 255}"
  val hash get()=manifest.copyOfRange(32,64)
  init {

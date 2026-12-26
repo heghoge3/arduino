@@ -30,7 +30,12 @@ private fun FoundGadget.readyForPairing() =
     beacon.flags and Proto.B_WINDOW != 0 && System.currentTimeMillis() - seenAtMs in 0..5000
 
 @Composable
-internal fun FirstConnectionScreen(vm: AppViewModel, permissions: AppPermissions, onFinished: () -> Unit) {
+internal fun FirstConnectionScreen(
+    vm: AppViewModel,
+    permissions: AppPermissions,
+    onArchive: () -> Unit,
+    onFinished: () -> Unit,
+) {
     val context = LocalContext.current
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     val scanner by vm.link.scanner.collectAsStateWithLifecycle()
@@ -60,6 +65,11 @@ internal fun FirstConnectionScreen(vm: AppViewModel, permissions: AppPermissions
             vm.link.setSource(Source.EMULATOR)
         },
     ) {
+        if (source == Source.GADGET && selected == null) {
+            androidx.compose.material3.TextButton(onClick = onArchive) {
+                Text("Походы и копии без прибора", textAlign = TextAlign.Center)
+            }
+        }
         fun settingsIntent() = if (!canScan) {
             Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
         } else Intent(Settings.ACTION_BLUETOOTH_SETTINGS)

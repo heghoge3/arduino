@@ -34,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
+import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
@@ -88,23 +90,41 @@ fun MarksPanel(
     }
 
     if (textDialog) {
-        var text by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { textDialog = false },
-            title = { Text("Метка с текстом") },
-            text = {
-                OutlinedTextField(text, { text = it }, placeholder = { Text("Что здесь?") }, singleLine = true)
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    vm.repo.addMark(MarkType.TEXT, text.trim())
-                    textDialog = false
-                    onAdded("✏️ Метка поставлена")
-                }, enabled = text.isNotBlank()) { Text("Поставить") }
-            },
-            dismissButton = { TextButton(onClick = { textDialog = false }) { Text("Отмена") } },
-        )
+        MarkTextDialog(onDismiss = { textDialog = false }) { text ->
+            vm.repo.addMark(MarkType.TEXT, text)
+            textDialog = false
+            onAdded("✏️ Метка отправлена")
+        }
     }
+}
+
+@Composable
+internal fun MarkTextDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    val label = text.trim()
+    val remaining = remember(label) { Codec.markTextBytes(label)?.let { Proto.MAX_TEXT - it } }
+    val valid = remaining != null && remaining >= 0
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Метка с текстом") },
+        text = {
+            OutlinedTextField(
+                text, { text = it }, placeholder = { Text("Что здесь?") }, singleLine = true,
+                isError = !valid,
+                supportingText = {
+                    Text(when {
+                        remaining == null -> "Исправьте некорректный символ"
+                        remaining < 0 -> "Превышен лимит · ${Proto.MAX_TEXT - remaining}/${Proto.MAX_TEXT} байт"
+                        else -> "Осталось $remaining из ${Proto.MAX_TEXT} байт"
+                    })
+                },
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = valid && label.isNotEmpty(), onClick = { onSubmit(label) }) { Text("Поставить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }
 
 /** Строка метки как в логе: «14:23:05  +01:23:05  НАШЛИ  текст» */

@@ -24,6 +24,7 @@ import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -87,6 +88,24 @@ class LinkManagerTest {
             virtual, { ble }, { id, name -> FakeTransport(name).also { transports[id] = it } },
             selectionChanged = { watchSelections += prefs.source to prefs.gadgetId },
         )
+    }
+
+    @Test
+    fun localArchiveStopsDiscoveryIncludingResumeFromFilePicker() = runTest {
+        val r = Rig(this, MemPrefs(Source.GADGET))
+        r.link.setForeground(true)
+        assertTrue(r.ble.scanning.value)
+        r.link.setLocalArchive(true)
+        assertFalse(r.ble.scanning.value)
+        r.link.setForeground(false)
+        r.link.setForeground(true)
+        r.link.restartScan()
+        advanceTimeBy(10000)
+        assertFalse(r.ble.scanning.value)
+        assertTrue(r.transports.isEmpty())
+        r.link.setLocalArchive(false)
+        assertTrue(r.ble.scanning.value)
+        assertEquals(Source.GADGET, r.link.source.value)
     }
 
     @Test
