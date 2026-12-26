@@ -26,6 +26,7 @@ Button hikeButton(Button event);
 void hikeResult(bool ok);
 bool anyHeld();
 bool buttonPressed();
+uint8_t buttonMask();
 
 void play(Sound s);
 bool busy();  // играет звук или горит светодиод
@@ -33,6 +34,7 @@ bool busy();  // играет звук или горит светодиод
 void screenOn();
 void nextPage();
 bool screenActive();
+const char* lastLcdResult();
 // Перерисовать экран (раз в секунду, если включён)
 void draw();
 void splash(const char* line2);

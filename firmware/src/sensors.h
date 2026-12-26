@@ -2,6 +2,7 @@
 // В сборке FAKE_SENSORS все значения эмулируются — для платы без датчиков.
 #pragma once
 #include <stdint.h>
+#include "mpu_identity.h"
 
 namespace sensors {
 
@@ -70,6 +71,8 @@ void setTemperatureOffset(int16_t hundredths);
 float seaLevel();
 
 bool i2cProbe(uint8_t addr);
+mpu::Identity probeMpuIdentity();
+uint8_t lastDisplayMask(); // Last powered probe, bit 0 = 0x3e, bit 1 = 0x3f.
 bool probeDisplay(); // Only probes while the LCD supply is logically ON.
 uint8_t displayAddress(); // 0 when absent or ambiguous (both 0x3E and 0x3F respond)
 

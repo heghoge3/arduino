@@ -30,6 +30,7 @@ class Controls {
   void show(uint32_t now) { active_ = display_; lastActivity_ = now; }
   void hide() { active_ = false; }
   bool active() const { return active_; }
+  uint8_t downMask() const { return (a_.down ? 1 : 0) | (b_.down ? 2 : 0); }
   bool pressed() const { return pressed_; }
   bool held() const { return a_.raw || b_.raw || a_.down || b_.down || suppress_; }
 

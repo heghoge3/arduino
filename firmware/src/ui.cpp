@@ -38,6 +38,12 @@ struct LcdBackend {
   }
 } lcdBackend;
 lcdpower::Controller<LcdBackend> displayPower(lcdBackend);
+lcdpower::State lastAttempt = lcdpower::State::Idle;
+bool ensureLcd() {
+  const bool ready = displayPower.ensureOn();
+  lastAttempt = displayPower.state();
+  return ready;
+}
 bool g_displayOk = false;
 bool g_screenOn = false;
 screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
@@ -337,6 +343,7 @@ Button poll(bool actionsBlocked) {
 }
 
 bool anyHeld() { return g_controls.held(); }
+uint8_t buttonMask() { return g_controls.downMask(); }
 bool buttonPressed() { return g_controls.pressed(); }
 
 Button hikeButton(Button e) {
@@ -412,9 +419,19 @@ void nextPage() {
 
 bool screenActive() { return g_screenOn; }
 
+const char* lastLcdResult() {
+  switch (lastAttempt) {
+    case lcdpower::State::Ready: return "INIT_OK";
+    case lcdpower::State::GateFailed: return "GATE_ERROR";
+    case lcdpower::State::NoAddress: return "NO_UNIQUE_ADDR";
+    case lcdpower::State::InitFailed: return "INIT_ERROR";
+    default: return "NOT_TESTED";
+  }
+}
+
 void draw() {
   if (!g_screenOn) return;
-  g_displayOk = displayPower.ensureOn();
+  g_displayOk = ensureLcd();
   if (!g_displayOk) return;
   oled.clearBuffer();
   switch (g_page) {
@@ -430,7 +447,7 @@ void draw() {
 }
 
 void splash(const char* line2) {
-  g_displayOk = displayPower.ensureOn();
+  g_displayOk = ensureLcd();
   if (!g_displayOk) return;
   oled.clearBuffer();
   oled.setFont(u8g2_font_10x20_t_cyrillic);

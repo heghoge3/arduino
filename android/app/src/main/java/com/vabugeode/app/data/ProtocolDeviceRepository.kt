@@ -1186,8 +1186,9 @@ class ProtocolDeviceRepository(
         /** Текст проверки: по id и коду причины + живые значения из STATUS. */
         fun checkText(c: CheckMsg, st: DeviceStatus?, info: InfoMsg): SelfCheck {
             val level = when (c.level) { 0 -> CheckLevel.OK; 1 -> CheckLevel.WARN; else -> CheckLevel.ERROR }
+            val v2 = info.fwMajor > 0 || info.fwMinor > 1 || (info.fwMinor == 1 && info.fwPatch >= 22)
             val name = when (c.id) {
-                1 -> "Экран SSD1306"
+                1 -> if (v2) "Экран ST7567" else "Экран SSD1306"
                 2 -> "Питание INA219"
                 3 -> "Акселерометр MPU6050"
                 4 -> when (c.addr) {
@@ -1199,7 +1200,7 @@ class ProtocolDeviceRepository(
                 6 -> "Карта SD"
                 7 -> "GPS ATGM336H"
                 8 -> "Аккумулятор"
-                9 -> "Часы DS1302"
+                9 -> if (v2) "Часы DS3231" else "Часы DS1302"
                 10 -> "Приблизительный маршрут"
                 else -> "Узел #${c.id}"
             }
@@ -1218,7 +1219,11 @@ class ProtocolDeviceRepository(
             } ?: "Отвечает"
             val detail = when (c.code) {
                 0 -> okDetail
-                1 -> "Не найден на шине — проверьте провода и питание"
+                1 -> when {
+                    v2 && c.id == 3 -> "Датчик не распознан. Проверьте питание, контакты и идентификатор микросхемы."
+                    v2 && c.id == 1 -> "Не удалось определить адрес экрана. Проверьте питание, SDA и SCL."
+                    else -> "Не найден на шине — проверьте провода и питание"
+                }
                 2 -> "Неверный chip id — возможно, другой датчик (BMP280?)"
                 3 -> if (c.id == 4 && c.addr == 0x2C && (info.fwMajor > 0 || info.fwMinor > 1 || (info.fwMinor == 1 && info.fwPatch >= 14)))
                     if (info.fwMajor > 0 || info.fwMinor > 1 || info.fwPatch >= 15)
@@ -1243,7 +1248,7 @@ class ProtocolDeviceRepository(
                 12 -> "Напряжение аккумулятора не измеряется — проверьте подключение; возможно питание от USB"
                 else -> "Код ${c.code}"
             }
-            val addr = if (c.addr != 0) "0x%02X".format(c.addr) else when (c.id) { 6 -> "SPI"; 7 -> "UART"; 9 -> "3-wire"; else -> null }
+            val addr = if (c.addr != 0) "0x%02X".format(c.addr) else when (c.id) { 6 -> "SPI"; 7 -> "UART"; 9 -> if (v2) "0x68" else "3-wire"; else -> null }
             return SelfCheck(name, detail, level, addr, id = c.id, code = c.code)
         }
 

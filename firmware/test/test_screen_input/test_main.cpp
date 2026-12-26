@@ -122,8 +122,23 @@ void blocked_short_gesture_is_consumed_even_without_display() {
   }
 }
 
+void key_test_reports_both_debounced_inputs_without_menu_actions() {
+  Controls c(15000,30,1500);
+  c.begin(0,true);
+  uint32_t t=0;
+  for (uint8_t mask : {1,0,2,3,0}) {
+    TEST_ASSERT_EQUAL(Button::NONE, c.poll(mask&1,mask&2,t,true));
+    TEST_ASSERT_EQUAL(Button::NONE, c.poll(mask&1,mask&2,t+40,true));
+    TEST_ASSERT_EQUAL_UINT8(mask,c.downMask());
+    TEST_ASSERT_FALSE(c.pressed());
+    t+=100;
+  }
+  TEST_ASSERT_EQUAL(Button::NONE,c.poll(false,false,600));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(key_test_reports_both_debounced_inputs_without_menu_actions);
   RUN_TEST(either_button_wakes_without_action);
   RUN_TEST(inactivity_and_rollover);
   RUN_TEST(deep_sleep_wake_and_both_buttons_are_consumed);

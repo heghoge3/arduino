@@ -19,13 +19,15 @@ namespace sensors {
 namespace {
 
 constexpr uint8_t ADDR_INA = 0x40;
-constexpr uint8_t ADDR_MPU = 0x69; // V2: AD0 must be HIGH; 0x68 belongs exclusively to DS3231.
+constexpr uint8_t ADDR_MPU = mpu::Address; // V2: AD0 must be HIGH; 0x68 belongs exclusively to DS3231.
 // Last known discovery survives timer/motion deep sleep. OFF is not evidence of
 // absence; a visible-screen request always performs a fresh powered probe.
 RTC_DATA_ATTR uint8_t g_displayAddress=0;
+uint8_t g_displayMask=0;
 bool detectDisplay() {
   if (!backlight::on()) return g_displayAddress!=0; // No probe of an unpowered LCD.
   const bool a=i2cProbe(0x3E),b=i2cProbe(0x3F);
+  g_displayMask = (a ? 1 : 0) | (b ? 2 : 0);
   g_displayAddress=(a!=b)?(a?0x3E:0x3F):0;
   return g_displayAddress!=0;
 }
@@ -84,7 +86,7 @@ void detect() {
   g_pres = Presence{};
   g_pres.display = detectDisplay();
   g_pres.ina = i2cProbe(ADDR_INA);
-  g_pres.mpu = i2cProbe(ADDR_MPU) && (readReg(ADDR_MPU,0x75)&0x7E)==0x68;
+  g_pres.mpu = probeMpuIdentity().recognized();
   for (uint8_t a : {(uint8_t)0x76, (uint8_t)0x77}) {
     if (i2cProbe(a)) {
       g_pres.bme = true;
@@ -114,6 +116,26 @@ float fakeTemp() {
 
 }  // namespace
 
+mpu::Identity probeMpuIdentity() {
+  struct Bus {
+    void wait() { delay(10); }
+    bool probe(uint8_t addr) { return i2cProbe(addr); }
+    bool read(uint8_t addr, uint8_t reg, bool stop, uint8_t& result) {
+      Wire.beginTransmission(addr);
+      Wire.write(reg);
+      if (Wire.endTransmission(stop) != 0) return false;
+      if (stop) delay(1);
+      if (Wire.requestFrom(addr, (uint8_t)1) != 1) return false;
+      const int value = Wire.read();
+      if (value < 0) return false;
+      result = (uint8_t)value;
+      return true;
+    }
+  } bus;
+  return mpu::identify(bus);
+}
+
+uint8_t lastDisplayMask() { return g_displayMask; }
 uint8_t displayAddress() { return g_displayAddress; }
 bool probeDisplay() { g_pres.display=detectDisplay(); return g_pres.display; }
 
@@ -161,8 +183,10 @@ const Presence& presence() { return g_pres; }
 
 void pauseMeasurements() {
 #ifndef FAKE_SENSORS
-  writeReg(ADDR_MPU, 0x38, 0x00);
-  writeReg(ADDR_MPU, 0x6B, 0x40);
+  if (g_pres.mpu) {
+    writeReg(ADDR_MPU, 0x38, 0x00);
+    writeReg(ADDR_MPU, 0x6B, 0x40);
+  }
   // INA219 CONFIG, power-down mode. begin() restores the calibrated configuration.
   Wire.beginTransmission(ADDR_INA);
   Wire.write(0x00);
@@ -272,9 +296,13 @@ bool readAccel(float& ax, float& ay, float& az) {
   Wire.beginTransmission(ADDR_MPU);
   Wire.write(0x3B);
   if (Wire.endTransmission(false) != 0 || Wire.requestFrom(ADDR_MPU, (uint8_t)6) != 6) return false;
-  int16_t x = (Wire.read() << 8) | Wire.read();
-  int16_t y = (Wire.read() << 8) | Wire.read();
-  int16_t z = (Wire.read() << 8) | Wire.read();
+  // Sequence byte reads explicitly. Operand evaluation order of | is unspecified.
+  auto axis = []() -> int16_t {
+    const uint8_t hi = Wire.read();
+    const uint8_t lo = Wire.read();
+    return (int16_t)((uint16_t(hi) << 8) | lo);
+  };
+  const int16_t x = axis(), y = axis(), z = axis();
   ax = x / 16384.0f;
   ay = y / 16384.0f;
   az = z / 16384.0f;

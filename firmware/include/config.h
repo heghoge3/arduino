@@ -6,7 +6,7 @@
 constexpr uint8_t FW_MAJOR = 0;
 constexpr uint8_t FW_MINOR = 1;
 #ifndef V2_FW_PATCH
-#define V2_FW_PATCH 40
+#define V2_FW_PATCH 41
 #endif
 constexpr uint8_t FW_PATCH = V2_FW_PATCH;
 

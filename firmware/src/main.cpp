@@ -1754,6 +1754,32 @@ void goToSleep(int32_t forceS = 0) {
 // Консоль отладки (USB): help
 // ---------------------------------------------------------------------------
 
+// Short, local-only input test. Use the real debounced inputs while consuming
+// gestures, including releases that straddle the end of the test.
+bool keyTest = false;
+uint32_t keyStart = 0;
+uint8_t keyLast = 0xff;
+
+void reportKeys() {
+  const uint8_t mask = ui::buttonMask();
+  if (keyLast == mask) return;
+  keyLast = mask;
+  Serial.printf("KEY A=%d B=%d\n", mask & 1, (mask >> 1) & 1);
+}
+
+void printHardware() {
+  const auto id = sensors::probeMpuIdentity();
+  const uint8_t mask = sensors::lastDisplayMask();
+  Serial.printf("BOARD FW=%u.%u.%u SDA=%d SCL=%d A=%d B=%d\n",
+      FW_MAJOR, FW_MINOR, FW_PATCH, PIN_SDA, PIN_SCL, PIN_BTN_A, PIN_BTN_B);
+  Serial.printf("LCD last=%s ACK_3E=%d ACK_3F=%d power_now=%d\n",
+      ui::lastLcdResult(), mask & 1, (mask >> 1) & 1, backlight::on());
+  Serial.printf("MPU ACK_69=%d WHO_AM_I=", id.ack);
+  if (id.read) Serial.printf("0x%02X", id.who);
+  else Serial.print("UNREADABLE");
+  Serial.printf(" compatible=%d driver=%d\n", id.recognized(), sensors::presence().mpu);
+}
+
 void console() {
   static char line[96];
   static size_t n = 0;
@@ -1780,7 +1806,16 @@ void console() {
     if ((int32_t)(millis() + 600000 - g_awakeUntil) > 0) g_awakeUntil = millis() + 600000;
     if(!strcmp(line,"ota provision")){Serial.println(ota::provision()?"V2 OTA commissioned":"OTA commissioning refused");continue;}
     if(ota::exclusive()){Serial.println("OTA busy");continue;}
-    if (!strcmp(line, "help")) {
+    if (!strcmp(line, "diag")) {
+      printHardware();
+    } else if (!strcmp(line, "keytest")) {
+      keyTest = true;
+      keyStart = millis();
+      keyLast = 0xff;
+      Serial.println("KEY BEGIN 15000");
+      reportKeys();
+    } else if (!strcmp(line, "help")) {
+      Serial.println("diag — LCD и WHO_AM_I MPU, keytest — тест A/B на 15 секунд без команд меню");
       Serial.println("st — состояние; i2c — сканер шины; gps on|off|auto|echo — GPS; gpsdiag on|off — запись диагностического trace; pcas <тело> — команда модулю;"
                      " win — окно BLE; info — чип и SD; log — сбросить журнал на SD; debug on|off — подробный журнал");
       Serial.println("Проверки: sleep <с> — глубокий сон (USB пропадёт, монитор переоткрыть); jump <±с> — переставить"
@@ -1831,7 +1866,7 @@ void console() {
 #endif
                       ax, ay, az, sqrtf(ax * ax + ay * ay + az * az), (unsigned long)P.stepDet.count());
       } else {
-        Serial.println("MPU6050: ошибка чтения ускорений; проверь питание, SDA/SCL и наличие 0x69 в i2c (AD0 HIGH)");
+        Serial.println("MPU6050: ошибка чтения ускорений, проверь WHO_AM_I командой diag");
       }
     } else if (!strcmp(line, "i2c")) {
       for (uint8_t a = 1; a < 127; a++) {
@@ -2212,8 +2247,15 @@ void loop() {
     if(radio::live()){auto status=makeStatus();uint8_t bytes[128];radio::sendStatus(bytes,proto::encodeStatus(status,bytes,sizeof(bytes),radio::altitudePackets()&&P.altitudeEnabled));}
   }
   ota::poll(otaConditions(),hike::valid(H)&&powergate::available());
-  const bool actionsBlocked=ota::exclusive();
+  const bool actionsBlocked=ota::exclusive() || keyTest;
   const auto button=ui::poll(actionsBlocked);
+  if (keyTest) {
+    reportKeys();
+    if (uint32_t(ms - keyStart) >= 15000) {
+      keyTest = false;
+      Serial.println("KEY END");
+    }
+  }
   if (ui::buttonPressed()) openButtonReconnectWindow();
   if(!actionsBlocked)handleButton(button);
 

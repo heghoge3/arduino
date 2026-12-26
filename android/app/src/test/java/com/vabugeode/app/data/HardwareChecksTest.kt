@@ -10,6 +10,21 @@ import org.junit.Test
 class HardwareChecksTest {
     private val info = InfoMsg(0, 1, 1, 1, 1L, 7600L, 7500L, 0, null, emptyList())
 
+    @Test fun reportsActualV2PartsAndDoesNotEquateUnrecognizedMpuWithNoAck() {
+        for (version in listOf(22, 29, 41)) {
+            val v2 = info.copy(fwPatch = version)
+            val lcd = ProtocolDeviceRepository.checkText(CheckMsg(1, 2, 1, 0), null, v2)
+            assertEquals("Экран ST7567", lcd.name)
+            val rtc = ProtocolDeviceRepository.checkText(CheckMsg(9, 0, 0, 0), null, v2)
+            assertEquals("Часы DS3231", rtc.name)
+            assertEquals("0x68", rtc.address)
+            val mpu = ProtocolDeviceRepository.checkText(CheckMsg(3, 2, 1, 0x69), null, v2)
+            assertTrue(mpu.detail.contains("идентификатор"))
+            assertEquals(CheckLevel.ERROR, mpu.level)
+        }
+        assertEquals("Экран SSD1306", ProtocolDeviceRepository.checkText(CheckMsg(1, 2, 1, 0), null, info).name)
+    }
+
     @Test fun identifiesCompassVariantWithoutPromisingCalibration() {
         val c = ProtocolDeviceRepository.checkText(CheckMsg(4, 1, 3, 0x2C), null, info)
         assertEquals("Компас QMC5883P", c.name)

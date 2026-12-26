@@ -1,24 +1,40 @@
 #pragma once
 #include <stdint.h>
+
 namespace lcdpower {
-// Every power interruption invalidates initialization. Backend owns GPIO/I2C.
+enum class State : uint8_t { Idle, Ready, GateFailed, NoAddress, InitFailed };
+
+// A draw is not a wake request. After a failed wake, inhibit the 1 Hz draws
+// (including the boot splash) until the UI has actually gone idle.
 template<class Backend> class Controller {
  public:
   explicit Controller(Backend& b) : b_(b) {}
+  State state() const { return state_; }
   bool ensureOn() {
-    if (ready_ && b_.powered()) return true;
-    ready_ = false;
-    if (!b_.powerOn()) { b_.powerOff(); return false; }
+    if (state_ == State::Ready && b_.powered()) return true;
+    if (state_ != State::Idle && state_ != State::Ready) return false;
+    if (!b_.powerOn()) return fail(State::GateFailed);
     b_.settle();
-    const uint8_t address = b_.probe();
-    if ((address!=0x3e && address!=0x3f) || !b_.initialize(address)) {
-      b_.powerOff(); return false;
+    uint8_t address = b_.probe();
+    if (!address) {
+      // Allow a slow POR with the same supply pulse. Never select an
+      // ambiguous address or guess an address from another I2C module.
+      b_.settle();
+      address = b_.probe();
     }
-    ready_=true; return true;
+    if (address != 0x3e && address != 0x3f) return fail(State::NoAddress);
+    if (!b_.initialize(address)) return fail(State::InitFailed);
+    state_ = State::Ready;
+    return true;
   }
-  void off() { ready_=false; b_.powerOff(); }
+  void off() { state_ = State::Idle; b_.powerOff(); }
  private:
+  bool fail(State state) {
+    state_ = state;
+    b_.powerOff();
+    return false;
+  }
   Backend& b_;
-  bool ready_=false;
+  State state_ = State::Idle;
 };
 }
