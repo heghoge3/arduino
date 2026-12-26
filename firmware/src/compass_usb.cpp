@@ -29,7 +29,11 @@ struct Bus {
 } bus;
 qmc::Session session;
 compass::Calibration cal;
-uint32_t polledAt, reportedAt;
+uint32_t polledAt, reportedAt, lastAccelAt;
+using compasspage::State;
+bool local = false, haveSample = false, haveAccel = false;
+bool savedOnPage = false, saveError = false;
+State inactiveState = State::Stopped;
 
 bool detected() {
 #ifdef FAKE_SENSORS
@@ -71,22 +75,27 @@ void save(uint32_t now) {
   Preferences prefs;
   const bool saved = prefs.begin("compass", false) && qmc::save(prefs, candidate);
   prefs.end();
+  saveError = !saved;
   if (!saved) {
     Serial.println("COMPASS SAVE_ERROR — прежняя калибровка сохранена");
     return;
   }
   cal = candidate;
   Serial.printf("COMPASS SAVED n=%lu field=%.0f\n", (unsigned long)session.samples(), cal.field);
-  session.begin(qmc::Mode::Preview, millis());
+  savedOnPage = local;
+  haveSample = false;
+  session.begin(local ? qmc::Mode::Display : qmc::Mode::Preview, millis());
   reportedAt = millis() - 1000;
 }
 
-void start(bool calibration) {
+void start(bool calibration, bool onPage = false) {
   if (!detected()) {
+    inactiveState = State::Missing;
     Serial.println("COMPASS NO_QMC5883P — нужен адрес 0x2C и ID 0x80");
     return;
   }
-  if (calibration && !sensors::presence().mpu) {
+  if ((calibration || onPage) && !sensors::presence().mpu) {
+    inactiveState = State::NoAccel;
     Serial.println("COMPASS NO_ACCEL — проверь diag");
     return;
   }
@@ -94,14 +103,20 @@ void start(bool calibration) {
   if (!session.active()) {
     const auto result = qmc::start(bus);
     if (result != qmc::Result::Ok) {
+      inactiveState = State::Failed;
       Serial.printf("COMPASS %s\n", result == qmc::Result::WrongId ? "WRONG_ID" :
                     (result == qmc::Result::Io ? "I2C_ERROR" : "CONFIG_ERROR"));
       return;
     }
   }
-  polledAt = millis();
+  local = onPage;
+  savedOnPage = saveError = haveSample = haveAccel = false;
+  inactiveState = State::Stopped;
+  polledAt = lastAccelAt = millis();
   reportedAt = polledAt - 1000;
-  session.begin(calibration ? qmc::Mode::Calibration : qmc::Mode::Preview, polledAt);
+  session.begin(calibration ? qmc::Mode::Calibration :
+                local ? qmc::Mode::Display : qmc::Mode::Preview, polledAt);
+  if (local) return;
   Serial.printf("COMPASS QMC5883P addr=0x2C id=0x80 cal=%d\n", compass::valid(cal));
   Serial.println(calibration ?
       "COMPASS CAL — 20–180 с, вращай по трём осям, затем положи горизонтально. compass save / compass cancel" :
@@ -137,10 +152,68 @@ void diagnostics() {
 void stop() {
   if (!active()) return;
   session.stop();
+  local = false;
   if (!qmc::standby(bus)) Serial.println("COMPASS STANDBY_ERROR");
 }
 
+void openPage(bool paused) {
+  if (active()) return;
+  inactiveState = State::Stopped;
+  if (!paused) start(false, true);
+}
+
+void closePage() {
+  if (local) stop();
+}
+
+bool pageCalibrating() { return local && calibrating(); }
+
+compasspage::View pageView(bool paused) {
+  compasspage::View v;
+  const uint32_t now = millis();
+  const float angle = session.angle(now);
+  if (paused) v.state = State::Paused;
+  else if (!active()) v.state = inactiveState;
+  else if (!local) v.state = State::UsbBusy;
+  else if (!detected()) v.state = State::Missing;
+  else if (calibrating()) {
+    compass::Calibration tmp;
+    v.state = State::Collecting;
+    v.check = session.candidate(now, tmp);
+    v.axes = session.axes();
+    v.seconds = session.elapsed(now)/1000;
+    v.saveError = saveError;
+  } else {
+    v.saved = savedOnPage && session.elapsed(now) < 2200;
+    if (!haveSample || !session.fresh(now)) v.state = State::Waiting;
+    else if (!haveAccel) v.state = State::NoAccel;
+    else if (!compass::valid(cal)) v.state = State::Uncalibrated;
+    else if (isfinite(angle)) {
+      v.state = State::Bearing;
+      v.degrees = compasspage::roundedBearing(angle);
+    } else v.state = session.level() ? State::Field : State::Level;
+  }
+  return v;
+}
+
+void pageAction(compasspage::Action action, bool paused) {
+  using compasspage::Action;
+  if (paused || (active() && !local)) return;
+  if (action == Action::Cancel || action == Action::Retry) {
+    closePage();
+    openPage(false);
+  } else if (action == Action::Start && local && !calibrating()) {
+    start(true, true);
+  } else if (action == Action::Save && pageCalibrating()) {
+    save(millis());  // revalidate the current sample, even if READY was displayed
+  }
+}
+
 bool command(const char* line, bool paused) {
+  if (local && (!strcmp(line, "compass") || !strncmp(line, "compass ", 8))) {
+    Serial.println("COMPASS LCD_BUSY — выйди со страницы компаса");
+    return true;
+  }
   if (!strcmp(line,"compass cancel") || !strcmp(line,"compass off")) {
     stop();
     Serial.println("COMPASS STOP");
@@ -156,6 +229,7 @@ void poll(float offset, bool inverted) {
   if (!active()) return;
   const uint32_t now = millis();
   if (session.expired(now) || !detected()) {
+    inactiveState = !detected() ? State::Missing : State::Timeout;
     Serial.println(!detected() ? "COMPASS LOST" : calibrating() ? "COMPASS CAL TIMEOUT" : "COMPASS END");
     stop();
     return;
@@ -165,8 +239,12 @@ void poll(float offset, bool inverted) {
   float m[3], g[3];
   const auto result = qmc::read(bus, m);
   if (result != qmc::Result::Ok) {
-    if (result != qmc::Result::Waiting) session.invalidate();
+    if (result != qmc::Result::Waiting) {
+      session.invalidate();
+      haveSample = false;
+    }
     if (session.stalled(now)) {
+      inactiveState = State::Failed;
       Serial.printf("COMPASS %s\n", result == qmc::Result::Io ? "I2C_ERROR" :
           result == qmc::Result::Overflow ? "OVERFLOW" : result == qmc::Result::Invalid ? "INVALID" : "NO_DATA");
       stop();
@@ -174,8 +252,16 @@ void poll(float offset, bool inverted) {
     return;
   }
   const bool accel = sensors::readAccel(g[0],g[1],g[2]);
+  if (accel) lastAccelAt = now;
+  else if (local && now - lastAccelAt >= 1500) {
+    inactiveState = State::NoAccel;
+    stop();
+    return;
+  }
   session.add(now, m, accel ? g : nullptr, cal, offset, inverted);
-  if (now - reportedAt < 1000) return;
+  haveSample = true;
+  haveAccel = accel;
+  if (local || now - reportedAt < 1000) return;
   reportedAt = now;
   if (calibrating()) { progress(now); return; }
   const float angle = session.angle(now);

@@ -10,6 +10,8 @@
 #include "lcd_power.h"
 #include "lcd_bus.h"
 #include "clock.h"
+#include "compass_lcd.h"
+#include "compass_usb.h"
 #include "config.h"
 #include "gps.h"
 #include "pins.h"
@@ -95,6 +97,17 @@ screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
 uint8_t g_page = 0;
 constexpr uint8_t HIKE_PAGE = 4;
 constexpr uint8_t TRACK_PAGE = 5;
+constexpr uint8_t COMPASS_PAGE = 6;
+compasspage::View g_compassFrame;
+uint32_t g_compassDrawAt = 0;
+
+void openCompass() {
+  g_page = COMPASS_PAGE;
+  compassusb::openPage(measurementsPaused());
+  g_controls.show(millis());
+  draw();
+}
+
 hike::Menu g_hikeMenu;
 uint32_t g_menuRevision=0;
 bool g_hikeError=false;
@@ -336,7 +349,8 @@ void drawHike() {
       (phase==hike::RECOVERY ? "Поход прерван" : (phase==hike::IDLE ? "Готов к походу" : "Ошибка хранения")));
   oled.drawUTF8(0,27,g_hikeError ? "Не сохранено!" : state);
   const auto action=g_hikeMenu.action(phase);
-  const char* label=action==hike::Menu::TOGGLE_PAUSE ? (P.recording ? "Пауза замеров" : "Возобновить") :
+  const char* label=action==hike::Menu::COMPASS ? "Компас" :
+      action==hike::Menu::TOGGLE_PAUSE ? (P.recording ? "Пауза замеров" : "Возобновить") :
       action==5 ? "Выключить прибор" : action==hike::START ? "Начать поход" : (action==hike::FINISH ? "Завершить поход" :
       (action==hike::RESUME ? "Продолжить поход" : (action==4 ? "Подключить телефон" : "Показать данные")));
   oled.drawUTF8(0,41,label);
@@ -373,6 +387,8 @@ void begin(bool coldBoot, int wakePin) {
 
 Button poll(bool actionsBlocked) {
   tickPattern();
+  if (g_screenOn && g_displayOk && g_page==COMPASS_PAGE && compassusb::pageCalibrating())
+    g_controls.show(millis()); // bounded by the three-minute calibration timeout
   if (g_menuRevision!=H.revision) {
     g_hikeMenu.reset(); g_shutdown=false; g_menuRevision=H.revision; g_hikeError=false;
   }
@@ -381,6 +397,7 @@ Button poll(bool actionsBlocked) {
   if (g_screenOn != g_controls.active()) {
     g_screenOn = g_controls.active();
     if (!g_screenOn) {
+      compassusb::closePage();
       g_pendingSplash[0] = 0;
       g_displayOk = false;
       displayPower.off();
@@ -398,6 +415,21 @@ uint8_t buttonMask() { return g_controls.downMask(); }
 bool buttonPressed() { return g_controls.pressed(); }
 
 Button hikeButton(Button e) {
+  if (g_screenOn && g_page==COMPASS_PAGE) {
+    using compasspage::Action;
+    if (!g_displayOk) return Button::NONE;
+    const auto action=g_compassFrame.action(e);
+    if (action==Action::Next) nextPage();
+    else if (action==Action::Menu) {
+      compassusb::closePage();
+      g_page=HIKE_PAGE; g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false;
+      draw();
+    } else if (action!=Action::None) {
+      compassusb::pageAction(action, measurementsPaused());
+      draw();
+    }
+    return Button::NONE; // never emit a mark, clap or hike command here
+  }
   if (g_displayOk && g_screenOn && g_page!=HIKE_PAGE && e==Button::B_LONG) {
     g_page=HIKE_PAGE; g_hikeMenu.reset(); g_shutdown=false; g_hikeError=false; draw(); return Button::NONE;
   }
@@ -412,6 +444,7 @@ Button hikeButton(Button e) {
   }
   if (!g_hikeMenu.confirming && e==Button::B_SHORT) {
     auto action=g_hikeMenu.action(phase);
+    if (action==hike::Menu::COMPASS) { openCompass(); return Button::NONE; }
     if (action==5){g_shutdown=true;g_finishOnShutdown=true;draw();return Button::NONE;}
     if (action==0) { g_page=0; draw(); return Button::NONE; }
     if (action==4) { draw(); return Button::PAIR; }
@@ -459,6 +492,8 @@ void nextPage() {
     return;
   }
   switch (g_page) {
+    case 0: openCompass(); return;
+    case COMPASS_PAGE: compassusb::closePage(); g_page = 1; break;
     case 2: g_page = TRACK_PAGE; break;
     case TRACK_PAGE: g_page = 3; break;
     case HIKE_PAGE: g_page = 0; break;
@@ -487,10 +522,27 @@ const char* lastLcdResult() {
   }
 }
 
-void draw() {
+void refreshCompass() {
+  if (g_screenOn && g_displayOk && g_page==COMPASS_PAGE &&
+      !compassusb::pageCalibrating())
+    draw(true);
+}
+
+void draw(bool periodic) {
   if (!g_screenOn) return;
-  if (!ensureLcd()) { g_displayOk = false; return; }
+  if (periodic && g_page==COMPASS_PAGE && millis()-g_compassDrawAt < 400) return;
+  if (!ensureLcd()) { g_displayOk = false; compassusb::closePage(); return; }
   const bool software = displayPower.state() == lcdpower::State::SoftReady;
+  if (g_page==COMPASS_PAGE && !g_pendingSplash[0]) {
+    g_compassDrawAt = millis();
+    const auto next = compassusb::pageView(measurementsPaused());
+    // A full GM12864 software frame ties up the shared bus. Leave static
+    // readings on the LCD and give buttons and sensors that time instead.
+    if (periodic && g_displayOk && next.state != compasspage::State::Collecting &&
+        next.state == g_compassFrame.state && next.degrees == g_compassFrame.degrees &&
+        next.saved == g_compassFrame.saved) return;
+    g_compassFrame = next;
+  }
   oled.clearBuffer();
   if (g_pendingSplash[0]) {
     oled.setFont(u8g2_font_10x20_t_cyrillic);
@@ -505,11 +557,13 @@ void draw() {
     case 3: drawPage4(); break;
     case HIKE_PAGE: drawHike(); break;
     case TRACK_PAGE: drawTrack(); break;
+    case COMPASS_PAGE: compasslcd::draw(oled,g_compassFrame); break;
   }
   if (lcdBackend.gm) {
     if (!lcdBackend.gmTransfer(software, false)) {
       sensors::displayTransfer(false, software);
       g_displayOk = false;
+      compassusb::closePage();
       displayPower.txFailed();
       lastAttempt = displayPower.state();
       return;
@@ -523,6 +577,10 @@ void draw() {
 }
 
 void splash(const char* line2) {
+  if (g_page==COMPASS_PAGE) {
+    compassusb::closePage();
+    g_page=H.phase==hike::ACTIVE ? 0 : HIKE_PAGE;
+  }
   // Copy the text because the actual frame may follow the delayed probe.
   strlcpy(g_pendingSplash, line2, sizeof(g_pendingSplash));
   g_screenOn = true;
@@ -531,6 +589,7 @@ void splash(const char* line2) {
 }
 
 void sleep() {
+  compassusb::closePage();
   g_pendingSplash[0] = 0;
   displayPower.off(); // No I2C calls to LCD after the supply is removed.
   backlight::sleep(); // Retain HIGH through deep sleep/reset.

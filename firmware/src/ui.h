@@ -38,8 +38,9 @@ const char* lastLcdResult();
 uint8_t lcdAttempts();
 uint32_t lcdFrames();
 uint16_t lcdSoftAcks();
-// Перерисовать экран (раз в секунду, если включён)
-void draw();
+// Периодические кадры компаса ограничены по частоте на общей шине I²C.
+void draw(bool periodic = false);
+void refreshCompass();
 void splash(const char* line2);
 void sleep();
 

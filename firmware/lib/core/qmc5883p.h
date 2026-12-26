@@ -74,7 +74,7 @@ template<class Store> bool save(Store& store, const compass::Calibration& cal) {
          !memcmp(&tmp, &cal, sizeof(tmp)) && store.putUChar("active", slot) == 1;
 }
 
-enum class Mode { Idle, Preview, Calibration };
+enum class Mode { Idle, Preview, Calibration, Display };
 enum class Check { Ready, NotActive, Timeout, Stale, More, Rotate, Level, Field };
 class Session {
  public:
@@ -83,10 +83,12 @@ class Session {
   bool active() const { return mode_ != Mode::Idle; }
   bool calibrating() const { return mode_ == Mode::Calibration; }
   bool expired(uint32_t now) const {
-    return active() && elapsed(now) >= (calibrating() ? 180000u : 20000u);
+    const uint32_t limit = calibrating() ? 180000u : mode_ == Mode::Display ? 60000u : 20000u;
+    return active() && elapsed(now) >= limit;
   }
   uint32_t elapsed(uint32_t now) const { return now - started_; }
   bool stalled(uint32_t now) const { return active() && now - last_ >= 1500; }
+  bool fresh(uint32_t now) const { return active() && !expired(now) && now - last_ < 300; }
   uint32_t samples() const { return recorder_.samples(); }
   uint8_t axes() const { return axes_; }
   bool level() const { return flatCount_ >= 10; }
@@ -95,7 +97,7 @@ class Session {
            const compass::Calibration& cal, float offset, bool inverted);
   Check candidate(uint32_t now, compass::Calibration& output) const;
   float angle(uint32_t now) const {
-    return active() && !expired(now) && now - last_ < 300 ? angle_ : NAN;
+    return fresh(now) ? angle_ : NAN;
   }
  private:
   Mode mode_ = Mode::Idle;

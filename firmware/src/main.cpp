@@ -88,8 +88,6 @@ poweroff::Slider g_sliderOff;
 bool g_sliderQuiesced=false;
 bool g_sliderHoldReleased=false;
 
-bool measurementsPaused() { return H.phase==hike::ACTIVE && !P.recording; }
-
 // Синхронизация: идёт порциями в цикле, чтобы не блокировать остальное
 archivesync::Job g_archive;
 SyncJob g_sync;
@@ -1550,7 +1548,7 @@ void secondTick(uint32_t elapsedMs) {
   N.now = clockx::now();
   if (measurementsPaused()) {
     publishReadings();
-    ui::draw();
+    ui::draw(true);
     return;
   }
 
@@ -1664,7 +1662,7 @@ void secondTick(uint32_t elapsedMs) {
   // Журнал на SD: сразу при ошибке или полбуфера; в пути — ещё и раз в 30 с (SD и так работает)
   if (dlog::urgent() || (P.power.state() == logic::MOVING && g_tick % 30 == 0)) flushLog();
 
-  ui::draw();
+  ui::draw(true);
 }
 
 // ---------------------------------------------------------------------------
@@ -2290,7 +2288,10 @@ void loop() {
   if(!actionsBlocked)handleButton(button);
 
   if (ota::exclusive() || measurementsPaused()) compassusb::stop();
-  else compassusb::poll(S.headingOffset, S.compassInverted);
+  else {
+    compassusb::poll(S.headingOffset, S.compassInverted);
+    ui::refreshCompass();
+  }
 
   // Вращение при калибровке не должно добавлять шаги или имитировать ходьбу.
   static bool wasCalibrating = false;

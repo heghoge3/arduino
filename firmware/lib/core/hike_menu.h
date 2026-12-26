@@ -10,12 +10,14 @@ class Menu {
   bool confirming=false;
   void reset() { selected=0; confirming=false; }
   static constexpr uint8_t TOGGLE_PAUSE = 6;
-  uint8_t count(Phase phase) const { return (phase==RECOVERY || phase==ACTIVE ? 4 : (phase==ERROR ? 2 : 3))+(powerAvailable?1:0); }
-  // 0=data, 4=pairing, 5=power, 6=pause/resume measurements; 1–3 are lifecycle actions.
+  static constexpr uint8_t COMPASS = 7;
+  uint8_t count(Phase phase) const { return (phase==RECOVERY || phase==ACTIVE ? 5 : (phase==ERROR ? 3 : 4))+(powerAvailable?1:0); }
+  // 0=data, 4=pairing, 5=power. 1–3 are lifecycle actions.
   uint8_t action(Phase phase) const {
     if (selected==count(phase)-1) return 4;
-    if (selected==count(phase)-2) return 0;
-    if (powerAvailable && selected==count(phase)-3)return 5;
+    if (selected==count(phase)-2) return COMPASS;
+    if (selected==count(phase)-3) return 0;
+    if (powerAvailable && selected==count(phase)-4)return 5;
     if (phase==RECOVERY) return selected==0 ? RESUME : FINISH;
     return phase==ACTIVE ? (selected==0 ? static_cast<uint8_t>(FINISH) : TOGGLE_PAUSE) : START;
   }

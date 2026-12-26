@@ -115,6 +115,8 @@ extern hike::State H;
 extern Settings S;
 extern Snapshot N;
 
+inline bool measurementsPaused() { return H.phase==hike::ACTIVE && !P.recording; }
+
 // Самопроверка (ТЗ, раздел 13): заполнить проверки для INFO и экрана
 uint8_t buildChecks(proto::Check* out);
 
