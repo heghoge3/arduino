@@ -140,11 +140,18 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var openHikeId by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
     var settingsPage by rememberSaveable(settings) { mutableStateOf<SettingsPage?>(null) }
+    val settingsSearch = rememberSaveable(settings) { mutableStateOf("") }
+    var fromDeparture by rememberSaveable(settings) { mutableStateOf(false) }
     fun backFromSettings() {
-        when (settingsPage) {
-            SettingsPage.GUIDE -> settingsPage = SettingsPage.WATCH
-            null -> settings = false
-            else -> settingsPage = null
+        when {
+            settingsPage == SettingsPage.GUIDE -> settingsPage = SettingsPage.WATCH
+            fromDeparture -> {
+                fromDeparture = false
+                settingsPage = SettingsPage.DEPARTURE
+            }
+            settingsPage != null -> settingsPage = null
+            settingsSearch.value.isNotEmpty() -> settingsSearch.value = ""
+            else -> settings = false
         }
     }
     var achievements by rememberSaveable {mutableStateOf(openAchievements>0)}
@@ -438,7 +445,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
             LocalSkipFinish provides { stage = FinishStage.DONE; celebration = null },
         ) {
             if (settings) {
-                SettingsScreen(vm, padding, settingsPage) { settingsPage = it }
+                SettingsScreen(vm, padding, settingsPage, settingsSearch) { next ->
+                    fromDeparture = settingsPage == SettingsPage.DEPARTURE && next != null
+                    settingsPage = next
+                }
             } else if (achievements) {
                 AchievementsScreen(vm, padding)
             } else if (tab == Tab.MAP) {

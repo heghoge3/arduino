@@ -882,6 +882,17 @@ class ScreenshotTest {
         compose.onNodeWithText("Резервные копии").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Автокопии на телефоне").assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        ShadowLooper.idleMainLooper()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Нет свежих показаний").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("заряд").assertExists()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Поиск настроек").assertExists()
+        compose.onNodeWithText("Прошивка прибора").assertExists()
     }
 
     @Test

@@ -31,7 +31,6 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -65,11 +64,12 @@ import com.vabugeode.app.ui.theme.Palette
 @Composable
 internal fun SettingsScreen(
     vm: AppViewModel, contentPadding: PaddingValues, page: SettingsPage?,
+    search: androidx.compose.runtime.MutableState<String> = rememberSaveable { mutableStateOf("") },
     open: (SettingsPage?) -> Unit,
 ) {
     val source by vm.link.source.collectAsStateWithLifecycle()
     val pages = rememberSaveableStateHolder()
-    var query by rememberSaveable { mutableStateOf("") }
+    var query by search
     if (page == SettingsPage.GUIDE) {
         XosGuide(contentPadding) { open(SettingsPage.WATCH) }
         return
@@ -79,7 +79,6 @@ internal fun SettingsScreen(
         return
     }
     val directoryScroll = rememberScrollState()
-    BackHandler(enabled = page == null && query.isNotEmpty()) { query = "" }
     pages.SaveableStateProvider(page?.name ?: "index") {
         Column(
             Modifier.fillMaxSize().padding(contentPadding)
