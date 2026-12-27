@@ -846,13 +846,17 @@ class DemoDevice(
         logLine(3, 9, "команда ${cmd::class.simpleName}")
         when (cmd) {
             is Cmd.HikeAction -> return hikeAction(cmd)
-            is Cmd.HikeTarget -> {
+            is Cmd.Target -> {
                 val state = lifecycle.value
-                if (!powered.value || state.hike != cmd.hike || state.revision != cmd.revision ||
-                    (state.phase != HikeStateMsg.IDLE && state.phase != HikeStateMsg.ENDED)
-                ) return Proto.ACK_BUSY
+                val phaseAllowed = when (cmd) {
+                    is Cmd.ActiveTarget -> state.phase == HikeStateMsg.ACTIVE && state.hike > 0
+                    is Cmd.HikeTarget -> state.phase == HikeStateMsg.IDLE || state.phase == HikeStateMsg.ENDED
+                }
+                if (!powered.value || state.hike != cmd.hike || state.revision != cmd.revision || !phaseAllowed)
+                    return Proto.ACK_BUSY
                 val previous = preparedTarget
-                preparedTarget = cmd.takeIf { it.position != null }
+                // Keep the existing checkpoint layout readable by older versions.
+                preparedTarget = cmd.position?.let { Cmd.HikeTarget(cmd.hike, cmd.revision, it) }
                 if (!checkpoint()) {
                     preparedTarget = previous
                     return Proto.ACK_BUSY

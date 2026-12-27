@@ -31,6 +31,57 @@ class V2EmulatorTest {
         fun connect(){repo.connect();scope.advanceTimeBy(5000);scope.runCurrent()}
         suspend fun start(){assertTrue(repo.changeHike(HikeStateMsg.START));scope.advanceTimeBy(3000);scope.runCurrent()}
     }
+    @Test fun activeTargetRequiresTheSameConfirmedHikeAndSurvivesReboot() = runTest {
+        val rig = Rig(this)
+        assertFalse(rig.repo.supportsActiveTarget())
+        rig.connect()
+        assertTrue(rig.repo.supportsActiveTarget())
+        val goal = 55.1234567 to -123.4567890
+        assertFalse(rig.repo.setActiveTarget(rig.repo.lifecycle.value!!, goal))
+        rig.start()
+        val active = rig.repo.lifecycle.value!!
+        val change = Cmd.ActiveTarget(active.hike, active.revision, goal)
+        assertFalse(rig.repo.setActiveTarget(active.copy(hike = active.hike + 1), goal))
+        assertFalse(rig.repo.setActiveTarget(active.copy(revision = active.revision + 1), goal))
+        assertFalse(rig.repo.setActiveTarget(active, Double.NaN to 1.0))
+        assertEquals(Proto.ACK_BUSY, rig.device.handle(change.copy(hike = active.hike + 1)))
+        assertEquals(Proto.ACK_BUSY, rig.device.handle(change.copy(revision = active.revision + 1)))
+        rig.repo.lifecycleFresh.value = false
+        assertFalse(rig.repo.setActiveTarget(active, goal))
+        rig.repo.lifecycleFresh.value = true
+        assertNull(rig.device.hikeTarget)
+        assertTrue(rig.repo.setActiveTarget(active, goal))
+        assertTrue(rig.repo.setActiveTarget(active, goal))
+        assertEquals(active.revision, rig.device.lifecycle.value.revision)
+        assertEquals(goal, rig.device.hikeTarget)
+        assertEquals(goal, DemoDevice(backgroundScope, storage = rig.disk).hikeTarget)
+    }
+
+    @Test fun activeTargetCanChangeWhilePausedAndFailedWritesPreserveThePreviousPoint() = runTest {
+        val rig = Rig(this)
+        rig.connect()
+        rig.start()
+        val active = rig.repo.lifecycle.value!!
+        assertEquals(Proto.ACK_OK, rig.device.handle(Cmd.Record(false)))
+        val goal = 0.0 to 0.0
+        assertTrue(rig.repo.setActiveTarget(active, goal))
+        rig.disk.fail = true
+        assertFalse(rig.repo.setActiveTarget(active, 1.0 to 2.0))
+        assertFalse(rig.repo.setActiveTarget(active, null))
+        assertEquals(goal, rig.device.hikeTarget)
+        rig.disk.fail = false
+        assertTrue(rig.repo.setActiveTarget(active, null))
+        assertNull(rig.device.hikeTarget)
+        assertTrue(rig.repo.setActiveTarget(active, goal))
+        assertTrue(rig.repo.changeHike(HikeStateMsg.FINISH))
+        assertFalse(rig.repo.setActiveTarget(active, goal))
+        assertNull(rig.device.hikeTarget)
+        advanceTimeBy(3000)
+        runCurrent()
+        rig.start()
+        assertNull(rig.device.hikeTarget)
+    }
+
     @Test fun targetConfiguredThroughBlePersistsAndAppliesToOnlyTheNextHike() = runTest {
         val rig = Rig(this)
         rig.connect()

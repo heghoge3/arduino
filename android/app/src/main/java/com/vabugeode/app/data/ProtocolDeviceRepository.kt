@@ -253,7 +253,8 @@ class ProtocolDeviceRepository(
             val bytes=Codec.encode(cmd)
             val result=withTimeoutOrNull(10_000) {
                 if (sendLock.withLock { target===transport && stillAllowed() && target.send(bytes) }) {
-                    addLog(LogEntry(System.currentTimeMillis(),true,cmdName(bytes),bytes.size,bytes.toHex()))
+                    val detail = if (cmd is Cmd.Target) "Координаты скрыты" else bytes.toHex()
+                    addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, detail))
                     reply.await()
                 } else null
             }
@@ -278,6 +279,25 @@ class ProtocolDeviceRepository(
     fun supportsHikeTarget(): Boolean = lastInfo?.let {
         it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 39)
     } == true
+
+    fun supportsActiveTarget(): Boolean = _firmwareConfirmed.value && lastInfo?.let {
+        transport.key == VIRTUAL_ID || it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 62)
+    } == true
+
+    suspend fun setActiveTarget(expected: HikeStateMsg, position: Pair<Double, Double>?): Boolean {
+        if (expected.hike <= 0 || expected.revision <= 0 || expected.phase != HikeStateMsg.ACTIVE ||
+            position != null && (position.first !in -90.0..90.0 || position.second !in -180.0..180.0)
+        ) return false
+        val selected = transport
+        fun matches(): Boolean {
+            val state = lifecycle.value
+            return selected === transport && supportsActiveTarget() && lifecycleFresh.value &&
+                link.value == LinkState.CONNECTED && hasFreshStatus() && !lifecyclePending.value &&
+                state?.phase == HikeStateMsg.ACTIVE && state.hike == expected.hike &&
+                state.revision == expected.revision
+        }
+        return changeSetting(Cmd.ActiveTarget(expected.hike, expected.revision, position), ::matches) && matches()
+    }
 
     suspend fun setHikeTarget(expected: HikeStateMsg, position: Pair<Double, Double>?): Boolean {
         val selected = transport
@@ -1577,6 +1597,7 @@ class ProtocolDeviceRepository(
             Proto.CMD_GET_HIKE_END -> "GET_HIKE_END"
             Proto.CMD_HIKE_ACTION -> "HIKE_ACTION"
             Proto.CMD_HIKE_TARGET -> "HIKE_TARGET"
+            Proto.CMD_ACTIVE_TARGET -> "ACTIVE_TARGET"
             Proto.CMD_NEW_HIKE -> "NEW_HIKE"
             Proto.CMD_DELETE_HIKE -> "DELETE_HIKE"
             Proto.CMD_PDR_SETTINGS -> "PDR_SETTINGS"
