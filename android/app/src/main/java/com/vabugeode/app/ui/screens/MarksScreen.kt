@@ -6,8 +6,9 @@ import android.os.Build
 import android.os.PersistableBundle
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -20,14 +21,18 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
@@ -44,7 +49,11 @@ import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.SignalLamp
+import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -105,14 +114,16 @@ fun MarksPanel(
     }
 }
 
-private enum class MarkPreset(val title: String, val icon: ImageVector) {
-    POINT("Точка", Icons.Outlined.Place),
-    WATER("Вода", Icons.Outlined.WaterDrop),
-    CAMP("Лагерь", Icons.Outlined.Cabin),
-    FORK("Развилка", Icons.Outlined.Signpost),
-    VIEW("Вид", Icons.Outlined.Landscape),
-    RISK("Риск", Icons.Outlined.WarningAmber),
+private enum class MarkPreset(val title: String, val icon: ImageVector, val tint: Color) {
+    POINT("Точка", Icons.Outlined.Place, Palette.Geo),
+    WATER("Вода", Icons.Outlined.WaterDrop, Palette.Humidity),
+    CAMP("Лагерь", Icons.Outlined.Cabin, Palette.Good),
+    FORK("Развилка", Icons.Outlined.Signpost, Palette.Geo),
+    VIEW("Вид", Icons.Outlined.Landscape, Palette.Altitude),
+    RISK("Риск", Icons.Outlined.WarningAmber, Palette.Warn),
 }
+
+private val MarkKeyShape = RoundedCornerShape(7.dp)
 
 private fun markLabel(preset: MarkPreset?, note: String): String {
     val text = note.trim()
@@ -165,15 +176,16 @@ internal fun MarksContent(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Метки · ${marks.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+            Text("Метки · ${marks.size}", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                 color = Palette.Text)
             if (marks.isNotEmpty() || searching) {
                 IconButton(
                     enabled = delivery != MarkDelivery.PENDING,
                     onClick = { focus.clearFocus(); searching = !searching },
                 ) {
-                    if (searching) Icon(Icons.Outlined.SearchOff, "Завершить поиск", tint = Palette.Geo)
-                    else Icon(Icons.Outlined.Search, "Поиск меток", tint = Palette.TextDim)
+                    val tint = if (delivery == MarkDelivery.PENDING) Palette.TextFaint else Palette.Geo
+                    if (searching) Icon(Icons.Outlined.SearchOff, "Завершить поиск", tint = tint)
+                    else Icon(Icons.Outlined.Search, "Поиск меток", tint = tint)
                 }
             }
             IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Закрыть метки", tint = Palette.TextDim) }
@@ -181,20 +193,17 @@ internal fun MarksContent(
         LazyColumn(
             Modifier.weight(1f, fill = false).fillMaxWidth(),
             state = list,
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, top = 6.dp, end = 16.dp, bottom = 16.dp),
         ) {
             if (delivery.message != null && delivery != MarkDelivery.PENDING) {
                 item("receipt") {
-                    Text(delivery.message, Modifier.fillMaxWidth().padding(vertical = 8.dp)
-                        .semantics { liveRegion = LiveRegionMode.Polite },
-                        color = if (delivery == MarkDelivery.ACCEPTED) Palette.Good else Palette.Warn,
-                        style = MaterialTheme.typography.bodyMedium)
+                    MarkNotice(delivery.message, if (delivery == MarkDelivery.ACCEPTED) Palette.Good else Palette.Warn)
                 }
             }
             if (searching) {
                 item("search") {
                     OutlinedTextField(
-                        query, { query = it }, Modifier.fillMaxWidth(),
+                        query, { query = it }, Modifier.fillMaxWidth(), shape = MarkKeyShape,
                         singleLine = true,
                         label = { Text("Подпись, тип или номер") },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
@@ -203,52 +212,64 @@ internal fun MarksContent(
                             { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Очистить запрос") } }
                         },
                     )
-                    FilterChip(
-                        selected = locatedOnly, onClick = { locatedOnly = !locatedOnly },
-                        label = { Text("Только с GPS") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = Palette.Geo,
-                            selectedLabelColor = Palette.Bg,
-                            selectedLeadingIconColor = Palette.Bg,
-                        ),
-                        leadingIcon = if (!locatedOnly) null else {
-                            { Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) }
-                        },
-                    )
+                    Spacer(Modifier.height(10.dp))
+                    ConsoleKey(
+                        color = Palette.Geo, selected = locatedOnly, onClick = { locatedOnly = !locatedOnly },
+                        modifier = Modifier.markKeySurface(locatedOnly, Palette.Geo),
+                    ) {
+                        Row(
+                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Icon(if (locatedOnly) Icons.Outlined.Check else Icons.Outlined.GpsFixed, null,
+                                Modifier.size(18.dp), tint = Palette.Geo)
+                            Text("Только с GPS", style = MaterialTheme.typography.labelLarge,
+                                color = if (locatedOnly) Palette.Geo else Palette.Text)
+                        }
+                    }
                 }
             } else if (blocker != null) {
                 item("blocked") {
-                    Text(blocker, Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                        style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                    MarkNotice(blocker, Palette.TextDim)
                 }
             } else if (delivery != MarkDelivery.UNKNOWN) {
                 item("editor") {
                     val label = markLabel(preset, note)
                     val remaining = remainingBytes(label)
                     val valid = (preset != null || label.isNotEmpty()) && remaining != null && remaining >= 0
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            if (gps != null) "GPS · $gps" else "Нет надёжного GPS. Метка может остаться без координат.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = if (gps != null) Palette.Good else Palette.Warn,
-                        )
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        PositionReadout(gps)
                         Presets(preset, enabled = !delivery.blocked) { preset = it }
                         MarkInput(note, remaining, enabled = !delivery.blocked) { note = it }
-                        Button(
-                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("marks-submit"),
-                            shape = MaterialTheme.shapes.small,
-                            enabled = valid && !delivery.blocked,
+                        val canSubmit = valid && !delivery.blocked
+                        val pending = delivery == MarkDelivery.PENDING
+                        val accent = if (canSubmit || pending) Palette.Geo else Palette.TextFaint
+                        ConsoleKey(
+                            color = accent, enabled = canSubmit,
+                            modifier = Modifier.fillMaxWidth().testTag("marks-submit")
+                                .border(1.dp, if (canSubmit) Palette.Geo.copy(alpha = 0.6f) else Palette.Outline,
+                                    RoundedCornerShape(2.dp)),
                             onClick = {
                                 focus.clearFocus()
                                 val type = if (label.isBlank()) MarkType.MARK else MarkType.TEXT
                                 waiting = onSubmit(type, label)
                             },
                         ) {
-                            Text(when {
-                                delivery == MarkDelivery.PENDING -> "Ждём ответ устройства…"
-                                gps == null -> "Поставить без GPS"
-                                else -> "Поставить метку"
-                            })
+                            Row(
+                                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(9.dp),
+                            ) {
+                                Icon(if (pending) Icons.Outlined.HourglassTop else Icons.Outlined.AddLocationAlt,
+                                    null, Modifier.size(20.dp), tint = accent)
+                                Text(when {
+                                    pending -> "Ждём ответ устройства…"
+                                    gps == null -> "Поставить без GPS"
+                                    else -> "Поставить метку"
+                                }, color = accent, style = MaterialTheme.typography.titleMedium,
+                                    textAlign = TextAlign.Center)
+                            }
                         }
                     }
                 }
@@ -260,7 +281,11 @@ internal fun MarksContent(
                     searching -> "Найдено · ${visible.size}"
                     else -> "Сначала новые"
                 }
-                SectionLabel(heading, Modifier.padding(top = if (searching) 4.dp else 20.dp, bottom = 6.dp))
+                Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    SectionLabel(heading)
+                    HorizontalDivider(Modifier.weight(1f), color = Palette.Outline)
+                }
             }
             items(visible.asReversed(), key = { it.id }) { mark ->
                 MarkLine(mark, start, onUseAsGoal = onUseAsGoal)
@@ -281,35 +306,73 @@ private fun findMarks(marks: List<Mark>, query: String, locatedOnly: Boolean): L
 }
 
 @Composable
+private fun MarkNotice(message: String, color: Color) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 6.dp).readingPanelSurface(color).padding(12.dp)
+            .semantics { liveRegion = LiveRegionMode.Polite },
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        SignalLamp(color, lit = true)
+        Text(message, color = color, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PositionReadout(gps: String?) {
+    FlowRow(
+        Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 15.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        val color = if (gps == null) Palette.Warn else Palette.Good
+        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            SignalLamp(color, lit = true)
+            Text(if (gps == null) "Нет надёжного GPS" else "GPS",
+                color = color, style = MaterialTheme.typography.labelLarge)
+        }
+        Text(gps ?: "Метка может остаться без координат.",
+            Modifier.align(Alignment.CenterVertically), textAlign = TextAlign.Center,
+            style = if (gps != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+            color = if (gps != null) Palette.Text else Palette.TextDim)
+    }
+}
+
+private fun Modifier.markKeySurface(active: Boolean, color: Color) =
+    then(if (active) Modifier.border(1.dp, color, MarkKeyShape) else Modifier)
+        .readingPanelSurface().clip(MarkKeyShape)
+
+@Composable
 private fun Presets(selected: MarkPreset?, enabled: Boolean, onSelect: (MarkPreset?) -> Unit) {
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val width = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
         val columns = when {
-            width >= 320.dp -> 3
-            width >= 208.dp -> 2
+            width >= 264.dp -> 3
+            width >= 152.dp -> 2
             else -> 1
         }
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             MarkPreset.entries.chunked(columns).forEach { group ->
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     group.forEach { preset ->
                         val active = selected == preset
-                        Surface(
-                            selected = active, enabled = enabled,
+                        val color = if (enabled) preset.tint else Palette.TextFaint
+                        ConsoleKey(
+                            color = color, selected = active, enabled = enabled,
                             onClick = { onSelect(if (active) null else preset) },
-                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                            color = if (active) Palette.Geo else Palette.Surface,
-                            contentColor = if (active) Palette.Bg else Palette.Text,
-                            border = BorderStroke(1.dp, if (active) Palette.Geo else Palette.Outline),
-                            shape = MaterialTheme.shapes.small,
+                            modifier = Modifier.weight(1f).markKeySurface(active, color),
                         ) {
-                            Row(
-                                Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            Column(
+                                Modifier.padding(horizontal = 5.dp, vertical = 8.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(if (active) Icons.Outlined.Check else preset.icon, null, Modifier.size(18.dp))
-                                Text(preset.title, style = MaterialTheme.typography.labelLarge)
+                                Icon(if (active) Icons.Outlined.CheckCircle else preset.icon,
+                                    null, Modifier.size(20.dp), tint = color)
+                                Text(preset.title, color = if (active || !enabled) color else Palette.Text,
+                                    style = MaterialTheme.typography.labelLarge, textAlign = TextAlign.Center)
                             }
                         }
                     }
@@ -324,8 +387,12 @@ private fun MarkInput(text: String, remaining: Int?, enabled: Boolean, onTextCha
     val focus = LocalFocusManager.current
     OutlinedTextField(
         value = text, onValueChange = onTextChange,
-        modifier = Modifier.fillMaxWidth(),
-        placeholder = { Text("Подпись по желанию", style = MaterialTheme.typography.bodyMedium) },
+        modifier = Modifier.fillMaxWidth(), shape = MarkKeyShape,
+        leadingIcon = { Icon(Icons.Outlined.Edit, null, Modifier.size(18.dp), tint = Palette.TextDim) },
+        placeholder = {
+            Text(if (LocalDensity.current.fontScale >= 1.4f) "Подпись" else "Подпись по желанию",
+                style = MaterialTheme.typography.bodyMedium)
+        },
         enabled = enabled, singleLine = true,
         keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
@@ -336,7 +403,7 @@ private fun MarkInput(text: String, remaining: Int?, enabled: Boolean, onTextCha
                     remaining == null -> "Исправьте некорректный символ"
                     remaining < 0 -> "Превышен лимит · ${Proto.MAX_TEXT - remaining}/${Proto.MAX_TEXT} байт"
                     else -> "Осталось $remaining из ${Proto.MAX_TEXT} байт"
-                })
+                }, style = MaterialTheme.typography.labelMedium)
             }
         },
     )
@@ -365,40 +432,53 @@ internal fun MarkTextDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
 @Composable
 fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mark) -> Unit)? = null) {
     val gps = coordinates(m.lat, m.lon)
-    val color = markColor(m.type)
     val textOnly = m.type == MarkType.TEXT && m.text.isNotBlank()
+    val category = if (textOnly) MarkPreset.entries.firstOrNull {
+        m.text == it.title || m.text.startsWith(it.title + " · ")
+    } else null
+    val accent = category?.tint ?: if (textOnly) Palette.Geo else markColor(m.type)
     Column(
-        Modifier.fillMaxWidth().padding(vertical = if (compact) 6.dp else 10.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth().padding(bottom = 10.dp).readingPanelSurface()
+            .padding(horizontal = 12.dp, vertical = if (compact) 6.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("#" + m.id, style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
-            Text(Fmt.timeSec(m.tsUtcMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            if (start != null && m.tsUtcMs >= start) {
-                Text("+" + Fmt.clock(m.tsUtcMs - start), style = MaterialTheme.typography.labelMedium,
-                    color = Palette.TextFaint)
-            }
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Icon(category?.icon ?: Icons.Outlined.Place, null, Modifier.size(20.dp), tint = accent)
+            Text(if (textOnly) m.text else m.type.title, Modifier.weight(1f),
+                style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+            Text("#${m.id}", style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
         }
-        Text(if (textOnly) m.text else m.type.title, style = MaterialTheme.typography.titleMedium, color = color)
         if (!textOnly && m.text.isNotBlank()) {
             Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
         }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            MarkTime(Icons.Outlined.Schedule, Fmt.timeSec(m.tsUtcMs))
+            if (start != null && m.tsUtcMs >= start) MarkTime(Icons.Outlined.Timer, "+" + Fmt.clock(m.tsUtcMs - start))
+        }
         if (gps != null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 CopyCoordinates(gps, m.id)
                 if (onUseAsGoal != null) {
-                    TextButton(onClick = { onUseAsGoal(m) }) {
-                        Icon(Icons.Outlined.Flag, null, Modifier.size(18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text("Как цель")
-                    }
+                    CompactHikeButton("Как цель", Icons.Outlined.Flag, Palette.Geo, enabled = true, narrow = true,
+                        modifier = Modifier.heightIn(min = 48.dp)) { onUseAsGoal(m) }
                 }
             }
         } else {
-            Text("Без GPS", style = MaterialTheme.typography.bodyMedium, color = Palette.Warn)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                Icon(Icons.Outlined.GpsOff, null, Modifier.size(16.dp), tint = Palette.Warn)
+                Text("Без GPS", style = MaterialTheme.typography.bodyMedium, color = Palette.Warn)
+            }
         }
     }
-    HorizontalDivider(color = Palette.Outline)
+}
+
+@Composable
+private fun MarkTime(icon: ImageVector, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(icon, null, Modifier.size(15.dp), tint = Palette.TextFaint)
+        Text(label, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+    }
 }
 
 @Composable
@@ -415,7 +495,6 @@ private fun CopyCoordinates(gps: String, id: Int) {
         }
     }
 }
-
 
 internal fun copyPrivateCoordinates(context: android.content.Context, gps: String) {
     val clip = ClipData.newPlainText("Координаты", gps)

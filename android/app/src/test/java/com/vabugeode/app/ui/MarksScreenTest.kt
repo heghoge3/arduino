@@ -13,6 +13,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.MarkDelivery
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
@@ -77,6 +78,24 @@ class MarksScreenTest {
         File(dir, "marks-" + name + ".png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xxhdpi")
+    fun emptyRecordingHasNoImplicitSelectionAndLargeTapTargets() {
+        show(items = emptyList())
+        val submit = compose.onNodeWithTag("marks-submit")
+        submit.assertIsNotEnabled()
+        val inputs = listOf("Точка", "Лагерь", "Развилка", "Вода", "Вид", "Риск").map {
+            compose.onNodeWithText(it).assertIsNotSelected()
+        } + submit
+        for (input in inputs) {
+            val bounds = input.assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue(bounds.bottom - bounds.top >= 48.dp && bounds.right - bounds.left >= 48.dp)
+        }
+        compose.onNodeWithContentDescription("Поиск меток").assertDoesNotExist()
+        shot("empty")
+        assertTrue(sent.isEmpty())
+    }
+
     @Test fun deliberateSelectionNeedsConfirmationAndOnlyAckClosesSheet() {
         show()
         val submit = compose.onNodeWithTag("marks-submit")
@@ -93,6 +112,10 @@ class MarksScreenTest {
         shot("active")
         submit.performClick()
         submit.assertIsNotEnabled()
+        compose.onNodeWithText("Ждём ответ устройства…").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Поиск меток").assertIsNotEnabled()
+        water.assertIsNotEnabled()
+        shot("pending")
         assertEquals(listOf(MarkType.TEXT to "Вода · Чистый ручей"), sent)
         assertFalse(closed)
         assertNull(notice)
@@ -124,15 +147,17 @@ class MarksScreenTest {
 
     @Test fun absentGpsIsVisibleAndDoesNotInventCoordinatesOrOfferAnInvalidGoal() {
         show(gps = null, items = listOf(
-            marks[1], marks[0].copy(lat = 0.0, lon = 0.0), marks[2].copy(lon = Double.NaN),
+            marks[0].copy(lat = 0.0, lon = 0.0), marks[1], marks[2].copy(lon = Double.NaN),
         ))
         compose.onNodeWithText("Нет надёжного GPS", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Как цель").assertDoesNotExist()
         compose.onNodeWithText("Точка").performClick()
+        shot("no-gps")
         compose.onNodeWithText("Поставить без GPS").assertIsEnabled().performClick()
         assertEquals(MarkType.MARK to "", sent.single())
         compose.runOnIdle { receipt.value = MarkDelivery.UNKNOWN }
         compose.onNodeWithText("Автоповтора нет", substring = true).assertIsDisplayed()
+        shot("unknown")
         compose.onNodeWithTag("marks-submit").assertDoesNotExist()
         assertFalse(closed)
     }
@@ -155,9 +180,15 @@ class MarksScreenTest {
         show(fontScale = 1.8f)
         compose.onNodeWithText("Развилка").performScrollTo().assertIsDisplayed().performClick()
         compose.onNodeWithTag("marks-submit").performScrollTo().assertIsEnabled().assertIsDisplayed()
+        compose.onNodeWithText("Точка").assertIsDisplayed()
+        compose.onNodeWithText("Развилка").assertIsSelected()
         shot("large-font")
         compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Старый мост"))
         compose.onNodeWithText("Старый мост").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Скопировать координаты метки 1").performScrollTo().assertIsDisplayed()
+        compose.onAllNodesWithText("Как цель").onLast().performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("58.31247, 42.29510").assertIsDisplayed()
+        shot("large-history")
         compose.onNodeWithContentDescription("Закрыть метки").assertIsDisplayed().performClick()
         assertTrue(closed)
         assertTrue(sent.isEmpty())
