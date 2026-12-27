@@ -302,6 +302,7 @@ class ProtocolDeviceRepository(
     private var hikeStartSec: Long? = null
     private var syncAfterInfo = false
     private var altitudePackets = false
+    private var powerPackets = false
     private val _archiveProgress = MutableStateFlow(ArchiveProgress())
     val archiveProgress: StateFlow<ArchiveProgress> = _archiveProgress
     private val _archiveArrivals = MutableSharedFlow<List<Pair<String, Long>>>(extraBufferCapacity=8)
@@ -697,6 +698,7 @@ class ProtocolDeviceRepository(
     private fun attach(t: Transport) {
         transport = t
         altitudePackets = false
+        powerPackets = false
         restoreJob = if (store != null) scope.launch { restore(t.key) } else null
         transportJobs = listOf(
             scope.launch { t.incoming.collect {
@@ -712,6 +714,7 @@ class ProtocolDeviceRepository(
                         finishLifecycleWait()
                         stopArchive()
                         altitudePackets = false
+                        powerPackets = false
                         lifecycleFresh.value=false
                         statusReceivedAt = null
                         _statusFresh.value = false
@@ -969,6 +972,7 @@ class ProtocolDeviceRepository(
     private fun session() = Cmd.Session(
         live = liveWanted && !stats.value.syncing,
         includeAltitude = altitudePackets,
+        includePower = powerPackets,
         statusOnly = liveWanted && stats.value.syncing && supportsLogPages(),
     )
 
@@ -1297,6 +1301,8 @@ class ProtocolDeviceRepository(
         val firstInfo = syncAfterInfo
         val current = transport
         val epoch = connectionEpoch
+        powerPackets = (m.fwMajor > 0 || m.fwMinor > 1 || (m.fwMinor == 1 && m.fwPatch >= 52)) &&
+            (current !is com.vabugeode.app.transport.BleTransport || current.negotiatedMtu >= Proto.STATUS_POWER_SIZE + 3)
         altitudePackets = m.gnssMask and Proto.INFO_ALTITUDE_TRACK != 0 &&
             (current !is com.vabugeode.app.transport.BleTransport || current.negotiatedMtu >= Proto.STATUS_ALT_SIZE + 3)
         lastInfo = m
@@ -1389,8 +1395,8 @@ class ProtocolDeviceRepository(
                 relativeAltitudeM = relativeAltitudeM,
             ),
             power = PowerState(
-                voltage = battMv / 1000.0, currentMa = battMa, percent = battPct,
-                charging = has(Proto.F_CHARGING), usedMah = usedMah.toDouble(), hoursLeft = hoursLeft,
+                voltage = battMv / 1000.0, currentMa = battMa.takeUnless { it == Proto.NA16 / 10.0 } ?: Double.NaN, percent = battPct,
+                charging = has(Proto.F_CHARGING), usedMah = usedMah.toDouble(), hoursLeft = hoursLeft, load = load,
             ),
             steps = steps.toInt(), headingDeg = headingDeg, distanceKm = distanceM / 1000.0,
             positionSource = if ((recovering && positionSrc != 4)) PositionSource.NONE else srcOf(positionSrc),
@@ -1453,7 +1459,7 @@ class ProtocolDeviceRepository(
                 5 -> st?.let { f("chip id 0x60, %.1f° / %.0f гПа", it.env.tempRaw, it.env.pressureHpa) }
                 6 -> f("FAT32, свободно %.1f ГБ", info.sdFreeMb / 1024.0)
                 7 -> st?.let { f("NMEA идёт, %d спутн., HDOP %.1f", it.gps.satsUsed, it.gps.hdop) }
-                8 -> st?.let { f("%d %%, хватит на ~%.0f ч", it.power.percent, it.power.hoursLeft) }
+                8 -> st?.let { if (it.power.batteryKnown) f("%d %%", it.power.percent) else "Заряд неизвестен" }
                 9 -> "Идут, время сверено"
                 10 -> "Направление автоматически настроено по GPS и ходьбе"
                 else -> null

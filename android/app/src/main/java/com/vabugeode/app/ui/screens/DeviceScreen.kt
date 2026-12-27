@@ -181,6 +181,7 @@ private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
         }
         if (pw.batteryKnown) Meter(pw.percent / 100f, batteryColor, segments = 12)
         Spacer(Modifier.height(8.dp))
+        if (pw.batteryKnown) pw.load?.averageMa?.let { KeyValue("Средний ток", "${Fmt.num(it)} мА") }
         KeyValue("Режим", st.mode.title)
         if (info != null) {
             if (st.sdOk == true && info.sdTotalMb > 0 && info.sdFreeMb in 0..info.sdTotalMb) {
@@ -239,11 +240,25 @@ private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
         Panel {
             SectionLabel("Питание · INA219")
             Spacer(Modifier.height(6.dp))
-            KeyValue("Напряжение", "${Fmt.num(pw.voltage, 2)} В")
-            KeyValue("Ток сейчас", "${Fmt.num(pw.currentMa, 0)} мА")
-            KeyValue("Израсходовано", "${Fmt.num(pw.usedMah, 0)} мА·ч")
+            if (pw.batteryKnown) {
+                KeyValue("Напряжение", "${Fmt.num(pw.voltage, 2)} В")
+                KeyValue("Ток сейчас", "${Fmt.num(pw.currentMa, 0)} мА")
+                pw.load?.let { load ->
+                    fun current(ma: Double?) = ma?.let { "${Fmt.num(it)} мА" } ?: "Мало данных"
+                    KeyValue("Средний ток", current(load.averageMa))
+                    KeyValue("В пути", current(load.movingMa))
+                    KeyValue("На стоянке", current(load.restingMa))
+                    KeyValue("С Bluetooth", current(load.bluetoothMa))
+                    KeyValue("Сон с включения", if (load.sleepSeconds < 60) "${load.sleepSeconds} с"
+                        else Fmt.duration(load.sleepSeconds * 1000))
+                }
+                KeyValue("Потребление", "${Fmt.num(pw.usedMah, 0)} мА·ч")
+            } else {
+                Text("Нет замера батареи", color = Palette.TextDim)
+            }
             Text(
-                "На холоде и с включённым GPS время работы может сократиться.",
+                "Датчик измеряет нагрузку прибора, в том числе при зарядке. Ток во сне неизвестен." +
+                    if (pw.load != null) " Bluetooth учитывается и в пути, и на стоянке." else "",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
             )
         }

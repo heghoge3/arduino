@@ -1,5 +1,7 @@
 package com.vabugeode.app.protocol
 
+import com.vabugeode.app.model.BatteryLoad
+import com.vabugeode.app.model.ForecastState
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.UUID
@@ -111,6 +113,8 @@ object Proto {
     const val STATUS_SIZE = 64
     const val POINT_SIZE = 51
     const val STATUS_ALT_SIZE = STATUS_SIZE + 2
+    const val STATUS_POWER_SIZE = STATUS_ALT_SIZE + 13
+    const val SESSION_POWER = 8
     const val POINT_ALT_SIZE = POINT_SIZE + 9
     const val MAX_LOG_PAGE = 64
     const val SESSION_STATUS_ONLY = 4
@@ -160,6 +164,7 @@ data class StatusMsg(
     val seq: Int,
     val alerts: Int = 0,
     val relativeAltitudeM: Double? = null,
+    val load: BatteryLoad? = null,
 ) : DeviceMsg {
     fun has(flag: Int) = flags and flag != 0
 }
@@ -300,7 +305,7 @@ sealed interface Cmd {
         data class Entry(val lat: Double, val lon: Double, val radiusM: Int)
     }
     data object GetInfo : Cmd
-    data class Session(val live: Boolean, val includeAltitude: Boolean = false, val statusOnly: Boolean = false) : Cmd
+    data class Session(val live: Boolean, val includeAltitude: Boolean = false, val statusOnly: Boolean = false, val includePower: Boolean = false) : Cmd
     data object Bye : Cmd
     data class SetGpsMode(val pulse: Boolean, val pulseS: Int) : Cmd
     data class SetRadio(val beaconS: Int) : Cmd
@@ -362,7 +367,8 @@ object Codec {
         Cmd.GetInfo -> packet(Proto.CMD_GET_INFO, 0) {}
         is Cmd.Session -> packet(Proto.CMD_SESSION, 1) {
             u8((if (cmd.live) Proto.SESSION_LIVE else 0) or (if (cmd.includeAltitude) Proto.SESSION_ALTITUDE else 0)
-                or (if (cmd.statusOnly) Proto.SESSION_STATUS_ONLY else 0))
+                or (if (cmd.statusOnly) Proto.SESSION_STATUS_ONLY else 0)
+                or (if (cmd.includePower) Proto.SESSION_POWER else 0))
         }
         Cmd.Bye -> packet(Proto.CMD_BYE, 0) {}
         is Cmd.SetGpsMode -> packet(Proto.CMD_SET_GPS_MODE, 3) { u8(if (cmd.pulse) 1 else 0); u16(cmd.pulseS) }
@@ -425,7 +431,8 @@ object Codec {
             }
             Proto.CMD_GET_INFO -> Cmd.GetInfo
             Proto.CMD_SESSION -> r.u8().let { flags ->
-                Cmd.Session(flags and Proto.SESSION_LIVE != 0, flags and Proto.SESSION_ALTITUDE != 0, flags and Proto.SESSION_STATUS_ONLY != 0)
+                Cmd.Session(flags and Proto.SESSION_LIVE != 0, flags and Proto.SESSION_ALTITUDE != 0, flags and Proto.SESSION_STATUS_ONLY != 0,
+                    flags and Proto.SESSION_POWER != 0)
             }
             Proto.CMD_BYE -> Cmd.Bye
             Proto.CMD_SET_GPS_MODE -> Cmd.SetGpsMode(r.u8() != 0, r.u16())
@@ -450,7 +457,11 @@ object Codec {
     // ---- Устройство: сообщения → байты ----
 
     fun encode(m: DeviceMsg): ByteArray = when (m) {
-        is StatusMsg -> packet(Proto.MSG_STATUS, (if (m.relativeAltitudeM != null) Proto.STATUS_ALT_SIZE else Proto.STATUS_SIZE) - 2) {
+        is StatusMsg -> packet(Proto.MSG_STATUS, when {
+            m.load != null -> Proto.STATUS_POWER_SIZE
+            m.relativeAltitudeM != null -> Proto.STATUS_ALT_SIZE
+            else -> Proto.STATUS_SIZE
+        } - 2) {
             u32(m.timeUtc); u8(m.mode); u8(m.flags); u8(m.fix)
             u8(m.satsUsed); u8(m.satsView); u8(hdop(m.hdop))
             coord(m.lat); coord(m.lon)
@@ -464,7 +475,16 @@ object Codec {
             u16(m.battMv); i16(scaled(m.battMa, 10.0)); u8(m.battPct); u16(m.usedMah)
             u32(m.steps); u16(if (m.headingDeg.isFinite()) scaled(m.headingDeg, 10.0) else 65535); u32(m.distanceM)
             u16(scaled(m.hoursLeft, 10.0)); u16(m.seq); u8(m.alerts)
-            m.relativeAltitudeM?.let { i16(scaledOrNa(it.takeIf(Double::isFinite), 1.0)) }
+            if (m.relativeAltitudeM != null || m.load != null)
+                i16(scaledOrNa(m.relativeAltitudeM?.takeIf(Double::isFinite), 1.0))
+            m.load?.let {
+                u8(it.state.code)
+                u16(scaled(it.averageMa ?: 0.0, 10.0))
+                u16(scaled(it.movingMa ?: 0.0, 10.0))
+                u16(scaled(it.restingMa ?: 0.0, 10.0))
+                u16(scaled(it.bluetoothMa ?: 0.0, 10.0))
+                u32(it.sleepSeconds)
+            }
         }
         is SatsMsg -> {
             val sats = m.sats.take(Proto.MAX_SATS)
@@ -527,8 +547,9 @@ object Codec {
         val r = reader(data)
         return when (val type = r.u8()) {
             Proto.MSG_STATUS -> {
+                val power = data.size == Proto.STATUS_POWER_SIZE
                 val extended = data.size == Proto.STATUS_ALT_SIZE
-                r.expectSize(if (extended) Proto.STATUS_ALT_SIZE else Proto.STATUS_SIZE)
+                if (!power) r.expectSize(if (extended) Proto.STATUS_ALT_SIZE else Proto.STATUS_SIZE)
                 StatusMsg(
                     timeUtc = r.u32(), mode = r.u8(), flags = r.u8(), fix = r.u8(),
                     satsUsed = r.u8(), satsView = r.u8(), hdop = r.hdop(),
@@ -540,7 +561,17 @@ object Codec {
                     battMv = r.u16(), battMa = r.i16() / 10.0, battPct = r.u8(), usedMah = r.u16(),
                     steps = r.u32(), headingDeg = r.u16().let { if (it == 65535) Double.NaN else it / 10.0 }, distanceM = r.u32(),
                     hoursLeft = r.u16() / 10.0, seq = r.u16(), alerts = r.u8(),
-                    relativeAltitudeM = if (extended) r.i16OrNull(1.0) ?: Double.NaN else null,
+                    relativeAltitudeM = when {
+                        power -> r.i16OrNull(1.0)
+                        extended -> r.i16OrNull(1.0) ?: Double.NaN
+                        else -> null
+                    },
+                    load = if (power) {
+                        val code = r.u8()
+                        val state = ForecastState.entries.firstOrNull { it.code == code } ?: ForecastState.MISSING
+                        fun mean() = r.u16().takeIf { it in 10..32000 }?.div(10.0)
+                        BatteryLoad(state, mean(), mean(), mean(), mean(), r.u32())
+                    } else null,
                 ).let { if(it.src==4) it.copy(lat=it.lat?:0.0,lon=it.lon?:0.0) else it }
             }
             Proto.MSG_SATS -> {

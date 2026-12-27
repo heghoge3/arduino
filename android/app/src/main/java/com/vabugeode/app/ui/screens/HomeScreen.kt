@@ -579,6 +579,19 @@ private fun DeviceReadings(
                 val details = if (known) "Напряжение ${Fmt.num(power.voltage, 2)} В · Ток ${Fmt.num(power.currentMa, 0)} мА"
                     else "Нет показаний от датчика питания."
                 Text(details, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                if (live && known) power.load?.let { load ->
+                    load.averageMa?.let {
+                        Text("Средний ток ${Fmt.num(it)} мА", style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                    }
+                    val note = when (load.state) {
+                        ForecastState.LEARNING -> "Нужна минута замеров после включения."
+                        ForecastState.RISING -> "После стабилизации напряжения пересчитаем время."
+                        ForecastState.READY -> if (power.hoursLeft >= 24 && !power.charging)
+                            "При такой нагрузке хватит примерно на ${Fmt.num(power.hoursLeft, 0)} ч." else null
+                        else -> null
+                    }
+                    if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                }
                 if (onOpenChart != null) {
                     TextButton(onClick = { onOpenChart(Metric.BATTERY) }) { Text("График заряда →") }
                 }

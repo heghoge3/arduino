@@ -1,5 +1,7 @@
 package com.vabugeode.app.protocol
 
+import com.vabugeode.app.model.BatteryLoad
+import com.vabugeode.app.model.ForecastState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -17,6 +19,22 @@ class CodecTest {
         altBaro = 68.2, trend3h = -3.4, battMv = 3987, battMa = 47.3, battPct = 83, usedMah = 512,
         steps = 12345, headingDeg = 359.9, distanceM = 6789, hoursLeft = 41.5, seq = 65535, alerts = 0b1010,
     )
+
+    @Test fun powerExtensionMatchesS3AndRequiresCompletePacket() {
+        val load = BatteryLoad(ForecastState.READY, 105.5, 130.0, 90.0, null, 7200)
+        val msg = status.copy(relativeAltitudeM = -125.0, load = load)
+        val bytes = Codec.encode(msg)
+        assertEquals(79, bytes.size)
+        assertArrayEquals(Codec.encode(status), bytes.copyOf(64))
+        assertArrayEquals(byteArrayOf(-125, -1, 3, 31, 4, 20, 5, -124, 3, 0, 0, 32, 28, 0, 0), bytes.copyOfRange(64,79))
+        assertEquals(msg, Codec.decodeMsg(bytes))
+        val noAltitude = status.copy(load = load.copy(state = ForecastState.LEARNING))
+        assertEquals(noAltitude, Codec.decodeMsg(Codec.encode(noAltitude)))
+        assertTrue(runCatching { Codec.decodeMsg(bytes.copyOf(78)) }.isFailure)
+        val session = Cmd.Session(false, includeAltitude = true, statusOnly = true, includePower = true)
+        assertEquals(14, Codec.encode(session).last().toInt())
+        assertEquals(session, Codec.decodeCmd(Codec.encode(session)))
+    }
 
     @Test
     fun statusRoundTrip() {

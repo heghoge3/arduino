@@ -80,6 +80,7 @@ data class PowerState(
     val charging: Boolean,
     val usedMah: Double,
     val hoursLeft: Double,
+    val load: BatteryLoad? = null,
 ) {
     val batteryKnown: Boolean get() = voltage.isFinite() && voltage in 0.5..6.0
 }

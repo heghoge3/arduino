@@ -62,6 +62,8 @@ import com.vabugeode.app.demo.EmulatorStorage
 import com.vabugeode.app.model.GpsFix
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.model.PowerMode
+import com.vabugeode.app.model.BatteryLoad
+import com.vabugeode.app.model.ForecastState
 import com.vabugeode.app.protocol.BeaconMsg
 import com.vabugeode.app.protocol.Cmd
 import com.vabugeode.app.protocol.Codec
@@ -1113,6 +1115,17 @@ class ScreenshotTest {
         capture("home-medium")
         assertMotionAboveNavigation()
         compose.onNodeWithText(Fmt.batteryRunTime(power)).assertIsDisplayed()
+        val load = BatteryLoad(ForecastState.READY, 105.5, null, 105.5, 110.0, 0)
+        compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(
+            percent = 90, currentMa = 110.0, voltage = 4.05, hoursLeft = 42.7, load = load)) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("≈1 д 19 ч до разряда").assertIsDisplayed()
+        compose.onNodeWithTag("home-battery").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Средний ток 105,5 мА").assertIsDisplayed()
+        capture("home-power-load")
+        compose.onNodeWithTag("home-battery").performClick()
+        compose.mainClock.advanceTimeBy(400)
         compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(charging = true)) }
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Заряжается").assertIsDisplayed()

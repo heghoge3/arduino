@@ -3,7 +3,9 @@ package com.vabugeode.app.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.vabugeode.app.R
+import com.vabugeode.app.model.ForecastState
 import com.vabugeode.app.model.PowerState
+import kotlin.math.roundToInt
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -20,8 +22,15 @@ object Fmt {
     fun batteryRunTime(power: PowerState): String = when {
         !power.batteryKnown -> "Заряд неизвестен"
         power.charging -> "Заряжается"
+        power.load?.state == ForecastState.RISING -> "Напряжение растёт"
+        power.load?.state == ForecastState.LEARNING -> "Оцениваем расход"
+        power.load?.state == ForecastState.MISSING -> "Время неизвестно"
         !power.hoursLeft.isFinite() || power.hoursLeft < 0 || power.hoursLeft == 0.0 && power.percent > 0 ->
             "Время неизвестно"
+        power.hoursLeft >= 24 -> power.hoursLeft.roundToInt().let { hours ->
+            val rest = if (hours % 24 == 0) "" else " ${hours % 24} ч"
+            "≈${hours / 24} д$rest до разряда"
+        }
         power.hoursLeft < 1 -> "≈${num(power.hoursLeft * 60, 0)} мин до разряда"
         else -> "≈${num(power.hoursLeft, 0)} ч до разряда"
     }
