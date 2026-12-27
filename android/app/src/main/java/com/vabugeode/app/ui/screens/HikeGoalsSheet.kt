@@ -74,6 +74,7 @@ internal class GoalActions(
     val navigate: (Int) -> Unit,
     val locate: (HikeGoal) -> Unit,
     val send: ((HikeGoal?) -> Unit)?,
+    val project: ((Double, Double) -> Unit)? = null,
 )
 
 internal fun GoalDirection.description(): String {
@@ -100,6 +101,13 @@ internal fun HikeGoalsSheet(
     fix: GoalFix? = null,
     actions: GoalActions? = null,
 ) {
+    var origin by remember(plan.key) { mutableStateOf<HikeGoal?>(null) }
+    val anchor = origin?.takeIf { point -> plan.goals.any { it == point } }
+    if (anchor != null && actions?.project != null) {
+        BearingPointSheet(anchor, { origin = null }, actions.project)
+        return
+    }
+    androidx.compose.runtime.LaunchedEffect(anchor) { if (anchor == null) origin = null }
     var roadbook by remember(plan.key) { mutableStateOf(false) }
     val hasLegs = plan.key != null && plan.goals.count { !it.reached } > 1
     if (roadbook && hasLegs) {
@@ -218,6 +226,8 @@ internal fun HikeGoalsSheet(
                                 text = { Text(if (goal.reached) "Пройти ещё раз" else "Сделать следующей") },
                                 onClick = { more = false; actions.navigate(id) })
                             DropdownMenuItem(text = { Text("Показать на карте") }, onClick = { more = false; actions.locate(goal) })
+                            if (actions.project != null) DropdownMenuItem(text = { Text("Точка по азимуту") },
+                                onClick = { more = false; origin = goal })
                             if (actions.send != null) DropdownMenuItem(text = { Text("Отправить на прибор") },
                                 onClick = { more = false; actions.send.invoke(goal) })
                             DropdownMenuItem(text = { Text("Переименовать") }, onClick = { more = false; editing = id })

@@ -1121,6 +1121,39 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveGoalsBearingRequiresASecondStepAndNeverWritesToGadget() {
+        val vm = startedMap()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        compose.runOnIdle {
+            vm.hikeGoals.add(key, 59.91, 30.20, com.vabugeode.app.data.GoalIcon.CIRCLE, "Лесной мост")
+        }
+        compose.onNodeWithText("Цель · точка 1").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Действия с точкой 1").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Точка по азимуту").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        val angle = compose.onNodeWithText("Азимут, °")
+        angle.performTextReplacement("361")
+        compose.onNodeWithText("Расстояние, м").performTextReplacement("750")
+        compose.onNodeWithText("Проверить точку").assertIsNotEnabled()
+        angle.performTextReplacement("75")
+        compose.mainClock.advanceTimeBy(500)
+        capture("goal-bearing", withDialog = true)
+        compose.onNodeWithText("Проверить точку").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        org.junit.Assert.assertEquals(1, vm.hikeGoals.plan.value.goals.size)
+        compose.onNodeWithText("Сохранить на телефоне").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        val points = vm.hikeGoals.plan.value.goals
+        org.junit.Assert.assertEquals(2, points.size)
+        org.junit.Assert.assertEquals(750.0, com.vabugeode.app.data.distanceM(
+            points[0].lat, points[0].lon, points[1].lat, points[1].lon), 0.02)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveMarkCanBeUsedAsAGoalWithoutChangingTheDeviceDestination() {
         val vm = startedMap()
         compose.onNodeWithText("Метки").performScrollTo().assertIsDisplayed().performClick()

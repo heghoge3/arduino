@@ -468,6 +468,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
                 locate = { focusGoal = it; showGoals = false },
                 send = if (canUpdate) ({ goal -> deviceDraft(goal) }) else null,
+                project = { lat, lon -> localDraft(lat, lon) },
             ),
         )
     }
