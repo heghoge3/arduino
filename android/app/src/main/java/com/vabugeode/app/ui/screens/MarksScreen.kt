@@ -1,46 +1,69 @@
 package com.vabugeode.app.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Close
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vabugeode.app.data.MarkDelivery
+import com.vabugeode.app.data.MarkDestination
+import com.vabugeode.app.data.ProtocolDeviceRepository
+import com.vabugeode.app.model.DeviceStatus
+import com.vabugeode.app.model.GpsFix
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
+import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
-import com.vabugeode.app.ui.components.TermButton
 import com.vabugeode.app.ui.theme.Palette
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+private data class MarkContext(
+    val device: String,
+    val destination: MarkDestination,
+    val blocker: String?,
+    val gps: String?,
+)
+
+private fun ProtocolDeviceRepository.markContext() = MarkContext(
+    currentTransport.key, markDestination, markBlocker(), status.value?.markGps(statusFresh.value),
+)
+
+private fun coordinates(lat: Double?, lon: Double?): String? =
+    if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0 &&
+        (lat != 0.0 || lon != 0.0)
+    ) Fmt.coord(lat, lon) else null
+
+internal fun DeviceStatus.markGps(fresh: Boolean): String? {
+    if (!fresh || alerts and Proto.AL_SPOOF != 0 || positionSource != PositionSource.GPS || gps.spoof || gps.recovering ||
+        (gps.fix != GpsFix.FIX_2D && gps.fix != GpsFix.FIX_3D)
+    ) return null
+    return coordinates(lat, lon)
+}
 
 /** Метки текущего похода в панели карты. */
 @Composable
@@ -51,108 +74,260 @@ fun MarksPanel(
     onAdded: (String) -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    onUseAsGoal: ((Mark) -> Unit)? = null,
 ) {
-    var textDialog by remember { mutableStateOf(false) }
+    val repo = vm.repo
+    val context by remember(repo) {
+        combine(listOf<Flow<*>>(
+            repo.link, repo.lifecycle, repo.lifecycleFresh, repo.lifecyclePending, repo.hikeStartMs,
+            repo.status, repo.statusFresh, repo.firmwareConfirmed, repo.appVisible, repo.ota.state,
+            repo.hikeBusy, repo.settingBusy,
+        )) { repo.markContext() }.distinctUntilChanged()
+    }.collectAsStateWithLifecycle(initialValue = repo.markContext())
+    val delivery by repo.markDelivery.collectAsStateWithLifecycle()
+    // Keep an unfinished note across a temporary disconnect, never carry it to another hike.
+    key(context.device, start) {
+        val destination = context.destination
+        val blocker = if (destination.startMs == start) context.blocker else "Уточняем состояние похода"
+        MarksContent(
+            marks, start, context.gps, blocker, delivery, onAdded, onClose, modifier, onUseAsGoal,
+        ) { type, text -> repo.submitMark(type, text, destination) }
+    }
+}
 
-    Column(modifier.background(Palette.Bg)) {
-        Row(Modifier.padding(start = 16.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-            SectionLabel("Метки похода | ${marks.size}", Modifier.weight(1f))
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть метки", tint = Palette.TextDim) }
+private enum class MarkPreset(val title: String, val icon: ImageVector) {
+    POINT("Точка", Icons.Outlined.Place),
+    WATER("Вода", Icons.Outlined.WaterDrop),
+    CAMP("Лагерь", Icons.Outlined.Cabin),
+    FORK("Развилка", Icons.Outlined.Signpost),
+    VIEW("Вид", Icons.Outlined.Landscape),
+    RISK("Риск", Icons.Outlined.WarningAmber),
+}
+
+private fun markLabel(preset: MarkPreset?, note: String): String {
+    val text = note.trim()
+    return when {
+        preset == null || preset == MarkPreset.POINT -> text
+        text.isEmpty() -> preset.title
+        else -> "${preset.title} · $text"
+    }
+}
+
+private fun remainingBytes(label: String): Int? =
+    if (label.any { it.isISOControl() }) null else Codec.markTextBytes(label)?.let { Proto.MAX_TEXT - it }
+
+@Composable
+internal fun MarksContent(
+    marks: List<Mark>,
+    start: Long?,
+    gps: String?,
+    blocker: String?,
+    delivery: MarkDelivery,
+    onAdded: (String) -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    onUseAsGoal: ((Mark) -> Unit)? = null,
+    onSubmit: (MarkType, String) -> Boolean,
+) {
+    var preset by remember { mutableStateOf<MarkPreset?>(null) }
+    var note by remember { mutableStateOf("") }
+    var waiting by remember { mutableStateOf(false) }
+    val focus = LocalFocusManager.current
+    LaunchedEffect(delivery, waiting) {
+        if (waiting && delivery == MarkDelivery.ACCEPTED) {
+            waiting = false
+            onClose()
+            onAdded(requireNotNull(delivery.message))
         }
-        // Быстрые метки — одной строкой, листаются вбок
+    }
+
+    Column(modifier.fillMaxWidth().background(Palette.Bg).imePadding()) {
         Row(
-            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            listOf(MarkType.ENTER, MarkType.FOUND, MarkType.GUARD, MarkType.INTERESTING, MarkType.SYNC).forEach { t ->
-                TermButton("${t.emoji} ${t.title}", markColor(t)) {
-                    if (t == MarkType.SYNC) vm.repo.clap() else vm.repo.addMark(t)
-                    onAdded("${t.emoji} ${t.title} — метка поставлена")
+            Text("Метки · ${marks.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
+                color = Palette.Text)
+            IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Закрыть метки", tint = Palette.TextDim) }
+        }
+        LazyColumn(
+            Modifier.weight(1f, fill = false).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
+        ) {
+            if (delivery.message != null && delivery != MarkDelivery.PENDING) {
+                item("receipt") {
+                    Text(delivery.message, Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                        .semantics { liveRegion = LiveRegionMode.Polite },
+                        color = if (delivery == MarkDelivery.ACCEPTED) Palette.Good else Palette.Warn,
+                        style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            TermButton("✏️ Свой текст", Palette.Text) { textDialog = true }
-        }
-        if (marks.isEmpty()) {
-            Text(
-                "Пока нет меток",
-                modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 12.dp),
-                style = MaterialTheme.typography.bodySmall,
-                color = Palette.TextDim,
-            )
-        } else {
-            LazyColumn(
-                Modifier.weight(1f, fill = false).fillMaxWidth(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 12.dp),
-            ) {
-                items(marks.asReversed(), key = { it.id }) { mark -> MarkLine(mark, start, compact = true) }
+            if (blocker != null) {
+                item("blocked") {
+                    Text(blocker, Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                        style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                }
+            } else if (delivery != MarkDelivery.UNKNOWN) {
+                item("editor") {
+                    val label = markLabel(preset, note)
+                    val remaining = remainingBytes(label)
+                    val valid = (preset != null || label.isNotEmpty()) && remaining != null && remaining >= 0
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            if (gps != null) "GPS · $gps" else "Нет надёжного GPS. Метка может остаться без координат.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = if (gps != null) Palette.Good else Palette.Warn,
+                        )
+                        Presets(preset, enabled = !delivery.blocked) { preset = it }
+                        MarkInput(note, remaining, enabled = !delivery.blocked) { note = it }
+                        Button(
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("marks-submit"),
+                            shape = MaterialTheme.shapes.small,
+                            enabled = valid && !delivery.blocked,
+                            onClick = {
+                                focus.clearFocus()
+                                val type = if (label.isBlank()) MarkType.MARK else MarkType.TEXT
+                                waiting = onSubmit(type, label)
+                            },
+                        ) {
+                            Text(when {
+                                delivery == MarkDelivery.PENDING -> "Ждём ответ устройства…"
+                                gps == null -> "Поставить без GPS"
+                                else -> "Поставить метку"
+                            })
+                        }
+                    }
+                }
+            }
+            item("history") {
+                SectionLabel(if (marks.isEmpty()) "Пока нет меток" else "Сначала новые",
+                    Modifier.padding(top = 20.dp, bottom = 6.dp))
+            }
+            items(marks.asReversed(), key = { it.id }) { mark ->
+                MarkLine(mark, start, onUseAsGoal = onUseAsGoal)
             }
         }
     }
+}
 
-    if (textDialog) {
-        MarkTextDialog(onDismiss = { textDialog = false }) { text ->
-            vm.repo.addMark(MarkType.TEXT, text)
-            textDialog = false
-            onAdded("✏️ Метка отправлена")
+@Composable
+private fun Presets(selected: MarkPreset?, enabled: Boolean, onSelect: (MarkPreset?) -> Unit) {
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val width = maxWidth / LocalDensity.current.fontScale.coerceAtLeast(1f)
+        val columns = when {
+            width >= 320.dp -> 3
+            width >= 208.dp -> 2
+            else -> 1
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            MarkPreset.entries.chunked(columns).forEach { group ->
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    group.forEach { preset ->
+                        val active = selected == preset
+                        Surface(
+                            selected = active, enabled = enabled,
+                            onClick = { onSelect(if (active) null else preset) },
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                            color = if (active) Palette.Geo else Palette.Surface,
+                            contentColor = if (active) Palette.Bg else Palette.Text,
+                            border = BorderStroke(1.dp, if (active) Palette.Geo else Palette.Outline),
+                            shape = MaterialTheme.shapes.small,
+                        ) {
+                            Row(
+                                Modifier.padding(horizontal = 4.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                            ) {
+                                Icon(if (active) Icons.Outlined.Check else preset.icon, null, Modifier.size(18.dp))
+                                Text(preset.title, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
+}
+
+@Composable
+private fun MarkInput(text: String, remaining: Int?, enabled: Boolean, onTextChange: (String) -> Unit) {
+    val focus = LocalFocusManager.current
+    OutlinedTextField(
+        value = text, onValueChange = onTextChange,
+        modifier = Modifier.fillMaxWidth(),
+        placeholder = { Text("Подпись по желанию", style = MaterialTheme.typography.bodyMedium) },
+        enabled = enabled, singleLine = true,
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences, imeAction = ImeAction.Done),
+        keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
+        isError = remaining == null || remaining < 0,
+        supportingText = if (text.isEmpty()) null else {
+            {
+                Text(when {
+                    remaining == null -> "Исправьте некорректный символ"
+                    remaining < 0 -> "Превышен лимит · ${Proto.MAX_TEXT - remaining}/${Proto.MAX_TEXT} байт"
+                    else -> "Осталось $remaining из ${Proto.MAX_TEXT} байт"
+                })
+            }
+        },
+    )
 }
 
 @Composable
 internal fun MarkTextDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
     var text by remember { mutableStateOf("") }
     val label = text.trim()
-    val remaining = remember(label) { Codec.markTextBytes(label)?.let { Proto.MAX_TEXT - it } }
-    val valid = remaining != null && remaining >= 0
+    val remaining = remainingBytes(label)
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Метка с текстом") },
-        text = {
-            OutlinedTextField(
-                text, { text = it }, placeholder = { Text("Что здесь?") }, singleLine = true,
-                isError = !valid,
-                supportingText = {
-                    Text(when {
-                        remaining == null -> "Исправьте некорректный символ"
-                        remaining < 0 -> "Превышен лимит · ${Proto.MAX_TEXT - remaining}/${Proto.MAX_TEXT} байт"
-                        else -> "Осталось $remaining из ${Proto.MAX_TEXT} байт"
-                    })
-                },
-            )
-        },
+        text = { MarkInput(text, remaining, enabled = true) { text = it } },
         confirmButton = {
-            TextButton(enabled = valid && label.isNotEmpty(), onClick = { onSubmit(label) }) { Text("Поставить") }
+            TextButton(
+                enabled = remaining != null && remaining >= 0 && label.isNotEmpty(),
+                onClick = { onSubmit(label) },
+            ) { Text("Поставить") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
     )
 }
 
-/** Строка метки как в логе: «14:23:05  +01:23:05  НАШЛИ  текст» */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MarkLine(m: Mark, start: Long?, compact: Boolean = false) {
+fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mark) -> Unit)? = null) {
+    val gps = coordinates(m.lat, m.lon)
     val color = markColor(m.type)
-    Column {
-        Row(Modifier.padding(vertical = if (compact) 4.dp else 8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.width(if (compact) 44.dp else 76.dp)) {
-                Text(
-                    if (compact) Fmt.time(m.tsUtcMs) else Fmt.timeSec(m.tsUtcMs),
-                    style = if (compact) MaterialTheme.typography.labelSmall else MaterialTheme.typography.labelLarge,
-                    color = if (compact) Palette.TextDim else Palette.Text,
-                )
-                if (!compact && start != null) {
-                    Text("+" + Fmt.clock(m.tsUtcMs - start), style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
-                }
-            }
-            Spacer(Modifier.width(8.dp))
-            Text(m.type.emoji)
-            Spacer(Modifier.width(8.dp))
-            Column(Modifier.weight(1f)) {
-                Text(m.type.title.uppercase(), style = MaterialTheme.typography.labelSmall, color = color)
-                if (m.text.isNotBlank()) {
-                    Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
-                }
+    val textOnly = m.type == MarkType.TEXT && m.text.isNotBlank()
+    Column(
+        Modifier.fillMaxWidth().padding(vertical = if (compact) 6.dp else 10.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text("#" + m.id, style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+            Text(Fmt.timeSec(m.tsUtcMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            if (start != null && m.tsUtcMs >= start) {
+                Text("+" + Fmt.clock(m.tsUtcMs - start), style = MaterialTheme.typography.labelMedium,
+                    color = Palette.TextFaint)
             }
         }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
+        Text(if (textOnly) m.text else m.type.title, style = MaterialTheme.typography.titleMedium, color = color)
+        if (!textOnly && m.text.isNotBlank()) {
+            Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+        }
+        if (gps != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(gps, Modifier.align(Alignment.CenterVertically),
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                if (onUseAsGoal != null) {
+                    TextButton(onClick = { onUseAsGoal(m) }) {
+                        Icon(Icons.Outlined.Flag, null, Modifier.size(18.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Как цель")
+                    }
+                }
+            }
+        } else {
+            Text("Без GPS", style = MaterialTheme.typography.bodyMedium, color = Palette.Warn)
+        }
     }
+    HorizontalDivider(color = Palette.Outline)
 }

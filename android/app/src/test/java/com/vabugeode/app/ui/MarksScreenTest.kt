@@ -1,0 +1,163 @@
+package com.vabugeode.app.ui
+
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import com.vabugeode.app.data.MarkDelivery
+import com.vabugeode.app.model.Mark
+import com.vabugeode.app.model.MarkType
+import com.vabugeode.app.ui.screens.MarksContent
+import com.vabugeode.app.ui.theme.VabuTheme
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class MarksScreenTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val start = 1_715_000_000_000L
+    private val marks = listOf(
+        Mark(1, start + 35_000, MarkType.FOUND, "Старый мост", 58.31247, 42.29510),
+        Mark(2, start + 83_000, MarkType.TEXT, "Лагерь · У сосен", null, null),
+        Mark(3, start + 172_000, MarkType.TEXT, "Вода · Родник", 58.32490, 42.29229),
+    )
+    private val receipt = mutableStateOf(MarkDelivery.IDLE)
+    private var goal: Mark? = null
+    private var closed = false
+    private var notice: String? = null
+    private val sent = mutableListOf<Pair<MarkType, String>>()
+
+    private fun show(
+        gps: String? = "58.32677, 42.29192",
+        blocker: String? = null,
+        items: List<Mark> = marks,
+        fontScale: Float = 1f,
+    ) {
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
+                VabuTheme {
+                    MarksContent(
+                        items, start, gps, blocker, receipt.value,
+                        onAdded = { notice = it }, onClose = { closed = true },
+                        modifier = Modifier.fillMaxSize(), onUseAsGoal = { goal = it },
+                    ) { type, label ->
+                        sent += type to label
+                        receipt.value = MarkDelivery.PENDING
+                        true
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+    }
+
+    private fun shot(name: String) {
+        compose.waitForIdle()
+        val root = compose.activity.window.decorView
+        val bmp = Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { root.draw(Canvas(bmp)) }
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir, "marks-" + name + ".png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+    }
+
+    @Test fun deliberateSelectionNeedsConfirmationAndOnlyAckClosesSheet() {
+        show()
+        val submit = compose.onNodeWithTag("marks-submit")
+        submit.assertIsNotEnabled()
+        compose.onNodeWithText("Хлопушка").assertDoesNotExist()
+        val water = compose.onNodeWithText("Вода")
+        water.performClick().assertIsSelected()
+        assertTrue(sent.isEmpty())
+        submit.assertIsEnabled()
+        water.performClick()
+        submit.assertIsNotEnabled()
+        water.performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Чистый ручей")
+        shot("active")
+        submit.performClick()
+        submit.assertIsNotEnabled()
+        assertEquals(listOf(MarkType.TEXT to "Вода · Чистый ручей"), sent)
+        assertFalse(closed)
+        assertNull(notice)
+        compose.runOnIdle { receipt.value = MarkDelivery.ACCEPTED }
+        compose.waitForIdle()
+        assertTrue(closed)
+        assertEquals("Устройство приняло метку", notice)
+    }
+
+    @Test fun countsCategoryAndSeparatorsInUtf8LimitAndKeepsNoteOnRejectedCommand() {
+        show()
+        compose.onNodeWithText("Лагерь").performClick()
+        val submit = compose.onNodeWithTag("marks-submit")
+        val note = compose.onNode(hasSetTextAction())
+        val exact = "я".repeat(20) + "🌲" // 12 + 4 + 40 + 4
+        note.performTextReplacement(exact + "а")
+        compose.onNodeWithText("Превышен лимит · 62/60 байт").assertExists()
+        submit.assertIsNotEnabled()
+        note.performTextReplacement(exact)
+        compose.onNodeWithText("Осталось 0 из 60 байт").assertExists()
+        submit.assertIsEnabled().performClick()
+        compose.runOnIdle { receipt.value = MarkDelivery.BUSY }
+        compose.onNodeWithText(exact).assertExists()
+        compose.onNodeWithText("Устройство отклонило", substring = true).assertExists()
+        assertEquals("Лагерь · " + exact, sent.single().second)
+        assertFalse(closed)
+        assertNull(notice)
+    }
+
+    @Test fun absentGpsIsVisibleAndDoesNotInventCoordinatesOrOfferAnInvalidGoal() {
+        show(gps = null, items = listOf(
+            marks[1], marks[0].copy(lat = 0.0, lon = 0.0), marks[2].copy(lon = Double.NaN),
+        ))
+        compose.onNodeWithText("Нет надёжного GPS", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("Как цель").assertDoesNotExist()
+        compose.onNodeWithText("Точка").performClick()
+        compose.onNodeWithText("Поставить без GPS").assertIsEnabled().performClick()
+        assertEquals(MarkType.MARK to "", sent.single())
+        compose.runOnIdle { receipt.value = MarkDelivery.UNKNOWN }
+        compose.onNodeWithText("Автоповтора нет", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("marks-submit").assertDoesNotExist()
+        assertFalse(closed)
+    }
+
+    @Test fun offlineHistoryKeepsOriginalTitlesAndCanHandOffOnlySelectedPosition() {
+        show(blocker = "Подключите устройство, чтобы поставить метку")
+        compose.onNodeWithTag("marks-submit").assertDoesNotExist()
+        compose.onNodeWithText("Нашли").assertIsDisplayed()
+        compose.onNodeWithText("Без GPS").assertIsDisplayed()
+        compose.onNodeWithText("58.32490, 42.29229").assertIsDisplayed()
+        compose.onAllNodesWithText("Как цель").assertCountEquals(2).onFirst().performClick()
+        assertEquals(marks.last(), goal)
+        assertTrue(sent.isEmpty())
+        shot("offline")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun smallScreenWithLargeFontCanScrollFromTypesToConfirmationAndHistory() {
+        show(fontScale = 1.8f)
+        compose.onNodeWithText("Развилка").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithTag("marks-submit").performScrollTo().assertIsEnabled().assertIsDisplayed()
+        shot("large-font")
+        compose.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("Старый мост"))
+        compose.onNodeWithText("Старый мост").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Закрыть метки").assertIsDisplayed().performClick()
+        assertTrue(closed)
+        assertTrue(sent.isEmpty())
+    }
+}
