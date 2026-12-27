@@ -13,6 +13,7 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
@@ -33,6 +34,17 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
 class ArchivedMarksUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun capture(name: String) {
+        compose.mainClock.advanceTimeBy(500)
+        val view = checkNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window).decorView
+        val bmp = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(bmp)) }
+        java.io.File("build/screenshots").mkdirs()
+        java.io.File("build/screenshots/$name.png").outputStream().use {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
 
     @Test fun onlyPositionedMarksOpenTheirOwnMoment() {
         val start = 1_780_050_000_000L
@@ -58,10 +70,11 @@ class ArchivedMarksUiTest {
         compose.onNodeWithText("На карте · 2 из 5").assertIsDisplayed()
         compose.onNodeWithText("Метки похода · 5").performClick()
         compose.onNodeWithText("№1 · Стоянка").assertIsDisplayed().assertHasNoClickAction()
+        capture("archive-marks-ui")
         compose.onNode(hasSetTextAction()).performTextReplacement("елка")
         compose.onNodeWithText("№1 · Стоянка").assertDoesNotExist()
         assertNull(opened)
-        compose.onNodeWithText("№2 · Ёлка на склоне").performScrollTo().performClick()
+        compose.onNodeWithText("№2 · Ёлка на склоне").performScrollTo().assertHeightIsAtLeast(48.dp).performClick()
         compose.onNodeWithContentDescription("Закрыть метки").assertDoesNotExist()
         assertEquals(marks[1].tsUtcMs, opened)
     }

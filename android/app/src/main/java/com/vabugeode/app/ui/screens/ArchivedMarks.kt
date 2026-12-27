@@ -3,25 +3,34 @@ package com.vabugeode.app.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.quietClick
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 
@@ -58,7 +67,7 @@ internal fun ArchivedMarks(
     val mapped = remember(marks, start, end) { marks.count { it.replayStatus(start, end) == MarkReplay.AVAILABLE } }
     Row(
         Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)
-            .quietClick("Открыть список меток") { expanded = true }.heightIn(min = 56.dp).padding(12.dp),
+            .frameAction(Palette.Geo, "Открыть список меток") { expanded = true }.heightIn(min = 56.dp).padding(12.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(Icons.Filled.Place, null, tint = Palette.Geo)
@@ -74,26 +83,41 @@ internal fun ArchivedMarks(
     ModalBottomSheet(
         onDismissRequest = { expanded = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Palette.Bg, contentColor = Palette.Text, sheetMaxWidth = 500.dp,
+        sheetMaxWidth = 460.dp,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = lerp(Palette.Surface, Palette.SurfaceHigh, .6f),
+        contentColor = Palette.Text,
+        scrimColor = Color.Black.copy(alpha = .54f),
+        dragHandle = { BottomSheetDefaults.DragHandle(width = 34.dp, height = 3.dp, color = Palette.TextDim) },
     ) {
         var query by rememberSaveable { mutableStateOf("") }
         val visible = remember(marks, query) { archiveMarkRows(marks, query) }
         val focus = LocalFocusManager.current
         LazyColumn(
             Modifier.fillMaxWidth().padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 16.dp),
+            contentPadding = PaddingValues(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.Place, null, Modifier.padding(end = 9.dp).size(21.dp), tint = Palette.Geo)
                     Text("Метки · ${visible.size}", Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge, color = Palette.Geo)
+                        style = MaterialTheme.typography.titleLarge, color = Palette.Text)
                     IconButton(onClick = { expanded = false }) { Icon(Icons.Filled.Close, "Закрыть метки") }
                 }
             }
             if (marks.size > 4 || query.isNotEmpty()) item {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 3.dp),
+                    textStyle = MaterialTheme.typography.bodyMedium, shape = RoundedCornerShape(7.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Palette.Geo.copy(alpha = .56f),
+                        unfocusedBorderColor = Palette.Outline,
+                        focusedContainerColor = Palette.Surface,
+                        unfocusedContainerColor = Palette.Surface,
+                    ),
+                    leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(20.dp), tint = Palette.TextDim) },
                     placeholder = { Text("Подпись, тип или №", style = MaterialTheme.typography.bodyMedium) },
                     keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                     keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
@@ -108,29 +132,50 @@ internal fun ArchivedMarks(
                 Text("Метки не найдены", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             }
             items(visible) { mark ->
-                val status = mark.replayStatus(start, end)
-                val available = status == MarkReplay.AVAILABLE
-                HorizontalDivider(color = Palette.Outline)
-                val action = if (!available) Modifier else Modifier.quietClick("Открыть момент на карте") {
+                ArchivedMarkRow(mark, mark.replayStatus(start, end)) {
                     expanded = false
                     onOpen(mark.tsUtcMs)
                 }
-                Row(Modifier.fillMaxWidth().then(action).heightIn(min = 56.dp).padding(vertical = 10.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("№${mark.id} · ${mark.text.ifBlank { mark.type.title }}",
-                            style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                        if (mark.tsUtcMs > 0L) {
-                            Text("${Fmt.dayMonth(mark.tsUtcMs)} · ${Fmt.timeSec(mark.tsUtcMs)}",
-                                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-                        }
-                        val kind = if (mark.text.isBlank()) "" else "${mark.type.title} · "
-                        Text(kind + status.status, style = MaterialTheme.typography.labelMedium,
-                            color = if (available) Palette.Geo else Palette.TextDim)
-                    }
-                    if (available) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.Geo)
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArchivedMarkRow(mark: Mark, status: MarkReplay, onOpen: () -> Unit) {
+    val available = status == MarkReplay.AVAILABLE
+    val accent = if (available) Palette.Geo else Palette.TextDim
+    val action = if (!available) Modifier else Modifier.frameAction(Palette.Geo, "Открыть момент на карте", onClick = onOpen)
+    Row(
+        Modifier.fillMaxWidth().readingPanelSurface(if (available) Palette.Geo else Palette.Outline)
+            .then(action).heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 11.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            val prefix = SpanStyle(color = Palette.TextDim, fontSize = MaterialTheme.typography.labelMedium.fontSize)
+            Text(buildAnnotatedString {
+                withStyle(prefix) { append("№${mark.id} · ") }
+                append(mark.text.ifBlank { mark.type.title })
+            }, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+            if (mark.tsUtcMs > 0L) {
+                Text("${Fmt.dayMonth(mark.tsUtcMs)} · ${Fmt.timeSec(mark.tsUtcMs)}",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                if (mark.text.isNotBlank()) {
+                    Text(mark.type.title, style = MaterialTheme.typography.labelMedium, color = markColor(mark.type))
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Icon(when (status) {
+                        MarkReplay.AVAILABLE -> Icons.Filled.Place
+                        MarkReplay.NO_POSITION -> Icons.Filled.LocationOff
+                        else -> Icons.Filled.Timer
+                    }, null, Modifier.size(14.dp), tint = accent)
+                    Text(status.status, style = MaterialTheme.typography.labelMedium, color = accent)
                 }
             }
         }
+        if (available) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.Geo)
     }
 }
