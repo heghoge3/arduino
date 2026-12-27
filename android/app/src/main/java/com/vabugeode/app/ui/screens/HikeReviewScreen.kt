@@ -780,6 +780,7 @@ internal fun ReplayMapPreview(
     liveMarker: MapPositionPin? = null,
     bottomOverlayPx: Int = 0,
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
+    marks: List<Mark> = emptyList(),
 ) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
     val goalIcons = remember(cursor.liveMap) {
@@ -787,12 +788,15 @@ internal fun ReplayMapPreview(
             listOf(false, true).map { active -> (icon to active) to goalIconBitmap(icon, active).asImageBitmap() }
         }.toMap() else emptyMap()
     }
-    val reference = remember(cursor.route, liveMarker?.point, goalPlan.goals) {
+    val geoMarks = remember(marks) {
+        marks.filter { it.hasMapPosition() }.map { ReplayPoint(it.tsUtcMs, it.lat!!, it.lon!!) to markColor(it.type) }
+    }
+    val reference = remember(cursor.route, liveMarker?.point, goalPlan.goals, geoMarks) {
         cursor.route.lines.flatMap { it.points }.ifEmpty {
             cursor.route.stops.mapNotNull { stop -> stop.position?.let { ReplayPoint(stop.startMs, it.lat, it.lon) } }
         }.let { points ->
             (points + listOfNotNull(liveMarker?.point)).ifEmpty {
-                goalPlan.goals.map { ReplayPoint(0, it.lat, it.lon) }
+                geoMarks.map { it.first } + goalPlan.goals.map { ReplayPoint(0, it.lat, it.lon) }
             }
         }
     }
@@ -863,6 +867,13 @@ internal fun ReplayMapPreview(
         }
         cursor.route.startPoint?.let { pin(it, ReviewPin.START) }
         if (!cursor.liveMap) cursor.route.endPoint?.let { pin(it, cursor.endPin) }
+        geoMarks.forEach { (point, color) ->
+            if (point.tsMs <= cursor.timeMs) {
+                val at = position(point)
+                drawCircle(Palette.Bg, 6.dp.toPx(), at)
+                drawCircle(color, 4.dp.toPx(), at)
+            }
+        }
         val active = goalPlan.activeId
         val iconSize = GOAL_ICON_DP.dp.roundToPx()
         goalPlan.goals.sortedBy { it.id == active }.forEach { goal ->

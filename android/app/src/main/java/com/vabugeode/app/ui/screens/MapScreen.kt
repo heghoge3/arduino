@@ -197,6 +197,7 @@ private data class GoalDraft(
 @Composable
 fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String) -> Unit) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
+    val marks by vm.repo.marks.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
@@ -208,6 +209,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val selectedDevice = vm.repo.currentTransport
     val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
+    var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(false) }
     var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(false) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
     var goalIcon by rememberSaveable { mutableStateOf(GoalIcon.CIRCLE) }
@@ -345,7 +347,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         val actionSpace = if (currentPoint != null) 188.dp else 130.dp
         val panelLimit = (maxHeight - actionSpace).coerceIn(maxHeight * 0.45f, maxHeight * 0.68f)
         TrackMap(
-            emptyList(), emptyList(),
+            emptyList(), marks,
             Modifier.matchParentSize().testTag("map-viewport").semantics {
                 when (marker?.kind) {
                     ReviewPin.STOP -> contentDescription = "Стоянка на карте"
@@ -389,6 +391,8 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             activeGoalId = goals.activeId,
             direction = goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
             onGoals = if (goals.key != null && !picking) ({ showGoals = true }) else null,
+            onMarks = if (goals.key != null && !picking) ({ showMarks = true }) else null,
+            markCount = marks.size,
             targetLabel = when {
                 picking -> "Отменить выбор"
                 canPrepare -> "Цель на приборе"
@@ -396,6 +400,23 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             },
             onTarget = { if (picking) picking = false else deviceDraft() },
         )
+    }
+
+    if (showMarks && goals.key != null) {
+        ModalBottomSheet(
+            onDismissRequest = { showMarks = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Palette.Bg, contentColor = Palette.Text,
+        ) {
+            MarksPanel(vm, marks, start, onAdded, onClose = { showMarks = false },
+                modifier = Modifier.fillMaxWidth(),
+                onUseAsGoal = { mark ->
+                    if (mark.hasMapPosition()) {
+                        showMarks = false
+                        localDraft(mark.lat, mark.lon, mark.text.ifBlank { mark.type.title })
+                    }
+                })
+        }
     }
 
     if (showGoals && goals.key != null) {
@@ -444,6 +465,8 @@ private fun LiveMapReadings(
     activeGoalId: Int?,
     direction: GoalDirection?,
     onGoals: (() -> Unit)?,
+    onMarks: (() -> Unit)?,
+    markCount: Int,
     targetLabel: String?,
     onTarget: () -> Unit,
 ) {
@@ -526,8 +549,13 @@ private fun LiveMapReadings(
                 if (hasDetails) PositionDetailsButton(expanded) { expanded = !expanded }
             }
             if (!compact && showDetails) Times()
-            if (onGoals != null || targetLabel != null) {
+            if (onGoals != null || onMarks != null || targetLabel != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onMarks != null) {
+                        OutlinedButton(onClick = onMarks, shape = RoundedCornerShape(12.dp)) {
+                            Text(if (markCount == 0) "Метки" else "Метки · $markCount")
+                        }
+                    }
                     if (onGoals != null) {
                         OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(12.dp)) {
                             Text(activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута")
@@ -665,7 +693,7 @@ internal fun TrackMap(
             Column(modifier) {
                 onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan)
+                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan, marks)
                     reviewOverlay()
                     if (reviewReadings != null) {
                         Box(Modifier.align(Alignment.BottomCenter)) { reviewReadings() }
@@ -709,7 +737,7 @@ internal fun TrackMap(
                 listOf(LatLng(bounds.south, bounds.west), LatLng(bounds.north, bounds.east))
             } ?: run {
                 route.stops.mapNotNull { it.position?.let { point -> LatLng(point.lat, point.lon) } } +
-                    marks.mapNotNull { mark -> mark.lat?.let { lat -> mark.lon?.let { lon -> LatLng(lat, lon) } } }
+                    marks.filter { it.hasMapPosition() }.map { LatLng(it.lat!!, it.lon!!) }
             }
         }.orEmpty()
     }
@@ -1083,8 +1111,11 @@ private fun updateLayers(s: Style, track: List<TrackPoint>, marks: List<Mark>, r
         me?.let { listOf(Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat))) } ?: emptyList()))
 }
 
+internal fun Mark.hasMapPosition() =
+    lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0 && (lat != 0.0 || lon != 0.0)
+
 private fun markFeatures(marks: List<Mark>) = marks.mapNotNull { m ->
-    if (m.lat == null || m.lon == null) return@mapNotNull null
+    if (m.lat == null || m.lon == null || !m.hasMapPosition()) return@mapNotNull null
     Feature.fromGeometry(Point.fromLngLat(m.lon, m.lat)).apply {
         addStringProperty("color", hex(markColor(m.type)))
         addStringProperty("label", if (m.text.isNotBlank()) m.text else m.type.title)

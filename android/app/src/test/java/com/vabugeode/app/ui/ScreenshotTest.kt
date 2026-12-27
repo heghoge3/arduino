@@ -917,9 +917,16 @@ class ScreenshotTest {
         compose.onNodeWithText("ПОЛИМЕР V2 (эмулятор)").assertExists()
     }
 
-    @Test
-    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun liveGoalsCanStartEmptyKeepDraftAndSendOnlyOnConfirmation() {
+    private fun waitForMap(condition: () -> Boolean) {
+        compose.waitUntil(15_000) {
+            compose.mainClock.advanceTimeBy(100)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            condition()
+        }
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    private fun startedMap(): AppViewModel {
         compose.mainClock.autoAdvance = false
         val app = RuntimeEnvironment.getApplication()
         check(app.getSharedPreferences("emulator-v2", 0).edit().remove("checkpoint").commit())
@@ -927,25 +934,24 @@ class ScreenshotTest {
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
         compose.runOnIdle { vm.repo.connect() }
-        fun waitFor(condition: () -> Boolean) {
-            compose.waitUntil(15_000) {
-                compose.mainClock.advanceTimeBy(100)
-                ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
-                condition()
-            }
-            compose.mainClock.advanceTimeBy(500)
-        }
-        waitFor { vm.repo.lifecycleFresh.value && vm.repo.statusFresh.value && !vm.repo.hikeBusy.value }
+        waitForMap { vm.repo.lifecycleFresh.value && vm.repo.statusFresh.value && !vm.repo.hikeBusy.value }
         compose.onNodeWithText("Начать поход").performClick()
-        waitFor { vm.hikeGoals.plan.value.key != null && vm.repo.status.value?.recording == true && !vm.repo.hikeBusy.value }
+        waitForMap { vm.hikeGoals.plan.value.key != null && vm.repo.status.value?.recording == true && !vm.repo.hikeBusy.value }
         compose.onNodeWithText("Карта").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.mainClock.autoAdvance = true
+        compose.mainClock.advanceTimeBy(5000) // Allow the result of starting the hike to leave the map.
+        return vm
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveGoalsCanStartEmptyKeepDraftAndSendOnlyOnConfirmation() {
+        val vm = startedMap()
         fun tap(text: String) {
             compose.onNodeWithText(text).performScrollTo().assertIsDisplayed().performClick()
             compose.mainClock.advanceTimeBy(500)
         }
-        compose.mainClock.advanceTimeBy(5000) // Allow the result of starting the hike to leave the map.
         capture("live-goals-entry")
         tap("Цели маршрута")
         compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
@@ -972,9 +978,43 @@ class ScreenshotTest {
         compose.onNodeWithText("Сохранить на устройстве").assertIsEnabled()
         capture("live-goals-send", withMenu = true)
         tap("Сохранить на устройстве")
-        waitFor { vm.demo.hikeTarget == 59.95 to 30.32 && !vm.repo.settingBusy.value }
+        waitForMap { vm.demo.hikeTarget == 59.95 to 30.32 && !vm.repo.settingBusy.value }
         compose.onNodeWithText("Цель · точка 1").assertExists()
+        compose.mainClock.advanceTimeBy(5000)
         capture("live-goals-navigation")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveMarkCanBeUsedAsAGoalWithoutChangingTheDeviceDestination() {
+        val vm = startedMap()
+        compose.onNodeWithText("Метки").performScrollTo().assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithTag("marks-submit").assertIsNotEnabled()
+        compose.onNodeWithText("Вода").performClick()
+        org.junit.Assert.assertTrue(vm.repo.marks.value.isEmpty())
+        compose.mainClock.advanceTimeBy(500)
+        capture("live-mark-entry", withDialog = true)
+        compose.onNodeWithTag("marks-submit").assertIsEnabled().performClick()
+        waitForMap { vm.repo.marks.value.size == 1 }
+        compose.mainClock.advanceTimeBy(5000)
+        val mark = vm.repo.marks.value.single()
+        org.junit.Assert.assertEquals("Вода", mark.text)
+        org.junit.Assert.assertNotNull(mark.lat)
+        compose.onNodeWithText("Метки · 1").performScrollTo().assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Как цель").performScrollTo().assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        org.junit.Assert.assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
+        compose.onNodeWithText("Сохранить на телефоне").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        val goal = vm.hikeGoals.plan.value.goals.single()
+        org.junit.Assert.assertEquals("Вода", goal.name)
+        org.junit.Assert.assertEquals(mark.lat, goal.lat)
+        org.junit.Assert.assertEquals(mark.lon, goal.lon)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        capture("live-mark-goal", withMenu = true)
     }
 
     @Test
