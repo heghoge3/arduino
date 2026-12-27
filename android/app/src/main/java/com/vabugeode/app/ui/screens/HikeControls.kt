@@ -548,7 +548,7 @@ private fun FinishHikeSummary(distanceKm: Double?, elapsedMs: Long?, columnGap: 
 }
 
 @Composable
-private fun HikeActionButton(
+internal fun HikeActionButton(
     text: String,
     icon: ImageVector,
     color: Color,

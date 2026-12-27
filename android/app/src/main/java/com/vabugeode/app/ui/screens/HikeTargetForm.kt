@@ -10,10 +10,17 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.vabugeode.app.data.GOAL_NAME_LIMIT
 import androidx.compose.ui.text.input.KeyboardType
-import com.vabugeode.app.ui.components.Panel
-import com.vabugeode.app.ui.components.SectionLabel
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.Memory
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.unit.dp
 import com.vabugeode.app.ui.theme.Palette
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun HikeTargetForm(
     initialLat: String,
@@ -55,21 +62,24 @@ internal fun HikeTargetForm(
             dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Отмена") } },
         )
     }
-    Panel(accent = Palette.Geo) {
-        SectionLabel(when {
-            local -> "Точка маршрута"
-            active -> "Цель текущего похода"
-            else -> "Цель следующего похода"
-        })
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(if (local) Icons.Filled.Place else Icons.Filled.Memory, null, tint = Palette.Geo)
+            Text(when {
+                local -> "Точка маршрута"
+                active -> "Цель текущего похода"
+                else -> "Цель следующего похода"
+            }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+        }
         Text(when {
             local -> "Сохранится на телефоне. Стрелка прибора не изменится."
             active -> "Стрелка «Трек» будет вести к этой точке до смены цели или конца похода."
             else -> "На приборе стрелка «Трек» покажет направление по прямой к этой цели."
-        }, color = Palette.TextDim)
+        }, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         if (localName != null) {
             OutlinedTextField(
                 value = localName, onValueChange = { if (it.length <= GOAL_NAME_LIMIT) onNameChange(it) },
-                label = { Text("Название (по желанию)") }, singleLine = true,
+                label = { Text("Название (по желанию)") }, singleLine = true, shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
@@ -79,20 +89,20 @@ internal fun HikeTargetForm(
             Text("Можно вставить в одно поле обе координаты, например 59.93, 30.31.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
-        OutlinedButton(onClick = { onMap(latitude to longitude) }, enabled = !saving,
-            modifier = Modifier.fillMaxWidth()) { Text("Выбрать на карте") }
-        Button(
-            enabled = available && !saving && lat != null && lon != null,
-            onClick = { if (lat != null && lon != null) onConfirm(lat, lon) },
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Text(when {
+        CompactHikeButton("Выбрать на карте", Icons.Filled.Map, Palette.Geo, !saving, false,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { onMap(latitude to longitude) }
+        HikeActionButton(
+            text = when {
                 saving -> "Ждём подтверждение…"
                 local -> "Сохранить на телефоне"
                 else -> "Сохранить на устройстве"
-            })
-        }
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            },
+            icon = Icons.Filled.Check, color = Palette.Good,
+            enabled = available && !saving && lat != null && lon != null,
+            onClick = { if (lat != null && lon != null) onConfirm(lat, lon) },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = onCancel, enabled = !saving) { Text("Отмена") }
             if (!local) TextButton(onClick = { confirmClear = true }, enabled = available && !saving) {
                 Text("Убрать цель", color = Palette.Bad)
@@ -110,7 +120,7 @@ internal fun HikeTargetForm(
 private fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
     val error = invalid && value.isNotBlank()
     OutlinedTextField(
-        value, onChange, enabled = enabled, label = { Text(label) }, singleLine = true,
+        value, onChange, enabled = enabled, label = { Text(label) }, singleLine = true, shape = RoundedCornerShape(6.dp),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth(), isError = error,
         supportingText = if (error) ({ Text("$label от −$limit до $limit°") }) else null,

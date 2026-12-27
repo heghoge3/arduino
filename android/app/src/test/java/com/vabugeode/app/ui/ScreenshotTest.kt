@@ -1021,6 +1021,7 @@ class ScreenshotTest {
         org.junit.Assert.assertNull(vm.demo.hikeTarget)
         capture("live-goals-saved", withDialog = true)
         compose.onNodeWithContentDescription("Действия с точкой 1").performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Отправить на прибор").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
         org.junit.Assert.assertNull(vm.demo.hikeTarget)

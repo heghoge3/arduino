@@ -266,32 +266,26 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
                 } finally { sending = false }
             }
         }
-        ModalBottomSheet(
-            onDismissRequest = { if (!sending) close() },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Palette.Bg, contentColor = Palette.Text,
-        ) {
-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                HikeTargetForm(
-                    editor.lat, editor.lon, available, onCancel = ::close,
-                    onMap = { (lat, lon) -> draft = editor.copy(lat = lat, lon = lon); picking = true },
-                    onConfirm = { lat, lon ->
-                        if (editor.local == null) saveTarget(lat to lon)
-                        else if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
-                            val before = vm.hikeGoals.plan.value.goals.size
-                            vm.hikeGoals.add(editor.local, lat, lon, goalIcon, editor.name)
-                            val after = vm.hikeGoals.plan.value
-                            if (after.key == editor.local && after.goals.size > before) {
-                                addedGoal = after.goals.last().id
-                                close()
-                            }
+        HikeConfirmationSheet(onDismiss = { if (!sending) close() }) {
+            HikeTargetForm(
+                editor.lat, editor.lon, available, onCancel = ::close,
+                onMap = { (lat, lon) -> draft = editor.copy(lat = lat, lon = lon); picking = true },
+                onConfirm = { lat, lon ->
+                    if (editor.local == null) saveTarget(lat to lon)
+                    else if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
+                        val before = vm.hikeGoals.plan.value.goals.size
+                        vm.hikeGoals.add(editor.local, lat, lon, goalIcon, editor.name)
+                        val after = vm.hikeGoals.plan.value
+                        if (after.key == editor.local && after.goals.size > before) {
+                            addedGoal = after.goals.last().id
+                            close()
                         }
-                    },
-                    onClearTarget = { saveTarget(null) }, active = active, saving = sending,
-                    localName = editor.name.takeIf { editor.local != null },
-                    onNameChange = { draft = editor.copy(name = it) },
-                )
-            }
+                    }
+                },
+                onClearTarget = { saveTarget(null) }, active = active, saving = sending,
+                localName = editor.name.takeIf { editor.local != null },
+                onNameChange = { draft = editor.copy(name = it) },
+            )
         }
     }
 
