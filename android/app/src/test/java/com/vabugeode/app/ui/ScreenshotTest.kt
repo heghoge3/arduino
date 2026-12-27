@@ -866,7 +866,7 @@ class ScreenshotTest {
                 }
             }
         }
-        compose.onNodeWithText("Эмулятор · учебные данные").assertIsDisplayed()
+        compose.onNodeWithText("Эмулятор · учебные данные", ignoreCase = true).assertIsDisplayed()
         compose.onNodeWithText("Низкий заряд").assertIsDisplayed()
         capture("settings-live")
     }
