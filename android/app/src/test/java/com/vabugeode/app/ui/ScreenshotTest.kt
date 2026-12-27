@@ -826,10 +826,18 @@ class ScreenshotTest {
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun settingsMapToolIsOnlyAnExplanationBeforeStart() {
         RuntimeEnvironment.setFontScale(1.8f)
-        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        compose.mainClock.autoAdvance = false
+        // Other screenshot scenarios leave a running hike in the simulator or its Room cache.
+        val app = RuntimeEnvironment.getApplication()
+        check(app.getSharedPreferences("emulator-v2", 0).edit().remove("checkpoint").commit())
+        runBlocking(Dispatchers.IO) { StoreDb.get(app).clearAllTables() }
+        val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
-        compose.mainClock.advanceTimeBy(600)
+        compose.runOnIdle { vm.repo.connect() }
+        waitForMap { vm.repo.lifecycleFresh.value && vm.repo.statusFresh.value && !vm.repo.hikeBusy.value }
+        org.junit.Assert.assertNull(vm.repo.hikeStartMs.value)
         compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(500)
         compose.onNode(hasSetTextAction()).performTextReplacement("метки")
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Метки").assertHasNoClickAction()
