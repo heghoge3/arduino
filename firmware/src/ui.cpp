@@ -21,6 +21,7 @@
 #include "hike_menu.h"
 #include "screen_return.h"
 #include "options_lcd.h"
+#include "sound_events.h"
 
 namespace ui {
 
@@ -123,81 +124,12 @@ void resetMenu() {
   g_recording=P.recording;
 }
 
-// ---- Звук и свет: шаги «вкл мс, выкл мс, цвет» ----
-struct Step {
-  uint16_t onMs, offMs;
-  uint8_t r, g, b;
-  uint16_t hz;
-  constexpr Step(uint16_t on, uint16_t off, uint8_t red, uint8_t green, uint8_t blue,
-                 uint16_t frequency = BUZZER_TONE_HZ)
-      : onMs(on), offMs(off), r(red), g(green), b(blue), hz(frequency) {}
-};
-const Step* g_pattern = nullptr;
-uint8_t g_patLen = 0, g_patIdx = 0;
-bool g_patOn = false;
-uint32_t g_patAt = 0;
-
-const Step P_MARK[] = {{80, 0, 0, 0, 40}};
-const Step P_CLAP[] = {{400, 0, 255, 255, 255}};
-const Step P_FIX[] = {{60, 80, 0, 40, 0}, {60, 0, 0, 40, 0}};
-const Step P_SPOOF[] = {{120, 120, 60, 0, 0}, {120, 120, 60, 0, 0}, {120, 0, 60, 0, 0}};
-const Step P_BATT[] = {{500, 300, 60, 30, 0}, {500, 0, 60, 30, 0}};
-const Step P_FIND[] = {{200, 300, 40, 0, 40}, {200, 300, 40, 0, 40}, {200, 300, 40, 0, 40},
-                       {200, 300, 40, 0, 40}, {200, 300, 40, 0, 40}, {200, 300, 40, 0, 40},
-                       {200, 300, 40, 0, 40}, {200, 300, 40, 0, 40}, {200, 300, 40, 0, 40}, {200, 0, 40, 0, 40}};
-const Step P_WINDOW[] = {{60, 100, 0, 0, 50}, {60, 0, 0, 0, 50}};
-const Step P_ACHIEVEMENT[] = {{60, 60, 0, 15, 25, 1568}, {80, 60, 0, 25, 35, 1976}, {120, 0, 0, 30, 40, 2350}};
-
-bool audiblePattern() {
-  return options::audible(S.sound,g_pattern==P_BATT || g_pattern==P_SPOOF,g_pattern==P_FIND);
-}
-
-void buzzer(bool on, uint16_t hz = BUZZER_TONE_HZ) {
-  if (on && !audiblePattern()) on=false;
-#if BUZZER_ACTIVE
-  digitalWrite(PIN_BUZZER, on ? HIGH : LOW);
-#else
-  ledcWriteTone(0, on ? hz : 0);
-#endif
-}
-
-void led(uint8_t r, uint8_t g, uint8_t b) { neopixelWrite(PIN_RGB, r, g, b); }
-
-void tickPattern() {
-  if (!g_pattern) return;
-  uint32_t now = millis();
-  const Step& s = g_pattern[g_patIdx];
-  if (g_patOn && now - g_patAt >= s.onMs) {
-    buzzer(false);
-    led(0, 0, 0);
-    g_patOn = false;
-    g_patAt = now;
-  } else if (!g_patOn && now - g_patAt >= s.offMs) {
-    if (++g_patIdx >= g_patLen) {
-      g_pattern = nullptr;
-      return;
-    }
-    const Step& n = g_pattern[g_patIdx];
-    buzzer(true, n.hz);
-    led(n.r, n.g, n.b);
-    g_patOn = true;
-    g_patAt = now;
-  }
-}
-
 }  // namespace
 
 void begin(bool coldBoot, int wakePin) {
   pinMode(PIN_BTN_A, INPUT_PULLUP);
   pinMode(PIN_BTN_B, INPUT_PULLUP);
-#if BUZZER_ACTIVE
-  pinMode(PIN_BUZZER, OUTPUT);
-  digitalWrite(PIN_BUZZER, LOW);
-#else
-  ledcSetup(0, BUZZER_TONE_HZ, 8);
-  ledcAttachPin(PIN_BUZZER, 0);
-#endif
-  led(0, 0, 0);  // встроенный WS2812 гасим сразу: он и выключенный ест ток — проверить замером
+  beginSound();
   // Display is expected on V2 even if a boot-time probe was deliberately
   // skipped (timer/motion wake), or a previous power-on attempt failed.
   g_displayOk = false;
@@ -219,7 +151,6 @@ void begin(bool coldBoot, int wakePin) {
 }
 
 Button poll(bool actionsBlocked) {
-  tickPattern();
   if (g_screenOn && g_displayOk && g_menu.page==Page::Compass && compassusb::pageCalibrating())
     g_controls.show(millis()); // bounded by the three-minute calibration timeout
   // BLE may change pause without a new hike revision. Drop the entire pending
@@ -275,17 +206,20 @@ Button menuButton(Button e) {
   const auto phase=static_cast<hike::Phase>(H.phase);
   if (page==Page::Settings) {
     using options::Action;
+    const auto before=editor;
+    const auto row=g_menu.selected;
     switch (editor.input(e,g_menu.selected,S)) {
       case Action::Save: {
         const auto item=options::Item(g_menu.selected);
-        editor.result(saveDeviceOption(item,editor.value));
+        const bool ok=saveDeviceOption(item,editor.value);
+        editor.result(ok);
         g_controls.setTimeout(S.screenS*1000u);
-        if (g_pattern && !audiblePattern()) buzzer(false);
+        play(ok ? Sound::Save : Sound::Fail);
         break;
       }
-      case Action::Exit: g_menu.menu(phase); break;
-      case Action::Home: g_menu.home(); break;
-      default: break;
+      case Action::Exit: g_menu.menu(phase); play(Sound::Back); break;
+      case Action::Home: g_menu.home(); play(Sound::Home); break;
+      case Action::Stay: play(polimer_sounds::edit(before,editor,row!=g_menu.selected)); break;
     }
     draw();
     return Button::NONE;
@@ -296,16 +230,24 @@ Button menuButton(Button e) {
     if (action==Action::Menu) {
       compassusb::closePage();
       g_menu.menu(phase);
-    } else if (action!=Action::None) compassusb::pageAction(action,measurementsPaused());
+      play(Sound::Back);
+    } else if (action!=Action::None) {
+      const auto result=compassusb::pageAction(action,measurementsPaused());
+      if (result==compassusb::Result::Failed) play(Sound::Fail);
+      if (result==compassusb::Result::Done)
+        play(action==Action::Save ? Sound::Cal : action==Action::Cancel ? Sound::Back : Sound::Open);
+    }
     draw();
     return Button::NONE;
   }
   if (page==Page::Phone && e==Button::B_SHORT &&
       (radio::connected() || radio::pairingOpen())) {
-    g_menu.home(); draw(); return Button::NONE;
+    g_menu.home(); play(Sound::Home); draw(); return Button::NONE;
   }
   const bool usedCompass=g_menu.usesCompass();
+  const auto before=g_menu;
   const Button command=g_menu.input(e,phase);
+  play(polimer_sounds::navigation(before,g_menu,e,command));
   if (usedCompass && !g_menu.usesCompass()) compassusb::closePage();
   if (!usedCompass && g_menu.usesCompass()) openPageSensors();
   if (g_menu.page==Page::Settings) editor.cancel();
@@ -318,27 +260,6 @@ void hikeResult(bool ok) {
   if (!ok) g_menu.page=Page::Failed;
   draw();
 }
-
-void play(Sound s) {
-  switch (s) {
-    case Sound::MARK: g_pattern = P_MARK; g_patLen = 1; break;
-    case Sound::CLAP: g_pattern = P_CLAP; g_patLen = 1; break;
-    case Sound::FIX: g_pattern = P_FIX; g_patLen = 2; break;
-    case Sound::ALERT_SPOOF: g_pattern = P_SPOOF; g_patLen = 3; break;
-    case Sound::ALERT_BATT: g_pattern = P_BATT; g_patLen = 2; break;
-    case Sound::FIND: g_pattern = P_FIND; g_patLen = 10; break;
-    case Sound::WINDOW: g_pattern = P_WINDOW; g_patLen = 2; break;
-    case Sound::ACHIEVEMENT: g_pattern = P_ACHIEVEMENT; g_patLen = 3; break;
-  }
-  g_patIdx = 0;
-  const Step& st = g_pattern[0];
-  buzzer(true, st.hz);
-  led(st.r, st.g, st.b);
-  g_patOn = true;
-  g_patAt = millis();
-}
-
-bool busy() { return g_pattern != nullptr; }
 
 void screenOn() {
   if (!g_screenOn) { bookmark.clear(); resetMenu(); }
@@ -445,14 +366,12 @@ void splash(const char* line2) {
 }
 
 void sleep() {
+  stopSound();
   if (g_screenOn) bookmark.clear();
   compassusb::closePage();
   g_pendingSplash[0] = 0;
   displayPower.off(); // No I2C calls to LCD after the supply is removed.
   backlight::sleep(); // Retain HIGH through deep sleep/reset.
-  buzzer(false);
-  led(0, 0, 0);
-  g_pattern = nullptr;
   g_screenOn = false;
   g_controls.hide();
 }

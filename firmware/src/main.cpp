@@ -36,6 +36,7 @@
 #include "storage.h"
 #include "sun.h"
 #include "ui.h"
+#include "sound_events.h"
 
 Persist P;
 hike::State H;
@@ -82,7 +83,7 @@ altitude::Checkpoint g_altitudeRecovery;
 constexpr uint32_t NO_SHIFT = 0xFFFFFFFF;
 RTC_DATA_ATTR uint32_t g_shiftFromPoint = NO_SHIFT, g_shiftFromMark = NO_SHIFT;  // переживают сон
 RTC_DATA_ATTR bool g_hikeUntrusted = false;  // поход начат по непроверенным часам
-bool g_fixAnnounced = false;
+RTC_DATA_ATTR bool g_fixAnnounced = false;
 uint32_t g_clientEpoch=0;
 bool g_clientSettings=false;
 poweroff::Slider g_sliderOff;
@@ -294,6 +295,7 @@ void newHike(uint32_t start) {
   // прошлый поход, и на SD точки дописались бы в его файлы. Номер нового всегда больше прошлого
   uint32_t prev = g_prefs.getULong("hike", 0);
   if (start <= prev) start = prev + 1;
+  g_fixAnnounced=false;
   P.hikeStart = start;
   P.altitudeEnabled = storage::altitudeTrack();
   P.altitudeFilter = altitude::Filter();
@@ -698,7 +700,7 @@ void onFix() {
     N.haveLat = true;
     if (!g_fixAnnounced) {
       g_fixAnnounced = true;
-      ui::play(ui::Sound::FIX);
+      ui::play(ui::Sound::Gps);
       updateSun();
     }
   }
@@ -867,7 +869,29 @@ void resumeRecording(bool routeEnabled) {
   P.nextLogAt=N.now+1;
 }
 
-uint8_t setMeasurementRecording(bool recording) {
+bool sdFault() {
+  // A sleeping card has no fresh health status. Preserve its acknowledgement.
+  return g_sdError || (g_storageReady ? !storage::sdOk() : (P.alerts.active() & proto::AL_SD_ERROR));
+}
+
+void updateAlerts(uint8_t active) {
+  logic::Alerts::Decision d = P.alerts.update(N.now, active);
+  if (d.openWindow) {
+    LOGI(M_SYS, "тревога 0x%02X, новые 0x%02X — открываю окно", P.alerts.active(), d.fresh);
+    if (!radio::connected()) radio::openWindow(makeBeacon(), false);
+    uint8_t snd = d.fresh ? d.fresh : P.alerts.unacked();
+    ui::play(polimer_sounds::alert(snd,active));
+    uint8_t b[16];
+    sendPacketEvent(b, proto::encodeAlert(N.now, P.alerts.active(), d.fresh, N.pwr.pct, P.spoofMaskLast, b, sizeof(b)));
+  }
+}
+
+void actionFailed(bool card=false) {
+  if (card || sdFault()) updateAlerts(P.alerts.active() | proto::AL_SD_ERROR);
+  else ui::play(ui::Sound::Fail);
+}
+
+uint8_t commitMeasurementRecording(bool recording) {
   if (H.phase!=hike::ACTIVE) return proto::ACK_BUSY;
   if (P.recording==recording) return proto::ACK_OK;
   if (!recording) {
@@ -896,6 +920,14 @@ uint8_t setMeasurementRecording(bool recording) {
     N.src=0;
   }
   return proto::ACK_OK;
+}
+
+uint8_t setMeasurementRecording(bool recording) {
+  const bool before=P.recording;
+  const uint8_t result=commitMeasurementRecording(recording);
+  if (result==proto::ACK_OK) ui::play(polimer_sounds::recordingChange(before,P.recording));
+  else if (H.phase==hike::ACTIVE) actionFailed();
+  return result;
 }
 
 // Deliberate OFF already commits RECOVERY. Only the durable ACTIVE state from
@@ -942,7 +974,7 @@ void recoverColdBoot() {
   saveLifecycle(recovery);
 }
 
-uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t operation) {
+uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t operation,bool& cardError) {
   const bool paused=measurementsPaused();
   if (hike::replay(H,action,expectedId,revision,operation)) return proto::ACK_OK;
   uint32_t newId=0;
@@ -963,12 +995,13 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
   if (!storage::sdOk() || g_sdError) return proto::ACK_BUSY;
   if (action==hike::START) {
     if (!storage::ensureArchiveReserve()) {
+      cardError=true;
       LOGW(M_SD,"Недостаточно места для нового похода");
       return proto::ACK_BUSY;
     }
     // Preserve the previous completion before moving on to a new ID.
-    if (H.phase==hike::ENDED && !storage::saveCompletion(H.id,&H,sizeof(H))) return proto::ACK_BUSY;
-    if (!storage::prepareHike(newId)) { storage::openHike(H.id); return proto::ACK_BUSY; }
+    if (H.phase==hike::ENDED && !storage::saveCompletion(H.id,&H,sizeof(H))) { cardError=true; return proto::ACK_BUSY; }
+    if (!storage::prepareHike(newId)) { cardError=true; storage::openHike(H.id); return proto::ACK_BUSY; }
     const bool prepared = targetPrepared();
     if (prepared || g_activeTarget.hike == next.id) {
       // A retry can reuse a proposed ID after an interrupted start. Replace its old target.
@@ -983,7 +1016,7 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     if (action==hike::RESUME) logPoint(false,true);
     flushCamp();
     if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
-    if (action == hike::FINISH && !storage::verifyClosedCheckpoint()) return proto::ACK_BUSY;
+    if (action == hike::FINISH && !storage::verifyClosedCheckpoint()) { cardError=true; return proto::ACK_BUSY; }
   }
   if (!saveLifecycle(next)) return proto::ACK_BUSY;
   if (action==hike::START) {
@@ -1001,11 +1034,22 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     if (paused) { sensors::begin(false); g_lastEnvMs=0; }
     gps::power(false); N.gpsOn=false;
     // NVS already contains END. Failure of this mirror must not reopen the hike.
-    if (!storage::saveCompletion(H.id,&H,sizeof(H))) LOGW(M_SD,"END в NVS; копия .end пока не записана");
+    cardError=!storage::saveCompletion(H.id,&H,sizeof(H));
+    if (cardError) LOGW(M_SD,"END в NVS; копия .end пока не записана");
     saveAltitudeCheckpoint();
     LOGI(M_SYS,"поход завершён %lu",(unsigned long)H.id);
   }
   return proto::ACK_OK;
+}
+
+uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t operation) {
+  const uint32_t before=H.revision;
+  bool cardError=false;
+  const auto result=commitHike(action,expectedId,revision,operation,cardError);
+  if (cardError) actionFailed(true);
+  else if (result==proto::ACK_OK) ui::play(polimer_sounds::hikeChange(action,before,H.revision));
+  else if (result==proto::ACK_BUSY && expectedId==H.id && revision==before) actionFailed();
+  return result;
 }
 
 // ---------------------------------------------------------------------------
@@ -1210,22 +1254,22 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_MARK:
       if (H.phase!=hike::ACTIVE || measurementsPaused()) { res=proto::ACK_BUSY; break; }
       addMark(c.markType, c.text, c.textLen);
-      ui::play(ui::Sound::MARK);
+      ui::play(ui::Sound::Mark);
       break;
     case proto::CMD_CLAP:
       if (H.phase!=hike::ACTIVE || measurementsPaused()) { res=proto::ACK_BUSY; break; }
-      ui::play(ui::Sound::CLAP);
+      ui::play(ui::Sound::Clap);
       addMark(5, "", 0);
       break;
     case proto::CMD_FIND:
-      ui::play(ui::Sound::FIND);
+      ui::play(ui::Sound::Find);
       break;
     case proto::CMD_ACHIEVEMENT: {
       static uint32_t lastSound = 0;
       const uint32_t nowMs = millis();
       if (!P.recording || P.power.state() == logic::CRITICAL || ui::busy() ||
           (lastSound && nowMs - lastSound < 60000)) { res = proto::ACK_BUSY; break; }
-      ui::play(ui::Sound::ACHIEVEMENT);
+      ui::play(ui::Sound::Award);
       lastSound = nowMs;
       break;
     }
@@ -1373,6 +1417,7 @@ void handleButton(ui::Button e) {
         delay(5);
       }
       ui::splash("Отключение питания");radio::shutdown();gps::power(false);Serial.flush();
+      ui::stopSound();
       powergate::cut();break;
     }
     case ui::Button::HIKE_START:
@@ -1389,7 +1434,7 @@ void handleButton(ui::Button e) {
     case ui::Button::PAIR:
       if (!radio::connected()) {
         radio::openWindow(makeBeacon(), true);
-        ui::play(ui::Sound::WINDOW);
+        if (radio::pairingOpen()) ui::play(ui::Sound::Pair);
       }
       ui::draw();
       break;
@@ -1579,6 +1624,7 @@ void secondTick(uint32_t elapsedMs) {
   uint32_t ms = millis();
   N.now = clockx::now();
   if (measurementsPaused()) {
+    if (sdFault()) updateAlerts(P.alerts.active() | proto::AL_SD_ERROR);
     publishReadings();
     ui::draw(true);
     return;
@@ -1660,24 +1706,12 @@ void secondTick(uint32_t elapsedMs) {
     P.nextLogAt = scheduledAt + P.power.logIntervalS();
   }
 
-  // Тревоги
   uint8_t active = 0;
-  // Подмена — не тревога: сделать с ней ничего нельзя, а писк и окно BLE на каждый эпизод только
-  // отвлекают и тратят батарею. Она видна в статусе, на карте и в журнале
-
+  // GPS anomalies stay visible on the map and in the log, without an alarm.
   if (P.power.low()) active |= proto::AL_LOW_BATT;
   if (P.power.critical()) active |= proto::AL_CRIT_BATT;
-  if (g_sdError) active |= proto::AL_SD_ERROR;
-  logic::Alerts::Decision d = P.alerts.update(N.now, active);
-  if (d.openWindow) {
-    LOGI(M_SYS, "тревога 0x%02X, новые 0x%02X — открываю окно", P.alerts.active(), d.fresh);
-    if (!radio::connected()) radio::openWindow(makeBeacon(), false);
-    uint8_t snd = d.fresh ? d.fresh : P.alerts.unacked();
-    if (snd & proto::AL_SPOOF) ui::play(ui::Sound::ALERT_SPOOF);
-    else if (snd & (proto::AL_LOW_BATT | proto::AL_CRIT_BATT)) ui::play(ui::Sound::ALERT_BATT);
-    uint8_t b[16];
-    sendPacketEvent(b, proto::encodeAlert(N.now, P.alerts.active(), d.fresh, N.pwr.pct, P.spoofMaskLast, b, sizeof(b)));
-  }
+  if (sdFault()) active |= proto::AL_SD_ERROR;
+  updateAlerts(active);
 
   publishReadings();
 
@@ -2041,6 +2075,7 @@ bool serviceSliderOff(uint32_t ms){
   }
   if(!g_sliderQuiesced){
     g_sliderQuiesced=true;
+    ui::stopSound();
     compassusb::stop();
     g_archive.cancel();
     g_sync.active=false;for(auto& job:g_syncWait)job.active=false;
@@ -2206,7 +2241,7 @@ void setup() {
 
   memcpy(&P, g_rtcBlob, sizeof(P));
   if (P.magic != PERSIST_MAGIC) { initPersist(); cold=true; }
-  if(cold){g_gpsDiagnostic=false;g_gpsDiagnosticCount=0;}
+  if(cold){g_fixAnnounced=false;g_gpsDiagnostic=false;g_gpsDiagnosticCount=0;}
   P.stepDet.resume();
   P.bootCount++;
 

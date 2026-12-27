@@ -2,21 +2,13 @@
 #pragma once
 #include <stdint.h>
 #include "screen_input.h"
+#include "polimer_sounds.h"
 
 namespace ui {
 
 using Button = screeninput::Button;
 
-enum class Sound : uint8_t {
-  MARK,         // короткий писк
-  CLAP,         // громкий длинный + вспышка — «хлопушка» для синхронизации камер
-  FIX,          // поймал спутники
-  ALERT_SPOOF,  // три коротких
-  ALERT_BATT,   // два длинных
-  FIND,         // «найди меня» — 5 с
-  WINDOW,       // окно подключения открыто
-  ACHIEVEMENT,  // короткая наградная последовательность
-};
+using Sound = polimer_sounds::Id;
 
 // wakePin — кнопка, разбудившая из сна: при наличии экрана только включает его.
 void begin(bool coldBoot, int wakePin = -1);
@@ -28,7 +20,9 @@ bool anyHeld();
 bool buttonPressed();
 uint8_t buttonMask();
 
+void beginSound();
 void play(Sound s);
+void stopSound();
 bool busy();  // играет звук или горит светодиод
 
 void screenOn();

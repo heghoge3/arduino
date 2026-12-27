@@ -67,12 +67,12 @@ void progress(uint32_t now) {
       axes&1 ? 'X':'-', axes&2 ? 'Y':'-', axes&4 ? 'Z':'-', hint(session.candidate(now, tmp)));
 }
 
-void save(uint32_t now) {
+bool save(uint32_t now) {
   compass::Calibration candidate;
   const auto result = session.candidate(now, candidate);
   if (result != qmc::Check::Ready) {
     Serial.printf("COMPASS %s\n", hint(result));
-    return;
+    return false;
   }
   Preferences prefs;
   const bool saved = prefs.begin("compass", false) && qmc::save(prefs, candidate);
@@ -80,7 +80,7 @@ void save(uint32_t now) {
   saveError = !saved;
   if (!saved) {
     Serial.println("COMPASS SAVE_ERROR — прежняя калибровка сохранена");
-    return;
+    return false;
   }
   cal = candidate;
   Serial.printf("COMPASS SAVED n=%lu field=%.0f\n", (unsigned long)session.samples(), cal.field);
@@ -88,6 +88,7 @@ void save(uint32_t now) {
   haveSample = false;
   session.begin(local ? qmc::Mode::Display : qmc::Mode::Preview, millis());
   reportedAt = millis() - 1000;
+  return true;
 }
 
 void start(bool calibration, bool onPage = false) {
@@ -203,17 +204,21 @@ compasspage::View pageView(bool paused) {
   return v;
 }
 
-void pageAction(compasspage::Action action, bool paused) {
+Result pageAction(compasspage::Action action, bool paused) {
   using compasspage::Action;
-  if (paused || (active() && !local)) return;
+  if (paused || (active() && !local)) return Result::Ignored;
   if (action == Action::Cancel || action == Action::Retry) {
     closePage();
     openPage(false);
+    return local && active() ? Result::Done : Result::Failed;
   } else if (action == Action::Start && local && !calibrating()) {
     start(true, true);
+    return pageCalibrating() ? Result::Done : Result::Failed;
   } else if (action == Action::Save && pageCalibrating()) {
-    save(millis());  // revalidate the current sample, even if READY was displayed
+    // Revalidate the current sample even if READY was displayed.
+    return save(millis()) ? Result::Done : Result::Failed;
   }
+  return Result::Ignored;
 }
 
 bool command(const char* line, bool paused) {
