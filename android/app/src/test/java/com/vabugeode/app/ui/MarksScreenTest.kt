@@ -15,6 +15,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.MarkDelivery
+import com.vabugeode.app.data.GoalFix
+import com.vabugeode.app.ui.screens.nearestMarks
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
 import com.vabugeode.app.ui.screens.MarksContent
@@ -51,14 +53,16 @@ class MarksScreenTest {
         items: List<Mark> = marks,
         fontScale: Float = 1f,
         stillCurrent: (String) -> Boolean = { it == gps },
+        available: () -> Boolean = { true },
+        position: () -> GoalFix? = { GoalFix(start, 58.32677, 42.29192) },
     ) {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 VabuTheme {
                     MarksContent(
-                        items, start, gps, blocker, receipt.value,
+                        items, start, gps.takeIf { available() }, blocker, receipt.value,
                         onAdded = { notice = it }, onClose = { closed = true },
-                        modifier = Modifier.fillMaxSize(), onUseAsGoal = { goal = it }, stillCurrent = stillCurrent,
+                        modifier = Modifier.fillMaxSize(), onUseAsGoal = { goal = it }, stillCurrent = stillCurrent, takePosition = position,
                     ) { type, label ->
                         sent += type to label
                         receipt.value = MarkDelivery.PENDING
@@ -192,6 +196,56 @@ class MarksScreenTest {
         shot("large-history")
         compose.onNodeWithContentDescription("Закрыть метки").assertIsDisplayed().performClick()
         assertTrue(closed)
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun nearestIsFrozenUntilRefreshAndDropsLostFix() {
+        var fix = GoalFix(start, 58.31247, 42.29510)
+        val available = mutableStateOf(true)
+        show(available = { available.value }, position = { fix })
+        compose.onNodeWithContentDescription("Поиск меток").performClick()
+        compose.onNodeWithText("Ближайшие").performClick()
+        fun first() = compose.onNodeWithText("Старый мост").getUnclippedBoundsInRoot().top
+        fun water() = compose.onNodeWithText("Вода · Родник").getUnclippedBoundsInRoot().top
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Рядом · 0 м").fetchSemanticsNodes().size == 1 }
+        assertTrue(first() < water())
+        compose.onNodeWithText("Лагерь · У сосен").assertDoesNotExist()
+        shot("nearby")
+        fix = GoalFix(start + 60000, 58.32490, 42.29229)
+        assertTrue(first() < water())
+        compose.onNodeWithContentDescription("Обновить позицию для поиска").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Рядом · 0 м").fetchSemanticsNodes().size == 1 }
+        assertTrue(first() > water())
+        compose.onNode(hasSetTextAction()).performTextReplacement("мост")
+        compose.waitUntil(5000) { compose.onAllNodesWithText("Старый мост").fetchSemanticsNodes().size == 1 }
+        compose.onNodeWithText("Вода · Родник").assertDoesNotExist()
+        compose.runOnIdle { available.value = false }
+        compose.onNodeWithText("Ближайшие").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Обновить позицию для поиска").assertDoesNotExist()
+        compose.onNodeWithText("Старый мост").assertIsDisplayed()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun closestSkipsMissingPointsAndUsesLatestIdForTies() {
+        val point = marks.first()
+        val sample = marks + point.copy(id = 9) + point.copy(id = 11, lat = 0.0, lon = 0.0) +
+            point.copy(id = 12, lat = Double.NaN) + point.copy(id = 13, lat = 100.0)
+        val fix = GoalFix(start, 58.31247, 42.29510)
+        assertEquals(listOf(9, 1, 3), nearestMarks(sample, fix).map { it.first.id })
+        assertTrue(nearestMarks(sample, fix.copy(timeMs = 0)).isEmpty())
+        assertTrue(nearestMarks(sample, fix.copy(lat = 0.0, lon = 0.0)).isEmpty())
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun bigNearestKeysCanBeUsedWithoutChangingTheTarget() {
+        show(fontScale = 1.8f)
+        compose.onNodeWithContentDescription("Поиск меток").performClick()
+        compose.onNodeWithText("Ближайшие").performScrollTo().assertIsDisplayed().performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText("ПО РАССТОЯНИЮ · 2").fetchSemanticsNodes().size == 1 }
+        shot("nearby-large")
+        compose.onNodeWithText("Ближайшие").performScrollTo().performClick()
+        compose.onNodeWithText("Ближайшие").assertIsNotSelected()
+        assertNull(goal)
         assertTrue(sent.isEmpty())
     }
 

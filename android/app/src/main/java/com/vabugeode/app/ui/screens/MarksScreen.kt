@@ -38,6 +38,11 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.vabugeode.app.data.GoalDirection
+import com.vabugeode.app.data.GoalFix
+import com.vabugeode.app.data.directionBetween
+import com.vabugeode.app.data.navigationFix
+import com.vabugeode.app.data.valid
 import com.vabugeode.app.data.MarkDelivery
 import com.vabugeode.app.data.MarkDestination
 import com.vabugeode.app.data.ProtocolDeviceRepository
@@ -56,6 +61,8 @@ import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -111,6 +118,13 @@ fun MarksPanel(
         val blocker = if (destination.startMs == start) context.blocker else "Уточняем состояние похода"
         MarksContent(
             marks, start, context.gps, blocker, delivery, onAdded, onClose, modifier, onUseAsGoal,
+            takePosition = {
+                val latest = repo.markContext()
+                if (latest.destination == destination && latest.device == context.device &&
+                    latest.blocker == null && latest.gps != null && repo.statusFresh.value) {
+                    repo.status.value?.navigationFix()
+                } else null
+            },
             stillCurrent = { visible ->
                 val latest = repo.markContext()
                 latest.destination == destination && latest.device == context.device &&
@@ -154,6 +168,7 @@ internal fun MarksContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
+    takePosition: (() -> GoalFix?)? = null,
     stillCurrent: (String) -> Boolean,
     onSubmit: (MarkType, String) -> Boolean,
 ) {
@@ -163,12 +178,21 @@ internal fun MarksContent(
     var searching by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var locatedOnly by remember { mutableStateOf(false) }
+    val allowPosition = searching && gps != null && blocker == null && takePosition != null
+    // Do not move a row under the user's finger as new GPS fixes arrive.
+    var anchor by remember(allowPosition) { mutableStateOf<GoalFix?>(null) }
     val list = rememberLazyListState()
     val visible = remember(marks, searching, query, locatedOnly) {
         if (searching) findMarks(marks, query, locatedOnly) else marks
     }
     BackHandler(enabled = searching) { searching = false }
-    LaunchedEffect(searching, query, locatedOnly) { list.scrollToItem(0) }
+    val origin = anchor
+    val nearest = if (origin == null) null else key(visible, origin) {
+        produceState<List<Pair<Mark, GoalDirection>>?>(null) {
+            value = withContext(Dispatchers.Default) { nearestMarks(visible, origin) }
+        }.value
+    }
+    LaunchedEffect(searching, query, locatedOnly, origin) { list.scrollToItem(0) }
     val focus = LocalFocusManager.current
     LaunchedEffect(delivery, waiting) {
         if (waiting && delivery == MarkDelivery.ACCEPTED) {
@@ -220,21 +244,14 @@ internal fun MarksContent(
                         },
                     )
                     Spacer(Modifier.height(10.dp))
-                    ConsoleKey(
-                        color = Palette.Geo, selected = locatedOnly, onClick = { locatedOnly = !locatedOnly },
-                        modifier = Modifier.markKeySurface(locatedOnly, Palette.Geo),
-                    ) {
-                        Row(
-                            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Icon(if (locatedOnly) Icons.Outlined.Check else Icons.Outlined.GpsFixed, null,
-                                Modifier.size(18.dp), tint = Palette.Geo)
-                            Text("Только с GPS", style = MaterialTheme.typography.labelLarge,
-                                color = if (locatedOnly) Palette.Geo else Palette.Text)
-                        }
-                    }
+                    MarkSearchKeys(locatedOnly, allowPosition, origin, toggleGps = {
+                        locatedOnly = !locatedOnly
+                        anchor = null
+                    }, nearby = { refresh ->
+                        focus.clearFocus()
+                        locatedOnly = false
+                        anchor = if (refresh || origin == null) takePosition?.invoke()?.takeIf { it.valid } else null
+                    })
                 }
             } else if (blocker != null) {
                 item("blocked") {
@@ -284,7 +301,9 @@ internal fun MarksContent(
             item("history") {
                 val heading = when {
                     marks.isEmpty() -> "Пока нет меток"
-                    visible.isEmpty() -> "Ничего не найдено"
+                    origin != null && nearest == null -> "Считаем расстояния…"
+                    origin != null && !nearest.isNullOrEmpty() -> "По расстоянию · ${nearest.size}"
+                    origin != null || visible.isEmpty() -> "Ничего не найдено"
                     searching -> "Найдено · ${visible.size}"
                     else -> "Сначала новые"
                 }
@@ -294,8 +313,57 @@ internal fun MarksContent(
                     HorizontalDivider(Modifier.weight(1f), color = Palette.Outline)
                 }
             }
-            items(visible.asReversed(), key = { it.id }) { mark ->
-                MarkLine(mark, start, onUseAsGoal = onUseAsGoal)
+            if (origin != null) {
+                items(nearest.orEmpty(), key = { it.first.id }) { (mark, direction) ->
+                    MarkLine(mark, start, onUseAsGoal = onUseAsGoal, fromPosition = direction.description())
+                }
+            } else {
+                items(visible.asReversed(), key = { it.id }) { mark ->
+                    MarkLine(mark, start, onUseAsGoal = onUseAsGoal)
+                }
+            }
+        }
+    }
+}
+
+internal fun nearestMarks(marks: List<Mark>, from: GoalFix): List<Pair<Mark, GoalDirection>> {
+    if (!from.valid || from.lat == 0.0 && from.lon == 0.0) return emptyList()
+    return marks.mapNotNull { mark ->
+        val lat = mark.lat ?: return@mapNotNull null
+        val lon = mark.lon ?: return@mapNotNull null
+        if (!hasCoordinates(lat, lon)) return@mapNotNull null
+        directionBetween(from.lat, from.lon, lat, lon)?.let { mark to it }
+    }.sortedWith(compareBy<Pair<Mark, GoalDirection>> { it.second.metres }.thenByDescending { it.first.id })
+}
+
+@Composable
+private fun MarkSearchKeys(
+    located: Boolean, allowPosition: Boolean, origin: GoalFix?, toggleGps: () -> Unit, nearby: (Boolean) -> Unit,
+) {
+    @Composable fun Filter(modifier: Modifier, label: String, icon: ImageVector, active: Boolean, tap: () -> Unit) {
+        ConsoleKey(Palette.Geo, tap, modifier.markKeySurface(active, Palette.Geo), selected = active) {
+            Row(Modifier.padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Icon(if (active) Icons.Outlined.Check else icon, null, Modifier.size(18.dp), tint = Palette.Geo)
+                Text(label, style = MaterialTheme.typography.labelLarge, color = if (active) Palette.Geo else Palette.Text)
+            }
+        }
+    }
+    if (LocalDensity.current.fontScale > 1.25f) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Filter(Modifier.fillMaxWidth(), "Только с GPS", Icons.Outlined.GpsFixed, located, toggleGps)
+            if (allowPosition) Filter(Modifier.fillMaxWidth(), "Ближайшие", Icons.Outlined.NearMe, origin != null) { nearby(false) }
+        }
+    } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Filter(Modifier.weight(1f), "Только с GPS", Icons.Outlined.GpsFixed, located, toggleGps)
+        if (allowPosition) Filter(Modifier.weight(1f), "Ближайшие", Icons.Outlined.NearMe, origin != null) { nearby(false) }
+    }
+    if (origin != null) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("От GPS в ${Fmt.timeSec(origin.timeMs)} · по прямой", Modifier.weight(1f),
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            IconButton(onClick = { nearby(true) }) {
+                Icon(Icons.Outlined.Refresh, "Обновить позицию для поиска", Modifier.size(20.dp), tint = Palette.Geo)
             }
         }
     }
@@ -450,7 +518,8 @@ internal fun MarkTextDialog(onDismiss: () -> Unit, onSubmit: (String) -> Unit) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mark) -> Unit)? = null) {
+fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mark) -> Unit)? = null,
+    fromPosition: String? = null) {
     val gps = coordinates(m.lat, m.lon)
     val textOnly = m.type == MarkType.TEXT && m.text.isNotBlank()
     val category = if (textOnly) MarkPreset.entries.firstOrNull {
@@ -467,6 +536,9 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
             Text(if (textOnly) m.text else m.type.title, Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium, color = Palette.Text)
             Text("#${m.id}", style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
+        }
+        if (fromPosition != null) {
+            Text(fromPosition, style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
         }
         if (!textOnly && m.text.isNotBlank()) {
             Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
