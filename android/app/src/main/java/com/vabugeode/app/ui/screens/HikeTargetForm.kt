@@ -86,7 +86,7 @@ internal fun HikeTargetForm(
         CoordinateField("Широта", latitude, 90, lat == null, enabled = !saving) { update(it, true) }
         CoordinateField("Долгота", longitude, 180, lon == null, enabled = !saving) { update(it, false) }
         if (latitude.isBlank() && longitude.isBlank()) {
-            Text("Можно вставить в одно поле обе координаты, например 59.93, 30.31.",
+            Text("Вставьте в одно поле пару или ссылку geo:\n59.93, 30.31  ·  59°55′48″N 30°18′36″E",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
         CompactHikeButton("Выбрать на карте", Icons.Filled.Map, Palette.Geo, !saving, false,

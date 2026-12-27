@@ -1055,6 +1055,12 @@ class ScreenshotTest {
         compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
         capture("live-goals-empty", withDialog = true)
         tap("Ввести координаты")
+        capture("goal-coordinate-help", withDialog = true)
+        compose.onNodeWithText("Широта").performTextReplacement("S 59°55′48.0″ W 120°07′24.4″")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("-120.1234444").assertExists()
+        capture("goal-coordinate-paper", withDialog = true)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
         compose.onNodeWithText("Название (по желанию)").performTextReplacement("Родник")
         compose.onNodeWithText("Широта").performTextReplacement("59,95; 30,32")
         compose.onNodeWithText("30.32").assertExists()
@@ -3124,6 +3130,24 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Изменить знак · Широта").assertIsNotEnabled()
         compose.onNodeWithText("Убрать цель").assertIsNotEnabled()
         compose.onNodeWithText("Ждём подтверждение…").assertIsNotEnabled()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun hikeTargetFormAcceptsPaperCoordinatesWithoutSending() {
+        var result: Pair<Double, Double>? = null
+        compose.setContent { VabuTheme {
+            com.vabugeode.app.ui.screens.HikeTargetForm("", "", true, {}, {},
+                onConfirm = { lat, lon -> result = lat to lon }, onClearTarget = {})
+        } }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Долгота").performTextReplacement("S 59°55′48.0″ W 120°07′24.4″")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("-59.93").assertExists()
+        compose.onNodeWithText("-120.1234444").assertExists()
+        org.junit.Assert.assertNull(result)
+        compose.onNodeWithText("Сохранить на устройстве").performClick()
+        org.junit.Assert.assertEquals(-59.93 to -120.1234444, result)
     }
 
     @Test
