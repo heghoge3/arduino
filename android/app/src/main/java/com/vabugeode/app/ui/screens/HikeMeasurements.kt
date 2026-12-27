@@ -2,7 +2,6 @@ package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -41,9 +40,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.astro.SunSchedule
@@ -55,6 +51,7 @@ import com.vabugeode.app.ui.components.ChartSeries
 import com.vabugeode.app.ui.components.LineChart
 import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.theme.Palette
 
 internal enum class HikeMeasurementKind(
@@ -244,7 +241,7 @@ private fun MeasurementRow(
     val shape = RoundedCornerShape(6.dp)
     Box(
         Modifier.fillMaxWidth().clip(shape).background(if (active) kind.color.copy(alpha = 0.11f) else Color.Transparent)
-            .clickable(role = Role.RadioButton, onClick = onSelect).semantics { selected = active },
+            .frameAction(kind.color, shape = shape, selected = active, onClick = onSelect),
     ) {
         if (active) Box(Modifier.align(Alignment.CenterStart).width(3.dp).height(36.dp).background(kind.color, shape))
         Row(

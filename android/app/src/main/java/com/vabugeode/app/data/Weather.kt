@@ -2,20 +2,24 @@ package com.vabugeode.app.data
 
 import android.content.Context
 import com.vabugeode.app.log.AppLog
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
+import kotlin.math.round
 
-/**
- * Прогноз на сегодня и завтра для места телефона — Open-Meteo (бесплатно, без ключа).
- * В походе интернета может не быть: последний прогноз хранится и показывается с временем загрузки.
- */
+/** Open-Meteo. Последний удачный прогноз доступен и без сети. */
 object Weather {
+    internal const val DAYS = 4
     data class Day(val date: String, val code: Int, val tMin: Double, val tMax: Double, val precipProb: Int, val windMaxMs: Double)
     data class Current(val timeMs: Long, val code: Int, val windMs: Double, val cloudPercent: Int)
     data class Forecast(
@@ -26,9 +30,32 @@ object Weather {
         val current: Current? = null,
         // Time of the phone fix, distinct from the server observation and download.
         val locationMs: Long? = null,
+        internal val locationKey: String? = null,
     ) {
         fun hasRecentLocation(now: Long): Boolean =
             locationMs != null && now - locationMs in 0L..60 * 60_000L
+
+        fun today(now: Long): LocalDate = Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+
+        fun upcoming(today: LocalDate): List<Pair<LocalDate, Day>> = (0 until DAYS).mapNotNull { offset ->
+            val date = today.plusDays(offset.toLong())
+            days.firstOrNull { it.date == date.toString() }?.let { date to it }
+        }
+
+        // An older two-day cache is still readable. Only replace it with a full response.
+        internal fun complete(now: Long): Boolean = upcoming(today(now)).let { rows ->
+            rows.size == DAYS && rows.all { (_, day) ->
+                day.tMin.isFinite() && day.tMax.isFinite() && day.tMin <= day.tMax && day.code >= 0
+            }
+        }
+
+        internal fun sameArea(fix: PhoneLocation.Fix): Boolean {
+            // Accept both the old 3-decimal and the new 2-decimal cache key.
+            val key = locationKey ?: return false
+            val lat = key.substringAfter("latitude=").substringBefore('&').toDoubleOrNull() ?: return false
+            val lon = key.substringAfter("&longitude=").toDoubleOrNull() ?: return false
+            return distanceM(lat, lon, fix.lat, fix.lon) <= maxOf(3000, fix.accuracyM)
+        }
     }
 
     private const val PREFS = "weather"
@@ -42,7 +69,8 @@ object Weather {
         val json = p.getString("json", null) ?: return null
         return runCatching {
             parse(json, p.getLong("at", 0), readablePlace(p.getString("place", null)))
-                .copy(locationMs = p.getLong("location_at", 0).takeIf { it > 0 })
+                .copy(locationMs = p.getLong("location_at", 0).takeIf { it > 0 },
+                    locationKey = p.getString("forecast_location", null))
         }.getOrNull()
     }
 
@@ -59,32 +87,45 @@ object Weather {
         ).flatten().mapNotNull(::readablePlace).firstOrNull()
     }
 
-    suspend fun refresh(ctx: Context, fix: PhoneLocation.Fix): Forecast? {
-        val locationMs = System.currentTimeMillis() - fix.ageMs
-        return download(ctx, fix.lat, fix.lon, locationMs)
+    internal fun markPreviousPlace(ctx: Context) {
+        // Do not let rain from the previous city reappear after an offline restart.
+        ctx.getSharedPreferences(PREFS, 0).edit().remove("location_at").apply()
     }
 
-    private suspend fun download(ctx: Context, lat: Double, lon: Double, locationMs: Long): Forecast? = withContext(Dispatchers.IO) {
-        val location = String.format(Locale.US, "latitude=%.3f&longitude=%.3f", lat, lon)
-        val url = "https://api.open-meteo.com/v1/forecast?$location" +
+    internal fun requestUrl(location: String) = "https://api.open-meteo.com/v1/forecast?$location" +
             "&current=weather_code,wind_speed_10m,cloud_cover" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
-            "&wind_speed_unit=ms&timezone=auto&forecast_days=2"
+            "&wind_speed_unit=ms&timezone=auto&forecast_days=$DAYS"
+
+    internal suspend fun refresh(ctx: Context, fix: PhoneLocation.Fix): Forecast? = withContext(Dispatchers.IO) {
+        val locationMs = System.currentTimeMillis() - fix.ageMs
+        val lat = round(fix.lat * 100) / 100
+        val lon = round(fix.lon * 100) / 100
+        val location = String.format(Locale.US, "latitude=%.2f&longitude=%.2f", lat, lon)
         try {
-            val c = URL(url).openConnection() as HttpURLConnection
-            c.connectTimeout = 8000
-            c.readTimeout = 8000
-            val body = c.inputStream.bufferedReader().use { it.readText() }
-            c.disconnect()
+            val c = URL(requestUrl(location)).openConnection() as HttpURLConnection
+            val body = try {
+                c.connectTimeout = 8000
+                c.readTimeout = 8000
+                c.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                c.disconnect()
+            }
+            currentCoroutineContext().ensureActive()
             val now = System.currentTimeMillis()
+            val parsed = parse(body, now, null)
+            if (!parsed.complete(now)) return@withContext null
             val prefs = ctx.getSharedPreferences(PREFS, 0)
             val place = placeName(ctx, lat, lon) ?: readablePlace(prefs.getString("place", null))
                 .takeIf { prefs.getString("forecast_location", null) == location }
-            val f = parse(body, now, place).copy(locationMs = locationMs)
+            val f = parsed.copy(locationMs = locationMs, locationKey = location, place = place)
+            currentCoroutineContext().ensureActive()
             prefs.edit().putString("json", body).putLong("at", now)
                 .putLong("location_at", locationMs).putString("place", place).putString("forecast_location", location).apply()
             AppLog.d("WEATHER", "прогноз обновлён")
             f
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             // Нет интернета — остаётся прошлый прогноз
             AppLog.d("WEATHER", "прогноз не обновился: ${e.javaClass.simpleName}")
@@ -102,17 +143,17 @@ object Weather {
                 Current(time, c.optInt("weather_code", -1),
                     c.optDouble("wind_speed_10m").takeIf { it.isFinite() && it >= 0 } ?: 0.0,
                     c.optInt("cloud_cover").coerceIn(0, 100))
-            }.getOrNull()
+            }.getOrNull()?.takeIf { it.code >= 0 }
         }
         fun arr(k: String): JSONArray = d.getJSONArray(k)
         val n = arr("time").length()
         return Forecast(at, (0 until n).map { i ->
             Day(
                 date = arr("time").getString(i),
-                code = arr("weather_code").optInt(i),
+                code = arr("weather_code").optInt(i, -1),
                 tMin = arr("temperature_2m_min").optDouble(i),
                 tMax = arr("temperature_2m_max").optDouble(i),
-                precipProb = arr("precipitation_probability_max").optInt(i),
+                precipProb = arr("precipitation_probability_max").optInt(i, -1),
                 windMaxMs = arr("wind_speed_10m_max").optDouble(i),
             )
         }, place, zone, current)

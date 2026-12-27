@@ -13,9 +13,9 @@ import android.hardware.SensorManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,7 +37,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -89,7 +88,7 @@ internal fun GlassSettings() {
     var expanded by rememberSaveable { mutableStateOf(false) }
     Panel {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Живое стекло", Modifier.weight(1f), color = Palette.Text)
@@ -112,7 +111,7 @@ internal fun GlassSettings() {
             Effect.entries.forEach { effect ->
                 val enabled = effect in effects
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(enabled, role = Role.Switch) {
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).quietToggle(enabled) {
                         context.getSharedPreferences("home-glass", Context.MODE_PRIVATE)
                             .edit().putBoolean(effect.name, it).apply()
                     },
@@ -217,6 +216,27 @@ private fun layerOpacity(
 }
 
 @Composable
+internal fun powerSaving(active: Boolean = true): Boolean {
+    val context = LocalContext.current
+    val power = context.getSystemService(PowerManager::class.java)
+    var saving by remember(context) { mutableStateOf(power?.isPowerSaveMode == true) }
+    if (active) {
+        DisposableEffect(context) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    saving = power?.isPowerSaveMode == true
+                }
+            }
+            ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+            saving = power?.isPowerSaveMode == true
+            onDispose { context.unregisterReceiver(receiver) }
+        }
+    }
+    return saving
+}
+
+@Composable
 private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, preview: Boolean = false, humidity: Double = 0.0): Modifier {
     val light = if (Effect.LIGHT in effects) source.light else GlassLight.DAY
     val iceTarget = when {
@@ -233,23 +253,8 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
     if (effects.none { it != Effect.STATIC }) return Modifier
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var visible by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val power = context.getSystemService(PowerManager::class.java)
-    var saving by remember(context) { mutableStateOf(power?.isPowerSaveMode == true) }
     val active = visible && lifecycle == Lifecycle.State.RESUMED && Effect.STATIC !in effects
-    if (active) {
-        DisposableEffect(context) {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    saving = power?.isPowerSaveMode == true
-                }
-            }
-            ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED)
-            saving = power?.isPowerSaveMode == true
-            onDispose { context.unregisterReceiver(receiver) }
-        }
-    }
+    val saving = powerSaving(active)
     val motion = active && !saving && ValueAnimator.areAnimatorsEnabled()
     val tilt = rememberTilt(motion && Effect.TILT in effects)
     val instant = preview || saving || Effect.STATIC in effects || !ValueAnimator.areAnimatorsEnabled()

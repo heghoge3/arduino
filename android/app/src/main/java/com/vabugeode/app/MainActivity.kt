@@ -6,13 +6,13 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import com.vabugeode.app.ui.screens.LocalImprintProgress
 import com.vabugeode.app.ui.screens.LocalSkipFinish
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.currentStateAsState
 import com.vabugeode.app.ui.screens.autoReview
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.graphicsLayer
+import com.vabugeode.app.ui.components.pocketLogoSize
 import com.vabugeode.app.ui.screens.PocketLogo
 import com.vabugeode.app.ui.screens.FinishStage
 import com.vabugeode.app.ui.screens.FirmwareUpdates
@@ -31,8 +31,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
@@ -91,6 +89,8 @@ import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.rememberGadgetIssues
 import com.vabugeode.app.ui.components.ConnectionIndicator
+import com.vabugeode.app.ui.components.HeaderLabel
+import com.vabugeode.app.ui.components.fittedLabel
 import com.vabugeode.app.ui.components.LocalAppPermissions
 import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.Logo
@@ -151,8 +151,6 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val tabs = rememberSaveableStateHolder()
     val history = rememberLazyListState()
     var chartRequest by rememberSaveable { mutableIntStateOf(0) }
-    val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
-    val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
     // Keep the scene mounted while the selected transport changes and live data arrives.
@@ -166,7 +164,12 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var gadgetRequest by rememberSaveable { mutableIntStateOf(0) }
     val localArchive = tab == Tab.HIKES && source == Source.GADGET && selectedId == null
     androidx.compose.runtime.SideEffect { vm.link.setLocalArchive(localArchive) }
-    val permissions = rememberAppPermissions { vm.link.restartScan(); vm.refreshWatch() }
+    // Keep the first view of the switch clear of the system permission dialog.
+    var pairingStarted by rememberSaveable { mutableStateOf(false) }
+    val permissions = rememberAppPermissions(requestInitial = selectedId != null || source != Source.GADGET || pairingStarted) {
+        vm.link.restartScan()
+        vm.refreshWatch()
+    }
 
     fun toast(text: String) {
         scope.launch {
@@ -200,15 +203,31 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         }
     }
 
-    if ((intro || (source == Source.GADGET && selectedId == null)) &&
+    var justPaired by remember { mutableStateOf(false) }
+    if (source == Source.GADGET && (intro || selectedId == null) &&
         !settings && !achievements && tab == Tab.HOME) {
-        FirstConnectionScreen(vm, permissions, onArchive = {
+        FirstConnectionScreen(vm, permissions, onStartPairing = { pairingStarted = true }, onArchive = {
             openHikeId = null
             tab = Tab.HIKES
-        }) { intro = false }
+        }) {
+            justPaired = true
+            intro = false
+        }
         return
     }
 
+    // Transport-keyed navigation state must not recreate the connection scene
+    // when the first selection changes from no source to a device.
+    val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
+    val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
+    val motion = finishMotion()
+    val readings = remember { Animatable(if (justPaired && motion) 0f else 1f) }
+    LaunchedEffect(justPaired) {
+        if (justPaired) {
+            readings.animateTo(1f, tween(360))
+            justPaired = false
+        }
+    }
     ExpeditionCues(vm)
     BackHandler(enabled = settings) { settings = false }
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
@@ -217,7 +236,6 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var celebration by remember { mutableStateOf<String?>(null) }
     var stage by remember { mutableStateOf(FinishStage.DONE) }
     val imprintProgress = remember(celebration) { Animatable(0f) }
-    val motion = finishMotion()
     val eyes = companionVisible()
     var batch by remember { mutableStateOf(emptySet<String>()) }
     fun hasImprint(id: String?) = id != null && vm.hikes.value?.any {
@@ -334,7 +352,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Palette.Text)
                     }
                     val titleStyle = if (LocalDensity.current.fontScale > 1.3f) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
-                    Text(if (settings) "Настройки" else "Достижения", style = titleStyle, color = Palette.Text)
+                    HeaderLabel(if (settings) "Настройки" else "Достижения", titleStyle, Palette.Text, Modifier.weight(1f))
                 } else {
                     val inDetail = tab == Tab.HIKES && openHikeId != null
                     if (inDetail) {
@@ -346,21 +364,14 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "К подключению", tint = Palette.TextDim)
                         }
                     } else Spacer(Modifier.width(8.dp))
-                    val narrow = LocalConfiguration.current.screenWidthDp < 350
-                    val size = with(LocalDensity.current) {
-                        when {
-                            fontScale > 1.3f && (inDetail || narrow) -> 13.dp
-                            fontScale > 1.3f || inDetail || narrow -> 17.dp
-                            else -> 20.dp
-                        }.toSp()
-                    }
+                    val size = pocketLogoSize(inDetail)
                     if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
                     else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, size) }
                 }
                 val sourceLabel = when {
                     localArchive -> "Архив"
                     source == Source.EMULATOR -> "Демо"
-                    else -> "Прибор"
+                    else -> "Устройство"
                 }
                 val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
                 val transfer by vm.repo.transfer.collectAsStateWithLifecycle()
@@ -379,26 +390,20 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 val connection = when {
                     localArchive || selectedId == null -> null
                     link == LinkState.CONNECTED && fresh -> null
+                    // The home panel already describes the connection and the next step.
+                    tab == Tab.HOME && !settings && !achievements -> null
                     tab == Tab.DEVICE && !settings && !achievements && link != LinkState.CONNECTED -> null
                     else -> display.title
                 }
-                if (phase != null) {
-                    Row(
-                        Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "Ход обмена с прибором") {
-                            settings = false
-                            achievements = false
-                            gadgetRequest++
-                            tab = Tab.DEVICE
-                        },
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
-                        ConnectionIndicator(sourceLabel, lamp, status = phase)
-                    }
-                } else ConnectionIndicator(
-                    sourceLabel,
-                    lamp, Modifier.weight(1f), status = connection,
+                val indicator = if (phase == null) Modifier else Modifier.height(48.dp).quietClick("Ход обмена с устройством") {
+                    settings = false
+                    achievements = false
+                    gadgetRequest++
+                    tab = Tab.DEVICE
+                }
+                ConnectionIndicator(
+                    sourceLabel, lamp, Modifier.weight(1f).then(indicator),
+                    status = phase ?: connection, transferring = phase != null,
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
@@ -434,21 +439,25 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 when (currentTab) {
                     Tab.HOME -> tabs.SaveableStateProvider("home") {
                         key(source, selectedId, hikeStart) {
-                            HomeScreen(vm, padding, issues, onOpenChart = {
-                                metric = it
-                                chartRequest++
-                                tab = Tab.CHARTS
-                            }, onOpenGadget = {
-                                gadgetRequest++
-                                tab = Tab.DEVICE
-                            })
+                            Box(Modifier.graphicsLayer {
+                                alpha = readings.value
+                                translationY = 10.dp.toPx() * (1f - readings.value)
+                            }) {
+                                HomeScreen(vm, padding, issues, onOpenChart = {
+                                    metric = it
+                                    chartRequest++
+                                    tab = Tab.CHARTS
+                                }, onOpenGadget = {
+                                    gadgetRequest++
+                                    tab = Tab.DEVICE
+                                })
+                            }
                         }
                     }
                     Tab.MAP -> Unit
                     Tab.CHARTS -> chartState.SaveableStateProvider("charts") {
                         ChartsScreen(vm, padding, metric, { metric = it },
                             onHome = { tab = Tab.HOME },
-                            onHikes = { openHikeId = null; tab = Tab.HIKES },
                             onDevice = { gadgetRequest++; tab = Tab.DEVICE },
                             openAtTop = chartRequest,
                         )
@@ -457,7 +466,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         HikesScreen(vm, padding, openHikeId, { id ->
                             if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
                             else openHikeId = id
-                        }, batch, history, localArchive) { achievements = true }
+                        }, batch, history, localArchive)
                     }
                     Tab.DEVICE -> deviceState.SaveableStateProvider("device") {
                         key(gadgetRequest) {
@@ -489,30 +498,28 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
             .navigationBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
-        Row(
-            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Tab.entries.forEach { t ->
-                val on = t == selected
-                val tint = if (on) Palette.Geo else Palette.TextDim
-                ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) 1.25f else 1f), selected = on) {
-                    Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            t.icon,
-                            contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
-                                if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
-                            } else null,
-                            tint = if (t == Tab.DEVICE && gadgetIssue != null) gadgetColor ?: tint else tint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        BoxWithConstraints {
-                            val style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
-                            val measurer = rememberTextMeasurer()
-                            val width = measurer.measure(t.title, style, maxLines = 1, softWrap = false).size.width
-                            val available = with(LocalDensity.current) { maxWidth.toPx() }
-                            val scale = ((available - 1f) / width).coerceIn(0.1f, 1f)
-                            Text(t.title, maxLines = 1, softWrap = false, style = style.copy(fontSize = style.fontSize * scale), color = tint)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
+            val gap = 4.dp
+            val deviceWeight = 1.25f
+            val otherTabs = Tab.entries.size - 1
+            val deviceWidth = (maxWidth - gap * otherTabs) * (deviceWeight / (otherTabs + deviceWeight))
+            val labelStyle = fittedLabel(Tab.DEVICE.title, MaterialTheme.typography.labelSmall,
+                with(LocalDensity.current) { (deviceWidth - 3.dp).roundToPx() })
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Tab.entries.forEach { t ->
+                    val on = t == selected
+                    val tint = if (on) Palette.Geo else Palette.TextDim
+                    ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
+                        Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                t.icon,
+                                contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
+                                    if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
+                                } else null,
+                                tint = if (t == Tab.DEVICE && gadgetIssue != null) gadgetColor ?: tint else tint,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(t.title, maxLines = 1, softWrap = false, style = labelStyle, color = tint)
                         }
                     }
                 }

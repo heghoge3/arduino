@@ -21,9 +21,11 @@ class BatteryForecastTest {
     }
 
     @Test fun hoursAndDaysAlsoWorkWithLegacyStatus() {
-        assertEquals("≈1 д 19 ч до разряда", Fmt.batteryRunTime(measured))
-        assertEquals("≈2 д до разряда", Fmt.batteryRunTime(measured.copy(hoursLeft = 47.9)))
-        assertEquals("≈20 ч до разряда", Fmt.batteryRunTime(measured.copy(hoursLeft = 20.0, load = null)))
+        assertEquals("≈ 1 д 19 ч", Fmt.batteryRunTime(measured))
+        assertEquals("≈ 2 д 23 ч", Fmt.batteryRunTime(measured.copy(hoursLeft = 71.0)))
+        assertEquals("≈ 2 д", Fmt.batteryRunTime(measured.copy(hoursLeft = 47.9)))
+        assertEquals("≈ 20 ч", Fmt.batteryRunTime(measured.copy(hoursLeft = 20.0, load = null)))
+        assertEquals("≈ 30 мин", Fmt.batteryRunTime(measured.copy(hoursLeft = 0.5)))
         assertEquals("Время неизвестно", Fmt.batteryRunTime(measured.copy(hoursLeft = 0.0, load = null)))
     }
 }

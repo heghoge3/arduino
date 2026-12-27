@@ -1,6 +1,6 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
@@ -10,7 +10,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.Panel
@@ -22,7 +21,7 @@ internal fun ExpeditionSettings(vm: AppViewModel) {
     Panel {
         Row(
             Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                .clickable(role = Role.Button, onClickLabel = if (open) "Свернуть" else "Развернуть") { open = !open },
+                .quietClick(onClickLabel = if (open) "Свернуть" else "Развернуть") { open = !open },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(Modifier.weight(1f)) {

@@ -4,7 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -17,7 +17,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.model.TrackPoint
@@ -36,7 +35,7 @@ internal fun JournalSettings() {
     val prefs = LocalContext.current.getSharedPreferences("journal", Context.MODE_PRIVATE)
     var enabled by remember { mutableStateOf(prefs.getBoolean(COVERS, true)) }
     Row(
-        Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch) {
+        Modifier.fillMaxWidth().quietToggle(enabled) {
             enabled = it
             prefs.edit().putBoolean(COVERS, it).apply()
         }.heightIn(min = 48.dp),

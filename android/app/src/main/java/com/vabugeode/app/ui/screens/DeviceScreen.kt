@@ -22,6 +22,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Error
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +60,7 @@ import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.components.PanelDisclosure
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.data.TransferStage
 import com.vabugeode.app.ui.components.PermissionWarning
@@ -199,26 +201,27 @@ private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
 }
 
 private fun List<SelfCheck>.needingAttention() =
-    filter { it.level != CheckLevel.OK }.sortedBy { it.level != CheckLevel.ERROR }
+    filter { it.level == CheckLevel.WARN || it.level == CheckLevel.ERROR }.sortedBy { it.level != CheckLevel.ERROR }
 
 @Composable
 private fun DeviceChecks(i: DeviceInfo) {
     val attention = i.checks.needingAttention()
     val normal = i.checks.filter { it.level == CheckLevel.OK }
+    val deferred = i.checks.filter { it.level == CheckLevel.DEFERRED }
     var expanded by rememberSaveable { mutableStateOf(false) }
     Panel {
         when {
             i.checks.isEmpty() -> Text("Нет отчёта самопроверки", color = Palette.TextDim)
-            attention.isEmpty() -> Text("Самопроверка пройдена", color = Palette.Good)
-            else -> {
+            attention.isEmpty() && deferred.isEmpty() -> Text("Самопроверка пройдена", color = Palette.Good)
+            attention.isNotEmpty() -> {
                 SectionLabel("Что требует внимания")
                 attention.forEach { CheckRow(it) }
             }
         }
+        deferred.forEach { CheckRow(it) }
         if (normal.isNotEmpty()) {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (expanded) "Свернуть датчики" else "Все датчики · ${i.checks.size}")
-            }
+            PanelDisclosure(if (expanded) "Свернуть датчики" else "Все датчики · ${i.checks.size}",
+                expanded, { expanded = !expanded })
             if (expanded) normal.forEach {
                 HorizontalDivider(color = Palette.Outline)
                 CheckRow(it)
@@ -374,9 +377,8 @@ private fun DeviceDiagnostics(
             KeyValue("Ошибок разбора", "${stats.errors}", if (stats.errors > 0) Palette.Bad else Palette.Text)
         }
         var expanded by rememberSaveable { mutableStateOf(false) }
-        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (expanded) "Скрыть журнал обмена" else "Показать журнал обмена")
-        }
+        PanelDisclosure(if (expanded) "Скрыть журнал обмена" else "Показать журнал обмена",
+            expanded, { expanded = !expanded })
         if (expanded) ExchangeLog(vm)
     }
 }
@@ -421,6 +423,7 @@ private fun CheckRow(c: SelfCheck, showAddress: Boolean = true) {
         CheckLevel.OK -> Icons.Filled.CheckCircle to Palette.Good
         CheckLevel.WARN -> Icons.Filled.Warning to Palette.Warn
         CheckLevel.ERROR -> Icons.Filled.Error to Palette.Bad
+        CheckLevel.DEFERRED -> Icons.Filled.Info to Palette.TextDim
     }
     Row(Modifier.fillMaxWidth().padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, tint = color, modifier = Modifier.size(22.dp))

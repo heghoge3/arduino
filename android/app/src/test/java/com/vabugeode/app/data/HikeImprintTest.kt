@@ -7,6 +7,7 @@ import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.screens.ImprintArt
 import com.vabugeode.app.ui.screens.ImprintDrawing
+import com.vabugeode.app.ui.screens.ImprintRhythm
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -20,7 +21,7 @@ import kotlin.math.*
 @Config(sdk = [34])
 class HikeImprintTest {
     private class Picture(art: ImprintArt, val side: Int = 400) {
-        private val drawing = ImprintDrawing(art, animate = true)
+        private val drawing = ImprintDrawing(art)
         private val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
         private val canvas = Canvas(bitmap)
         var tip: Offset? = null
@@ -166,6 +167,30 @@ class HikeImprintTest {
             assertTrue(picture.render(0f).all { it == 0 })
             assertTrue(picture.render(.6f).count { it != 0 } in 1 until complete.count { it != 0 })
             assertArrayEquals(complete, picture.render())
+        }
+    }
+
+    @Test fun miniaturesHaveStableIndependentRhythms() {
+        val a = ImprintRhythm("demo|1750075200")
+        val b = ImprintRhythm("demo|1750161600")
+        assertEquals(a.angle(5400), ImprintRhythm("demo|1750075200").angle(5400), 0f)
+        assertNotEquals(a.angle(0), b.angle(0), .001f)
+        assertNotEquals(a.angle(4000) - a.angle(0), b.angle(4000) - b.angle(0), .001f)
+    }
+
+    @Test fun miniatureWavesMoveNeitherRouteNorAmberStopMarkers() {
+        val art = ImprintArt(print(walk(4)), small = true)
+        val frame = Picture(art, 300)
+        val a = frame.render(phase = .25f)
+        val b = frame.render(phase = 2.1f)
+        assertFalse(a.contentEquals(b))
+        fun amber(pixels: IntArray) = pixels.indices.filter { pixels[it] == 0xffffbd62.toInt() }
+        val stops = amber(a)
+        assertTrue(stops.isNotEmpty())
+        assertEquals(stops, amber(b))
+        for (row in 119..181) {
+            val start = row * frame.side + 119
+            assertArrayEquals(a.copyOfRange(start, start + 63), b.copyOfRange(start, start + 63))
         }
     }
 

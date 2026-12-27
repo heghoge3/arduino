@@ -28,24 +28,37 @@ object PhoneLocation {
     data class Fix(val lat: Double, val lon: Double, val accuracyM: Int,val ageMs:Long=0,val provider:Int=0)
 
     /** Разовый запрос сетевой позиции для начала PDR, без постоянного GPS телефона. */
-    @Suppress("DEPRECATION")
     suspend fun refresh(ctx: Context, blacklist: List<BlacklistPoint>): Fix? {
         last(ctx, blacklist, maxAgeMs = 30_000)?.takeIf { fix ->
             fix.accuracyM <= 1000
         }?.let { return it }
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) return null
+        return networkFix(ctx, blacklist, 1000f)
+    }
+
+    internal fun permitted(ctx: Context) =
+        ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    // Forecasts can use approximate location. Prefer a newer fix after travelling,
+    // independently of the network-first rule for checking the gadget's GPS.
+    internal fun weatherFix(ctx: Context, manual: Boolean): Fix? = last(
+        ctx, maxAgeMs = if (manual) 30_000L else 5 * 60_000L, maxAccuracyM = 5000f, newest = true,
+    )
+
+    @Suppress("DEPRECATION")
+    internal suspend fun networkFix(ctx: Context, blacklist: List<BlacklistPoint>, maxAccuracyM: Float): Fix? {
+        if (!permitted(ctx)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         return withTimeoutOrNull(10_000) {
             suspendCancellableCoroutine { continuation ->
                 val listener = object : LocationListener {
                     override fun onLocationChanged(l: Location) {
+                        if (!continuation.isActive) return
                         val acceptable = selectCached(listOf(LocationManager.NETWORK_PROVIDER to l),
-                            blacklist, 30_000, 1000f) != null
-                        if (acceptable && continuation.isActive) {
-                            lm.removeUpdates(this)
-                            continuation.resume(Fix(l.latitude, l.longitude, l.accuracy.roundToInt().coerceAtLeast(1),(SystemClock.elapsedRealtimeNanos()-l.elapsedRealtimeNanos)/1_000_000,1))
-                        }
+                            blacklist, 30_000, maxAccuracyM) != null
+                        continuation.resume(if (acceptable) Fix(l.latitude, l.longitude,
+                            l.accuracy.roundToInt().coerceAtLeast(1),
+                            (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000, 1) else null)
                     }
                     override fun onProviderEnabled(provider: String) {}
                     override fun onProviderDisabled(provider: String) {}
@@ -68,6 +81,7 @@ object PhoneLocation {
         maxAgeMs: Long,
         maxAccuracyM: Float = Float.MAX_VALUE,
         nowNanos: Long = SystemClock.elapsedRealtimeNanos(),
+        newest: Boolean = false,
     ): Pair<String, Location>? {
         val fresh = locations.filter { (_, l) ->
             l.elapsedRealtimeNanos > 0 && l.elapsedRealtimeNanos <= nowNanos &&
@@ -76,23 +90,23 @@ object PhoneLocation {
                 l.latitude.isFinite() && l.latitude in -90.0..90.0 &&
                 l.longitude.isFinite() && l.longitude in -180.0..180.0
         }
+        if (newest) return fresh.maxByOrNull { it.second.elapsedRealtimeNanos }
         return fresh.firstOrNull { it.first == LocationManager.NETWORK_PROVIDER }
             ?: fresh.minByOrNull { it.second.accuracy }
     }
 
     fun last(ctx: Context, blacklist: List<BlacklistPoint> = emptyList(), maxAgeMs: Long = 30 * 60_000,
-             maxAccuracyM: Float = Float.MAX_VALUE): Fix? {
-        if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
-            ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED
-        ) return null
+             maxAccuracyM: Float = Float.MAX_VALUE, newest: Boolean = false): Fix? {
+        if (!permitted(ctx)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
-        val locations = try {
-            lm.getProviders(true)
-                .mapNotNull { p -> lm.getLastKnownLocation(p)?.let { p to it } }
-        } catch (_: SecurityException) {
-            return null
+        val providers = try { lm.getProviders(true) } catch (_: SecurityException) { return null }
+        val locations = providers.mapNotNull { p ->
+            // Some providers require fine permission even when network fixes are available.
+            try { lm.getLastKnownLocation(p)?.let { p to it } }
+            catch (_: SecurityException) { null }
+            catch (_: IllegalArgumentException) { null } // Provider disappeared.
         }
-        val (provider, loc) = selectCached(locations, blacklist, maxAgeMs, maxAccuracyM) ?: run {
+        val (provider, loc) = selectCached(locations, blacklist, maxAgeMs, maxAccuracyM, newest = newest) ?: run {
             AppLog.d("LOC", "нет пригодной позиции: провайдеров ${locations.size}, возраст <${maxAgeMs / 1000} с")
             return null
         }

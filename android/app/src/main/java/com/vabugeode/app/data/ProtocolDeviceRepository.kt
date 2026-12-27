@@ -309,6 +309,7 @@ class ProtocolDeviceRepository(
     }
     private var lastSats: SatsMsg? = null
     private var lastInfo: InfoMsg? = null
+    private val accelerometer = AccelerometerDiagnostics()
     private var hikeStartSec: Long? = null
     private var syncAfterInfo = false
     private var altitudePackets = false
@@ -439,8 +440,10 @@ class ProtocolDeviceRepository(
         scope.launch {
             while (isActive) {
                 delay(1_000)
+                val wasFresh = _statusFresh.value
                 _statusFresh.value = hasFreshStatus()
                 if (!_statusFresh.value) refreshLive()
+                if ((wasFresh && !_statusFresh.value) || accelerometer.expired(elapsedMs())) refreshChecks()
             }
         }
         // Самопроверка на устройстве идёт раз в минуту — INFO перезапрашиваем, чтобы не устаревал
@@ -521,6 +524,7 @@ class ProtocolDeviceRepository(
         verifiedMarkTime = 0L
         lastSats = null
         lastInfo = null
+        accelerometer.reset()
         compassState.value = null
         navigationState.value = null
         temperatureOffset100.value = null
@@ -738,6 +742,7 @@ class ProtocolDeviceRepository(
                         lifecycleFresh.value=false
                         statusReceivedAt = null
                         nextRecoveryAt = elapsedMs() + STATUS_FRESH_MS
+                        accelerometer.reset(keepConfirmedFailure = true)
                         _statusFresh.value = false
                         _firmwareConfirmed.value = false
                     }
@@ -940,7 +945,9 @@ class ProtocolDeviceRepository(
         }
         send(Cmd.Record(on), requireFreshStatus = true)
         if (on) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
-        send(Cmd.GetInfo) // мог начаться новый поход
+        // On resume the recording STATUS triggers a fresh check. Requesting it
+        // earlier could just return the paused result again.
+        if (!on || !accelerometer.rechecksOnResume) send(Cmd.GetInfo)
     }
     override fun findDevice() = send(Cmd.Find)
 
@@ -1233,6 +1240,7 @@ class ProtocolDeviceRepository(
                 store?.putHikeState(HikeStateRow(key,msg.hike,msg.revision,p.data))
                 if (epoch != connectionEpoch || transport.state.value != LinkState.CONNECTED) return
                 lifecycle.value=msg; lifecycleFresh.value=true
+                refreshChecks()
                 if (msg.phase==HikeStateMsg.ENDED && old?.phase!=HikeStateMsg.ENDED && msg.hike == hikeStartSec) {
                     startHistorySync(msg.hike)
                 }
@@ -1349,6 +1357,7 @@ class ProtocolDeviceRepository(
             stopArchive()
             clearHistorySync()
             inMemoryTrackSync = null
+            if (_firmwareConfirmed.value) accelerometer.reset()
             statusReceivedAt=null; _statusFresh.value=false
             // Другой поход на устройстве: в памяти — только его точки. Что уже скачано раньше, берём из базы,
             // иначе вкладка «Графики» покажет лишь хвост, а гаджет будет заново слать весь поход
@@ -1371,8 +1380,9 @@ class ProtocolDeviceRepository(
             if (hike != null) startHistorySync(hike)
             else sendSession()
         }
-        info.value = buildInfo(m, status.value)
-        if (epoch == connectionEpoch && current.state.value == LinkState.CONNECTED) _firmwareConfirmed.value = true
+        if (epoch != connectionEpoch || current.state.value != LinkState.CONNECTED) return
+        refreshChecks(newReport = true)
+        _firmwareConfirmed.value = true
         if (firstInfo || newHike) {
             if (m.hikeStartUtc == null) syncArchive()
         } else requestLog()
@@ -1392,8 +1402,19 @@ class ProtocolDeviceRepository(
         val now = elapsedMs()
         statusReceivedAt = now
         nextRecoveryAt = now + STATUS_FRESH_MS
+        accelerometer.status(now)
+        refreshChecks()
         _statusFresh.value = hasFreshStatus()
-        lastInfo?.let { info.value = buildInfo(it, st) }
+    }
+
+    private fun refreshChecks(newReport: Boolean = false) {
+        val report = lastInfo ?: return
+        if (!newReport && !_firmwareConfirmed.value) return
+        val st = status.value
+        val reason = accelerometer.deferredReason(
+            report, lifecycle.value.takeIf { lifecycleFresh.value }, st?.recording, elapsedMs(), newReport,
+        ) { send(Cmd.GetInfo) }
+        info.value = buildInfo(report, st, reason)
     }
 
     private fun addLog(e: LogEntry) {
@@ -1443,7 +1464,7 @@ class ProtocolDeviceRepository(
         )
     }
 
-    private fun buildInfo(m: InfoMsg, st: DeviceStatus?): DeviceInfo {
+    private fun buildInfo(m: InfoMsg, st: DeviceStatus?, deferredAccelerometer: String? = null): DeviceInfo {
         val systems = listOf("GPS", "BeiDou", "ГЛОНАСС", "Galileo").filterIndexed { i, _ -> m.gnssMask and (1 shl i) != 0 }
         return DeviceInfo(
             name = transport.deviceName,
@@ -1452,7 +1473,12 @@ class ProtocolDeviceRepository(
             uptimeSec = m.uptimeSec,
             sdTotalMb = m.sdTotalMb.toInt(), sdFreeMb = m.sdFreeMb.toInt(),
             gnssSystems = systems.joinToString(" + ").ifEmpty { "—" },
-            checks = m.checks.map { checkText(it, st, m) },
+            checks = m.checks.map {
+                val check = checkText(it, st, m)
+                if (it.id == 3 && deferredAccelerometer != null) {
+                    check.copy(level = CheckLevel.DEFERRED, detail = deferredAccelerometer)
+                } else check
+            },
         )
     }
 

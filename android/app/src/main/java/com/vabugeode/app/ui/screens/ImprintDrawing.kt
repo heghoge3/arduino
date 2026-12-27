@@ -11,27 +11,11 @@ private const val TURN = 2 * PI
 private const val ICE = 0xffddfaff.toInt()
 private const val AMBER = 0xffffbd62.toInt()
 
-/** Motion is evaluated on the contour, not on a resampled image of the whole dial.
- * The trig terms depending on the point are constant for the lifetime of the drawing. */
-private class Outline(private val base: FloatArray, animate: Boolean) {
-    private val weights = if (animate) FloatArray(base.size * 4) else null
-    val radii = if (animate) base.copyOf() else base
-
-    init {
-        if (weights != null) for (i in base.indices) {
-            val r = base[i]
-            if (r !in .29f.. .88f) continue
-            val a = TURN * i / base.size
-            val w = sin(PI * (r - .29) / .59)
-            weights[4 * i] = (.022 * w * sin(3 * a + 9 * r)).toFloat()
-            weights[4 * i + 1] = (-.022 * w * cos(3 * a + 9 * r)).toFloat()
-            weights[4 * i + 2] = (.009 * w * sin(5 * a - 14 * r)).toFloat()
-            weights[4 * i + 3] = (.009 * w * cos(5 * a - 14 * r)).toFloat()
-        }
-    }
+private class Outline(private val base: FloatArray, private val weights: FloatArray) {
+    val radii = base.copyOf()
 
     fun move(c3: Float, s3: Float, c4: Float, s4: Float) {
-        val w = weights ?: return
+        val w = weights
         for (i in base.indices) {
             val j = 4 * i
             radii[i] = base[i] + w[j] * c3 + w[j + 1] * s3 + w[j + 2] * c4 + w[j + 3] * s4
@@ -39,22 +23,22 @@ private class Outline(private val base: FloatArray, animate: Boolean) {
     }
 }
 
-private class Band(ring: ImprintRing, animate: Boolean) {
-    val inner = Outline(ring.inner, animate)
-    val shine = Outline(ring.shine, animate)
-    val outer = Outline(ring.outer, animate)
+private class Band(ring: ImprintRing, waves: ImprintWaves) {
+    val inner = Outline(ring.inner, waves.inner)
+    val shine = Outline(ring.shine, waves.shine)
+    val outer = Outline(ring.outer, waves.outer)
     val body = SweepGradient(0f, 0f, ring.fill, null)
     val highlight = SweepGradient(0f, 0f, ring.light, null)
 }
 
 /** The canvas receives paths at the final view scale. No bitmap or texture filtering
  * between the contour, the route and the display, including during the reveal. */
-internal class ImprintDrawing(private val art: ImprintArt, animate: Boolean) {
+internal class ImprintDrawing(private val art: ImprintArt) {
     private var lastPhase: Float? = null
     private val n = art.size
     private val x = FloatArray(n) { cos(TURN * it / n).toFloat() }
     private val y = FloatArray(n) { sin(TURN * it / n).toFloat() }
-    private val bands = art.rings.map { Band(it, animate) }
+    private val bands = art.rings.mapIndexed { i, ring -> Band(ring, art.waves[i]) }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val sectorData = art.imprint.sectors
@@ -190,7 +174,8 @@ internal class ImprintDrawing(private val art: ImprintArt, animate: Boolean) {
         canvas.drawPath(path, paint)
         paint.style = Paint.Style.STROKE
         paint.strokeCap = Paint.Cap.BUTT
-        val edge = bands.last().outer.radii
+        // The stop trace belongs to the recording, not to the decorative wave.
+        val edge = art.rings.last().outer
         paint.strokeWidth = .022f
         paint.strokeJoin = Paint.Join.ROUND
         path.rewind()
@@ -198,7 +183,7 @@ internal class ImprintDrawing(private val art: ImprintArt, animate: Boolean) {
             val last = min(range.last, (sweep * n).toInt())
             for (at in range.first..last) {
                 val j = at % n
-                val r = edge[j] + .03f
+                val r = edge[j] + .043f
                 if (at == range.first) path.moveTo(x[j] * r, y[j] * r)
                 else path.lineTo(x[j] * r, y[j] * r)
             }

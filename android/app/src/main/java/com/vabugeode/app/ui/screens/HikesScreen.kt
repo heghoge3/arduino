@@ -2,8 +2,8 @@ package com.vabugeode.app.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +18,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.runtime.rememberCoroutineScope
@@ -29,9 +33,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Close
@@ -59,10 +65,14 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -70,13 +80,11 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.vabugeode.app.achievements.AchievementCatalog
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.TrackPoint
@@ -86,10 +94,11 @@ import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.BigValue
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
-import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.components.Waiting
 import com.vabugeode.app.ui.components.drawPixelTrace
 import com.vabugeode.app.ui.components.pixelTraceStep
+import com.vabugeode.app.ui.components.quietClick
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import java.time.Instant
@@ -118,27 +127,6 @@ private fun HikeSummary.headingDate(completed: Boolean): String {
     }
 }
 
-private data class HikeLabel(val text: String, val color: Color, val lamp: Boolean? = null)
-
-private fun HikeSummary.label(current: Boolean): HikeLabel? = when {
-    demo -> HikeLabel("Эмулятор", Palette.TextDim, lamp = false)
-    phase == HikeStateMsg.ENDED -> HikeLabel("Завершён", Palette.TextDim)
-    phase == HikeStateMsg.RECOVERY -> HikeLabel("Прерван", Palette.Warn, lamp = true)
-    current -> HikeLabel("Последняя запись", Palette.Geo, lamp = true)
-    else -> null
-}
-
-private fun HikeSummary.timeLabels(): Pair<String, String> {
-    val zone = ZoneId.systemDefault()
-    val start = Instant.ofEpochMilli(startMs).atZone(zone).toLocalDate()
-    val end = Instant.ofEpochMilli(endMs).atZone(zone).toLocalDate()
-    return when {
-        start == end -> Fmt.time(startMs) to Fmt.time(endMs)
-        start.year != end.year -> Fmt.dateTime(startMs) to Fmt.dateTime(endMs)
-        else -> "${Fmt.dayMonth(startMs)}, ${Fmt.time(startMs)}" to "${Fmt.dayMonth(endMs)}, ${Fmt.time(endMs)}"
-    }
-}
-
 /** Вкладка «Походы»: список сохранённых в телефоне походов и экран одного похода. */
 @Composable
 internal fun HikesScreen(
@@ -149,15 +137,16 @@ internal fun HikesScreen(
     batch: Set<String>,
     scroll: LazyListState,
     localArchive: Boolean,
-    onAchievements: () -> Unit,
 ) {
     val hikes by vm.hikes.collectAsStateWithLifecycle()
     val pending by vm.pendingDeletions.collectAsStateWithLifecycle()
     val deletions = remember(pending) { pending.associate { "${it.device}|${it.hike}" to it.sending } }
-    val achievements by vm.achievements.progress.collectAsStateWithLifecycle()
     var demoExpanded by rememberSaveable { mutableStateOf<Boolean?>(null) }
     val list = hikes ?: return Waiting(contentPadding, "Читаем базу походов")
     var query by rememberSaveable { mutableStateOf("") }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    // Restore the filter and list position without reopening the keyboard.
+    var focusSearch by remember { mutableStateOf(false) }
     val searching = query.isNotBlank()
     val (recorded, demo) = remember(list, query) {
         val term = query.trim()
@@ -174,11 +163,20 @@ internal fun HikesScreen(
     if (open != null) {
         BackHandler { onOpenHike(null) }
         key(open.device, open.hike) {
-            HikeDetail(vm, open, contentPadding, deletions[open.id()]) { onOpenHike(null) }
+            HikeDetail(vm, open, contentPadding, deletions[open.id()], thumbnails.clock) { onOpenHike(null) }
         }
         return
     }
 
+    thumbnails.clock.Tick(scroll)
+    val focus = LocalFocusManager.current
+    fun closeSearch() {
+        focus.clearFocus()
+        query = ""
+        searchOpen = false
+        focusSearch = false
+    }
+    BackHandler(enabled = searchOpen) { closeSearch() }
     val newHikes = remember(list, batch) { if (batch.isEmpty()) emptyList() else list.filter { it.id() in batch } }
     val months = remember(recorded) {
         val month = DateTimeFormatter.ofPattern("LLLL yyyy", Locale("ru"))
@@ -188,7 +186,7 @@ internal fun HikesScreen(
         if (newHikes.isNotEmpty() && (scroll.canScrollBackward || searching)) {
             TextButton(
                 onClick = {
-                    query = ""
+                    closeSearch()
                     val arrived = newHikes.singleOrNull()
                     if (arrived != null) onOpenHike(arrived.id())
                     else scope.launch { scroll.scrollToItem(0) }
@@ -204,32 +202,50 @@ internal fun HikesScreen(
         ) {
             if (newHikes.size > 1 && !searching) item("batch") { ArchiveReview(newHikes) }
             item("history-header") {
-                val large = LocalDensity.current.fontScale > 1.25f || LocalConfiguration.current.screenWidthDp < 350
-                val title: @Composable (Modifier) -> Unit = {
-                    Text("Мои походы", it.padding(start = 4.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                }
-                val achievementsButton: @Composable () -> Unit = {
-                    TextButton(onClick = onAchievements) {
-                        Text("Достижения · ${achievements.count { it.unlocked }}/${AchievementCatalog.total}")
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Мои походы", Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
+                        style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                    if (list.isNotEmpty() || searchOpen) {
+                        IconButton(
+                            onClick = {
+                                if (searchOpen) closeSearch() else {
+                                    searchOpen = true
+                                    focusSearch = true
+                                }
+                            },
+                            modifier = Modifier.size(48.dp).testTag("hike-search-toggle"),
+                            colors = IconButtonDefaults.iconButtonColors(contentColor = Palette.Geo),
+                        ) {
+                            Icon(Icons.Filled.Search, if (searchOpen) "Закрыть поиск" else "Поиск походов",
+                                Modifier.background(if (searchOpen) Palette.Geo.copy(alpha = .14f)
+                                    else Color.Transparent, CircleShape).padding(7.dp).size(22.dp))
+                        }
                     }
                 }
-                if (large) Column { title(Modifier); achievementsButton() }
-                else Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    title(Modifier.weight(1f))
-                    achievementsButton()
+                if (searchOpen) {
+                    val requester = remember { FocusRequester() }
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it },
+                        modifier = Modifier.fillMaxWidth().focusRequester(requester),
+                        singleLine = true, shape = RoundedCornerShape(7.dp),
+                        placeholder = { Text("Название или дата", style = MaterialTheme.typography.bodyMedium) },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                        trailingIcon = if (query.isEmpty()) null else ({
+                            IconButton(onClick = { query = "" }) {
+                                Icon(Icons.Filled.Close, "Очистить поиск", tint = Palette.Geo)
+                            }
+                        }),
+                    )
+                    LaunchedEffect(focusSearch) {
+                        if (focusSearch) {
+                            requester.requestFocus()
+                            focusSearch = false
+                        }
+                    }
                 }
             }
             if (localArchive) item("local-backups") { BackupPanel(localArchive = true) }
-            if (list.size >= 6 || query.isNotEmpty()) item("search") {
-                OutlinedTextField(
-                    query, { query = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Название или дата") },
-                    leadingIcon = { Icon(Icons.Filled.Search, null) },
-                    trailingIcon = if (query.isEmpty()) null else ({
-                        IconButton(onClick = { query = "" }) { Icon(Icons.Filled.Close, "Очистить поиск") }
-                    }),
-                )
-            }
             if (recorded.isEmpty() && (!searching || demo.isEmpty())) item("empty") {
                 Text(when {
                     searching -> "Походы не найдены"
@@ -248,7 +264,7 @@ internal fun HikesScreen(
             if (demo.isNotEmpty() && !searching) item("demo") {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                        .clickable(role = Role.Button, onClick = { demoExpanded = !showDemo })
+                        .quietClick { demoExpanded = !showDemo }
                         .semantics { stateDescription = if (showDemo) "Развёрнуты" else "Свёрнуты" }
                         .padding(horizontal = 4.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -296,7 +312,7 @@ private fun HikeCard(
         when {
             print != null -> {
                 val art = rememberImprintArt(print, thumbnails)
-                if (art != null) ImprintPicture(art, modifier.testTag("archive-imprint"))
+                if (art != null) thumbnails.clock.Miniature(h.id(), art, modifier.testTag("archive-imprint"))
                 else Spacer(modifier.testTag("archive-imprint-loading"))
             }
             hasTrack -> RouteThumbnail(h, modifier)
@@ -323,7 +339,8 @@ private fun HikeCard(
     val leftWeight = if (h.demo && hasPreview) .85f else if (print != null) .90f else 1.13f
     val frameAccent = if (h.demo) Palette.Outline else Palette.Geo
     Row(
-        Modifier.fillMaxWidth().readingPanelSurface(frameAccent).clickable(role = Role.Button, onClick = onClick)
+        Modifier.fillMaxWidth().readingPanelSurface(frameAccent).clip(RoundedCornerShape(7.dp))
+            .frameAction(Palette.Geo, onClick = onClick)
             .heightIn(min = if (h.demo) 52.dp else 80.dp).padding(horizontal = 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -432,33 +449,39 @@ private fun RouteThumbnail(h: HikeSummary, modifier: Modifier) {
 }
 
 @Composable
-private fun HikeStatus(label: HikeLabel) {
-    Row(verticalAlignment = Alignment.CenterVertically) {
-        label.lamp?.let { SignalLamp(label.color, lit = it) }
-        Text(label.text, style = MaterialTheme.typography.labelMedium, color = label.color)
+private fun SavedJournal(note: HikeNote, photo: JournalPhoto) {
+    var text by remember(note) { mutableStateOf(note.read()) }
+    var image by remember(photo) { mutableStateOf(photo.read()) }
+    if (text.isEmpty() && image == null) return
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        if (text.isNotEmpty()) JournalNoteButton(note, text, Modifier.weight(1f)) { text = it }
+        image?.let { uri -> JournalPhotoButton(photo, uri) { image = it } }
     }
 }
 
 @Composable
-private fun HikeTimes(h: HikeSummary) {
-    val (start, end) = h.timeLabels()
-    Column {
-        HikeField("Начало", start)
-        HikeField("Последний замер", end)
-    }
-}
-
-@Composable
-private fun HikeField(label: String, value: String, color: Color = Palette.Text) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-        Text(value, Modifier.weight(1.25f), style = MaterialTheme.typography.bodyMedium, color = color, textAlign = TextAlign.End)
+private fun HikeMenuAction(label: String, remove: Boolean = false, onClick: () -> Unit) {
+    val accent = if (remove) Palette.Bad else Palette.Geo
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(6.dp))
+            .frameAction(accent, shape = RoundedCornerShape(6.dp), onClick = onClick)
+            .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(if (remove) Icons.Filled.DeleteOutline else Icons.Filled.Edit, null,
+            Modifier.background(accent.copy(alpha = .1f), CircleShape).padding(7.dp).size(18.dp), tint = accent)
+        Text(label, color = if (remove) Palette.BadText else Palette.Text,
+            style = MaterialTheme.typography.labelLarge)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, deletionSending: Boolean?, onClose: () -> Unit) {
+private fun HikeDetail(
+    vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, deletionSending: Boolean?,
+    clock: ImprintClock, onClose: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val note = remember(h.device, h.hike) { if (h.demo) null else HikeNote(context, h) }
     val photo = remember(h.device, h.hike) { if (h.demo) null else JournalPhoto(context, h) }
@@ -470,7 +493,6 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         data = vm.loadHike(h.device, h.hike)
     }
     var menu by remember { mutableStateOf(false) }
-    var info by rememberSaveable { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
     var delete by rememberSaveable { mutableStateOf(false) }
     val currentStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
@@ -478,6 +500,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val pdr by vm.pdrSettings.collectAsStateWithLifecycle()
     val current = vm.repo.currentTransport.key == h.device && currentStart == h.hike * 1000
+    val canDelete = !current && !protected && deletionSending == null
     val completed = h.phase == HikeStateMsg.ENDED || h.phase == null && !current
     val paused = if (current && h.phase == HikeStateMsg.ACTIVE) {
         val status by vm.repo.status.collectAsStateWithLifecycle()
@@ -489,6 +512,8 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val art = if (completed) print?.let { rememberImprintArt(it) } else null
     var inspect by rememberSaveable { mutableStateOf(false) }
     var target by remember { mutableStateOf(Offset.Unspecified) }
+    val scroll = key(completed) { rememberScrollState() }
+    clock.Tick(scroll, covered = inspect || menu || rename || delete || stage < FinishStage.TOTALS)
     if (inspect && art != null) ImprintSheet(art) { inspect = false }
     val headerButtonSize = 48.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 29.sp)
@@ -498,7 +523,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         Modifier
             .fillMaxSize()
             .padding(contentPadding)
-            .verticalScroll(key(completed) { rememberScrollState() })
+            .verticalScroll(scroll)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -509,26 +534,40 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
                     Box(Modifier.size(52.dp).onGloballyPositioned {
                         target = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f)
                     }) {
-                        if (stage >= FinishStage.TOTALS) ImprintPicture(art, Modifier.matchParentSize()
+                        if (stage >= FinishStage.TOTALS) clock.Miniature(h.id(), art, Modifier.matchParentSize()
                             .semantics { contentDescription = "Открыть отпечаток похода" }
-                            .clickable(role = Role.Button, enabled = art != null) { inspect = true })
+                            .clip(CircleShape).frameAction(Palette.Geo, shape = CircleShape, enabled = art != null) { inspect = true })
                     }
                 }
                 Box {
-                    IconButton(onClick = { menu = true }, modifier = Modifier.size(headerButtonSize)) {
-                        Icon(Icons.Filled.MoreVert, "Действия с походом", tint = Palette.TextDim)
+                    IconButton(
+                        onClick = { menu = true },
+                        modifier = Modifier.size(headerButtonSize),
+                        colors = IconButtonDefaults.iconButtonColors(contentColor = Palette.Geo),
+                    ) {
+                        Icon(Icons.Filled.MoreVert, "Действия с походом",
+                            tint = if (menu) Palette.Geo else Palette.TextDim)
                     }
-                    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, containerColor = Palette.SurfaceHigh) {
-                        DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Filled.Edit, null, tint = Palette.Geo) },
-                            text = { Text("Переименовать поход", color = Palette.Text) },
-                            onClick = { menu = false; rename = true },
-                        )
-                        if (!current && !protected && deletionSending == null) DropdownMenuItem(
-                            leadingIcon = { Icon(Icons.Filled.DeleteOutline, null, tint = Palette.Bad) },
-                            text = { Text("Удалить поход", color = Palette.Bad) },
-                            onClick = { menu = false; delete = true },
-                        )
+                    DropdownMenu(
+                        expanded = menu, onDismissRequest = { menu = false },
+                        modifier = Modifier.widthIn(min = 218.dp, max = 280.dp).testTag("hike-actions"),
+                        shape = RoundedCornerShape(9.dp),
+                        containerColor = Palette.Surface,
+                        border = BorderStroke(1.dp, Palette.Geo.copy(alpha = .32f)),
+                        tonalElevation = 0.dp, shadowElevation = 8.dp,
+                    ) {
+                        HikeMenuAction("Переименовать поход") {
+                            menu = false
+                            rename = true
+                        }
+                        if (canDelete) {
+                            HorizontalDivider(Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                                color = Palette.Outline)
+                            HikeMenuAction("Удалить поход", remove = true) {
+                                menu = false
+                                delete = true
+                            }
+                        }
                     }
                 }
             }
@@ -568,29 +607,17 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             },
             compare = { if (protected && completed) ComparePanel(vm, h) },
             journal = {
-                if (note != null && photo != null) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        JournalNoteButton(note, Modifier.weight(1f))
-                        JournalPhotoButton(photo)
-                    }
-                }
+                if (note != null && photo != null) SavedJournal(note, photo)
             },
         )
         if (LocalFinishStage.current != FinishStage.DONE) return@Column
         if (protected && completed) HikeBadges(vm, h)
-        if (completed) HikePostcardButton(h, data?.first)
-        if (!h.demo && deletionSending == null) HikeStatisticsControl(vm, h)
-        TextButton(onClick = { info = !info }) {
-            Text(if (info) "Скрыть сведения" else "Сведения о записи")
-        }
-        if (info) Panel(title = "Запись", fill = Palette.Surface) {
-            if (completed || h.demo) h.label(current)?.let { HikeStatus(it) }
-            HikeTimes(h)
-            h.completedAtMs?.let { HikeField("Завершение", Fmt.dateTime(it)) }
-            Spacer(Modifier.height(6.dp))
-            HikeField("Температура", "${Fmt.num(h.tempMin)} … ${Fmt.num(h.tempMax)} °C", Palette.Temp)
-            HikeField("Метки", "${data?.second?.size ?: h.marks}")
-            HikeField("Точек записано", "${h.points}")
+        if (protected) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Filled.Lock, null, Modifier.size(16.dp), tint = Palette.TextDim)
+                Text("В статистике · защищён от удаления", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            }
         }
 
         if (current) {
@@ -621,7 +648,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
             dismissButton = { TextButton(onClick = { rename = false }) { Text("Отмена") } },
         )
     }
-    if (delete && !protected && !current && deletionSending == null) {
+    if (delete && canDelete) {
         val connected = vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED
         DeleteHikeSheet(
             h, busy, connected, !note?.read().isNullOrEmpty(), photo,

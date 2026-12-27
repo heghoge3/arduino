@@ -16,6 +16,7 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.heightIn
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -41,8 +43,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vabugeode.app.ui.theme.Palette
 
 internal fun Modifier.recessedDisplay() = drawWithCache {
@@ -162,23 +167,51 @@ internal fun ConsoleKey(
 }
 
 @Composable
-internal fun ConnectionIndicator(text: String, lampColor: Color?, modifier: Modifier = Modifier, status: String? = null) {
+internal fun ConnectionIndicator(
+    text: String, lampColor: Color?, modifier: Modifier = Modifier, status: String? = null,
+    transferring: Boolean = false,
+) {
     Row(
         modifier.padding(vertical = 4.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        SignalLamp(lampColor ?: Palette.TextDim, lit = lampColor != null)
+        if (transferring) {
+            CircularProgressIndicator(Modifier.size(13.dp), color = lampColor ?: Palette.Geo, strokeWidth = 2.dp)
+        } else SignalLamp(lampColor ?: Palette.TextDim, lit = lampColor != null)
         Column(horizontalAlignment = Alignment.End) {
-            Text(
-                text.uppercase(), style = MaterialTheme.typography.labelMedium,
-                color = if (lampColor == null) Palette.TextDim else Palette.Text,
-                maxLines = 1, overflow = TextOverflow.Ellipsis,
-            )
+            HeaderLabel(text.uppercase(), MaterialTheme.typography.labelMedium,
+                if (lampColor == null) Palette.TextDim else Palette.Text)
             if (status != null) {
-                Text(status, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                HeaderLabel(status, MaterialTheme.typography.labelSmall, Palette.TextDim)
             }
         }
+    }
+}
+
+// Re-measure the fitted size as Android can round each glyph or scale sp non-linearly.
+@Composable
+internal fun fittedLabel(value: String, style: TextStyle, availablePx: Int): TextStyle {
+    val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    return remember(measurer, value, style, availablePx, density) {
+        val base = style.copy(letterSpacing = 0.sp)
+        var size = base.fontSize
+        val limit = (availablePx - 2).coerceAtLeast(1)
+        repeat(5) {
+            val width = measurer.measure(value, base.copy(fontSize = size), maxLines = 1, softWrap = false)
+                .multiParagraph.maxIntrinsicWidth
+            if (width <= limit) return@remember base.copy(fontSize = size, lineHeight = size * 1.25f)
+            size = with(density) { (size.toPx() * limit / width * .95f).coerceAtLeast(1f).toSp() }
+        }
+        base.copy(fontSize = size, lineHeight = size * 1.25f)
+    }
+}
+
+@Composable
+internal fun HeaderLabel(value: String, style: TextStyle, color: Color, modifier: Modifier = Modifier) {
+    BoxWithConstraints(modifier) {
+        Text(value, style = fittedLabel(value, style, constraints.maxWidth), color = color, maxLines = 1, softWrap = false)
     }
 }
 

@@ -45,6 +45,17 @@ class PhoneLocationTest {
         assertEquals(network, pick(gps, network))
     }
 
+    @Test fun forecastChoosesTheNewestUsablePositionWithoutChangingGpsEvidence() {
+        val network = loc(LocationManager.NETWORK_PROVIDER, ageS = 22, acc = 700f)
+        val gps = loc(LocationManager.GPS_PROVIDER, ageS = 3)
+        val older = loc(LocationManager.NETWORK_PROVIDER, ageS = 6 * 3600)
+        val vague = loc(LocationManager.NETWORK_PROVIDER, ageS = 1, acc = 7000f)
+        assertEquals(network, pick(network, gps))
+        assertEquals(gps, PhoneLocation.selectCached(listOf(network, gps, vague), emptyList(),
+            300_000, 5000f, now, newest = true))
+        assertNull(PhoneLocation.selectCached(listOf(older, vague), emptyList(), 300_000, 5000f, now, newest = true))
+    }
+
     @Test fun invalidCoordinatesAndUnknownAccuracyAreNeverSent() {
         for (acc in listOf(0f, -1f, Float.NaN, Float.POSITIVE_INFINITY)) {
             assertNull(pick(loc(LocationManager.NETWORK_PROVIDER, acc = acc)))

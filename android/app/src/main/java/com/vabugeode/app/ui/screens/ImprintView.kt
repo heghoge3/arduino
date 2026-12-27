@@ -48,7 +48,9 @@ import kotlin.math.*
 
 // Scoped to the open archive. Includes route and sensor values in the key so a corrected
 // recording with the same ID cannot reuse a stale thumbnail.
-internal class ImprintThumbnails : LruCache<HikeImprint, ImprintArt>(16)
+internal class ImprintThumbnails : LruCache<HikeImprint, ImprintArt>(16) {
+    val clock = ImprintClock()
+}
 
 @Composable
 internal fun rememberImprintArt(print: HikeImprint, cache: ImprintThumbnails? = null): ImprintArt? {
@@ -80,15 +82,15 @@ internal fun ImprintPicture(
     moving: Boolean = false,
     selected: Int? = null,
     exposure: () -> Float = { 1f },
+    miniaturePhase: (() -> Float)? = null,
 ) {
     if (art == null) return Spacer(modifier)
     val print = art.imprint
     val scale = print.scale(detail)
-    val drawing = remember(art, detail) { ImprintDrawing(art, animate = detail) }
+    val drawing = remember(art) { ImprintDrawing(art) }
     val phase = remember(art) { mutableFloatStateOf(0f) }
-    // Only the foreground sheet (or the brief finish sequence) owns an animation clock.
-    LaunchedEffect(art, moving) {
-        if (!moving) return@LaunchedEffect
+    // Only the foreground sheet and the finish sequence need a high refresh rate.
+    if (moving) LaunchedEffect(art) {
         val initial = phase.floatValue
         val start = withFrameMillis { it }
         var previous = start
@@ -101,29 +103,31 @@ internal fun ImprintPicture(
     }
     Canvas(modifier) {
         val fraction = exposure().coerceIn(0f, 1f)
-        val angle = phase.floatValue
+        val angle = miniaturePhase?.invoke() ?: phase.floatValue
         val diameter = size.minDimension * scale
         val radius = diameter / 2
-        if (detail || art.small) {
+        if (detail || miniaturePhase != null) {
             val dial = ((fraction - .63f) / .37f).coerceIn(0f, 1f)
             drawCircle(Brush.radialGradient(listOf(Palette.Geo.copy(alpha = .115f), Color.Transparent),
                 center, radius), radius, alpha = fraction)
             // Only the decorative outer dial rotates. The white origin and amber stops are stationary.
             rotate(angle * 360f / TURN_RAD.toFloat()) {
-                for (i in 0 until 60) {
-                    val major = i % 5 == 0
-                    val a = i * TURN_RAD / 60
+                val ticks = if (detail) 60 else if (art.small) 48 else 24
+                for (i in 0 until ticks) {
+                    val major = i % (ticks / 12) == 0
+                    val a = i * TURN_RAD / ticks
                     val dir = Offset(sin(a).toFloat(), -cos(a).toFloat())
                     val ink = if (major) Palette.Geo else Palette.TextDim
+                    val width = if (detail && major) 2.dp else if (major || detail) 1.dp else .7.dp
                     drawLine(ink, center + dir * radius * (if (major) .91f else .94f),
-                        center + dir * radius * .966f, if (major && detail) 2.dp.toPx() else 1.dp.toPx(),
+                        center + dir * radius * .966f, width.toPx(),
                         alpha = dial * (if (major) .76f else .38f))
                 }
                 drawCircle(Palette.Geo, if (detail) 2.5.dp.toPx() else 1.5.dp.toPx(), center + Offset(0f, -radius * .94f), alpha = dial)
             }
         }
         val tip = drawing.draw(drawContext.canvas.nativeCanvas, center, radius, fraction,
-            if (moving || angle != 0f) angle else null)
+            if (miniaturePhase != null || moving || angle != 0f) angle else null)
         if (tip != null) {
             val point = center + tip
             val glow = 14.dp.toPx()
@@ -169,7 +173,7 @@ private fun ringCount(n: Int) = when (n) {
 @Composable
 internal fun ImprintSheet(art: ImprintArt, onClose: () -> Unit) {
     val print = art.imprint
-    val canMove = finishMotion()
+    val canMove = imprintMotionAllowed()
     var playing by rememberSaveable { mutableStateOf(true) }
     var selected by rememberSaveable(print) { mutableStateOf<Int?>(null) }
     val index = selected?.takeIf { it in print.sectors.indices }

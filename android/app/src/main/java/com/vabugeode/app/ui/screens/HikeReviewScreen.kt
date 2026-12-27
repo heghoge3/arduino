@@ -4,9 +4,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import com.vabugeode.app.data.MAX_SAMPLE_GAP_MS
@@ -14,12 +14,16 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -39,7 +43,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -62,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -82,11 +84,11 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -117,6 +119,7 @@ import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Fonts
@@ -160,7 +163,7 @@ internal fun HikeDetailsReview(
                 }
                 val measurements = hikeMeasurementData(track, review)
                 HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
-                    if (completed) hikeMoments(review, measurements, sun) else emptyList())
+                    if (completed) hikeMoments(review, measurements, sun, track) else emptyList())
             }
         }
     }
@@ -183,16 +186,6 @@ internal fun HikeDetailsReview(
     compare()
     PaceHistory(review, hike.km)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
-    if (data.second.isNotEmpty()) {
-        SectionLabel("Метки · ${data.second.size}")
-        Column {
-            data.second.forEach { mark ->
-                Box(Modifier.clickable(enabled = hasMap, onClickLabel = "На карте") { playback.open(mark.tsUtcMs) }) {
-                    MarkLine(mark, hike.startMs)
-                }
-            }
-        }
-    }
     journal()
 }
 
@@ -261,7 +254,7 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?,
             }
         }
         if (stage == FinishStage.IMPRINT) imprint()
-        if (intro) Box(Modifier.matchParentSize().clickable(onClick = skip)) {
+        if (intro) Box(Modifier.matchParentSize().quietClick(onClick = skip)) {
             Text("Пропустить", Modifier.align(Alignment.BottomEnd),
                 color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
         }
@@ -273,15 +266,6 @@ private fun reviewReading(vararg parts: Pair<String, String>) = buildAnnotatedSt
         if (index > 0) withStyle(SpanStyle(fontSize = 0.32.em)) { append(' ') }
         append(value)
         withStyle(SpanStyle(fontFamily = Fonts.Mono, fontSize = 0.30.em)) { append(" $unit") }
-    }
-}
-
-@Composable
-internal fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifier) {
-    Row(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.Outline)) {
-        if (activity.movingMs > 0) Box(Modifier.weight(activity.movingMs.toFloat()).height(8.dp).background(Palette.Geo))
-        if (activity.stoppedMs > 0) Box(Modifier.weight(activity.stoppedMs.toFloat()).height(8.dp).background(Palette.Warn))
-        if (unknown > 0) Spacer(Modifier.weight(unknown.toFloat()).height(8.dp))
     }
 }
 
@@ -347,8 +331,8 @@ internal fun PaceHistory(review: HikeReview, routeKm: Double? = null) {
             var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
             HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .quietClick { expanded = !expanded }
                     .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -531,7 +515,12 @@ private fun ReviewMap(
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
 
-    val readings = content.measurements.measurements
+    val readings = remember(content.measurements) {
+        content.measurements.measurements.filter {
+            it.kind == HikeMeasurementKind.TEMPERATURE || it.kind == HikeMeasurementKind.SPEED ||
+                it.kind == HikeMeasurementKind.ALTITUDE
+        }
+    }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
             ReviewTimeline(review, route, progress, selectedMs, player.playing, onToggle = {
@@ -545,12 +534,12 @@ private fun ReviewMap(
     }
     val mapReadings: @Composable () -> Unit = {
         if (player.time != null || expanded) {
-            FlowRow(Modifier.padding(8.dp).readingPanelSurface().padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (m in readings) {
-                    if (m.kind == HikeMeasurementKind.PRESSURE || m.kind == HikeMeasurementKind.HUMIDITY) continue
-                    m.near(selectedMs)?.let {
-                        Text("${Fmt.num(it, m.kind.digits)} ${m.kind.unit}", style = MaterialTheme.typography.labelMedium, color = m.kind.color)
+            val values = readings.mapNotNull { m -> m.near(selectedMs)?.let { m.kind to it } }
+            if (values.isNotEmpty()) {
+                FlowRow(Modifier.testTag("review-map-readings").padding(8.dp).readingPanelSurface().padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for ((kind, value) in values) {
+                        Text("${Fmt.num(value, kind.digits)} ${kind.unit}", style = MaterialTheme.typography.labelMedium, color = kind.color)
                     }
                 }
             }
@@ -635,7 +624,6 @@ internal fun ReviewSpeedScale(modifier: Modifier) {
 
 private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewTimeline(
     review: HikeReview, route: HikeReplay, progress: Float, selectedMs: Long,
@@ -665,54 +653,117 @@ private fun ReviewTimeline(
         }
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onToggle, modifier = Modifier.size(48.dp)) {
-            Icon(
-                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут",
-                tint = Palette.Geo,
-            )
-        }
-        Slider(
-            progress, onChange, Modifier.weight(1f).semantics {
-                contentDescription = "Время на треке"
-                stateDescription = selectedLabel
-            },
-            thumb = { Box(Modifier.size(16.dp).background(Palette.Geo, CircleShape)) },
-            track = { state ->
-                Canvas(Modifier.fillMaxWidth().height(12.dp)) {
-                    val y = size.height / 2
-                    val thickness = 4.dp.toPx()
-                    val left = thickness / 2
-                    val right = size.width - left
-                    if (right <= left) return@Canvas
-                    val progress = state.value
-                    drawLine(Palette.Outline, Offset(left, y), Offset(right, y), thickness, cap = StrokeCap.Round)
-                    if (progress > 0f) {
-                        drawLine(Palette.Geo, Offset(left, y), Offset(left + (right - left) * progress, y), thickness, cap = StrokeCap.Round)
-                    }
-                    for ((from, to) in stops) {
-                        if (from >= progress) continue
-                        val start = left + (right - left) * from
-                        val end = left + (right - left) * minOf(to, progress)
-                        drawLine(Palette.Warn, Offset(start, y), Offset(end, y), thickness)
-                    }
+    // Reserve a full date even on the first of the month so dragging across midnight
+    // never changes the mapping from finger position to time.
+    val style = MaterialTheme.typography.labelMedium
+    val measurer = rememberTextMeasurer()
+    val sample = if (crossesMidnight) "30 сент · 23:59" else "23:59"
+    val labelWidth = with(LocalDensity.current) { measurer.measure(sample, style).size.width.toDp() + 2.dp }
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("review-timeline")) {
+        val separateTime = maxWidth < 48.dp + 120.dp + 10.dp + labelWidth
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ReviewPlayButton(playing, onToggle)
+                ReviewScrubber(progress, selectedLabel, stops, onChange, Modifier.weight(1f))
+                if (!separateTime) {
+                    Text(selectedLabel, Modifier.padding(start = 10.dp).width(labelWidth),
+                        style = style, color = Palette.Geo, textAlign = TextAlign.End)
                 }
-            },
-        )
-        Text(
-            selectedLabel, Modifier.padding(start = 10.dp),
-            style = MaterialTheme.typography.labelMedium, color = Palette.Geo,
-        )
+            }
+            if (separateTime) {
+                Text(selectedLabel, Modifier.padding(bottom = 6.dp), style = style, color = Palette.Geo)
+            }
+        }
     }
 }
 
 @Composable
-internal fun RoutePinLegend(pin: ReviewPin, label: String) {
+private fun ReviewPlayButton(playing: Boolean, onToggle: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val label = if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут"
+    Box(
+        Modifier.size(48.dp).semantics { contentDescription = label }
+            .clickable(interaction, indication = null, role = Role.Button, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Keep the entire target, with only a small pixel glyph at rest.
+        Canvas(Modifier.size(28.dp)) {
+            val ink = if (pressed || focused) Palette.Text else Palette.Geo
+            if (pressed || focused) drawRect(Palette.Geo.copy(alpha = .14f))
+            if (focused) drawRect(Palette.Geo, style = Stroke(1.dp.toPx()))
+            // Snap the shared edges of the pixel rows to avoid hairline seams.
+            val step = 14.dp.toPx() / 9
+            fun x(i: Float) = (center.x + i * step).roundToInt().toFloat()
+            fun y(i: Int) = (center.y + (i - 4.5f) * step + if (pressed) 1.dp.toPx() else 0f).roundToInt().toFloat()
+            if (playing) {
+                val bar = Size(x(4f) - x(1.5f), y(9) - y(0))
+                drawRect(ink, Offset(x(-4f), y(0)), bar)
+                drawRect(ink, Offset(x(1.5f), y(0)), bar)
+            } else {
+                for (i in 0..8) {
+                    val width = x(6f - 2 * kotlin.math.abs(i - 4)) - x(-3f)
+                    drawRect(ink, Offset(x(-3f), y(i)), Size(width, y(i + 1) - y(i)))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReviewScrubber(
+    progress: Float, label: String, stops: List<Pair<Float, Float>>,
+    onChange: (Float) -> Unit, modifier: Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val dragging by interaction.collectIsDraggedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    Slider(
+        progress, onChange, modifier.heightIn(min = 48.dp).semantics {
+            contentDescription = "Время на треке"
+            stateDescription = label
+        },
+        interactionSource = interaction,
+        thumb = {
+            Canvas(Modifier.size(14.dp)) {
+                val active = dragging || pressed || focused
+                val radius = if (active) 6.dp.toPx() else 4.5.dp.toPx()
+                drawCircle(Palette.Bg, radius + 1.dp.toPx())
+                drawCircle(if (active) Palette.Text else Palette.Geo, radius)
+            }
+        },
+        track = { state ->
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                if (size.width <= 0f) return@Canvas
+                val start = Offset(0f, center.y)
+                val end = Offset(size.width, center.y)
+                val thickness = 3.dp.toPx()
+                drawLine(Palette.Bg, start, end, size.height, cap = StrokeCap.Round)
+                drawLine(Palette.Outline, start, end, thickness, cap = StrokeCap.Round)
+                val played = state.value
+                if (played > 0f) {
+                    drawLine(Palette.Geo, start, Offset(size.width * played, center.y), thickness, cap = StrokeCap.Round)
+                }
+                for ((from, to) in stops) {
+                    if (from >= played) continue
+                    val left = Offset(size.width * from, center.y)
+                    val right = Offset(size.width * minOf(to, played), center.y)
+                    drawLine(Palette.Warn, left, right, thickness)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun RoutePinLegend(pin: ReviewPin, label: String, style: TextStyle = MaterialTheme.typography.labelSmall) {
     val icon = remember(pin) { reviewPinBitmap(pin).asImageBitmap() }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+        Text(label, style = style, color = Palette.TextDim)
     }
 }
 
