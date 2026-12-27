@@ -19,14 +19,15 @@ struct CmdItem {
 };
 
 bool g_init = false;
-State g_state = State::OFF;
+volatile State g_state = State::OFF;
+uint32_t g_idleSince = 0;
 bool g_live = false;
 bool g_statusOnly = false;
 bool g_powerPackets = false;
 bool g_altitudePackets = false;
 bool g_secured = false;
 bool g_pairing = false;
-uint16_t g_conn = 0xFFFF;
+volatile uint16_t g_conn = 0xFFFF;
 int g_bondsAtConnect = 0;
 uint32_t g_advUntilMs = 0;
 uint32_t g_lastRxMs = 0;
@@ -153,13 +154,21 @@ void startAdv(uint16_t intervalMs) {
   adv->start(0);
 }
 
-void stopAdv() {
-  if (g_init) NimBLEDevice::getAdvertising()->stop();
+bool stopAdv() {
+  return !g_init || NimBLEDevice::getAdvertising()->stop();
 }
 
 }  // namespace
 
 State state() { return g_state; }
+bool started() { return g_init; }
+bool settledForSleep(uint32_t now) {
+  // Give late connection/disconnection events time to reach the host task.
+  return !g_init || (g_state == State::OFF && now-g_idleSince >= 350 &&
+      !g_disconnected && g_conn == 0xffff && !g_secured &&
+      g_server->getConnectedCount() == 0 && !NimBLEDevice::getAdvertising()->isAdvertising() &&
+      (!g_queue || !uxQueueMessagesWaiting(g_queue)));
+}
 uint32_t clientEpoch() { return g_clientEpoch; }
 bool connected() { return g_state == State::CONNECTED; }
 bool live() { return connected() && g_live; }
@@ -204,6 +213,7 @@ void poll() {
     bool reopen = g_dropSecured && !g_selfDisconnect;
     g_dropSecured = false;
     g_selfDisconnect = false;
+    g_idleSince = now;
     g_state = State::OFF;
     g_pairing = false;
     if (reopen) {
@@ -216,13 +226,15 @@ void poll() {
   switch (g_state) {
     case State::BEACON:
       if ((int32_t)(now - g_advUntilMs) >= 0) {
-        stopAdv();
+        if (!stopAdv() || g_state != State::BEACON) break;
+        g_idleSince = now;
         g_state = State::OFF;
       }
       break;
     case State::WINDOW:
       if ((int32_t)(now - g_windowUntilMs) >= 0) {
-        stopAdv();
+        if (!stopAdv() || g_state != State::WINDOW) break;
+        g_idleSince = now;
         g_state = State::OFF;
         g_pairing = false;
       }

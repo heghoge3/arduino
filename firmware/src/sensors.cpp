@@ -48,11 +48,14 @@ constexpr uint8_t ADDR_HMC = 0x1E;
 
 Adafruit_BME280 bme;
 Adafruit_INA219 ina(ADDR_INA);
+bool averaging=false;
 Presence g_pres{};
 float g_seaLevel = DEF_SEA_LEVEL_HPA;
 float g_temperatureOffset=0;
 bool g_gyroRunning=false;
-mpu::Accel72 g_accel72;
+// A short radio nap keeps this verified accelerometer running. detect()
+// probes identity again and checks the live registers before using it.
+RTC_DATA_ATTR mpu::Accel72 g_accel72;
 struct MpuBus {
   void wait() { delay(10); }
   void waitMs(unsigned ms) { delay(ms); }
@@ -202,13 +205,18 @@ void begin(bool coldBoot) {
   (void)coldBoot;
   return;
 #else
+  if (coldBoot) g_accel72={};
   detect();
   if (g_pres.bme && g_pres.bmeIdOk && bme.begin(g_pres.bmeAddr, &Wire)) {
     // Принудительный режим: меряет по запросу и сразу засыпает (~0,1 мкА)
     bme.setSampling(Adafruit_BME280::MODE_FORCED, Adafruit_BME280::SAMPLING_X2, Adafruit_BME280::SAMPLING_X4,
                     Adafruit_BME280::SAMPLING_X1, Adafruit_BME280::FILTER_OFF);
   }
-  if (g_pres.ina && ina.begin(&Wire)) ina.setCalibration_16V_400mA();
+  averaging=false;
+  if (g_pres.ina) {
+    g_pres.ina=ina.begin(&Wire);
+    if (g_pres.ina) ina.setCalibration_16V_400mA();
+  }
   if (g_pres.mpu && !g_accel72.ready()) mpuInit();
   if (g_pres.compass && g_pres.compassAddr == ADDR_QMC) {
     // Компас пока не используется (счисление по шагам — следующий этап): держим в standby
@@ -222,7 +230,34 @@ void begin(bool coldBoot) {
 
 const Presence& presence() { return g_pres; }
 
+bool campAveraging(bool enable) {
+#ifndef FAKE_SENSORS
+  if (enable==averaging) return true;
+  if (!g_pres.ina) return false;
+  if (!enable) {
+    ina.setCalibration_16V_400mA();
+    if (!ina.success()) return false;
+    averaging=false;
+    return true;
+  }
+  // Same 0.1 ohm shunt, range and calibration. Read the last complete
+  // ~68 ms conversion, not just the 0.532 ms after the CPU wakes.
+  const uint16_t config=INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
+      INA219_CONFIG_BADCRES_12BIT | INA219_CONFIG_SADCRES_12BIT_128S_69MS |
+      INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
+  Wire.beginTransmission(ADDR_INA);
+  Wire.write(INA219_REG_CONFIG);
+  Wire.write(uint8_t(config>>8));
+  Wire.write(uint8_t(config));
+  averaging=Wire.endTransmission()==0;
+  return averaging;
+#else
+  return !enable;
+#endif
+}
+
 void pauseMeasurements() {
+  averaging=false;
   compassusb::stop();
 #ifndef FAKE_SENSORS
   if (g_accel72.ready()) {
@@ -304,12 +339,20 @@ Power readPower(battery::Level& level) {
     p.estimatePercent(level, clockx::uptimeS(), BATT_RISE_STEP_S);
     return p;
   }
-  ina.powerSave(false);
-  delay(2);
-  p.ok = true;
-  // Напряжение на аккумуляторе = после шунта + падение на шунте
-  p.voltage = ina.getBusVoltage_V() + ina.getShuntVoltage_mV() / 1000.0f;
+  p.ok=true;
+  if (!averaging) {
+    ina.powerSave(false);
+    p.ok=ina.success();
+    delay(2);
+  }
+  // Check each read before the next one overwrites the driver's status.
+  p.voltage = ina.getBusVoltage_V();
+  p.ok = p.ok && ina.success();
+  p.voltage += ina.getShuntVoltage_mV()/1000.0f;
+  p.ok = p.ok && ina.success();
   p.currentMa = ina.getCurrent_mA();
+  p.ok = p.ok && ina.success();
+  if (!p.ok) p.voltage=p.currentMa=NAN;
   p.checkUsbInput(HWCDC::isPlugged());
   static bool warned = false;
   if (p.currentMa < -5 && !warned) {

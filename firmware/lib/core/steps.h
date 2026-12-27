@@ -24,6 +24,13 @@ class Detector {
 
   uint32_t count() const { return count_; }
   void setCount(uint32_t c) { count_ = c; }
+  bool recentPeak(uint32_t now) const { return haveStep_ && now-lastStep_ <= cfg_.maxGapMs; }
+  // The radio nap is only allowed after the confirmation window ended.
+  // Keep the gravity baseline, rebase the millis clock and allow a new peak immediately.
+  void afterQuietCamp() {
+    armed_ = true; haveStep_ = pending_ = false;
+    lastStep_ = 0u - cfg_.maxGapMs - 1;
+  }
   // После deep sleep millis начинается заново; фильтры и интервалы начинаем с нового отсчёта.
   void resume() { init_ = false; armed_ = true; pending_ = false; haveStep_ = false; }
 

@@ -54,6 +54,8 @@ struct Presence {
 // Запуск шины и датчиков. coldBoot — после включения (полная проверка), иначе после сна (быстро)
 void begin(bool coldBoot);
 void pauseMeasurements();
+// Average shunt conversions across awake and sleeping parts of a camp cycle.
+bool campAveraging(bool enable);
 const Presence& presence();
 // Перепроверить шину (самопроверка раз в минуту)
 void rescan();

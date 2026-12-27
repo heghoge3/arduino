@@ -11,6 +11,8 @@ namespace radio {
 enum class State : uint8_t { OFF, BEACON, WINDOW, CONNECTED };
 
 State state();
+bool started();
+bool settledForSleep(uint32_t now);
 uint32_t clientEpoch();
 bool connected();
 bool live();            // живой сеанс: STATUS раз в секунду

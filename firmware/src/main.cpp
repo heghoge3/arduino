@@ -8,6 +8,11 @@
 #include <Wire.h>
 #include <Preferences.h>
 #include <driver/rtc_io.h>
+#include <soc/esp32s3/rtc.h>
+#include <driver/gpio.h>
+#include <esp_timer.h>
+#include <esp_bt.h>
+#include "camp_sleep.h"
 #include <esp_sleep.h>
 #include <math.h>
 
@@ -70,10 +75,18 @@ uint32_t g_bootMs = 0;
 uint32_t g_motionCheckUntil = 0;
 uint32_t g_awakeUntil = 0;       // не спать до (окно после включения и т. п.)
 uint32_t g_lastAccelMs = 0, g_lastSecondMs = 0;
-uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0, g_lastResyncMs = 0;
+uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0;
+RTC_DATA_ATTR uint32_t g_lastResyncS = 0;
+RTC_DATA_ATTR campsleep::Stats g_campStats{};
+RTC_DATA_ATTR bool g_parkingRadio = false;
+RTC_DATA_ATTR uint64_t g_parkSampleUs = 0;
+RTC_DATA_ATTR uint32_t g_maxParkGapMs = 0, g_reserveCheckS = 0;
+campsleep::Motion g_campMotion;
+bool g_lightFailed = false;
+bool keyTest = false;
 bool g_sampleWithRadio = false;
 bool g_firstPowerTick = true;
-uint32_t g_tick = 0;
+RTC_DATA_ATTR uint32_t g_tick = 0;
 uint32_t g_altitudeAccelAt = 0;
 uint8_t g_altitudeQuietSamples = 0;
 bool g_altitudeAccelSeen = false;
@@ -445,9 +458,10 @@ void updatePressureTrend() {
 }
 
 void readEnvAndPower() {
-  N.env = sensors::readEnv();
+  // Read the rolling shunt conversion before waking the BME280.
   g_sampleWithRadio = radio::state() != radio::State::OFF;
   N.pwr = sensors::readPower(P.batteryLevel);
+  N.env = sensors::readEnv();
   if (!N.env.ok && sensors::presence().bme) dlog::counters().envFail++;
   if (!N.pwr.ok && sensors::presence().ina) dlog::counters().powerFail++;
   updatePressureTrend();
@@ -1494,6 +1508,8 @@ void heartbeat() {
        (unsigned long)c.powerFail, (unsigned long)c.accelFail, (unsigned long)c.sdFail,
        (unsigned long)g.checksumErrors(), (unsigned long)g.sentences(), (unsigned long)c.dropped,
        (unsigned long)c.maxLoopMs);
+  LOGI(M_PWR, "CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums", (unsigned long)g_campStats.lightS,
+       (unsigned long)g_campStats.naps, (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
   LOGI(M_SYS, "WAKE timer=%lu btn=%lu motion=%lu ble=%lu reject=%lu", (unsigned long)c.wakeTimer,
        (unsigned long)c.wakeButton, (unsigned long)c.wakeMotion, (unsigned long)c.bleConnects,
        (unsigned long)c.bleRejects);
@@ -1716,12 +1732,15 @@ void secondTick(uint32_t elapsedMs) {
   publishReadings();
 
   // Самопроверка раз в минуту, часы — раз в 10 мин
-  if (ms - g_lastSelftestMs >= 60000) {
+  const bool lostAccel = H.phase==hike::ACTIVE && P.recording && !sensors::presence().mpu;
+  if (ms - g_lastSelftestMs >= (lostAccel ? 3000u : 60000u)) {
     g_lastSelftestMs = ms;
     sensors::rescan();
   }
-  if (ms - g_lastResyncMs >= 600000) {
-    g_lastResyncMs = ms;
+  // Warm RTC wakes may occur more often than the 10-minute clock check.
+  const uint32_t up = clockx::uptimeS();
+  if (up - g_lastResyncS >= 600) {
+    g_lastResyncS = up;
     int32_t delta = clockx::resync();
     int32_t rejected = clockx::rejectedResync();
     if (rejected) LOGW(M_RTC, "DS3231: %+ld с отклонено; сверь с телефоном", (long)rejected);
@@ -1742,27 +1761,75 @@ void secondTick(uint32_t elapsedMs) {
 // Сон
 // ---------------------------------------------------------------------------
 
-bool canSleep(uint32_t ms) {
-  if (compassusb::active()) return false;
-  if(ota::exclusive())return false;
-  // The bench has no switch GPIO and cannot wake on a virtual OFF.
-  if(powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask()))return false;
+bool inputsReleased() {
+  return powergate::switchOn() && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_B);
+}
+
+campsleep::Action sleepAction(uint32_t ms) {
+  using campsleep::Action;
 #ifdef FAKE_SENSORS
   (void)ms;
-  return false;  // плата на USB, записи в PSRAM — не спим
+  return Action::Awake;
 #else
-  if (sensors::accel72().needsPolling(H.phase == hike::ACTIVE && P.recording,
-                                      P.power.low() || P.power.critical())) return false;
-  bool resting = measurementsPaused() || P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
-                 (P.power.state() == logic::ECONOMY && !P.power.moving());
-  return resting && radio::state() == radio::State::OFF && !gps::isOn() && !ui::busy() && !ui::screenActive() &&
-         !ui::anyHeld() && !g_sync.active && (int32_t)(ms - g_motionCheckUntil) >= 0 &&
-         (int32_t)(ms - g_awakeUntil) >= 0;
+  if (compassusb::active() || ota::exclusive() || keyTest ||
+      (powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask())))
+    return Action::Awake;
+  const bool resting = measurementsPaused() || P.power.state() == logic::CAMP ||
+      P.power.state() == logic::CRITICAL || (P.power.state() == logic::ECONOMY && !P.power.moving());
+  if (!resting || radio::state()!=radio::State::OFF || gps::isOn() || ui::busy() ||
+      ui::screenActive() || ui::anyHeld() || !inputsReleased() || g_sync.active || g_archive.active() ||
+      int32_t(ms-g_motionCheckUntil)<0 || int32_t(ms-g_awakeUntil)<0) return Action::Awake;
+  for (const auto& job : g_syncWait) if (job.active) return Action::Awake;
+  const bool recording = H.phase==hike::ACTIVE && P.recording;
+  const bool low = P.power.low() || P.power.critical();
+  const bool safe = POWER_SLIDER && !POWER_SLIDER_BENCH && !g_lightFailed && !sdFault() &&
+      !HWCDC::isPlugged() && !backlight::on() && N.pwr.batteryKnown() && N.pwr.voltage>=3.0f;
+  const bool quiet = g_campMotion.quiet(ms) && !P.stepDet.recentPeak(ms);
+  return campsleep::choose({resting, true, recording, low, sensors::presence().mpu,
+      sensors::accel72().needsPolling(recording,low), safe, quiet, radio::started(),
+      quiet && radio::settledForSleep(ms)});
 #endif
 }
 
+// Keep GPIO7 asserted and the LCD gate high. The normal UI/slider code releases
+// the holds when needed. No boot, no step-filter reset, no SD or sensor teardown.
+bool napAtCamp() {
+  if (!campsleep::napUs(millis(),g_lastAccelMs,g_lastSecondMs)) return false;
+  if (radio::started() || esp_bt_controller_get_status()!=ESP_BT_CONTROLLER_STATUS_IDLE) {
+    ++g_campStats.failures;
+    g_lightFailed=true;
+    LOGW(M_PWR,"BLE controller still active");
+    return false;
+  }
+  constexpr gpio_num_t inputs[] = {gpio_num_t(PIN_BTN_A),gpio_num_t(PIN_BTN_B),gpio_num_t(PIN_POWER_SWITCH)};
+  bool ready = powergate::retainForSleep() && backlight::sleep() &&
+      esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON)==ESP_OK;
+  for (auto pin : inputs) ready = ready && gpio_wakeup_enable(pin,GPIO_INTR_LOW_LEVEL)==ESP_OK;
+  bool gpio = ready && esp_sleep_enable_gpio_wakeup()==ESP_OK;
+  const uint32_t us=campsleep::napUs(millis(),g_lastAccelMs,g_lastSecondMs);
+  bool timer = gpio && us && esp_sleep_enable_timer_wakeup(us)==ESP_OK;
+  const bool attempt = timer && inputsReleased();
+  int64_t start=esp_timer_get_time();
+  const esp_err_t result = attempt ? esp_light_sleep_start() : ESP_OK;
+  const int64_t elapsed=esp_timer_get_time()-start;
+  if (timer) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+  if (gpio) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+  for (auto pin : inputs) gpio_wakeup_disable(pin);
+  if (attempt && result==ESP_OK) {
+    P.sleptS+=g_campStats.add(us,elapsed);
+    return true;
+  }
+  if (!gpio || (us && !timer) || (result!=ESP_OK && result!=ESP_ERR_SLEEP_REJECT &&
+      result!=ESP_ERR_SLEEP_TOO_SHORT_SLEEP_DURATION)) {
+    ++g_campStats.failures;
+    g_lightFailed=true;
+    LOGW(M_PWR,"light sleep unavailable gpio=%d timer=%d rc=%d",gpio,timer,int(result));
+  }
+  return false;
+}
+
 // forceS > 0 — уснуть ровно на столько (консольная команда sleep, проверка сна на голой плате)
-void goToSleep(int32_t forceS = 0) {
+void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if(powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask()))return;
   if(!powergate::retainForSleep()){
     LOGE(M_PWR,"HOLD не удержан: сон отменён");return;
@@ -1779,18 +1846,14 @@ void goToSleep(int32_t forceS = 0) {
   if (sleepS > 3600) sleepS = 3600;
   if (forceS > 0) sleepS = forceS;
 
-  LOGD(M_PWR, "сон %ld с", (long)sleepS);
+  if (!parkRadio) LOGD(M_PWR, "сон %ld с", (long)sleepS);
   // Буфер журнала почти полон — сбросить, иначе за следующие пробуждения начнёт терять строки
   if (dlog::pending() >= logbuf::RING_N * 3 / 4) flushLog();
-  const bool quietBeforeSleep = !measurementsPaused() && altitudeMpuQuiet(millis());
-  const bool motionArmed = !measurementsPaused() && sensors::prepareSleep();
-  P.altitudeQuietSleep = false;
-  gps::power(false);
-  radio::shutdown();
-  ui::sleep();
-  Serial.flush();
-
-  esp_sleep_enable_timer_wakeup((uint64_t)sleepS * 1000000ULL);
+  // A one-off short deep sleep after the last BLE window avoids destroying a
+  // live NimBLE host and reinitializing its controller in the same boot.
+  if (parkRadio && (sdFault() || !inputsReleased() || !g_campMotion.quiet(millis()) ||
+                   !radio::settledForSleep(millis()))) return;
+  const auto timer = esp_sleep_enable_timer_wakeup(parkRadio ? campsleep::RadioSleepUs : (uint64_t)sleepS * 1000000ULL);
   // Кнопки (замыкают на GND) и прерывание движения MPU6050 (активный HIGH)
   rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_A);
   rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_B);
@@ -1801,7 +1864,26 @@ void goToSleep(int32_t forceS = 0) {
     rtc_gpio_pullup_en((gpio_num_t)PIN_POWER_SWITCH);
     rtc_gpio_pulldown_dis((gpio_num_t)PIN_POWER_SWITCH);
   }
-  esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_B) | sliderMask, ESP_EXT1_WAKEUP_ANY_LOW);
+  const auto ext = esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_B) | sliderMask, ESP_EXT1_WAKEUP_ANY_LOW);
+  if (timer!=ESP_OK || ext!=ESP_OK ||
+      esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON)!=ESP_OK) {
+    if (timer==ESP_OK) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+    if (ext==ESP_OK) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
+    ++g_campStats.failures;
+    g_lightFailed=true;
+    LOGW(M_PWR,"sleep wake setup failed");
+    return;
+  }
+  if (parkRadio)
+    g_parkSampleUs=esp_rtc_get_time_us()-uint64_t(millis()-g_lastAccelMs)*1000;
+  const bool quietBeforeSleep = !measurementsPaused() && altitudeMpuQuiet(millis());
+  const bool motionArmed = !parkRadio && !measurementsPaused() && sensors::prepareSleep();
+  P.altitudeQuietSleep = false;
+  gps::power(false);
+  radio::shutdown();
+  ui::sleep();
+  Serial.flush();
+
 #ifndef FAKE_SENSORS  // в эмуляции MPU нет, вывод INT висит в воздухе — будил бы сразу
   if (motionArmed) {
     gpio_num_t pin = (gpio_num_t)PIN_MPU_INT;
@@ -1821,8 +1903,9 @@ void goToSleep(int32_t forceS = 0) {
   (void)motionArmed;
   P.sleepStartS = clockx::uptimeS();
   memcpy(g_rtcBlob, &P, sizeof(P));
-  esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // держать подтяжки кнопок
-  dlog::beforeSleep((uint32_t)sleepS);
+  g_parkingRadio=parkRadio;
+  if (parkRadio) ++g_campStats.parks;
+  dlog::beforeSleep(parkRadio ? 0 : (uint32_t)sleepS);
   esp_deep_sleep_start();
 }
 
@@ -1832,7 +1915,6 @@ void goToSleep(int32_t forceS = 0) {
 
 // Short, local-only input test. Use the real debounced inputs while consuming
 // gestures, including releases that straddle the end of the test.
-bool keyTest = false;
 uint32_t keyStart = 0;
 uint8_t keyLast = 0xff;
 
@@ -1874,6 +1956,9 @@ void printHardware() {
   Serial.printf("LOAD avg=%.1f moving=%.1f camp=%.1f BLE=%.1f sleep=%lus forecast=%u\n",
       load.all.ma, load.moving.ma, load.resting.ma, load.bluetooth.ma,
       (unsigned long)P.sleptS, unsigned(P.dischargeAverage.state()));
+  Serial.printf("CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums\n",
+      (unsigned long)g_campStats.lightS, (unsigned long)g_campStats.naps,
+      (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
   Serial.printf("INA219 raw=%.3fV current=%.2fmA host=%d battery=%s\n",
       N.pwr.voltage, N.pwr.currentMa, HWCDC::isPlugged(),
       N.pwr.usbUncertain ? "USB_UNKNOWN" : (N.pwr.batteryKnown() ? "MEASURED" : "UNKNOWN"));
@@ -2242,7 +2327,8 @@ void setup() {
   memcpy(&P, g_rtcBlob, sizeof(P));
   if (P.magic != PERSIST_MAGIC) { initPersist(); cold=true; }
   if(cold){g_fixAnnounced=false;g_gpsDiagnostic=false;g_gpsDiagnosticCount=0;}
-  P.stepDet.resume();
+  if (!cold && g_parkingRadio) P.stepDet.afterQuietCamp();
+  else P.stepDet.resume();
   P.bootCount++;
 
   // Start the LCD rail early. Loading settings counts towards the 500 ms POR.
@@ -2262,6 +2348,8 @@ void setup() {
   bool rtcOk = clockx::begin(cold);
   N.now = clockx::now();
   if (cold) {
+    g_campStats={}; g_lastResyncS=0; g_tick=0; g_reserveCheckS=0;
+    g_maxParkGapMs=0; g_parkSampleUs=0; g_parkingRadio=false;
     initPersist(); P.bootCount=1; P.recording=false; applySettings();
     restoreLoadProfile();
     logBoot(g_prefs);
@@ -2269,7 +2357,7 @@ void setup() {
     else if (!clockx::trusted()) LOGW(M_RTC, "часы не проверены: стояли или не ставились");
   } else {
     const uint32_t delta = clockx::uptimeS() - P.sleepStartS;
-    if (delta <= 3610) P.sleptS += delta;
+    if (!g_parkingRadio && delta <= 3610) P.sleptS += delta;
     dlog::Counters& c = dlog::counters();
     if (wake == ESP_SLEEP_WAKEUP_TIMER) c.wakeTimer++;
     else if (wake == ESP_SLEEP_WAKEUP_EXT1) c.wakeButton++;
@@ -2404,11 +2492,21 @@ void loop() {
     wasCalibrating = calibrating;
   }
   // Акселерометр 25 Гц — шаги
-  if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= 40) {
+  ms=millis();
+  if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= campsleep::SampleMs) {
     g_lastAccelMs = ms;
     float ax,ay,az;
     if (sensors::readAccel(ax,ay,az)) {
-      if (H.phase==hike::ACTIVE) P.stepDet.feed(ax,ay,az,ms);
+      if (g_parkSampleUs) {
+        const uint64_t nowUs=esp_rtc_get_time_us();
+        if (nowUs>g_parkSampleUs) {
+          const uint32_t gap=uint32_t((nowUs-g_parkSampleUs)/1000);
+          if (gap>g_maxParkGapMs) g_maxParkGapMs=gap;
+        }
+        g_parkSampleUs=0;
+      }
+      const bool step=H.phase==hike::ACTIVE && P.stepDet.feed(ax,ay,az,ms);
+      g_campMotion.sample(ms,ax,ay,az,step);
       if (P.altitudeEnabled && H.phase == hike::ACTIVE) observeAltitudeMotion(ax, ay, az, ms);
       // Диагностика реальной ходьбы: амплитуда и число отсчётов, доступные в журнале телефона.
       static float lo = 100, hi = 0;
@@ -2425,6 +2523,7 @@ void loop() {
       }
     }
     else {
+      g_campMotion.reset();
       g_altitudeAccelSeen = false;
       g_altitudeQuietSamples = 0;
       P.altitudeQuietSleep = false;
@@ -2446,10 +2545,9 @@ void loop() {
   discardStaleTransfers();
   if(!ota::exclusive()) {
     pumpSync();
-    static uint32_t checkedAt = 0;
-    if (H.phase == hike::ACTIVE && g_storageReady && !g_sync.active && !g_archive.active() &&
-        ms - checkedAt >= 60000) {
-      checkedAt = ms;
+    if (elapsedMs >= 1000 && H.phase == hike::ACTIVE && g_storageReady && !g_sync.active &&
+        !g_archive.active() && clockx::uptimeS() - g_reserveCheckS >= 60) {
+      g_reserveCheckS = clockx::uptimeS();
       if (storage::sdOk() && storage::archivePressure() == 2 && !storage::ensureArchiveReserve())
         LOGW(M_SD,"Мало места на SD, нет подтверждённых копий для очистки");
     }
@@ -2457,6 +2555,21 @@ void loop() {
   radio::poll();
   console();
 
-  if (canSleep(millis())) goToSleep();
+  const auto sleep = sleepAction(millis());
+  if (sleep == campsleep::Action::Light) {
+    if (!sensors::campAveraging(true)) {
+      ++g_campStats.failures;
+      g_lightFailed=true;
+      LOGW(M_PWR,"INA219 camp averaging failed");
+    } else if (napAtCamp()) return;
+  } else {
+    if (!sensors::campAveraging(false) && !g_lightFailed) {
+      ++g_campStats.failures;
+      g_lightFailed=true;
+      LOGW(M_PWR,"INA219 normal mode failed");
+    }
+    if (!g_lightFailed && sleep == campsleep::Action::ParkRadio) goToSleep(0,true);
+    if (sleep == campsleep::Action::Deep) goToSleep();
+  }
   delay(2);
 }
