@@ -198,7 +198,8 @@ internal fun HikeDetailsReview(
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
     val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }
-    PaceHistory(review, hike.km, kilometers, if (hasMap && completed) playback::open else null)
+    PaceHistory(review, hike.km, kilometers, if (hasMap && completed) playback::open else null,
+        showStages = completed && review.startMs == hike.startMs && review.endMs == end)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
     journal()
 }
@@ -314,7 +315,7 @@ private fun ReviewLegend(text: String, color: Color) {
 @Composable
 internal fun PaceHistory(
     review: HikeReview, routeKm: Double? = null, kilometers: KilometerReview? = null,
-    onMap: ((Long) -> Unit)? = null,
+    onMap: ((Long) -> Unit)? = null, showStages: Boolean = false,
 ) {
     val count = review.kilometerCount
     val average = review.activity.paceSeconds?.let(Fmt::pace)
@@ -397,6 +398,7 @@ internal fun PaceHistory(
             }
         }
         if (kilometers != null) KilometerPanel(review.startMs, kilometers, onMap)
+        if (showStages) WalkingStagesButton(review)
         Spacer(Modifier.height(6.dp))
     }
 }
