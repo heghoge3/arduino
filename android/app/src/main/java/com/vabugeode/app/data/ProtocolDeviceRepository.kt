@@ -237,32 +237,62 @@ class ProtocolDeviceRepository(
     val temperatureOffset100 = MutableStateFlow<Int?>(null)
     val settingBusy = MutableStateFlow(false)
     private val settingMutex = Mutex()
-    private var settingReply: Pair<Int, CompletableDeferred<Int>>? = null
+    private var settingReply: Pair<Int, CompletableDeferred<Int?>>? = null
     fun supportsEconomy(): Boolean = lastInfo?.let { it.fwMajor>0 || it.fwMinor>1 || (it.fwMinor==1 && it.fwPatch>=16) } == true
     private fun blacklistCommand() = Cmd.Blacklist(blacklist.value.map { Cmd.Blacklist.Entry(it.lat,it.lon,it.radiusM) }, supportsEconomy())
-    private suspend fun changeSetting(cmd: Cmd, stillAllowed: () -> Boolean = { true }): Boolean = settingMutex.withLock {
-        if (!stillAllowed()) return@withLock false
-        if (ota.busy || link.value!=LinkState.CONNECTED || !supportsEconomy()) {
-            _notices.tryEmit("Нужно подключить устройство с прошивкой 0.1.16 или новее"); return@withLock false
-        }
-        val target=transport
-        val reply=CompletableDeferred<Int>()
-        settingReply=Codec.cmdCode(Codec.encode(cmd)) to reply
-        settingBusy.value=true
-        try {
-            val bytes=Codec.encode(cmd)
-            val result=withTimeoutOrNull(10_000) {
-                if (sendLock.withLock { target===transport && stillAllowed() && target.send(bytes) }) {
+    // ACK contains only a command code. After a lost reply, a second write with the
+    // same code must wait for another connection or it may accept the first reply.
+    private val unconfirmedSettings = mutableMapOf<Int, Long>()
+    private suspend fun changeSetting(cmd: Cmd, stillAllowed: () -> Boolean = { true }): Boolean {
+        val target = transport
+        val epoch = connectionEpoch
+        return settingMutex.withLock {
+            if (epoch != connectionEpoch || target !== transport || !stillAllowed()) return@withLock false
+            if (ota.busy || link.value != LinkState.CONNECTED || !supportsEconomy()) {
+                _notices.tryEmit("Нужно подключить устройство с прошивкой 0.1.16 или новее")
+                return@withLock false
+            }
+            val bytes = Codec.encode(cmd)
+            val code = Codec.cmdCode(bytes)
+            if (unconfirmedSettings[code] == epoch) {
+                _notices.tryEmit("Сначала переподключитесь и проверьте результат предыдущего изменения")
+                return@withLock false
+            }
+            val reply = CompletableDeferred<Int?>()
+            settingBusy.value = true
+            var attempted = false
+            var confirmed = false
+            try {
+                val result = withTimeoutOrNull(10_000) {
+                    val sent = sendLock.withLock send@{
+                        if (target !== transport || epoch != connectionEpoch || ota.busy ||
+                            target.state.value != LinkState.CONNECTED || !stillAllowed()
+                        ) return@send false
+                        settingReply = code to reply
+                        attempted = true
+                        target.send(bytes)
+                    }
+                    if (!sent) return@withTimeoutOrNull null
                     val detail = if (cmd is Cmd.Target) "Координаты скрыты" else bytes.toHex()
                     addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, detail))
                     reply.await()
-                } else null
+                }
+                confirmed = result != null
+                if (target !== transport || epoch != connectionEpoch || link.value != LinkState.CONNECTED ||
+                    target.state.value != LinkState.CONNECTED || result != Proto.ACK_OK
+                ) {
+                    if (target === transport) _notices.tryEmit(
+                        if (confirmed) "Устройство отклонило изменение настройки"
+                        else "Нет подтверждения изменения от устройства. Переподключитесь и проверьте настройку."
+                    )
+                    false
+                } else true
+            } finally {
+                if (attempted && !confirmed) unconfirmedSettings[code] = epoch
+                settingReply = null
+                settingBusy.value = false
             }
-            if (target!==transport || link.value!=LinkState.CONNECTED || result!=Proto.ACK_OK) {
-                _notices.tryEmit("Нет подтверждения изменения от устройства. Переподключитесь и проверьте настройку.")
-                false
-            } else true
-        } finally { settingReply=null; settingBusy.value=false }
+        }
     }
     suspend fun setTemperatureOffset(value: Int): Boolean {
         require(value in -2000..2000)
@@ -551,7 +581,7 @@ class ProtocolDeviceRepository(
         compassState.value = null
         navigationState.value = null
         temperatureOffset100.value = null
-        settingReply?.second?.cancel()
+        settingReply?.second?.complete(null)
         hikeStartSec = null
         hikeStartMs.value = null
         status.value = null
@@ -757,6 +787,7 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
+                        settingReply?.second?.complete(null)
                         markReply?.complete(null)
                         _markDelivery.compareAndSet(MarkDelivery.UNKNOWN, MarkDelivery.CHECK_LIST)
                         resetLogTransfer()
