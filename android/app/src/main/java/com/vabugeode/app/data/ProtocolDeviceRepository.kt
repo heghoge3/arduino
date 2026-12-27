@@ -525,6 +525,9 @@ class ProtocolDeviceRepository(
         if (t === transport || ota.busy) return
         ota.deviceChanged(t.key)
         connectionEpoch++
+        markJob?.cancel()
+        markReply = null
+        _markDelivery.value = MarkDelivery.IDLE
         stopArchive()
         clearHistorySync()
         inMemoryTrackSync = null
@@ -754,6 +757,8 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
+                        markReply?.complete(null)
+                        _markDelivery.compareAndSet(MarkDelivery.UNKNOWN, MarkDelivery.CHECK_LIST)
                         resetLogTransfer()
                         finishLifecycleWait()
                         stopArchive()
@@ -948,15 +953,103 @@ class ProtocolDeviceRepository(
         }
     }
 
-    override fun addMark(type: MarkType, text: String) {
-        val size = Codec.markTextBytes(text)
-        if (size == null || size > Proto.MAX_TEXT) {
-            _notices.tryEmit(if (size == null) "В тексте метки есть некорректный символ"
-                else "Сократите метку до ${Proto.MAX_TEXT} байт")
-            return
+    private val _markDelivery = MutableStateFlow(MarkDelivery.IDLE)
+    internal val markDelivery: StateFlow<MarkDelivery> = _markDelivery
+    private var markJob: Job? = null
+    private var markReply: CompletableDeferred<Int?>? = null
+    internal val markDestination: MarkDestination
+        get() = MarkDestination(connectionEpoch, hikeStartMs.value, lifecycle.value?.revision)
+
+    internal fun markBlocker(): String? {
+        val life = lifecycle.value
+        val st = status.value
+        return when {
+            link.value != LinkState.CONNECTED || transport.state.value != LinkState.CONNECTED ->
+                "Подключите устройство, чтобы поставить метку"
+            !foreground || !hasFreshStatus() || st == null || !_firmwareConfirmed.value ->
+                "Ждём свежие показания устройства"
+            ota.busy || hikeBusy.value || lifecyclePending.value || settingBusy.value ->
+                "Дождитесь окончания операции на устройстве"
+            supportsLifecycle() && (!lifecycleFresh.value || life == null) -> "Уточняем состояние похода"
+            hikeStartSec == null || (supportsLifecycle() && life?.phase != HikeStateMsg.ACTIVE) ->
+                "Метки доступны во время активного похода"
+            supportsLifecycle() && life?.hike != hikeStartSec -> "Уточняем номер похода"
+            !st.recording -> "Возобновите запись похода для установки меток"
+            st.sdOk != true || st.alerts and Proto.AL_SD_ERROR != 0 -> "Проверьте карту SD на устройстве"
+            else -> null
         }
-        send(Cmd.Mark(type.ordinal, text), requireFreshStatus = true)
     }
+
+    override fun addMark(type: MarkType, text: String) {
+        submitMark(type, text, markDestination)
+    }
+
+    /** Claim the slot synchronously: two clicks can arrive before a coroutine or recomposition runs. */
+    internal fun submitMark(type: MarkType, text: String, expected: MarkDestination): Boolean {
+        if (_markDelivery.value.blocked) return false
+        if (Codec.markTextBytes(text) !in 0..Proto.MAX_TEXT || text.any { it.isISOControl() }) {
+            _markDelivery.value = MarkDelivery.INVALID
+            return false
+        }
+        if (expected != markDestination || markBlocker() != null) {
+            _markDelivery.value = MarkDelivery.NOT_SENT
+            return false
+        }
+        val target = transport
+        val visibility = visibilityEpoch
+        val queuedAt = elapsedMs()
+        val bytes = Codec.encode(Cmd.Mark(type.ordinal, text))
+        fun allowed() = target === transport && expected == markDestination && visibility == visibilityEpoch &&
+            elapsedMs() - queuedAt in 0..2_000L && markBlocker() == null
+
+        _markDelivery.value = MarkDelivery.PENDING
+        markJob = scope.launch {
+            val reply = CompletableDeferred<Int?>()
+            var submitted = false
+            val result = try {
+                withTimeoutOrNull(8_000L) {
+                    sendLock.withLock {
+                        if (allowed()) {
+                            target.sendMark(bytes, ::allowed) {
+                                submitted = true
+                                markReply = reply
+                            }
+                        }
+                    }
+                    // GATT success only acknowledges the write. A device ACK can arrive even if
+                    // the Android completion callback was lost or returned an error.
+                    if (submitted) reply.await() else null
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                null
+            } finally {
+                if (markReply === reply) markReply = null
+            }
+            if (target !== transport) return@launch
+            if (submitted) {
+                addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, "Скрыто"))
+                stats.value = stats.value.copy(packetsOut = stats.value.packetsOut + 1)
+            }
+            // A late ACK cannot be matched to another MARK on this connection. Wait for a new
+            // connection after uncertain delivery. History events remain the only source of rows.
+            _markDelivery.value = when {
+                !submitted -> MarkDelivery.NOT_SENT
+                expected.generation != connectionEpoch -> MarkDelivery.CHECK_LIST
+                result == null -> MarkDelivery.UNKNOWN
+                expected != markDestination -> MarkDelivery.CHECK_LIST
+                result == Proto.ACK_OK -> MarkDelivery.ACCEPTED
+                result == Proto.ACK_BUSY -> MarkDelivery.BUSY
+                else -> MarkDelivery.REJECTED
+            }
+            if (_markDelivery.value == MarkDelivery.ACCEPTED) {
+                delay(1_500L)
+                _markDelivery.compareAndSet(MarkDelivery.ACCEPTED, MarkDelivery.IDLE)
+            }
+        }
+        return true
+    }
+
     override fun clap() = send(Cmd.Clap, requireFreshStatus = true)
     override fun setRecording(on: Boolean) {
         if (!hasFreshStatus() || !recordControlsAllowed()) {
@@ -1244,7 +1337,8 @@ class ProtocolDeviceRepository(
         lastSeenMs.value = System.currentTimeMillis()
         // STATUS, POINT и LOG идут потоком — в журнал пишем не каждый, иначе он забьётся
         val noisy = msg is PointMsg || msg is LogMsg || (msg is StatusMsg && msg.seq % 10 != 0)
-        if (!noisy) addLog(LogEntry(System.currentTimeMillis(), false, msgName(msg), p.data.size, p.data.toHex()))
+        if (!noisy) addLog(LogEntry(System.currentTimeMillis(), false, msgName(msg), p.data.size,
+            if (msg is MarkMsg) "Скрыто" else p.data.toHex()))
 
         when (msg) {
             is HikeStateMsg -> {
@@ -1344,6 +1438,10 @@ class ProtocolDeviceRepository(
                 }
             }
             is AckMsg -> {
+                if (msg.cmd == Proto.CMD_MARK) {
+                    markReply?.complete(msg.result)
+                    return
+                }
                 settingReply?.let { (code,reply) -> if (code==msg.cmd) reply.complete(msg.result) }
                 if (msg.result != Proto.ACK_OK && msg.cmd!=Proto.CMD_GET_HIKE_END && !(msg.cmd==Proto.CMD_ACHIEVEMENT && msg.result==Proto.ACK_BUSY)) {
                 hikeReply?.let { (code, _, reply) -> if (code == msg.cmd) reply.complete(msg.result) }

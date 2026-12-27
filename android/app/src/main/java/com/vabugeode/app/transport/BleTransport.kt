@@ -365,6 +365,13 @@ class BleTransport(
 
     override suspend fun send(data: ByteArray): Boolean = sendCommand(data, null)
 
+    override suspend fun sendMark(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+        val g = gatt ?: return false
+        val c = cmdChar ?: return false
+        // Pairing waits and retries in sendCommand could create a second mark or mark the wrong place.
+        return write(g, c, data, submitted, allowed) == BluetoothGatt.GATT_SUCCESS
+    }
+
     override suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
         sendCommand(data, submitted)
 
@@ -412,7 +419,9 @@ class BleTransport(
 
     private suspend fun write(
         g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray, submitted: (() -> Unit)?,
+        allowed: () -> Boolean = { true },
     ): Int = op(g, Operation.WRITE, c) {
+        if (!allowed()) return@op false
         val accepted = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
         } else {

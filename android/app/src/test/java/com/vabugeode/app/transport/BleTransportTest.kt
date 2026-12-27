@@ -230,6 +230,31 @@ class BleTransportTest {
         assertFalse(t.send(byteArrayOf(3)))
     }
 
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun markRechecksInsideGattQueueAndNeverRetriesAnAcceptedWrite() = runTest {
+        val (t, g, _, cb, command, descriptors) = startSubscriptions()
+        descriptors.forEach { cb.onDescriptorWrite(g, it, 0); runCurrent() }
+        val first = async { t.send(byteArrayOf(1)) }
+        var allowed = true
+        var submissions = 0
+        val queued = async { t.sendMark(byteArrayOf(2), { allowed }) { submissions++ } }
+        runCurrent()
+        allowed = false
+        cb.onCharacteristicWrite(g, command, 0)
+        runCurrent()
+        assertTrue(first.await())
+        assertFalse(queued.await())
+        assertEquals(0, submissions)
+        val mark = async { t.sendMark(byteArrayOf(3), { true }) { submissions++ } }
+        runCurrent()
+        cb.onCharacteristicWrite(g, command, BluetoothGatt.GATT_FAILURE)
+        advanceTimeBy(1_000)
+        assertTrue(mark.isCompleted)
+        assertFalse(mark.await())
+        assertEquals(1, submissions)
+        t.close()
+    }
+
     @Test fun overflowingReceiverClosesTransferInsteadOfSilentlyDroppingAnEvent() = runTest {
         enableBluetooth()
         val t = BleTransport(RuntimeEnvironment.getApplication(), backgroundScope, "AA:BB:CC:DD:EE:02", "test")

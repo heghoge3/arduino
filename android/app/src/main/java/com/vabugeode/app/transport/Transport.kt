@@ -33,6 +33,12 @@ interface Transport {
     /** Запись в характеристику Command. false — не отправлено (нет связи). */
     suspend fun send(data: ByteArray): Boolean
 
+    /** MARK has no request ID. Check again at the actual write and never retry it. */
+    suspend fun sendMark(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+        if (!allowed()) return false
+        return send(data).also { if (it) submitted() }
+    }
+
     /** Receipt can be lost after a destructive write has been accepted by the transport. */
     suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
         send(data).also { if (it) submitted() }

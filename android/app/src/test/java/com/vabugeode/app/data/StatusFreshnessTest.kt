@@ -63,6 +63,9 @@ class StatusFreshnessTest {
         val g = Gadget()
         val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
         runCurrent(); r.connect(); runCurrent(); g.packet("status"); runCurrent()
+        r.addMark(MarkType.TEXT, "без номера похода"); runCurrent()
+        assertTrue(g.controls().isEmpty())
+        g.packet("info"); runCurrent(); g.packet("status"); runCurrent()
         r.addMark(MarkType.TEXT, "я".repeat(29) + "!🌲")
         r.addMark(MarkType.TEXT, "🌲".take(1))
         val valid = "я".repeat(28) + "🌲"
