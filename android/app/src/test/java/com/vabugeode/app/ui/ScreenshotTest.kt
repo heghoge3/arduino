@@ -822,6 +822,17 @@ class ScreenshotTest {
         compose.onNodeWithText("GPS и запись").assertIsDisplayed()
         compose.onNodeWithText("Перед выходом").assertIsDisplayed()
         capture("settings-results")
+        input.performTextReplacement("ghjibdrf")
+        compose.mainClock.advanceTimeBy(300)
+        input.performImeAction()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("ghjibdrf").assertIsDisplayed()
+        compose.onNodeWithText("Искать «прошивка»").assertIsDisplayed()
+        capture("settings-layout")
+        compose.onNodeWithText("Искать «прошивка»").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("прошивка").assertIsDisplayed()
+        compose.onNodeWithText("Прошивка прибора").assertIsDisplayed()
     }
 
     @Test

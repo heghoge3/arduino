@@ -88,8 +88,33 @@ internal fun matchingSettings(source: Source, query: String): List<SettingsPage>
     }
 }
 
+// A physical keyboard can still be in the other layout. Offer only known
+// vocabulary in the current source, never an arbitrary decoded suggestion.
+internal fun layoutSuggestion(source: Source, query: String): String? {
+    val text = query.trim().lowercase()
+    if (text.length !in 3..42) return null
+    val latin = "qwertyuiop[]asdfghjkl;'zxcvbnm,."
+    val russian = "йцукенгшщзхъфывапролджэячсмитьбю"
+    val (from, to) = if (text.any { it in 'а'..'я' }) russian to latin else latin to russian
+    val converted = buildString {
+        for (letter in text) {
+            if (letter == ' ') append(letter)
+            else append(to.getOrNull(from.indexOf(letter)) ?: return null)
+        }
+    }.searchKey()
+    val words = converted.split(' ')
+    if (words.none { it.length >= 3 && it !in filler }) return null
+    return converted.takeIf {
+        matchingSettings(source, it).any { page ->
+            val tokens = page.index().split(' ')
+            words.all { word -> word in filler || word in tokens }
+        }
+    }
+}
+
 // Only suggest a single explicit correction. Never open a guessed page on the keyboard action.
 internal fun settingsCorrection(source: Source, query: String): String? {
+    layoutSuggestion(source, query)?.let { return it }
     val word = query.searchKey()
     if (word.length !in 5..32 || ' ' in word) return null
     fun oneEdit(candidate: String): Boolean {

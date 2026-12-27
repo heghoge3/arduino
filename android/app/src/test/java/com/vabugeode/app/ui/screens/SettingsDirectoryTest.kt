@@ -40,6 +40,18 @@ class SettingsDirectoryTest {
         assertNull(settingsCorrection(Source.GADGET, "два слова"))
     }
 
+    @Test fun wrongLayoutIsAnExplicitSuggestionFromKnownWordsOnly() {
+        assertEquals("прошивка", settingsCorrection(Source.GADGET, "GHJIBDRF"))
+        assertEquals("как обновить прошивку", settingsCorrection(Source.GADGET, "rfr j,yjdbnm ghjibdre"))
+        assertEquals("gps", settingsCorrection(Source.GADGET, "пзы"))
+        assertEquals("bluetooth", settingsCorrection(Source.GADGET, "идгуещщер"))
+        assertNull(layoutSuggestion(Source.EMULATOR, "ghjibdrf"))
+        assertNull(layoutSuggestion(Source.GADGET, "ghjibdrф"))
+        assertNull(layoutSuggestion(Source.GADGET, "xqvdt"))
+        assertNull(layoutSuggestion(Source.GADGET, "rfr"))
+        assertTrue(matchingSettings(Source.GADGET, "ghjibdrf").isEmpty())
+    }
+
     @Test fun statesDoNotPromiseACopyOrMapUntilItExists() {
         val none = OfflineMap.State.None
         val ready = OfflineMap.State.Ready(200, OfflineMap.Format.PMTILES_VECTOR)
