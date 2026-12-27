@@ -165,7 +165,7 @@ void data_pages_return_to_their_section() {
   for (auto group : {Page::Weather,Page::Path,Page::Gps,Page::Checks}) {
     hike::Menu m;
     m.page=group;
-    const unsigned count=group==Page::Checks ? 4 : group==Page::Gps ? 2 : 3;
+    const unsigned count=group==Page::Checks ? 4 : 3;
     for (unsigned i=0;i<count;++i) {
       const Page next=m.next();
       TEST_ASSERT_EQUAL(Button::NONE,m.input(Button::B_SHORT,hike::ACTIVE));

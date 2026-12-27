@@ -6,6 +6,7 @@
 #include <initializer_list>
 #include "app.h"
 #include "clock.h"
+#include "coordinate_dms.h"
 #include "config.h"
 #include "gps.h"
 #include "hike_menu.h"
@@ -35,6 +36,7 @@ inline const char* label(Page p) {
     case Page::Sunset: return "Закат";
     case Page::Gps: return "GPS";
     case Page::Coordinates: return "Координаты";
+    case Page::DegreePosition: return "Градусы";
     case Page::Battery: return "Питание";
     case Page::Phone: return "Телефон";
     case Page::Checks: return "Проверка";
@@ -369,6 +371,27 @@ inline void satellites(U8G2& d, bool coordinates) {
   right(d,43,b);
 }
 
+inline void degreePosition(U8G2& d) {
+  head(d,"ГРАДУСЫ",gpsState());
+  coordinate::Dms lat{}, lon{};
+  normal(d);
+  if (!freshGps() || !coordinate::split(N.lat,true,lat) || !coordinate::split(N.lon,false,lon)) {
+    center(d,34,"Нет свежей точки");
+    return;
+  }
+  auto row=[&](int y,const coordinate::Dms& value) {
+    char text[24];
+    snprintf(text,sizeof(text),"%c  %3u",value.hemisphere,value.degrees);
+    d.drawStr(10,y,text);
+    // Avoid a dependency on the Cyrillic font's coverage of degree symbols.
+    d.drawCircle(49,y-8,2);
+    snprintf(text,sizeof(text),"%02u' %02u.%u\"",value.minutes,value.seconds,value.tenths);
+    d.drawStr(56,y,text);
+  };
+  row(27,lat);
+  row(43,lon);
+}
+
 inline void batteryPage(U8G2& d) {
   head(d,"ПИТАНИЕ",measurementsPaused() ? "Пауза" : nullptr);
   if (!N.pwr.batteryKnown()) {
@@ -465,6 +488,7 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
     case Page::Weather: weather(d); break;
     case Page::Altitude: altitude(d); break;
     case Page::Sunset: sunset(d); break;
+    case Page::DegreePosition: degreePosition(d); break;
     case Page::Gps: case Page::Coordinates: satellites(d,m.page==Page::Coordinates); break;
     case Page::Battery: batteryPage(d); break;
     case Page::Phone:
