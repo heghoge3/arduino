@@ -209,6 +209,9 @@ internal fun HikesScreen(
                 Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Мои походы", Modifier.weight(1f).padding(start = 4.dp).semantics { heading() },
                         style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                    if (!searchOpen && list.isNotEmpty()) {
+                        ArchiveTotalsButton(list, { it.title() }) { onOpenHike(it.id()) }
+                    }
                     if (list.isNotEmpty() || searchOpen) {
                         IconButton(
                             onClick = {
