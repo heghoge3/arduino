@@ -1,0 +1,855 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#0b1016">
+<title>Полимер V2 · Звуки прибора</title>
+<style>
+:root{color-scheme:dark;--bg:#0b1016;--panel:#121a23;--line:#283441;--muted:#9baebe;--ink:#edf4fb;--accent:#ff934e;--ice:#a6d9f8;--mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif}
+button,input,select{font:inherit;color:inherit;accent-color:var(--accent)}
+button,select{cursor:pointer}
+button{display:inline-flex;align-items:center;justify-content:center;gap:8px;padding:0;border:0;background:none;border-radius:9px;transition:background .15s,border-color .15s,color .15s;touch-action:manipulation}
+button:hover{color:white;background:#263545}
+button:active{transform:translateY(1px)}
+button:disabled{cursor:default;opacity:.5;transform:none}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid var(--ice);outline-offset:3px}
+a{color:var(--ice)}
+h1,h2,h3,p{margin:0}
+svg{display:block;flex-shrink:0}
+.i{width:18px;height:18px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+[hidden]{display:none!important}
+.mono{font:12px/1.35 var(--mono);letter-spacing:.04em}
+.label{font:600 11px/1.4 var(--mono);letter-spacing:.13em;text-transform:uppercase;color:var(--muted)}
+.wrap{max-width:1190px;padding:0 34px;margin:auto}
+header{border-bottom:1px solid #24303a;background:#0c1118}
+header .wrap,.row,.spread,.tools,.brand,.level,.badge,.playerLine,.time,.actions{display:flex;align-items:center}
+.spread,header .wrap{justify-content:space-between}
+header .wrap{height:76px}
+.brand{gap:14px;color:#deecf7}
+.brand svg{width:157px}
+.badge{color:#a7bece;border:1px solid #344352;border-radius:5px;padding:3px 7px}
+.tools{gap:18px}
+.level{gap:9px;color:#b0c7d8}
+.level button{padding:7px}
+.level b{width:35px;text-align:right;font-size:12px;font-weight:400}
+input[type=range]{width:108px;cursor:pointer;appearance:none;background:transparent;height:28px;margin:0}
+input[type=range]::-webkit-slider-runnable-track{height:4px;border-radius:6px;background:linear-gradient(to right,var(--accent) var(--value,22%),#32404e var(--value,22%))}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:13px;height:13px;border-radius:50%;background:var(--accent);margin-top:-4.5px}
+input[type=range]::-moz-range-track{height:4px;border-radius:5px;background:#32404e}
+input[type=range]::-moz-range-progress{height:4px;background:var(--accent)}
+input[type=range]::-moz-range-thumb{width:13px;height:13px;border:0;border-radius:50%;background:var(--accent)}
+.btn{padding:0 15px;min-height:41px;border:1px solid #344351;background:#15202b;font-weight:550;font-size:14px}
+.btn:hover{background:#1e2c3a;border-color:#536678}
+.primary{background:var(--accent);color:#24150d;border-color:var(--accent)}
+.primary:hover{background:#ffac72;color:#24150d;border-color:#ffac72}
+#stop{color:#bdd0de;background:none}
+#stop:not(:disabled){border-color:var(--accent);color:var(--accent)}
+#stop .i{width:14px}
+.intro{padding:34px 0 27px;gap:12px}
+h1{font-size:clamp(30px,3.2vw,43px);font-weight:630;line-height:1.15;letter-spacing:-.04em}
+.intro p{color:#a8baca;margin-top:10px;font-size:16px}
+.intro .btn{min-height:46px;gap:10px;padding:0 20px;white-space:nowrap}
+.column{display:grid;grid-template-columns:minmax(338px,.91fr) minmax(515px,1.45fr);gap:26px;align-items:start}
+.panel{border:1px solid var(--line);border-radius:19px;background:var(--panel);overflow:hidden}
+.instrument{position:relative;background:radial-gradient(ellipse at 56% 49%,#203548 0%,#101c28 49%,#101820 80%);isolation:isolate}
+.topo{position:absolute;inset:0;width:100%;height:100%;z-index:-1;opacity:.67}
+.machineHead{padding:15px 20px 0;gap:5px}
+.machineHead .label{color:#bfd1df;display:flex;gap:9px;align-items:center}
+.light{width:6px;height:6px;border-radius:50%;background:#8cddbd;box-shadow:0 0 9px #6bdbac66}
+.link{color:#a6c4d8;font-size:13px;min-height:32px;padding:0 5px}
+.link .i{width:16px}
+.rig{height:319px;max-width:430px;margin:0 auto;position:relative;isolation:isolate}
+.rig:before{content:"";position:absolute;bottom:0;left:25%;right:12%;height:34px;background:#020508;filter:blur(13px);border-radius:50%;opacity:.76}
+.device{position:absolute;width:202px;height:310px;left:calc(54% - 101px);top:0;filter:drop-shadow(8px 15px 15px #0006);pointer-events:none}
+#case{width:100%;height:100%}
+.display{width:131px;height:66px;position:absolute;left:42px;top:72px;border-radius:2px;background:#080f15;overflow:hidden}
+#lcd{display:block;width:100%;height:100%;image-rendering:pixelated}
+.display:after{content:"";pointer-events:none;position:absolute;inset:0;background:linear-gradient(147deg,#caf3fe18,transparent 46%),repeating-linear-gradient(transparent 0 2px,#0002 2px 3px);box-shadow:inset 1px 3px 5px #0009}
+.key{position:absolute;height:49px;width:102px;left:calc(54% - 184px);justify-content:flex-end;gap:8px;font-size:12px;font-weight:550;color:#d0dfeb;user-select:none;-webkit-user-select:none;touch-action:none;-webkit-touch-callout:none;border-radius:100px}
+.key span{display:flex;align-items:center;justify-content:center;gap:5px;min-height:33px;border:1px solid #4a6071;border-radius:7px;background:#172430;min-width:57px;padding:3px 9px;box-shadow:0 4px 6px #0002;color:#d8e6f0}
+.key .i{width:13px}
+.key{box-sizing:content-box;padding-right:18px}
+.legend #toKit{color:var(--accent);padding:0}
+#repeatKey{margin-top:11px;color:var(--ice)}
+.key i{width:25px;height:1px;background:#8699a9;margin-right:7px}
+.key.upper{top:64px}.key.lower{top:114px}
+.key:hover,.key:active{background:none}
+.key.down span,.key:hover span{border-color:var(--accent);color:var(--accent)}
+.key.down span{background:linear-gradient(90deg,#68361b var(--fill,0%),#172430 var(--fill,0%))}
+#case.up .capA,#case.down .capB{transform:translateX(3px)}
+.rigHelp{position:absolute;right:11px;bottom:7px;gap:5px}
+.sq{width:36px;height:36px;color:#bdd2e0;border:1px solid #344454;background:#14202c;border-radius:10px}
+.keyHint{font-size:13px;text-align:center;color:#c2d2df;padding:7px 10px 14px}
+.keyHint b{font:600 12px var(--mono);color:var(--accent)}
+.modeLine{padding:12px 19px;gap:6px;border-top:1px solid #2b3948;background:#111b26df;color:var(--muted);font-size:13px}
+select{background:#172431;border:1px solid #344553;border-radius:7px;padding:7px 10px;max-width:100%}
+.modes{display:flex;gap:2px;background:#0d141d;border-radius:9px;padding:3px;border:1px solid #293643}
+.modes button{padding:7px 11px;border-radius:6px;color:#a4b7c8;font-size:13px}
+.modes button[aria-pressed=true]{background:#293b4c;color:white}
+.player{margin-top:15px;padding:19px 21px 17px;background:linear-gradient(120deg,#141f2a,#111a23)}
+.player .label{color:var(--accent);font-size:11px}
+.playerLine{gap:12px}
+.player h2{font-size:19px;font-weight:600;letter-spacing:-.02em;padding-top:3px}
+.playBig{border-radius:50%;background:var(--accent);color:#271609;width:45px;height:45px;flex-shrink:0}
+.playBig:hover{background:#ffb07c;color:#271609}
+.playBig .i{width:21px;height:21px}
+.time{gap:8px;margin-left:auto;color:#bdcfdf;font:12px var(--mono);white-space:nowrap}
+#score{position:relative;height:56px;margin:12px 0 4px;color:var(--accent);overflow:hidden}
+#score svg{width:100%;height:100%}
+#cursor{position:absolute;width:2px;background:#fff2d3;height:100%;top:0;left:0;box-shadow:0 0 9px #ff9138}
+#freq{font:12px var(--mono);color:#a2b9c9;letter-spacing:-.01em}
+#detail{margin-top:10px;color:#c2d0dc;font-size:14px;min-height:40px}
+.playerFoot{gap:5px;flex-wrap:wrap}
+.playerFoot .link{color:var(--accent);padding:0;font-size:13px}
+.library{background:#111922;padding:7px 20px 16px}
+.tabs{display:flex;gap:22px;border-bottom:1px solid var(--line);margin:0 1px 8px}
+.tabs button{position:relative;border-radius:0;height:55px;color:#9fb2c3;font-size:16px;font-weight:550;gap:7px}
+.tabs .i{width:17px;height:17px}
+.tabs button[aria-pressed=true]{color:var(--accent)}
+.tabs button[aria-pressed=true]:after{content:"";position:absolute;height:3px;inset:auto 0 -1px;background:var(--accent);border-radius:3px}
+.tabs button:hover{color:white;background:none}
+.matrix{display:grid;align-items:center;grid-template-columns:minmax(155px,2fr) repeat(4,minmax(59px,1fr));gap:8px}
+.colNames{height:54px;color:#adbfce;font-size:13px;text-align:center}
+.colNames span:first-child{text-align:left}
+.colNames .link{justify-content:start;padding:0;font-size:13px}
+.colNames .tag{display:block;color:#93a9b9;font:10px/1.2 var(--mono)}
+.event{position:relative;min-height:79px;padding:11px 0;border-top:1px solid #22303e}
+.event.selected:before{content:"";position:absolute;left:-20px;top:26%;bottom:26%;background:var(--accent);width:3px;border-radius:0 3px 3px 0}
+.name{display:flex;flex-direction:column;align-items:flex-start;text-align:left;padding-right:3px;gap:2px;line-height:1.35;color:#e2edf5}
+.name strong{font-weight:550;font-size:15px;letter-spacing:-.01em}
+.name small{color:#9eb4c5;font-size:12px}
+.selected .name strong{color:var(--accent)}
+.sample{min-width:0;position:relative;height:46px;border:1px solid #30404f;gap:7px;background:#192532;color:#acceea;border-radius:10px}
+.sample .i{width:13px;height:13px}
+.sample[data-pack="3"]{background:#141e28;color:#96adc2;border-color:#2a3844}
+.sample.empty{background:transparent;border:1px dashed #30404f;color:#8095a8}
+.sample.empty .i{width:17px;height:17px}
+.sample:hover{background:#213446;border-color:#61869e;color:#d6ecff}
+.sample[aria-pressed=true]{background:#36251e;border:1px solid #b76230;color:#ff9c59}
+.sample[aria-pressed=true]:after{content:"";width:5px;height:5px;border-radius:50%;background:var(--accent);position:absolute;right:5px;top:5px}
+.sample.playing{box-shadow:0 0 0 2px #ff924d6e;color:#fff5e9;background:#773c1e}
+.mini{width:48%;max-width:49px;height:25px}
+.legend{display:flex;gap:14px;align-items:center;flex-wrap:wrap;justify-content:space-between;padding:12px 0 0;border-top:1px solid var(--line);font-size:13px;color:var(--muted)}
+.legend div{gap:8px}
+.dot{display:inline-block;width:6px;height:6px;border-radius:100%;background:var(--accent)}
+.boxInfo{font-size:14px;color:#a9bdce;padding:17px 6px 0;line-height:1.55}
+.boxInfo b{font-weight:550;color:#ddedf9}
+#flash{position:fixed;z-index:5;bottom:18px;left:50%;transform:translateX(-50%);background:#203242;color:#f6f8fc;padding:10px 18px;border:1px solid #53697b;box-shadow:0 4px 22px #020508a0;border-radius:11px;width:max-content;max-width:92%;font-size:14px;pointer-events:none}
+footer{margin:23px 0 30px;border-top:1px solid var(--line);padding-top:17px;display:flex;justify-content:space-between;gap:20px;color:#91a8bb;font-size:13px}
+dialog{background:#111c27;color:var(--ink);border:1px solid #334758;border-radius:18px;padding:0;width:min(92%,615px);max-height:88dvh;box-shadow:0 20px 80px #0009}
+dialog::backdrop{background:#040910c9;backdrop-filter:blur(4px)}
+dialog .spread:first-child{position:sticky;top:0;z-index:2;background:#111c27;padding:16px 21px;border-bottom:1px solid var(--line)}
+dialog h2{font-size:21px}
+.content{padding:18px 22px 24px;font-size:14px;color:#c0d2e1;line-height:1.55}
+.content h3{font-size:16px;color:#f3f8fb;margin:17px 0 4px}
+.content h3:first-child{margin-top:0}
+.content p+p{margin-top:9px}
+.content b{color:#eef6ff}
+.content a{display:inline-block;margin:10px 15px 0 0}
+.content .actions{margin-top:14px;gap:8px;flex-wrap:wrap}
+.content .actions button{min-height:40px}
+#choices .spread{font-size:14px;padding:5px 0;color:#d9eaf4;gap:5px;border-bottom:1px solid var(--line)}
+#choices select{font-size:14px;max-width:45%;padding:7px 4px}
+#summary{font-size:13px;color:var(--muted);margin-top:14px}
+textarea{width:100%;height:160px;margin-top:12px;resize:vertical}
+@media(min-width:1000px){.rig{height:332px}.device{top:6px}.key.upper{top:70px}.key.lower{top:120px}}
+@media(max-width:1070px){.wrap{padding:0 21px}.column{gap:18px;grid-template-columns:minmax(310px,.9fr) minmax(492px,1.4fr)}.matrix{gap:5px}.library{padding-left:15px;padding-right:15px}.event.selected:before{left:-15px}.tabs{justify-content:space-between;gap:4px}.tabs button{font-size:15px}.key{left:calc(54% - 171px);width:89px}.key i{width:13px}.modeLine{padding:12px}.modes button{padding:7px 8px}.sample{gap:4px}.player{padding:16px}}
+@media(max-width:870px){
+.wrap{max-width:710px}.column{display:flex;flex-direction:column;gap:19px}.column>div{width:100%}
+.collection{order:-1}.intro{padding:26px 0 19px}.intro p{font-size:15px}.brand svg{width:130px}.tools{gap:10px}.level{gap:4px}
+header .wrap{height:66px}.player{margin-top:13px}.boxInfo{padding-top:12px}.rig{max-width:410px}.event{min-height:72px}
+}
+@media(max-width:620px){
+.wrap{padding:0 14px}header .wrap{height:58px;padding:0 13px}.brand svg{width:111px}.badge,.level b,.tools .btn span,.tabs .i{display:none}
+.tools{gap:7px}.tools .btn{min-height:36px;min-width:38px;padding:0 9px}.level button{padding:6px}input[type=range]{width:68px}
+.intro{display:grid;grid-template-columns:auto auto;gap:8px;padding:19px 0 14px}.intro>div{display:contents}h1{font-size:clamp(23px,6vw,30px);grid-column:1;white-space:nowrap}.intro p{font-size:14px;grid-row:2;grid-column:1/-1;margin-top:1px}.intro .btn{grid-row:1;grid-column:2;justify-self:end;font-size:13px;padding:0 11px;min-height:37px;gap:6px}.intro .btn svg{width:14px}
+.library{padding:0 12px 11px}.tabs{gap:3px;margin-bottom:3px}.tabs button{height:47px;font-size:14px}.panel{border-radius:15px}
+.matrix{grid-template-columns:repeat(4,1fr);gap:6px}.name{grid-column:1/-1;flex-direction:row;gap:7px;align-items:baseline;justify-content:space-between}
+.name strong{font-size:14px}.name small{font-size:12px;text-align:right}.event{padding:9px 0 10px}.event.selected:before{left:-12px;top:11px;bottom:auto;height:15px}
+.colNames{height:39px;font-size:13px}.colNames .link,.colNames .tag{display:none}.sample{height:42px;border-radius:8px}
+.legend{font-size:12px;gap:5px;padding-top:7px}.legend .link{font-size:12px}.boxInfo{font-size:13px;padding:10px 3px 0}.machineHead{padding:11px 12px 0}
+.rig{margin-top:2px}.keyHint{font-size:12px}.modeLine{font-size:12px}.rigHelp{flex-direction:column;right:8px;bottom:12px}.key{left:calc(54% - 164px);width:82px}.key span{padding:3px 6px}.key i{width:10px;margin-right:5px}.key{gap:4px}.keyHint b{font-size:11px}
+.player h2{font-size:17px}.playerLine{gap:9px}.player .time{font-size:11px}#freq{font-size:11px}#detail{font-size:13px}footer{flex-direction:column;gap:5px;font-size:12px}.content{padding:15px}.content .btn{font-size:13px;padding:0 12px}.content .actions{gap:6px}
+header{position:sticky;top:0;z-index:4}.column{gap:13px}
+}
+@media(max-width:370px){.wrap{padding:0 9px}.brand svg{width:95px}.level input{width:54px}.tabs button{font-size:12px}.library{padding:0 8px 9px}.event.selected:before{left:-8px}.intro .btn{font-size:12px;padding:0 8px}.name small{font-size:11px}.key{left:calc(54% - 156px);width:74px}.key span{min-width:46px}.key i{width:4px}.rigHelp{right:4px}.machineHead .label{font-size:10px}.player{padding:13px}.machineHead .link{font-size:12px}.modes button{font-size:12px;padding:7px}.modeLine{padding:10px}.player .playBig{width:39px;height:39px}.player h2{font-size:16px}}
+.mobileJump{display:none}
+@media(min-width:871px) and (max-width:1087px){.rigHelp{flex-direction:column;right:6px;bottom:12px}}
+@media(max-width:870px){
+ .mobileJump{display:inline;color:var(--ice);white-space:nowrap;padding:4px}
+ #sim{scroll-margin-top:70px}
+}
+@media(max-width:620px){.extra{display:none}.intro p{display:flex;align-items:center;gap:3px;justify-content:space-between;flex-wrap:wrap;font-size:13px}}
+@media(max-width:370px){.rigHelp{right:4px;bottom:5px}.rigHelp .sq{height:33px;width:33px}.device{left:calc(54% - 101px)}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0" style="position:absolute" aria-hidden="true">
+<defs>
+<symbol id="logo" viewBox="0 0 157 21">
+ <path fill="currentColor" fill-rule="evenodd" d="M0 20V1H19V20H15V5H4V20Z M44 20V16H47V1H64V20H60V5H51V17H49V20Z M68 1H72V13L83 1H87V20H83V8L72 20H68Z M91 20V1H95L101 8L107 1H111V20H107V8L101 15L95 8V20Z M115 1H134V5H119V9H132V12H119V16H134V20H115Z M138 20V1H154L157 4V11L154 14H142V20ZM142 5V10H153V5Z"/>
+ <path fill="var(--letter,#ff883b)" fill-rule="evenodd" d="M22 4L25 1H39L42 4V17L39 20H25L22 17ZM26 5V16H38V5ZM28 9H31V12H28ZM33 9H36V12H33Z"/>
+</symbol>
+<symbol id="ic-play" viewBox="0 0 24 24"><path d="M6 4L20 12 6 20Z" fill="currentColor"/></symbol>
+<symbol id="ic-stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2" fill="currentColor"/></symbol>
+<symbol id="ic-volume" viewBox="0 0 24 24"><path d="M3 9H7L12 5V19L7 15H3ZM16 9Q19 12 16 15M19 6Q25 12 19 18"/></symbol>
+<symbol id="ic-mute" viewBox="0 0 24 24"><path d="M3 9H7L12 5V19L7 15H3ZM16 10L21 15M16 15L21 10"/></symbol>
+<symbol id="ic-sliders" viewBox="0 0 24 24"><path d="M3 6H8M13 6H21M3 12H14M19 12H21M3 18H5M10 18H21"/><circle cx="10.5" cy="6" r="2.2"/><circle cx="16.5" cy="12" r="2.2"/><circle cx="7.5" cy="18" r="2.2"/></symbol>
+<symbol id="ic-help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9 9C9 5 16 5 15 9C15 11 12 11 12 13M12 17V16.7"/></symbol>
+<symbol id="ic-close" viewBox="0 0 24 24"><path d="M5 5L19 19M5 19L19 5"/></symbol>
+<symbol id="ic-sleep" viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3A9 9 0 1 0 20 14Z"/></symbol>
+<symbol id="ic-reset" viewBox="0 0 24 24"><path d="M4 4V10H10M4 10A8.5 8.5 0 1 1 5 17"/></symbol>
+<symbol id="ic-trek" viewBox="0 0 24 24"><path d="M2 19L10 4L15 13L18 8L23 19ZM7 10L10 12L13 10"/></symbol>
+<symbol id="ic-keys" viewBox="0 0 24 24"><rect x="4" y="2.5" width="16" height="19" rx="4"/><path d="M9 9L12 6L15 9M9 15L12 18L15 15"/></symbol>
+<symbol id="ic-signal" viewBox="0 0 24 24"><path d="M5 5Q-1 12 5 19M8 8Q4 12 8 16M19 5Q25 12 19 19M16 8Q20 12 16 16"/><circle cx="12" cy="12" r="1.8"/></symbol>
+<symbol id="ic-alert" viewBox="0 0 24 24"><path d="M10.5 4Q12 1 13.5 4L22 18Q23 21 20 21H4Q1 21 2 18ZM12 9V13M12 17V16.7"/></symbol>
+<symbol id="ic-up" viewBox="0 0 24 24"><path d="M3 18L12 5L21 18Z" fill="currentColor"/></symbol>
+<symbol id="ic-down" viewBox="0 0 24 24"><path d="M3 6L12 19L21 6Z" fill="currentColor"/></symbol>
+</defs>
+</svg>
+<header><div class="wrap">
+ <div class="brand"><svg viewBox="0 0 157 21" role="img" aria-label="Полимер"><use href="#logo"/></svg><span class="badge mono">V2</span></div>
+ <div class="tools">
+  <div class="level"><button id="mute" title="Выключить звук" aria-label="Выключить звук"></button><input type="range" id="volume" min="0" max="100" value="22" aria-label="Громкость демо"><b class="mono" id="percent">22%</b></div>
+  <button id="stop" class="btn" disabled title="Остановить звук (Esc)" aria-label="Остановить звук"><svg class="i"><use href="#ic-stop"/></svg><span>Стоп</span></button>
+  <button id="custom" class="btn" title="Мой набор" aria-label="Мой набор"><svg class="i"><use href="#ic-sliders"/></svg><span>Мой набор</span></button>
+ </div>
+</div></header>
+<main class="wrap">
+ <div class="spread intro">
+  <div><h1>Звуки прибора</h1><p><span>Нажми, чтобы выбрать звук<span class="extra"> для каждого действия</span>.</span> <a class="mobileJump" href="#sim">К прибору ↓</a></p></div>
+  <button id="trip" class="btn primary" title="Пример похода с выбранными сигналами"><svg class="i"><use href="#ic-play"/></svg>Весь поход</button>
+ </div>
+ <div class="column">
+  <div>
+   <section class="panel instrument" id="sim" aria-label="Модель с двумя кнопками">
+    <svg class="topo" viewBox="0 0 430 470" preserveAspectRatio="xMidYMid slice" aria-hidden="true" id="topo"></svg>
+    <div class="machineHead spread">
+     <span class="label"><i class="light" id="light"></i>Симулятор V2</span>
+     <button class="link" id="manual"><svg class="i"><use href="#ic-help"/></svg>Управление</button>
+    </div>
+    <div class="rig">
+     <div class="device">
+      <svg viewBox="0 0 202 310" id="case" aria-hidden="true">
+       <defs>
+        <linearGradient id="wall" x2=".3" y2="1"><stop stop-color="#ff913e"/><stop offset=".2" stop-color="#d44a0d"/><stop offset=".83" stop-color="#b33809"/><stop offset="1" stop-color="#6f210b"/></linearGradient>
+        <linearGradient id="face" x1=".24" x2=".58" y2="1"><stop stop-color="#ff9343"/><stop offset=".19" stop-color="#ff7420"/><stop offset=".6" stop-color="#f86114"/><stop offset="1" stop-color="#de4a0b"/></linearGradient>
+        <linearGradient id="steel" x2=".05" y2="1"><stop stop-color="#526270"/><stop offset=".15" stop-color="#ddeaf1"/><stop offset=".25" stop-color="#7e8892"/><stop offset=".46" stop-color="#e7f3f8"/><stop offset=".75" stop-color="#75818c"/><stop offset="1" stop-color="#333c49"/></linearGradient>
+        <radialGradient id="screw" cx=".3" cy=".25" r=".75"><stop stop-color="#4c5155"/><stop offset=".6" stop-color="#26272b"/><stop offset="1" stop-color="#090d11"/></radialGradient>
+        <linearGradient id="glass" x2=".2" y2="1"><stop stop-color="#182027"/><stop offset=".045" stop-color="#36444b"/><stop offset=".45" stop-color="#111a21"/><stop offset=".95" stop-color="#202326"/><stop offset="1" stop-color="#03060a"/></linearGradient>
+        <pattern id="grain" width="3" height="2.6" patternUnits="userSpaceOnUse"><path d="M0 .5h3" stroke="#591e02" opacity=".1" stroke-width=".7"/><path d="M0 1.6h3" stroke="#ffd0a2" opacity=".14" stroke-width=".8"/></pattern>
+        <g id="bolt"><circle r="7.3" cy=".7" fill="#ffac72"/><circle r="7" fill="#632911"/><circle r="5.9" fill="url(#screw)"/><path d="M-3.8 0H3.8M0-3.8V3.8" stroke="#090c0f" stroke-width="2" transform="rotate(23)"/></g>
+        <g id="cap"><rect x="4" y="-15" width="11" height="30" rx="4" fill="#6d2007"/><rect y="-12" width="12" height="24" rx="4" fill="url(#steel)"/><ellipse cx="2" rx="2.6" ry="11" fill="url(#steel)" stroke="#5d6163" stroke-width=".7"/></g>
+       </defs>
+       <path d="M84 33L93 13Q95 7 105 7H151Q157 7 161 13L172 33" fill="url(#wall)" stroke="#ff9854"/>
+       <path d="M96 31L104 14Q106 9 112 9H150Q156 9 159 14L169 31" fill="url(#face)" stroke="#ffac6b"/>
+       <path d="M33 27L173 26Q192 26 192 47V277Q191 298 167 300L34 300Q6 299 6 275V53Q6 32 33 27" fill="url(#wall)" stroke="#ff8533" stroke-width=".85"/>
+       <path d="M9 47Q14 28 34 27L176 26Q190 26 195 39L191 54L21 55" fill="#ff8837"/>
+       <g class="capA"><use href="#cap" x="2" y="89"/></g><g class="capB"><use href="#cap" x="2" y="139"/></g>
+       <rect x="16" y="28" width="181" height="270" rx="21" fill="url(#face)" stroke="#ffab63" stroke-width="1.3"/>
+       <rect x="21" y="32" width="172" height="262" rx="17" fill="none" stroke="#ba3b07" stroke-width="1.1"/>
+       <rect x="22" y="33" width="170" height="260" rx="16" fill="url(#grain)" stroke="#ff9f50" stroke-width="1"/>
+       <use href="#bolt" x="34" y="46"/><use href="#bolt" x="180" y="46"/><use href="#bolt" x="34" y="280"/><use href="#bolt" x="180" y="280"/>
+       <rect x="35" y="64" width="145" height="82" rx="5" fill="url(#glass)" stroke="#bb480b" stroke-width="1.5"/>
+       <rect x="40" y="70" width="135" height="70" rx="3" fill="#04090e" stroke="#4b555b" stroke-width="1"/>
+       <g fill="#30251f"><circle cx="43" cy="57" r="2.8"/><circle cx="172" cy="57" r="2.8"/><circle cx="43" cy="153" r="2.8"/><circle cx="172" cy="153" r="2.8"/></g>
+       <path d="M22 80h9L26.5 72Z M22 148h9L26.5 156Z" fill="#482509"/>
+       <svg x="63" y="172" width="89" height="12" viewBox="0 0 157 21" style="color:#391b0b;--letter:#391b0b"><use href="#logo"/></svg>
+      </svg>
+      <div class="display"><canvas id="lcd" width="256" height="128" role="img" aria-label="Экран модели"></canvas></div>
+     </div>
+     <button class="key upper" data-key="up" aria-label="Верхняя кнопка"><span><svg class="i"><use href="#ic-up"/></svg>▲</span><i></i></button>
+     <button class="key lower" data-key="down" aria-label="Нижняя кнопка"><span><svg class="i"><use href="#ic-down"/></svg>▼</span><i></i></button>
+     <div class="actions rigHelp"><button id="sleep" class="sq" title="Погасить экран" aria-label="Погасить экран"><svg class="i"><use href="#ic-sleep"/></svg></button><button class="sq" id="reset" title="Вернуть модель к началу" aria-label="Вернуть модель к началу"><svg class="i"><use href="#ic-reset"/></svg></button></div>
+    </div>
+    <div class="keyHint" id="keyHint" aria-live="polite"></div>
+    <div class="modeLine spread"><span>Режим звука</span><div class="modes" role="group" aria-label="Режим звука в симуляторе и сценарии"><button data-mode="0" aria-pressed="true">Все</button><button data-mode="1" aria-pressed="false">Тревоги</button><button data-mode="2" aria-pressed="false">Тихо</button></div></div>
+   </section>
+   <section class="panel player" aria-label="Выбранный сигнал">
+    <div class="playerLine"><button id="replay" aria-label="Повторить" title="Повторить" class="playBig"><svg class="i"><use href="#ic-play"/></svg></button>
+     <div><div class="label" id="preset"></div><h2 id="chosen"></h2></div><span class="time" id="ms"></span></div>
+    <div id="score" aria-hidden="true"></div>
+    <div class="spread playerFoot"><div id="freq"></div><button id="compare" class="link">Сравнить 3 звука</button></div>
+    <p id="detail" aria-live="polite"></p>
+   </section>
+  </div>
+  <div class="collection">
+   <section class="panel library" aria-label="Выбор сигналов">
+    <div class="tabs" role="group" aria-label="Раздел"></div>
+    <div class="matrix colNames"><button class="link" data-help>Наборы <svg class="i"><use href="#ic-help"/></svg></button><span>Тропа</span><span>Искра</span><span>Пульс</span><span>Сейчас<small class="tag">0.1.52</small></span></div>
+    <div id="rows"></div>
+    <div class="legend"><button id="toKit" class="link"><i class="dot"></i>Мой набор</button><button class="link" data-help>Чем отличаются звуки <svg class="i"><use href="#ic-help"/></svg></button></div>
+   </section>
+   <p class="boxInfo" id="advice"></p><button class="btn" id="repeatKey" hidden><svg class="i"><use href="#ic-play"/></svg>Листание 6 раз подряд</button>
+  </div>
+ </div>
+ <footer><span>Полимер V2 · Прошивка 0.1.52 · Пассивный зуммер</span><span>Браузер передаёт ритм и высоту. Тембр и громкость зависят от корпуса.</span></footer>
+</main>
+<div id="flash" role="status" hidden></div>
+<dialog id="dialog" aria-labelledby="heading">
+ <div class="spread"><h2 id="heading"></h2><button id="close" class="sq" aria-label="Закрыть"><svg class="i"><use href="#ic-close"/></svg></button></div>
+ <div class="content" id="content"></div>
+</dialog>
+<script>
+"use strict";
+const $=s=>document.querySelector(s), $$=s=>[...document.querySelectorAll(s)];
+const icon=id=>'<svg class="i" aria-hidden="true"><use href="#ic-'+id+'"/></svg>';
+const names=['Тропа','Искра','Пульс','Сейчас','Без звука'];
+const keys=['Поход','Кнопки','События','Тревоги'];
+const modes=['Все','Тревоги','Тихо'];
+// Each note is [frequency in Hz, on time in ms, following silence in ms].
+// One voice, like the device's LEDC channel. Zero notes means silence.
+const tones=(...s)=>s.map(([f,d,g=0])=>[f,d,g]);
+const pulse=(...s)=>s.map((d,i)=>[2700,d[0],i===s.length-1?0:d[1]]);
+const same=(n,d,g)=>pulse(...Array.from({length:n},()=>[d,g]));
+const alarm=same(2,500,300);
+const all=[];
+function eventSpec(group,id,title,gesture,note,a,b,c,current=[]){
+ all.push({group,id,title,gesture,note,patterns:[a,b,c,current,[]]});
+}
+eventSpec(0,'start','Старт похода','Держать ▼ 1,5 с','Восходящие тоны после успешного начала записи. На экране подтверждения короткое нажатие остаётся без звука.',
+ tones([1568,55,32],[2093,110]),tones([1568,42,24],[1976,48,24],[2637,105]),pulse([50,45],[145]));
+eventSpec(0,'pause','Пауза','▲ в меню похода','Два коротких тона вниз. Запись приостановлена, поход остаётся открытым.',
+ tones([2093,47,50],[1568,62]),tones([2350,56,40],[1760,38,19],[1480,52]),same(2,62,85));
+eventSpec(0,'resume','Снятие с паузы','▲ в меню похода','Зеркало паузы. Подъём короче, чем при начале нового похода.',
+ tones([1568,42,36],[2093,52]),tones([1480,38,18],[1760,35,24],[2350,61]),pulse([100,42],[36]));
+eventSpec(0,'recover','Возврат после сбоя','Продолжить · ▼ 1,5 с','После подтверждения «Продолжить поход» и восстановления записи с тем же номером. Автовосстановление можно оставить тихим.',
+ tones([1568,42,46],[1568,42,52],[2093,103]),tones([1319,65,32],[1976,44,27],[1760,48,24],[2637,98]),pulse([38,46],[38,75],[150]));
+eventSpec(0,'finish','Финиш','Держать ▼ 1,5 с','Законченная фраза вниз. Звучит только после успешного завершения похода. Выключение ползунком этот сигнал не вызывает.',
+ tones([2637,66,35],[2093,78,42],[1568,155]),tones([3136,48,32],[2637,55,30],[1976,68,38],[2350,60,40],[1568,169]),pulse([174,75],[55,45],[55]));
+eventSpec(1,'next','Листание','Короткое ▼','Самый короткий звук. Один щелчок на смену пункта или страницы. Нажатие для пробуждения остаётся тихим.',
+ tones([1760,22]),tones([2350,16,10],[2794,19]),same(1,22,0));
+eventSpec(1,'open','Открытие','Короткое ▲','При открытии раздела или редактора. Когда действие меняет запись, слышен только результат команды.',
+ tones([2093,40]),tones([1976,26,13],[2637,34]),same(1,52,0));
+eventSpec(1,'back','Назад и отмена','По подсказке экрана','Сдержанный низкий тон при возврате или отмене. В редакторе отмена выполняется удержанием ▼.',
+ tones([1397,48]),tones([1976,26,18],[1480,38]),pulse([22,26],[25]));
+eventSpec(1,'home','Домой','Держать ▲ 1,5 с','Один отклик при возврате на главную. Если уже на главной, повторять его не нужно.',
+ tones([2093,32,22],[1568,72]),tones([2637,33,19],[1976,34,23],[1568,69]),pulse([72,48],[34]));
+eventSpec(1,'zoom','Масштаб трека','На треке · ▼ 1,5 с','Отчётливый двойной щелчок при переходе между ×1, ×2 и ×4. Масштаб виден на экране.',
+ tones([1976,24,26],[2350,25]),tones([1760,22,15],[2350,23,14],[2794,35]),same(2,30,38));
+eventSpec(1,'save','Сохранено','▲ в настройках','После записи нового значения в память. При выходе без изменений подтверждать сохранение звуком не нужно.',
+ tones([1760,36,26],[2637,63]),tones([2093,32,18],[2637,38,22],[3136,54]),pulse([38,30],[82]));
+eventSpec(2,'gps','GPS найден','Первая позиция','Короткий подъём при первой принятой позиции. GPS на привале может отключаться штатно, каждый возврат сигнала озвучивать не стоит.',
+ tones([2350,47,45],[3136,65]),tones([1760,32,35],[2637,49,28],[3136,72]),same(2,47,52),same(2,60,80));
+eventSpec(2,'pair','Сопряжение','Телефон · ▼ 1,5 с','Окно для добавления телефона открылось. Этот звук ещё не означает, что телефон подключён.',
+ tones([1976,112,57],[1480,44]),tones([1760,46,23],[2350,48,32],[1760,85]),pulse([120,100],[42]),same(2,60,100));
+eventSpec(2,'cal','Компас готов','Калибровка сохранена','После успешной записи калибровки. Во время вращения прибора сигналов нет.',
+ tones([1568,37,44],[2350,89]),tones([1319,54,28],[1976,50,47],[2637,90]),pulse([55,115],[55,35],[105]));
+eventSpec(2,'award','Достижение','По команде телефона','Редкое поощрение во время записи. Сохраняем ограничение прошивки по частоте и не прерываем тревогу.',
+ tones([1568,52,38],[1976,67,35],[2350,97]),tones([1568,47,25],[1976,45,20],[2350,59,55],[3136,114]),pulse([38,54],[66,52],[113]),tones([1568,60,60],[1976,80,60],[2350,120]));
+eventSpec(2,'find','Найти прибор','Из приложения','Поиск слышен даже в режиме «Тихо». Для остановки демо нажми «Стоп».',
+ tones(...Array.from({length:5},(_,i)=>[[2093,127,96],[2700,210,i===4?0:433]]).flat()),
+ tones(...Array.from({length:5},(_,i)=>[[2350,86,65],[3136,97,74],[2350,120,i===4?0:390]]).flat()),
+ same(9,180,275),same(10,200,300));
+eventSpec(3,'fail','Не сохранено','Команда не прошла','Короткое сообщение об отказе. Проверь статус на экране. При ошибке карты вместо него должен прозвучать сигнал SD.',
+ tones([1976,73,40],[1319,177]),tones([2350,49,38],[1480,56,37],[1319,160]),pulse([56,66],[214]));
+eventSpec(3,'sd','Ошибка карты SD','Сбой записи данных','Главный приоритет. Две группы по три импульса. Предлагаю добавить его в режимы «Все» и «Тревоги» и не давать другим звукам прерывать его.',
+ tones([2700,85,62],[2700,85,62],[2700,85,246],[2093,85,62],[2093,85,62],[2093,135]),
+ tones([3136,96,54],[2350,94,54],[3136,94,237],[3136,96,54],[2350,94,54],[3136,144]),
+ pulse([95,70],[95,70],[95,240],[95,70],[95,70],[144]));
+eventSpec(3,'low','Низкий заряд','Ниже 15%','Два протяжных сигнала. Порог указан для стандартной настройки. В 0.1.52 низкий и критический заряд звучат одинаково.',
+ tones([1976,237,160],[1568,293]),tones([2350,192,87],[1976,157,93],[1568,245]),same(2,270,210),alarm);
+eventSpec(3,'critical','Критический заряд','Ниже 5%','Три долгих сигнала, заметно настойчивее обычного предупреждения. Порог указан для стандартной настройки.',
+ tones([2700,275,140],[2350,275,140],[1976,394]),tones([3136,260,116],[2350,260,116],[3136,390]),same(3,302,146),alarm);
+
+const byId=Object.fromEntries(all.map(e=>[e.id,e]));
+const duration=notes=>notes.reduce((t,[,d,g])=>t+d+g,0);
+const timeText=ms=>ms===0?'Тишина':ms<1000?ms+' мс':(ms/1000).toLocaleString('ru-RU',{maximumFractionDigits:3})+' с';
+const storageKey='polimer.sounds.v1';
+let saved={};
+try{saved=JSON.parse(localStorage.getItem(storageKey))||{}}catch{}
+let pick=Object.fromEntries(all.map(e=>[e.id,Number.isInteger(saved[e.id])&&saved[e.id]>=0&&saved[e.id]<=(e.id==='find'?3:4)?saved[e.id]:0]));
+let mode=0,group=0,selected='start',shown=pick.start,flashTimer;
+function persist(){try{localStorage.setItem(storageKey,JSON.stringify(pick))}catch{}}
+function notice(str,ms=2200){
+ clearTimeout(flashTimer);$('#flash').textContent=str;$('#flash').hidden=false;
+ flashTimer=setTimeout(()=>$('#flash').hidden=true,ms);
+}
+function allowed(id){return mode===0||id==='find'||(mode===1&&['low','critical','sd'].includes(id))}
+const advice=[
+ '<b>В походе.</b> Старт идёт вверх, финиш вниз. Пауза и возврат звучат короче. Сигнал успеха звучит только после выполнения команды.',
+ '<b>На ощупь.</b> Попробуй пролистать несколько пунктов кнопкой ▼ на модели. Первое нажатие при погасшем экране только будит прибор.',
+ '<b>На слух.</b> Сравни GPS и сопряжение в колонке «Сейчас». У обоих сигналов два писка на 2700 Гц, разница между паузами всего 20 мс.',
+ '<b>Важнее всего запись.</b> У ошибки SD пока нет отдельного звука. Для неё я предлагаю две группы коротких сигналов. Заряд обозначают длинные тоны.'
+];
+
+// Render the same samples in the browser and in a downloadable mono WAV.
+// A few odd harmonics approximate a PWM buzzer. Short fades avoid digital clicks.
+function synth(notes,rate){
+ const samples=new Float32Array(Math.round(duration(notes)*rate/1000));let ms=0;
+ for(const [hz,d,g] of notes){
+  const start=Math.round(ms*rate/1000),len=Math.round(d*rate/1000),ramp=Math.min(rate*.003,len/4);
+  for(let i=0;i<len;i++){
+   const t=2*Math.PI*hz*i/rate;
+   let v=Math.sin(t);
+   if(hz*3<rate*.46)v+=.17*Math.sin(3*t);
+   if(hz*5<rate*.46)v+=.055*Math.sin(5*t);
+   samples[start+i]=v*Math.min(1,i/ramp,(len-i-1)/ramp);
+  }
+  ms+=d+g;
+ }
+ return samples;
+}
+let ctx,master,voice,token=0,task=0,raf=0,lastVolume=22;
+function setVolume(v){
+ v=Number(v);if(v>0)lastVolume=v;
+ $('#volume').value=v;$('#volume').style.setProperty('--value',v+'%');$('#percent').textContent=v+'%';
+ $('#mute').innerHTML=icon(v?'volume':'mute');$('#mute').title=v?'Выключить звук':'Включить звук';
+ $('#mute').setAttribute('aria-label',$('#mute').title);
+ if(master)master.gain.setTargetAtTime(v*.0026,ctx.currentTime,.008);
+}
+$('#volume').oninput=e=>setVolume(e.target.value);
+$('#mute').onclick=()=>setVolume(+$('#volume').value?0:lastVolume);
+setVolume(22);
+function ready(){
+ try{
+  if(!ctx){
+   ctx=new (window.AudioContext||window.webkitAudioContext)();
+   master=ctx.createGain();master.gain.value=+$('#volume').value*.0026;master.connect(ctx.destination);
+  }
+  if(ctx.state!=='running')return ctx.resume();
+  return Promise.resolve();
+ }catch(e){return Promise.reject(e)}
+}
+function stop(){
+ token++;clearTimeout(task);cancelAnimationFrame(raf);$('#stop').disabled=true;
+ if(voice){
+  const {src,gain}=voice;const now=ctx.currentTime;
+  gain.gain.setTargetAtTime(0,now,.002);
+  src.onended=null;src.stop(now+.012);voice=null;
+ }
+ $$('.playing').forEach(b=>b.classList.remove('playing'));
+ $('#cursor')?.remove();$('#light').style.background='';$('#trip').innerHTML=icon('play')+'Весь поход';
+ $('#flash').hidden=true;
+}
+$('#stop').onclick=stop;
+document.addEventListener('keydown',e=>{if(e.key==='Escape')stop()});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){clearKeys();stop()}});
+function play(seq,kind='sample'){
+ stop();const serial=token;
+ const direct=kind==='sample'||kind==='compare';
+ const queue=seq.map(([id,p])=>({id,p:p??pick[id]})).filter(q=>direct||allowed(q.id));
+ if(!direct&&!queue.some(q=>byId[q.id].patterns[q.p].length)){
+  if(seq.length===1){const id=seq[0][0];inspect(id,pick[id],allowed(id)?'Для этого действия выбран вариант без звука.':'Режим «'+modes[mode]+'» отключает этот сигнал.')}
+  else notice('В выбранном режиме все звуки этого сценария выключены.');
+  return;
+ }
+ if(!+$('#volume').value)notice('Громкость демо на нуле');
+ $('#stop').disabled=false;
+ let i=0;
+ function step(){
+  if(serial!==token)return;
+  if(i>=queue.length){stop();return}
+  const {id,p}=queue[i++],notes=byId[id].patterns[p];
+  if(kind==='trip')$('#trip').innerHTML=icon('stop')+'Шаг '+i+' из '+queue.length;
+  inspect(id,p);const element=$('[data-event="'+id+'"] [data-pack="'+p+'"]');
+  element?.classList.add('playing');
+  if(kind==='trip'||kind==='compare')notice((kind==='trip'?i+' / '+queue.length+' · ':'')+byId[id].title+' · '+(notes.length?names[p]:'Тишина'),6000);
+  function done(){
+   if(serial!==token)return;
+   cancelAnimationFrame(raf);$('#cursor')?.remove();element?.classList.remove('playing');voice=null;
+   $('#light').style.background='';
+   if(i<queue.length)task=setTimeout(step,kind==='repeat'?185:kind==='compare'?560:675);
+   else {
+    $('#stop').disabled=true;$('#trip').innerHTML=icon('play')+'Весь поход';
+    if(kind==='trip'||kind==='compare'){clearTimeout(flashTimer);flashTimer=setTimeout(()=>$('#flash').hidden=true,680)}
+   }
+  }
+  if(!notes.length){
+   if(kind==='sample')notice(p===3?'В 0.1.52 это действие без звука':'Для этого действия выбран тихий вариант');
+   task=setTimeout(done,420);return;
+  }
+  const samples=synth(notes,ctx.sampleRate);
+  const buf=ctx.createBuffer(1,samples.length,ctx.sampleRate);buf.copyToChannel(samples,0);
+  const src=ctx.createBufferSource(),gain=ctx.createGain();
+  src.buffer=buf;src.connect(gain);gain.connect(master);voice={src,gain};src.onended=done;
+  const at=ctx.currentTime+.008;src.start(at);
+  $('#light').style.background='#ff964d';
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches){
+   const cursor=document.createElement('b');cursor.id='cursor';$('#score').append(cursor);
+   const move=()=>{cursor.style.left=Math.max(0,Math.min(100,(ctx.currentTime-at)*100/buf.duration))+'%';raf=requestAnimationFrame(move)};move();
+  }
+ }
+ ready().then(step).catch(()=>{if(serial===token){stop();notice('Аудио недоступно. Открой скачанный HTML в Chrome, Firefox или Safari.',5000)}});
+}
+$('#trip').onclick=()=>{
+ if($('#trip').textContent.includes('Шаг'))return stop();
+ const steps=['open','start','gps','zoom','pause','resume','award','finish'];
+ play(steps.filter(id=>byId[id].patterns[pick[id]].length).map(id=>[id]),'trip');
+};
+$('#repeatKey').onclick=()=>play(Array.from({length:6},()=>['next']),'repeat');
+$('#toKit').onclick=()=>$('#custom').click();
+$('#replay').onclick=()=>play([[selected,shown]]);
+$('#compare').onclick=()=>play([0,1,2].map(p=>[selected,p]),'compare');
+
+// Compact pitch/duration diagrams and the expanded timeline share one time scale per signal.
+function bars(notes,small=false){
+ const w=small?48:360,h=small?26:56,n=small?16:100,total=duration(notes);
+ let out='';
+ if(!small)for(let x=0;x<w;x+=w/12)out+='<path d="M'+x+' 0v56" stroke="#2a3845" stroke-dasharray="2 3"/>';
+ let cursor=0;
+ for(const [hz,d,g] of notes){
+  const x=w*cursor/total,dx=w*d/total;
+  const height=(hz-1220)/2000;
+  const cy=h*(.64-.28*height),amp=h*(.18+.13*height);
+  const steps=Math.max(1,Math.round(dx*n/w));
+  for(let j=0;j<steps;j++){
+   const t=(j+.5)/steps;
+   const r=amp*(.45+.55*Math.pow(Math.sin(Math.PI*t),.4))*(.84+.16*Math.cos(j*1.7));
+   out+='<rect x="'+(x+j*dx/steps).toFixed(2)+'" y="'+(cy-r).toFixed(2)+'" width="'+(dx/steps*.64).toFixed(2)+'" height="'+(2*r).toFixed(2)+'" rx=".9"/>';
+  }
+  cursor+=d+g;
+ }
+ return '<svg class="'+(small?'mini':'')+'" aria-hidden="true" viewBox="0 0 '+w+' '+h+'" fill="currentColor" preserveAspectRatio="none"><path d="M0 '+h/2+'H'+w+'" stroke="currentColor" opacity=".22" stroke-dasharray="2 2"/>'+out+'</svg>';
+}
+function inspect(id,p,note){
+ selected=id;shown=p;
+ const event=byId[id],notes=event.patterns[p];
+ $('#chosen').textContent=event.title;
+ $('#preset').textContent=p===3?'Прошивка 0.1.52':names[p];
+ $('#ms').textContent=timeText(duration(notes));
+ $('#detail').textContent=note||(p===3&&!notes.length?'У этого события в 0.1.52 нет отдельного звука.':event.note);
+ $('#score').innerHTML=bars(notes);
+ let hz=notes.map(n=>n[0]);
+ if(hz.length>4)hz=[...new Set(hz)];
+ $('#freq').textContent=hz.length?(hz.length===1&&notes.length>1?notes.length+' × ':'')+hz.join(' · ')+' Гц':'Без сигнала';
+ $('#replay').disabled=!notes.length;
+ $$('.event').forEach(r=>r.classList.toggle('selected',r.dataset.event===id));
+}
+function renderList(){
+ $$('.tabs button').forEach((b,i)=>b.setAttribute('aria-pressed',group===i));
+ $('#advice').innerHTML=advice[group];$('#repeatKey').hidden=group!==1;
+ $('#rows').innerHTML=all.filter(e=>e.group===group).map(e=>{
+  const options=e.patterns.slice(0,4).map((p,i)=>{
+   const text=e.title+' · '+names[i]+' · '+timeText(duration(p));
+   return '<button class="sample'+(p.length?'':' empty')+'" data-pack="'+i+'" title="'+text+'" aria-label="'+text+'" aria-pressed="'+(pick[e.id]===i)+'">'+
+    (p.length?icon('play')+bars(p,true):icon('mute'))+'</button>';
+  }).join('');
+  return '<div class="matrix event" data-event="'+e.id+'"><div class="name"><strong>'+e.title+'</strong><small>'+(pick[e.id]===4?'Без звука':e.gesture)+'</small></div>'+options+'</div>';
+ }).join('');
+ $$('.sample').forEach(b=>b.onclick=()=>{
+  const id=b.closest('.event').dataset.event,p=+b.dataset.pack;
+  pick[id]=p;persist();
+  b.closest('.event').querySelector('small').textContent=byId[id].gesture;
+  b.closest('.event').querySelectorAll('.sample').forEach(other=>other.setAttribute('aria-pressed',b===other));
+  play([[id,p]]);
+ });
+ const id=byId[selected].group===group?selected:all.find(e=>e.group===group).id;
+ inspect(id,pick[id]);
+}
+$('.tabs').innerHTML=keys.map((k,i)=>'<button>'+icon(['trek','keys','signal','alert'][i])+k+'</button>').join('');
+$$('.tabs button').forEach((b,i)=>b.onclick=()=>{stop();group=i;renderList()});
+renderList();
+function contours(){
+ let s='';
+ for(const [cx,cy,phase] of [[-56,79,1],[480,302,-1],[45,459,0]]){
+  for(let j=1;j<26;j++){
+   let d='';
+   for(let k=0;k<151;k++){
+    const a=k/150*2*Math.PI,r=12+j*9+8*Math.sin(a*3+phase+j*.11)+11*Math.cos(a*5+.17*j)+4*Math.cos(a*9+.38*j);
+    d+=(k?'L':'M')+(cx+r*Math.cos(a)*.94).toFixed(1)+' '+(cy+r*Math.sin(a)*1.25).toFixed(1);
+   }
+   s+='<path d="'+d+'Z" fill="none" stroke="#78aacc" stroke-opacity="'+(j%5===0?.20:.095)+'" stroke-width=".9"/>';
+  }
+ }
+ $('#topo').innerHTML=s;
+}
+contours();
+
+// The simulation covers audible actions, never communicates with a physical device.
+const mainMenu=['Поход','Путь и трек','Компас','Погода','GPS','Питание','Телефон','Проверка','Настройки','Домой'];
+const settings=['Экран','Звук','GPS в пути','Период GPS','В пути','На стоянке','Давление','Температура','Назад в меню'];
+const values=[['10 с','15 с','30 с','60 с'],modes,['Всегда','Импульсы'],['15 с','30 с','60 с','2 мин','5 мин','10 мин'],['5 с','10 с','15 с','30 с','60 с'],['30 с','60 с','2 мин','5 мин','10 мин'],['гПа','мм рт. ст.'],['°C','°F']];
+const pages=[[ ],['Путь','Трек','К цели','К началу'],[],['Погода','Высота','Закат'],['Спутники','Координаты'],['Питание'],['Телефон'],['Проверка 1/4','Проверка 2/4','Проверка 3/4','Проверка 4/4']];
+const readings=[[],['5,4 км','×1','420 м','3,8 км'],[],['+17 °C','821 м','19:48'],['9 спутников','GPS OK'],['74%'],['Добавить?'],['LCD OK','SD OK','GPS OK','0.1.52']];
+const lcd=$('#lcd'),g=lcd.getContext('2d'),ink='#cef6f8';
+let page='home',row=0,section=0,sub=0,zoom=1,confirmId='',state='active',editing=0,setting=0,selectedValues=[1,0,0,1,1,1,0,0];
+let off=false,asleepAt=0,pairedUntil=0,calTimer=0,screenMsg='',gesture=null,overlap=false;
+const members=()=>state==='ended'?['Начать поход','Назад в меню']:[state==='paused'?'Снять с паузы':'Пауза','Завершить поход','Назад в меню'];
+function setMode(n,announce=true){
+ mode=n;selectedValues[1]=n;
+ $$('.modes button').forEach((b,i)=>b.setAttribute('aria-pressed',n===i));
+ if(announce)notice('Симулятор и «Весь поход» · '+modes[n]+'. Отдельные пробы доступны всегда.',3000);
+}
+$$('.modes button').forEach((b,i)=>b.onclick=()=>{stop();setMode(i);if(page==='edit'&&setting===1)editing=i;drawLCD()});
+function showMain(){page='home';row=section=sub=0;zoom=1;clearTimeout(calTimer)}
+function menu(index=section){row=index;page='menu';zoom=1;clearTimeout(calTimer)}
+function modelSound(id){
+ drawLCD();if(!id)return;
+ play([[id]],'model');
+}
+function statusText(){return state==='paused'?'На паузе':state==='active'?'Идёт запись':'Завершён'}
+function drawLCD(){
+ g.fillStyle='#061014';g.fillRect(0,0,256,128);
+ function txt(s,x,y,px=20,align='left',color=ink,w=241){
+  g.fillStyle=color;g.font='bold '+px+'px monospace';g.textAlign=align;g.fillText(s,x,y,w);
+ }
+ function rect(x,y,w,h,c=ink){g.fillStyle=c;g.fillRect(x,y,w,h)}
+ function center(t,y,px){txt(t,128,y,px,'center')}
+ let top='',up='Меню',down='Далее';
+ if(off){
+  lcd.setAttribute('aria-label','Экран погашен');
+  $('#keyHint').textContent='Любая кнопка только разбудит экран';
+  return;
+ }
+ function list(items,title){
+  top=title+' · '+items[row];up='Выбор';down='Вниз';
+  txt(title,8,21,19);txt((row+1)+'/'+items.length,249,21,17,'right');
+  rect(5,29,246,34);txt('› '+items[row],9,54,22,'left','#0d1619');
+  txt('  '+items[(row+1)%items.length],9,89,20);
+ }
+ if(page==='home'){
+  top=statusText();down='Компас';
+  rect(8,8,9,9);txt(top,24,21,19);txt('74%',243,21,18,'right');
+  txt(state==='ended'?'0,0 км':'5,4 км',9,61,34);txt('17°C',244,59,21,'right');
+  for(let x=8;x<248;x+=3){
+   let h=Math.round(10+6*Math.sin(.032*x)+3*Math.sin(.16*x)+6*Math.sin(.061*x)+.05*x);
+   for(let k=0;k<h;k+=2)if(k>=h-3||(x+k)%6===0)rect(x,95-k,3,2);
+  }
+ }else if(page==='menu')list(mainMenu,'Меню');
+ else if(page==='hike')list(members(),'Поход');
+ else if(page==='options')list(settings,screenMsg||'Настройки');
+ else if(page==='edit'){
+  top=settings[setting];center(top,26,21);center(values[setting][editing],73,29);up='Сохранить';down='Далее';
+ }else if(page==='confirm'){
+  top=({start:'Начать поход?',finish:'Завершить поход?',pair:'Добавить телефон?'})[confirmId];
+  center(top,34,22);center('Держи ▼ 1,5 с',73,20);up='Отмена';down='Держать';
+ }else if(page==='compass'){
+  top='Компас';center(top,24,20);center('СВ  42°',76,33);up='Калибр.';down='Меню';
+ }else if(page==='cal'||page==='ready'){
+  top='Калибровка';up=page==='ready'?'Сохранить':'Сбор';down='Отмена';
+  center(top,27,20);center(page==='ready'?'Готово':'Вращай прибор',72,24);
+ }else{
+  top=pages[section][sub];center(top,24,20);
+  const isPair=section===6&&Date.now()<pairedUntil;
+  if(section===1&&sub===1){
+   g.beginPath();g.lineWidth=4;g.strokeStyle=ink;
+   for(let x=18;x<174;x+=2)g.lineTo(x,57+Math.sin(x*.045*zoom)*15+Math.sin(x*.165)*8);
+   g.stroke();txt('×'+zoom,232,71,25,'right');
+  }else center(isPair?'Окно открыто':readings[section][sub],73,29);
+  if(section===5||isPair)down='Домой';else if(section===6)down='Добавить';
+ }
+ rect(6,99,244,1);
+ txt('▲ '+up,7,121,17,'left',ink,119);txt('▼ '+down,249,121,17,'right',ink,119);
+ lcd.setAttribute('aria-label',top+' · ▲ '+up+' · ▼ '+down);
+ $('#keyHint').innerHTML='<b>▲</b> '+up+'　 <b>▼</b> '+down+'　 ·　'+
+  (page==='confirm'?'<b>▼ 1,5 с</b> подтвердить':page==='pages'&&section===1&&sub===1?'<b>▼ 1,5 с</b> масштаб':page==='edit'?'<b>▼ 1,5 с</b> отмена':'<b>▲ 1,5 с</b> домой');
+}
+function action(key,long){
+ const up=key==='up';
+ screenMsg='';
+ if(off){off=false;if(Date.now()-asleepAt>10000)showMain();drawLCD();return}
+ if(long&&up){const active=page!=='home';showMain();return modelSound(active?'home':null)}
+ if(page==='confirm'){
+  if(up){page=confirmId==='pair'?'pages':'hike';row=0;return modelSound('back')}
+  if(!long){notice('Для подтверждения держи ▼ 1,5 с');return}
+  if(confirmId==='pair'){page='pages';pairedUntil=Date.now()+120000}
+  else {state=confirmId==='start'?'active':'ended';showMain()}
+  return modelSound(confirmId);
+ }
+ if(long){
+  if(page==='pages'&&section===1&&sub===1){
+   zoom=zoom===4?1:zoom*2;return modelSound('zoom');
+  }
+  if(page==='edit'){page='options';return modelSound('back')}
+  if(page==='menu'){row=0;drawLCD();return}
+  const home=page==='home';menu();return modelSound(home?'open':'back');
+ }
+ if(page==='home'){
+  if(up)menu(0);else{section=2;page='compass'}
+  return modelSound('open');
+ }
+ if(page==='menu'){
+  if(!up){row=(row+1)%mainMenu.length;return modelSound('next')}
+  section=row;row=sub=0;
+  if(section===9){showMain();return modelSound('home')}
+  page=({0:'hike',2:'compass',8:'options'})[section]||'pages';
+  return modelSound('open');
+ }
+ if(page==='hike'){
+  if(!up){row=(row+1)%members().length;return modelSound('next')}
+  if(row===members().length-1){menu(0);return modelSound('back')}
+  if(row===0&&state!=='ended'){
+   state=state==='active'?'paused':'active';showMain();return modelSound(state==='paused'?'pause':'resume');
+  }
+  confirmId=row===0?'start':'finish';page='confirm';return modelSound('open');
+ }
+ if(page==='options'){
+  if(!up){row=(row+1)%settings.length;return modelSound('next')}
+  if(row===settings.length-1){menu(8);return modelSound('back')}
+  page='edit';setting=row;editing=selectedValues[setting];return modelSound('open');
+ }
+ if(page==='edit'){
+  if(!up){editing=(editing+1)%values[setting].length;return modelSound('next')}
+  page='options';
+  if(selectedValues[setting]===editing)return modelSound('back');
+  selectedValues[setting]=editing;if(setting===1)setMode(editing,false);
+  screenMsg='Сохранено';return modelSound('save');
+ }
+ if(page==='compass'){
+  if(!up){menu(2);return modelSound('back')}
+  page='cal';calTimer=setTimeout(()=>{if(page==='cal'){page='ready';drawLCD()}},1700);
+  return modelSound('open');
+ }
+ if(page==='cal'||page==='ready'){
+  if(up&&page==='cal')return;
+  clearTimeout(calTimer);page='compass';return modelSound(up?'cal':'back');
+ }
+ if(up){menu();return modelSound('back')}
+ if(section===5||(section===6&&Date.now()<pairedUntil)){showMain();return modelSound('home')}
+ if(section===6){page='confirm';confirmId='pair';return modelSound('open')}
+ sub=(sub+1)%pages[section].length;return modelSound('next');
+}
+// Keep a hold distinct from a release, including the wake-only gesture.
+const pressed=new Set();
+function cancelGesture(){
+ if(!gesture)return;
+ cancelAnimationFrame(gesture.frame);gesture.btn.classList.remove('down');
+ gesture.btn.style.removeProperty('--fill');$('#case').classList.remove('up','down');gesture=null;
+}
+function press(btn,id){
+ if(pressed.has(id))return;
+ pressed.add(id);
+ if(pressed.size>1||overlap){cancelGesture();overlap=true;return}
+ ready().catch(()=>{});
+ const key=btn.dataset.key;
+ const hold=gesture={key,btn,id,at:performance.now(),fired:false};
+ btn.classList.add('down');$('#case').classList.add(key);
+ if(off){hold.fired=true;action(key,false);return}
+ const tick=()=>{
+  if(gesture!==hold)return;
+  const t=Math.min(1,(performance.now()-hold.at)/1500);
+  btn.style.setProperty('--fill',t*100+'%');
+  if(t===1){hold.fired=true;action(key,true)}
+  else hold.frame=requestAnimationFrame(tick);
+ };tick();
+}
+function release(id,cancel=false){
+ pressed.delete(id);if(!pressed.size)overlap=false;
+ if(!gesture||gesture.id!==id)return;
+ const {key,fired,at}=gesture;cancelGesture();
+ if(!cancel&&!fired&&!overlap)action(key,performance.now()-at>=1500);
+}
+function clearKeys(){pressed.clear();overlap=false;cancelGesture()}
+window.addEventListener('blur',clearKeys);
+$$('.key').forEach(btn=>{
+ btn.querySelector('span').innerHTML=icon(btn.dataset.key);
+ btn.onpointerdown=e=>{
+  if(e.button!==0)return;
+  e.preventDefault();btn.setPointerCapture(e.pointerId);press(btn,e.pointerId);
+ };
+ btn.onpointerup=e=>release(e.pointerId);
+ btn.onlostpointercapture=btn.onpointercancel=e=>release(e.pointerId,true);
+ btn.oncontextmenu=e=>e.preventDefault();
+ btn.onclick=e=>{if(e.detail===0)action(btn.dataset.key,false)};
+});
+document.addEventListener('keydown',e=>{
+ if($('#dialog').open||e.target.matches('select,textarea,input')||!['ArrowDown','ArrowUp'].includes(e.key))return;
+ e.preventDefault();
+ if(!e.repeat)press($(e.key==='ArrowUp'?'.upper':'.lower'),e.key);
+});
+document.addEventListener('keyup',e=>release(e.key));
+$('#sleep').onclick=()=>{
+ clearKeys();stop();
+ if(off){action('up',false);return}
+ if(['confirm','cal','ready'].includes(page))showMain();
+ if(page==='edit')page='options';
+ off=true;asleepAt=Date.now();drawLCD();
+};
+$('#reset').onclick=()=>{
+ clearKeys();stop();showMain();off=false;pairedUntil=0;state='active';screenMsg='';
+ selectedValues=[1,mode,0,1,1,1,0,0];drawLCD();notice('Модель сброшена. Идёт запись.');
+};
+drawLCD();
+const dialog=$('#dialog'),content=$('#content');
+function openBox(title,html){
+ stop();clearKeys();$('#heading').textContent=title;content.innerHTML=html;
+ dialog.showModal();dialog.scrollTop=0;
+}
+$('#close').onclick=()=>dialog.close();
+dialog.addEventListener('click',e=>{
+ const r=dialog.getBoundingClientRect();
+ if(e.target===dialog&&(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom))dialog.close();
+});
+const source='https://github.com/heghoge3/arduino/blob/9fcc869eaa1f5812ebfa78285299278995c510a8/';
+$('#manual').onclick=()=>openBox('Две кнопки Полимера',
+ '<h3>Попробуй на модели</h3><p>Нажимай ▲ и ▼ слева от экрана или используй стрелки на клавиатуре. Удержание длится 1,5 секунды. Модель начинает с активного похода. Все показания условные.</p>'+
+ '<h3>С главной</h3><p>▲ открывает меню, ▼ открывает компас. В списках ▼ листает по кругу, ▲ выбирает. Долгое ▲ возвращает домой. Одновременное нажатие ничего не выбирает.</p>'+
+ '<h3>Пауза и финиш</h3><p><b>▲ ▲ ▲</b> ставит на паузу или снимает с неё. Для завершения из главной нажми <b>▲ ▲ ▼ ▲</b>, затем держи ▼ 1,5 с. Короткая ▲ отменяет подтверждение. После финиша три нажатия ▲ и удержание ▼ запускают новый поход.</p>'+
+ '<h3>Трек и компас</h3><p>С главной нажми <b>▲ ▼ ▲ ▼</b> и удерживай ▼ на треке, чтобы сменить масштаб. На компасе ▲ начинает калибровку и сохраняет готовый результат. ▼ отменяет сбор. На модели сбор занимает около двух секунд.</p>'+
+ '<h3>Настройки и связь</h3><p>В настройках ▲ открывает и сохраняет, ▼ листает значения. Долгое ▼ отменяет правку. На странице «Телефон» выбери ▼ и удерживай ▼ на подтверждении, чтобы открыть сопряжение.</p>'+
+ '<h3>Погасший экран</h3><p>На приборе экран гаснет через 15 с по умолчанию. На модели нажми значок луны. Любая кнопка только будит экран. В пределах 10 с можно вернуться к прежней странице. Подтверждения и калибровка сбрасываются.</p>'+
+ '<p>Ползунок OFF сохраняет незавершённый поход. Метку и хлопушку с кнопок убрали. Эта страница демонстрирует звук, показания и запись на приборе она не меняет.</p>'+
+ '<a target="_blank" rel="noopener" href="'+source+'docs/hike-lifecycle.md#lcd-048">Управление в прошивке 0.1.52</a>');
+$$('[data-help]').forEach(b=>b.onclick=()=>openBox('Как слушать',
+ '<h3>Три новых набора</h3><p><b>Тропа</b> — мой выбор для похода. Очень короткие щелчки в меню и простые пары нот для действий.</p>'+
+ '<p><b>Искра</b> — более подвижные мотивы, особенно для старта, финиша и достижения.</p>'+
+ '<p><b>Пульс</b> — всегда 2700 Гц. Различается только ритм. Удобно сравнить, если в корпусе разные частоты звучат с разной громкостью.</p>'+
+ '<h3>Что означает «Сейчас»</h3><p>Частоты, длительности и паузы из прошивки 0.1.52. Перечёркнутый динамик означает, что собственного сигнала пока нет. Выбери его, чтобы оставить действие тихим.</p>'+
+ '<p>Подозрительные координаты не вызывают звуковую тревогу. Сигналы метки и хлопушки остались в протоколе, на кнопках их больше нет.</p>'+
+ '<h3>Как сравнить</h3><p>Нажатие выбирает звук и сразу играет его. «Сравнить 3 звука» воспроизводит варианты по очереди, сохраняя твой выбор. «Весь поход» проигрывает пример от меню до финиша. Стоп или Esc останавливает звук. В «Моём наборе» можно выключить отдельные сигналы и сохранить список.</p>'+
+ '<p>Режим действует на модель и сценарий. «Тревоги» оставляет сигналы заряда, предложенную ошибку SD и поиск. «Тихо» оставляет поиск. Отдельный образец можно прослушать в любом режиме.</p>'+
+ '<h3>Что слышно в демо</h3><p>Пассивный зуммер воспроизводит одну частоту за раз. Громкость сверху меняет только звук браузера. Проверь тембр в собранном корпусе перед выбором. Никаких изменений в прошивке нет.</p>'+
+ '<a target="_blank" rel="noopener" href="'+source+'firmware/src/ui.cpp#L126-L187">Сигналы</a><a target="_blank" rel="noopener" href="'+source+'firmware/src/main.cpp#L1664-L1679">Тревоги</a>'));
+function choices(){
+ $('#choices').innerHTML=keys.map((k,i)=>'<h3>'+k+'</h3>'+all.filter(e=>e.group===i).map(e=>
+  '<label class="spread">'+e.title+'<select data-id="'+e.id+'" aria-label="'+e.title+'">'+names.map((n,p)=>
+  p===4&&e.id==='find'?'':'<option value="'+p+'" '+(pick[e.id]===p?'selected':'')+'>'+(p===3&&!e.patterns[3].length?'Сейчас · тихо':n)+'</option>').join('')+'</select></label>'
+ ).join('')).join('');
+ $$('#choices select').forEach(s=>s.onchange=()=>{pick[s.dataset.id]=+s.value;$('#undo').disabled=true;storePick()});
+}
+function storePick(){
+ persist();renderList();$('#summary').textContent='Выбор обновлён. Передай список для переноса в прошивку.';$('#fallback').hidden=true;
+}
+function exportText(){
+ return ['ПОЛИМЕР V2 · Предложение звуков к прошивке 0.1.52','Режим модели — '+modes[mode],
+ 'Один тон за раз. Числа в каждой группе — Гц / длительность в мс / пауза в мс.',
+ ...keys.flatMap((k,i)=>['',k.toUpperCase(),...all.filter(e=>e.group===i).map(e=>{
+  const p=pick[e.id],notes=e.patterns[p];
+  return e.title+' ['+e.id+'] — '+names[p]+' · '+(notes.map(n=>n.join('/')).join('   ')||'тишина');
+ })])].join('\n');
+}
+function download(blob,name){
+ const link=document.createElement('a');link.href=URL.createObjectURL(blob);link.download=name;document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(link.href),15000);
+}
+function wav(notes){
+ const rate=44100,a=synth(notes,rate),view=new DataView(new ArrayBuffer(44+a.length*2));
+ function tag(pos,t){[...t].forEach((c,i)=>view.setUint8(pos+i,c.charCodeAt(0)))}
+ function write(pos,x){view.setUint32(pos,x,true)}
+ tag(0,'RIFF');write(4,36+a.length*2);tag(8,'WAVEfmt ');write(16,16);write(20,65537);write(24,rate);write(28,rate*2);write(32,1048578);tag(36,'data');write(40,a.length*2);
+ a.forEach((v,i)=>view.setInt16(44+i*2,Math.round(v*4600),true));
+ return new Blob([view.buffer],{type:'audio/wav'});
+}
+function reel(ids){
+ return ids.flatMap(id=>{
+  const notes=byId[id].patterns[pick[id]];
+  return notes.map(([f,d,g],i)=>[f,d,i===notes.length-1?760:g]);
+ });
+}
+$('#custom').onclick=()=>{
+ openBox('Мой набор','<p>Выбери сигнал для каждого действия. Этот список можно передать для прошивки. На прибор ничего не отправляется.</p>'+
+  '<div class="actions"><button class="btn primary" id="saveText">Скачать TXT</button><button class="btn" id="copyText">Копировать</button><button class="btn" id="saveWav">Все звуки WAV</button></div>'+
+  '<p id="summary">WAV содержит выбранные звуки по порядку списка. Тихие действия пропускаются.</p><textarea readonly hidden id="fallback" aria-label="Список для копирования"></textarea><div class="actions"><label for="setKit">Весь набор </label><select id="setKit"><option value="">Выбрать…</option><option value="0">Тропа</option><option value="1">Искра</option><option value="2">Пульс</option><option value="3">Как в 0.1.52</option></select><button id="undo" disabled class="btn">Вернуть</button></div><div id="choices"></div>');
+ choices();
+ let old;
+ $('#setKit').onchange=e=>{
+  if(e.target.value==='')return;
+  old={...pick};$('#undo').disabled=false;
+  all.forEach(event=>pick[event.id]=Number(e.target.value));
+  e.target.value='';choices();storePick();
+ };
+ $('#undo').onclick=()=>{pick=old;$('#undo').disabled=true;choices();storePick()};
+ $('#copyText').onclick=async()=>{
+  try{await navigator.clipboard.writeText(exportText());$('#summary').textContent='Список скопирован.'}
+  catch{const t=$('#fallback');t.hidden=false;t.value=exportText();t.select();$('#summary').textContent='Скопируй выделенный текст.'}
+ };
+ $('#saveText').onclick=()=>download(new Blob(['\uFEFF',exportText()],{type:'text/plain;charset=utf-8'}),'Polimer-sounds.txt');
+ $('#saveWav').onclick=()=>download(wav(reel(all.map(e=>e.id))),'Polimer-sounds.wav');
+};
+</script>
+</body>
+</html>
