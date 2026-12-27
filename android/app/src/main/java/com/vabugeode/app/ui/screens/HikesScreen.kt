@@ -147,11 +147,12 @@ internal fun HikesScreen(
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     // Restore the filter and list position without reopening the keyboard.
     var focusSearch by remember { mutableStateOf(false) }
-    val searching = query.isNotBlank()
-    val (recorded, demo) = remember(list, query) {
-        val term = query.trim()
-        list.filter { it.title().contains(term, ignoreCase = true) || it.startDate().contains(term, ignoreCase = true) }
-            .partition { !it.demo }
+    var filter by rememberSaveable { mutableStateOf(ArchiveFilter.ALL) }
+    val searching = query.isNotBlank() || filter != ArchiveFilter.ALL
+    val zone = ZoneId.systemDefault()
+    val (recorded, demo) = remember(list, query, filter, zone) {
+        val lookup = ArchiveQuery(query, zone)
+        list.filter { filter.accepts(it) && lookup.matches(it, it.title()) }.partition { !it.demo }
     }
     val showDemo = searching || (demoExpanded ?: recorded.isEmpty())
     val scope = rememberCoroutineScope()
@@ -173,14 +174,15 @@ internal fun HikesScreen(
     fun closeSearch() {
         focus.clearFocus()
         query = ""
+        filter = ArchiveFilter.ALL
         searchOpen = false
         focusSearch = false
     }
     BackHandler(enabled = searchOpen) { closeSearch() }
     val newHikes = remember(list, batch) { if (batch.isEmpty()) emptyList() else list.filter { it.id() in batch } }
-    val months = remember(recorded) {
+    val months = remember(recorded, zone) {
         val month = DateTimeFormatter.ofPattern("LLLL yyyy", Locale("ru"))
-        recorded.groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(ZoneId.systemDefault())) }
+        recorded.groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
     }
     Column(Modifier.fillMaxSize().padding(contentPadding)) {
         if (newHikes.isNotEmpty() && (scroll.canScrollBackward || searching)) {
@@ -237,6 +239,10 @@ internal fun HikesScreen(
                             }
                         }),
                     )
+                    ArchiveFilters(filter) {
+                        focus.clearFocus()
+                        filter = it
+                    }
                     LaunchedEffect(focusSearch) {
                         if (focusSearch) {
                             requester.requestFocus()
