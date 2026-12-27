@@ -103,6 +103,31 @@ class Parser {
   size_t satCount_ = 0;
 };
 
+// Timestamp the RMC that the once-per-second policy actually consumed. A new
+// unprocessed sentence neither refreshes that position nor disqualifies it just
+// because the hiker moved. An invalid RMC immediately suppresses positioning.
+class FixWindow {
+ public:
+  void reset() { seen_ = false; }
+
+  bool take(const Parser& parser, uint32_t nowMs) {
+    const uint32_t age = parser.messageAge(0, nowMs);
+    seen_ = parser.fix().valid && age < LIMIT_MS;
+    if (seen_) received_ = nowMs - age;
+    return seen_;
+  }
+
+  bool fresh(const Parser& parser, uint32_t nowMs) {
+    if (!parser.fix().valid || nowMs - received_ >= LIMIT_MS) reset();
+    return seen_;
+  }
+
+ private:
+  static constexpr uint32_t LIMIT_MS = 3000;
+  bool seen_ = false;
+  uint32_t received_ = 0;
+};
+
 // Контрольная сумма NMEA: XOR всех символов между '$' и '*'
 uint8_t checksum(const char* body, size_t len);
 

@@ -38,12 +38,19 @@ int split(char* s, char** fields, int maxFields) {
 
 // ddmm.mmmm + полушарие → градусы
 bool parseCoord(const char* v, const char* hemi, int degDigits, double& out) {
-  if (!v[0] || !hemi[0]) return false;
-  size_t l = strlen(v);
-  if (l < (size_t)degDigits + 2) return false;
+  if (!v[0] || !hemi[0] || hemi[1]) return false;
+  const size_t l = strlen(v);
+  const size_t point = size_t(degDigits) + 2;
+  if (l < point) return false;
+  // NMEA degrees and exactly two minute digits, with optional decimals.
+  // strtod alone would also accept signs, spaces and exponent notation.
+  for (size_t i = 0; i < l; ++i) {
+    if (i == point) {
+      if (v[i] != '.' || i + 1 == l) return false;
+    } else if (v[i] < '0' || v[i] > '9') return false;
+  }
   char deg[4] = {0};
   memcpy(deg, v, degDigits);
-  for(int i=0;i<degDigits;i++)if(deg[i]<'0'||deg[i]>'9')return false;
   char* end=nullptr;double minutes=strtod(v+degDigits,&end);
   if(!end||*end||!isfinite(minutes)||minutes<0||minutes>=60)return false;
   bool latitude=degDigits==2;
@@ -157,6 +164,7 @@ bool Parser::handle(char* body) {
 
   char* f[24];
   int n = split(body, f, 24);
+  if (!n || strlen(f[0]) != 5) return false;
   const char* type = f[0] + 2;
   uint8_t sys = talkerSystem(f[0]);
   if (sys != SYS_UNKNOWN) systemsSeen_ |= 1 << sys;
@@ -175,6 +183,7 @@ bool Parser::handle(char* body) {
 void Parser::onRmc(char** f, int n) {
   // $GNRMC,hhmmss.ss,A,llll.ll,N,yyyyy.yy,E,speed,course,ddmmyy,...
   rmcEpoch_=UINT32_MAX;fix_.timeValid=false;
+  fix_.valid=false;  // A truncated RMC must never refresh the previous coordinates.
   if (n < 10) return;
   const char* t = f[1];
   rmcEpoch_=epoch(t);
@@ -192,7 +201,7 @@ void Parser::onRmc(char** f, int n) {
       fix_.timeValid = true;
     }
   }
-  bool active = f[2][0] == 'A';
+  const bool active = !strcmp(f[2], "A");
   double lat, lon;
   if (active && parseCoord(f[3], f[4], 2, lat) && parseCoord(f[5], f[6], 3, lon)) {
     fix_.lat = lat;

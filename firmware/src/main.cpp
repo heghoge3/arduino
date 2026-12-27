@@ -735,7 +735,8 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   proto::Point p{};
   p.time = N.now;
   bool paused = gap || !P.recording;
-  bool haveGps = !paused && N.fix && !N.spoof && N.src == 1;
+  const bool haveGps = !paused && N.gpsOn && N.fix && N.haveLat && P.haveGood &&
+      !N.spoof && !N.recovering && N.src == 1 && gps::fixFresh();
   // На паузе (едем на машине и т. п.) — только датчики: без координат, в трек и километраж не идёт
   bool havePdr = false;
   double lat = paused ? 0 : ((haveGps || havePdr || startAnchor) ? N.lat : (P.haveGood ? P.goodLat : 0));
@@ -823,9 +824,8 @@ marks::Result addMark(uint8_t type, const char* text, uint8_t textLen) {
   proto::Mark m{};
   m.time = N.now;
   m.type = type;
-  const auto& fix = gps::parser().fix();
-  const bool located = marks::setPosition(m, N,
-    P.haveGood && gps::fixFresh() && fix.valid && fix.lat == N.lat && fix.lon == N.lon);
+  // N is the accepted solution. A newer raw RMC may still await spoof checks.
+  const bool located = marks::setPosition(m, N, P.haveGood && gps::fixFresh());
   m.textLen = uint8_t(proto::utf8Limit(text, textLen, proto::MAX_TEXT));
   memcpy(m.text, text, m.textLen);
   ensureStorage();

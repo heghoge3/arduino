@@ -63,6 +63,55 @@ void malformed_nmea_does_not_reuse_old_time_or_coordinates(){
  nmea::buildCommand("GNRMC,120000.000,A,5961.0000,N,02900.0000,E,0,0,111126,,,A",line,sizeof(line));p.parseLine(line,300);
  TEST_ASSERT_FALSE(p.fix().valid);
 }
+void fix_freshness_uses_consumed_receive_time_and_resets() {
+  nmea::Parser parser;
+  nmea::FixWindow window;
+  char line[128];
+  nmea::buildCommand("GNRMC,120000.000,A,5900.0000,N,02900.0000,E,0,0,111126,,,A",line,sizeof(line));
+  TEST_ASSERT_TRUE(parser.parseLine(line,0));
+  TEST_ASSERT_FALSE(window.fresh(parser,10));
+  TEST_ASSERT_TRUE(window.take(parser,1000));
+  TEST_ASSERT_TRUE(window.fresh(parser,2999));
+  nmea::buildCommand("GNRMC,120001.000,A,5900.1000,N,02900.1000,E,0,0,111126,,,A",line,sizeof(line));
+  TEST_ASSERT_TRUE(parser.parseLine(line,2999));
+  TEST_ASSERT_TRUE(window.fresh(parser,2999));  // a pending fix does not erase the accepted one
+  TEST_ASSERT_FALSE(window.fresh(parser,3000)); // or refresh it
+  TEST_ASSERT_FALSE(window.take(parser,6000));
+  TEST_ASSERT_TRUE(parser.parseLine(line,UINT32_MAX-500));
+  TEST_ASSERT_TRUE(window.take(parser,250));
+  TEST_ASSERT_TRUE(window.fresh(parser,2498));
+  TEST_ASSERT_FALSE(window.fresh(parser,2499));
+  TEST_ASSERT_TRUE(parser.parseLine(line,3100));
+  TEST_ASSERT_TRUE(window.take(parser,3101));
+  window.reset();
+  TEST_ASSERT_FALSE(window.fresh(parser,3102));
+}
+
+void short_or_non_decimal_rmc_never_reuses_previous_position() {
+  nmea::Parser parser;
+  nmea::FixWindow window;
+  const char* bad[] = {
+    "GNRMC,120001.000,A",
+    "GNRMC,120001.000,AB,5900.0000,N,02900.0000,E,0,0,111126,,,A",
+    "GNRMC,120001.000,A,5900.0000,NS,02900.0000,E,0,0,111126,,,A",
+    "GNRMC,120001.000,A,591e1,N,02900.0000,E,0,0,111126,,,A",
+    "GNRMC,120001.000,A,59+1,N,02900.0000,E,0,0,111126,,,A",
+    "GNRMC,120001.000,A,5901,N,0290.12,E,0,0,111126,,,A"
+  };
+  for (auto body : bad) {
+    char line[128];
+    nmea::buildCommand("GNRMC,120000.000,A,0000,N,02900,E,0,0,111126,,,A",line,sizeof(line));
+    TEST_ASSERT_TRUE(parser.parseLine(line,1000));
+    TEST_ASSERT_TRUE(window.take(parser,1001));
+    const auto count=parser.validFixes();
+    nmea::buildCommand(body,line,sizeof(line));
+    TEST_ASSERT_TRUE(parser.parseLine(line,1050));
+    TEST_ASSERT_FALSE(parser.fix().valid);
+    TEST_ASSERT_FALSE(window.fresh(parser,1051));
+    TEST_ASSERT_EQUAL(count,parser.validFixes());
+  }
+}
+
 void explicit_manual_reference_resolves_pending_without_geometry_jump(){
  spoof::Detector d;d.check(fix(1));TEST_ASSERT_TRUE(d.check(fix(2,60,30)).uncertain);
  d.setManualReference(60,30,3);auto r=d.check(fix(4,60,30));TEST_ASSERT_FALSE(r.uncertain);TEST_ASSERT_FALSE(r.spoof);
@@ -80,4 +129,7 @@ void repeated_fixes_in_one_second_do_not_restart_recovery_or_inflate_evidence(){
  spoof::Result r;for(unsigned t=4;t<=15;t++)for(unsigned n=0;n<5;n++)r=d.check(fix(t,60,30));
  TEST_ASSERT_FALSE(r.uncertain);TEST_ASSERT_FALSE(r.spoof);
 }
-int main(){UNITY_BEGIN();RUN_TEST(repeated_fixes_in_one_second_do_not_restart_recovery_or_inflate_evidence);RUN_TEST(segment_boundary_preserves_step_distance_without_chord);RUN_TEST(old_diagnostics_replay_under_original_policy);RUN_TEST(malformed_nmea_does_not_reuse_old_time_or_coordinates);RUN_TEST(explicit_manual_reference_resolves_pending_without_geometry_jump);RUN_TEST(real_zone_is_not_rejected);RUN_TEST(transit_gap_is_segment_not_spoof);RUN_TEST(stable_jump_never_becomes_verified_by_timeout);RUN_TEST(return_to_known_position_recovers);RUN_TEST(weak_pairs_and_clock_shift_are_context);RUN_TEST(fresh_network_corroborates_but_old_or_gps_does_not);RUN_TEST(new_wire_flags_preserve_policy_and_boundaries);return UNITY_END();}
+int main(){UNITY_BEGIN();
+RUN_TEST(fix_freshness_uses_consumed_receive_time_and_resets);
+RUN_TEST(short_or_non_decimal_rmc_never_reuses_previous_position);
+RUN_TEST(repeated_fixes_in_one_second_do_not_restart_recovery_or_inflate_evidence);RUN_TEST(segment_boundary_preserves_step_distance_without_chord);RUN_TEST(old_diagnostics_replay_under_original_policy);RUN_TEST(malformed_nmea_does_not_reuse_old_time_or_coordinates);RUN_TEST(explicit_manual_reference_resolves_pending_without_geometry_jump);RUN_TEST(real_zone_is_not_rejected);RUN_TEST(transit_gap_is_segment_not_spoof);RUN_TEST(stable_jump_never_becomes_verified_by_timeout);RUN_TEST(return_to_known_position_recovers);RUN_TEST(weak_pairs_and_clock_shift_are_context);RUN_TEST(fresh_network_corroborates_but_old_or_gps_does_not);RUN_TEST(new_wire_flags_preserve_policy_and_boundaries);return UNITY_END();}
