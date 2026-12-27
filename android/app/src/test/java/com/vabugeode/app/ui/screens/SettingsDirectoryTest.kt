@@ -1,6 +1,7 @@
 package com.vabugeode.app.ui.screens
 
 import com.vabugeode.app.data.Source
+import com.vabugeode.app.data.OfflineMap
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -20,5 +21,19 @@ class SettingsDirectoryTest {
         for (page in SettingsPage.entries - SettingsPage.GUIDE) {
             assertTrue(page in matchingSettings(page.source ?: Source.GADGET, page.title))
         }
+    }
+
+    @Test fun statesDoNotPromiseACopyOrMapUntilItExists() {
+        val none = OfflineMap.State.None
+        val ready = OfflineMap.State.Ready(200, OfflineMap.Format.PMTILES_VECTOR)
+        assertEquals("Проверяем файлы…", offlineSummary(null, null))
+        assertEquals("Нет загруженных карт", offlineSummary(none, none))
+        assertEquals("Копирование карты…", offlineSummary(ready, OfflineMap.State.Copying(0.5f)))
+        assertEquals("На телефоне · схема", offlineSummary(ready, none))
+        assertEquals("На телефоне · спутник", offlineSummary(none, ready))
+        assertEquals("На телефоне · схема и спутник", offlineSummary(ready, ready))
+        assertTrue("копий пока нет" in backupSummary(true, false, null))
+        assertTrue("выкл." in backupSummary(false, false, null))
+        assertTrue("Идёт" in backupSummary(false, true, null))
     }
 }

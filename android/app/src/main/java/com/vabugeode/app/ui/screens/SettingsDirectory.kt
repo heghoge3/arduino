@@ -13,7 +13,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import com.vabugeode.app.backup.HikeBackups
+import com.vabugeode.app.data.OfflineMap
+import com.vabugeode.app.ui.Fmt
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
@@ -38,7 +44,7 @@ internal enum class SettingsPage(
     val keywords: String = "", val source: Source? = null,
 ) {
     CONNECTION("Связь с прибором", Icons.Filled.Bluetooth, "Поиск и выбор устройства",
-        "bluetooth блютуз блютус ble подключение сопряжение", Source.GADGET),
+        "bluetooth блютуз блютус ble подключение сопряжение разрешения", Source.GADGET),
     FIRMWARE("Прошивка прибора", Icons.Filled.SystemUpdate, "Проверка обновлений",
         "версия ota установка обновить", Source.GADGET),
     WATCH("Фоновое наблюдение", Icons.Filled.Notifications, "Маячок и уведомления",
@@ -48,11 +54,11 @@ internal enum class SettingsPage(
     CLIMATE("Климатическая камера", Icons.Filled.Cloud, "Погода учебного похода",
         "эмулятор дождь снег температура ветер гроза", Source.EMULATOR),
     GPS("GPS и запись", Icons.Filled.GpsFixed, "Шаги, интервалы и аномалии GPS",
-        "длина шага шаг геолокация жпс гпс зоны диаметр радиус подмена области наблюдения трек"),
+        "компас азимут длина шага шаг калибровка геолокация жпс гпс зоны диаметр радиус подмена области наблюдения трек"),
     MAPS("Офлайн-карты", Icons.Filled.Map, "Схема и спутниковые снимки",
         "карта спутник без интернета офлайн карты mbtiles pmtiles дороги тропы"),
     BACKUPS("Резервные копии", Icons.Filled.Save, "Сохранение и восстановление походов",
-        "автокопии бэкап backup архив импорт экспорт файл вернуть"),
+        "автокопии автокопия бэкап бекап backup архив импорт экспорт файл вернуть восстановить polymer"),
     LOOK("Оформление и отклик", Icons.Filled.Tune, "Стекло, спутник, звук и журнал",
         "вибрация тактильный эффекты нашивки глаза погода анимация обложки"),
     ABOUT("О приложении", Icons.Filled.Info, "ПОЛИМЕР · ${BuildConfig.VERSION_NAME}",
@@ -70,12 +76,39 @@ internal fun matchingSettings(source: Source, query: String): List<SettingsPage>
     }
 }
 
+internal fun offlineSummary(scheme: OfflineMap.State?, satellite: OfflineMap.State?): String = when {
+    scheme is OfflineMap.State.Copying || satellite is OfflineMap.State.Copying -> "Копирование карты…"
+    scheme == null || satellite == null -> "Проверяем файлы…"
+    scheme is OfflineMap.State.Ready && satellite is OfflineMap.State.Ready -> "На телефоне · схема и спутник"
+    scheme is OfflineMap.State.Ready -> "На телефоне · схема"
+    satellite is OfflineMap.State.Ready -> "На телефоне · спутник"
+    else -> "Нет загруженных карт"
+}
+
+internal fun backupSummary(enabled: Boolean, busy: Boolean, latest: Long?): String {
+    if (busy) return "Идёт работа с копиями…"
+    val state = if (enabled) "Автокопии вкл." else "Автокопии выкл."
+    return if (latest != null) "$state · ${Fmt.dayMonth(latest)}" else "$state · копий пока нет"
+}
+
 @Composable
 internal fun SettingsDirectory(
     vm: AppViewModel, source: Source, query: String, onQuery: (String) -> Unit,
     open: (SettingsPage) -> Unit,
 ) {
     val focus = LocalFocusManager.current
+    val context = LocalContext.current
+    val scheme by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
+    val satellite by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
+    val copies by HikeBackups.copies.collectAsStateWithLifecycle()
+    val copying by HikeBackups.busy.collectAsStateWithLifecycle()
+    val autoBackup = remember(context) { HikeBackups.enabled(context) }
+    val areas by vm.repo.blacklist.collectAsStateWithLifecycle()
+    val stride by vm.pdrSettings.collectAsStateWithLifecycle()
+    LaunchedEffect(context) {
+        HikeBackups.refresh(context)
+        withContext(Dispatchers.IO) { OfflineMap.refresh(context) }
+    }
     val ota by vm.repo.ota.state.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
@@ -133,8 +166,10 @@ internal fun SettingsDirectory(
     }
     if (pages.isEmpty()) {
         Text("Нет подходящих настроек", color = Palette.Text)
-        Text(if (source == Source.EMULATOR) "Настройки прибора доступны в режиме «Устройство»."
-            else "Попробуйте «карты», «прошивка» или «звук».", color = Palette.TextDim)
+        val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
+        Text(if (matchingSettings(other, query).isNotEmpty())
+            "Очистите поиск и выберите режим «${other.title}»."
+            else "Попробуйте «карты», «копии» или «звук».", color = Palette.TextDim)
         TextButton(onClick = { onQuery(""); focus.clearFocus() }) { Text("Все настройки") }
     }
     pages.groupBy { page ->
@@ -163,7 +198,11 @@ internal fun SettingsDirectory(
                         ota.canUpdate -> "Доступно обновление"
                         else -> ota.caps?.let { "Версия ${it.version}" } ?: page.hint
                     }
-                    SettingsPage.GPS -> if (source == Source.EMULATOR) "Области наблюдения GPS" else page.hint
+                    SettingsPage.GPS -> if (source == Source.EMULATOR) "Областей наблюдения · ${areas.size}"
+                        else "Шаг ${stride.strideCm} см · зон GPS ${areas.size}"
+                    SettingsPage.MAPS -> offlineSummary(scheme, satellite)
+                    SettingsPage.BACKUPS -> backupSummary(autoBackup, copying,
+                        copies.firstOrNull()?.nameWithoutExtension?.toLongOrNull())
                     else -> page.hint
                 }
                 Row(
