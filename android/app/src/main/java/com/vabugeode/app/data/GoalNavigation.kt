@@ -24,11 +24,16 @@ internal data class GoalDirection(val metres: Double, val trueBearing: Int?)
 /** Initial great-circle bearing, clockwise from geographic north. Unstable at the poles,
  * at antipodes and inside the arrival radius, so only show the distance there. */
 internal fun GoalFix.directionTo(goal: HikeGoal): GoalDirection? {
-    if (!valid || goal.lat !in -90.0..90.0 || goal.lon !in -180.0..180.0) return null
-    val distance = distanceM(lat, lon, goal.lat, goal.lon)
+    return if (valid) directionBetween(lat, lon, goal.lat, goal.lon) else null
+}
+
+internal fun directionBetween(lat: Double, lon: Double, targetLat: Double, targetLon: Double): GoalDirection? {
+    if (lat !in -90.0..90.0 || lon !in -180.0..180.0 ||
+        targetLat !in -90.0..90.0 || targetLon !in -180.0..180.0) return null
+    val distance = distanceM(lat, lon, targetLat, targetLon)
     val from = Math.toRadians(lat)
-    val to = Math.toRadians(goal.lat)
-    val delta = Math.toRadians(goal.lon - lon)
+    val to = Math.toRadians(targetLat)
+    val delta = Math.toRadians(targetLon - lon)
     val y = sin(delta) * cos(to)
     val x = cos(from) * sin(to) - sin(from) * cos(to) * cos(delta)
     val bearing = if (distance <= GOAL_RADIUS_M || abs(lat) == 90.0 || hypot(x, y) < 1e-10) null

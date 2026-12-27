@@ -26,6 +26,7 @@ import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.SectionLabel
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
@@ -99,6 +100,13 @@ internal fun HikeGoalsSheet(
     fix: GoalFix? = null,
     actions: GoalActions? = null,
 ) {
+    var roadbook by remember(plan.key) { mutableStateOf(false) }
+    val hasLegs = plan.key != null && plan.goals.count { !it.reached } > 1
+    if (roadbook && hasLegs) {
+        GoalRoadbook(plan, actions?.locate) { roadbook = false }
+        return
+    }
+    androidx.compose.runtime.LaunchedEffect(hasLegs) { if (!hasLegs) roadbook = false }
     HikeConfirmationSheet(onDismiss = onClose) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Точки маршрута", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
@@ -128,6 +136,10 @@ internal fun HikeGoalsSheet(
             Text(if (fix == null) "Для расстояния и азимута ждём свежую позицию GPS."
                 else "По прямой от позиции GPS. Азимут от истинного севера.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        }
+        if (hasLegs) {
+            CompactHikeButton("Между точками", Icons.Filled.Route, Palette.Geo, true, false,
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)) { roadbook = true }
         }
         var pendingRemoval by remember(plan.key) { mutableStateOf<Int?>(null) }
         var editing by remember(plan.key) { mutableStateOf<Int?>(null) }

@@ -1055,6 +1055,8 @@ class ScreenshotTest {
         compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
         capture("live-goals-empty", withDialog = true)
         tap("Ввести координаты")
+        compose.onNodeWithText("Широта").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(500)
         capture("goal-coordinate-help", withDialog = true)
         compose.onNodeWithText("Широта").performTextReplacement("S 59°55′48.0″ W 120°07′24.4″")
         compose.mainClock.advanceTimeBy(300)
@@ -1087,6 +1089,34 @@ class ScreenshotTest {
         compose.onNodeWithText("Цель · точка 1").assertExists()
         compose.mainClock.advanceTimeBy(5000)
         capture("live-goals-navigation")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveGoalsLegsPreviewReturnsToMapWithoutChangingTarget() {
+        val vm = startedMap()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        compose.runOnIdle {
+            val icon = com.vabugeode.app.data.GoalIcon.CIRCLE
+            vm.hikeGoals.add(key, 59.91, 30.20, icon, "Мост")
+            vm.hikeGoals.add(key, 59.92, 30.24, icon, "Родник")
+            vm.hikeGoals.add(key, 59.93, 30.31, icon, "Лагерь")
+        }
+        compose.onNodeWithText("Цель · точка 1").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Между точками").performScrollTo().performClick()
+        compose.onNodeWithText("От точки 1 до точки 3").assertExists()
+        compose.mainClock.advanceTimeBy(500)
+        capture("goal-legs", withDialog = true)
+        compose.onNodeWithText("Обратно").performClick()
+        compose.onNodeWithText("От точки 3 до точки 1").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(500)
+        capture("goal-legs-return", withDialog = true)
+        compose.onNodeWithText("3 → 2 · Родник").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Цель · точка 1").assertIsDisplayed()
+        org.junit.Assert.assertEquals(1, vm.hikeGoals.plan.value.activeId)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
     }
 
     @Test
