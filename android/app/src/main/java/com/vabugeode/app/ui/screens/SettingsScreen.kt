@@ -31,6 +31,8 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
+import androidx.activity.compose.BackHandler
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,9 +62,51 @@ import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.theme.Palette
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
+internal fun SettingsScreen(
+    vm: AppViewModel, contentPadding: PaddingValues, page: SettingsPage?,
+    open: (SettingsPage?) -> Unit,
+) {
+    val source by vm.link.source.collectAsStateWithLifecycle()
+    val pages = rememberSaveableStateHolder()
+    var query by rememberSaveable { mutableStateOf("") }
+    if (page == SettingsPage.GUIDE) {
+        XosGuide(contentPadding) { open(SettingsPage.WATCH) }
+        return
+    }
+    if (page?.source != null && page.source != source) {
+        androidx.compose.runtime.LaunchedEffect(page, source) { open(null) }
+        return
+    }
+    val directoryScroll = rememberScrollState()
+    BackHandler(enabled = page == null && query.isNotEmpty()) { query = "" }
+    pages.SaveableStateProvider(page?.name ?: "index") {
+        Column(
+            Modifier.fillMaxSize().padding(contentPadding)
+                .verticalScroll(if (page == null) directoryScroll else rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            when (page) {
+                null -> SettingsDirectory(vm, source, query, { query = it }, open)
+                SettingsPage.CONNECTION -> LinkPanel(vm)
+                SettingsPage.FIRMWARE -> OtaPanel(vm)
+                SettingsPage.WATCH -> WatchPanel(vm) { open(SettingsPage.GUIDE) }
+                SettingsPage.WALK -> EmulatorPanel(vm)
+                SettingsPage.CLIMATE -> ClimateChamber(vm, initiallyExpanded = true)
+                SettingsPage.GPS -> GpsSettings(vm, source)
+                SettingsPage.MAPS -> OfflineMapsPanel()
+                SettingsPage.BACKUPS -> BackupPanel(initiallyExpanded = true)
+                SettingsPage.LOOK -> ExpeditionSettings(vm)
+                SettingsPage.ABOUT -> AboutPanel()
+                SettingsPage.GUIDE -> Unit
+            }
+        }
+    }
+}
+
+@Composable
+private fun GpsSettings(vm: AppViewModel, source: Source) {
     val blacklist by vm.repo.blacklist.collectAsStateWithLifecycle()
     var editIndex by rememberSaveable { mutableStateOf<Int?>(null) }
     var diameter by rememberSaveable { mutableStateOf("") }
@@ -92,105 +136,52 @@ fun SettingsScreen(vm: AppViewModel, contentPadding: PaddingValues) {
             )
         }
     }
-    var guide by rememberSaveable { mutableStateOf(false) }
-    if (guide) {
-        XosGuide(contentPadding) { guide = false }
-        return
+    if (source == Source.GADGET) CompassPanel(vm)
+    if (source == Source.GADGET) Panel {
+        SectionLabel("Запись")
+        Spacer(Modifier.height(6.dp))
+        KeyValue("Интервал в движении", "10 с")
+        KeyValue("Интервал на стоянке", "60 с")
     }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(contentPadding)
-            .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+    Panel {
+        var showAreas by rememberSaveable { mutableStateOf(true) }
+        Disclosure("Аномалии GPS", showAreas) { showAreas = !showAreas }
+        if (!showAreas) return@Panel
         Spacer(Modifier.height(4.dp))
-        val source by vm.link.source.collectAsStateWithLifecycle()
-        val ota by vm.repo.ota.state.collectAsStateWithLifecycle()
-        Panel {
-            SectionLabel("Источник данных")
-            Spacer(Modifier.height(8.dp))
-            SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-                Source.entries.forEachIndexed { index, s ->
-                    SegmentedButton(
-                        selected = source == s,
-                        enabled = !ota.busy,
-                        onClick = { vm.link.setSource(s) },
-                        shape = SegmentedButtonDefaults.itemShape(index, Source.entries.size),
-                    ) { Text(s.title) }
+        Text(
+            "В этих областях прибор проверяет координаты на возможную подмену.",
+            style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
+        )
+        Spacer(Modifier.height(6.dp))
+        blacklist.forEachIndexed { i, b ->
+            if (i > 0) HorizontalDivider(color = Palette.Outline)
+            Column(Modifier.padding(vertical = 8.dp)) {
+                Text(b.note, color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
+                Row {
+                    Text(Fmt.coord(b.lat, b.lon), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Palette.TextDim)
+                    Spacer(Modifier.weight(1f))
+                    Text("диаметр ${Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')} км", fontSize = 12.sp, color = Palette.TextDim)
                 }
+                OutlinedButton(onClick = {
+                    diameter = Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')
+                    editIndex = i
+                }) { Text("Изменить диаметр") }
             }
-            Spacer(Modifier.height(6.dp))
-            Text(
-                when {
-                    ota.busy -> "Дождитесь окончания обновления прошивки."
-                    source == Source.GADGET -> "Связь с прибором по Bluetooth."
-                    else -> "Учебный поход без прибора. Достижения не начисляются."
-                },
-                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
-            )
         }
-        ExpeditionSettings(vm)
-        if (source == Source.GADGET) {
-            LinkPanel(vm)
-        } else {
-            ClimateChamber(vm)
-            EmulatorPanel(vm)
-        }
-        OfflineMapsPanel()
-        BackupPanel()
+        Text("Изменения сохраняются в телефоне и передаются прибору при подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
+    }
 
-        if (source == Source.GADGET) {
-            WatchPanel(vm) { guide = true }
-            CompassPanel(vm)
-            OtaPanel(vm)
-        }
+}
 
-        Panel {
-            var showAreas by rememberSaveable { mutableStateOf(false) }
-            Disclosure("Аномалии GPS", showAreas) { showAreas = !showAreas }
-            if (!showAreas) return@Panel
-            Spacer(Modifier.height(4.dp))
-            Text(
-                "В этих областях прибор проверяет координаты на возможную подмену.",
-                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
-            )
-            Spacer(Modifier.height(6.dp))
-            blacklist.forEachIndexed { i, b ->
-                if (i > 0) HorizontalDivider(color = Palette.Outline)
-                Column(Modifier.padding(vertical = 8.dp)) {
-                    Text(b.note, color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
-                    Row {
-                        Text(Fmt.coord(b.lat, b.lon), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Palette.TextDim)
-                        Spacer(Modifier.weight(1f))
-                        Text("диаметр ${Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')} км", fontSize = 12.sp, color = Palette.TextDim)
-                    }
-                    OutlinedButton(onClick = {
-                        diameter = Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')
-                        editIndex = i
-                    }) { Text("Изменить диаметр") }
-                }
-            }
-            Text("Изменения сохраняются в телефоне и передаются прибору при подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)
-        }
-
-        if (source == Source.GADGET) Panel {
-            SectionLabel("Запись")
-            Spacer(Modifier.height(6.dp))
-            KeyValue("Интервал в движении", "10 с")
-            KeyValue("Интервал на стоянке", "60 с")
-        }
-
-        Panel {
-            Logo(size = 18.sp)
-            Spacer(Modifier.height(4.dp))
-            Text("Версия ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            Text("Карта: © OpenStreetMap, Protomaps, OpenFreeMap", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            Text("Шрифты: VT323, IBM Plex Mono, Press Start 2P (OFL)", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-        }
-        Spacer(Modifier.height(8.dp))
+@Composable
+private fun AboutPanel() {
+    Panel {
+        Logo(size = 18.sp)
+        Spacer(Modifier.height(4.dp))
+        Text("Версия ${BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        Text("Карта: © OpenStreetMap, Protomaps, OpenFreeMap", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        Text("Шрифты: VT323, IBM Plex Mono, Press Start 2P (OFL)", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
     }
 }
 

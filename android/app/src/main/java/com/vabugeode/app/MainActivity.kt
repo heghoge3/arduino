@@ -103,6 +103,7 @@ import com.vabugeode.app.ui.screens.Metric
 import com.vabugeode.app.ui.screens.MapScreen
 import com.vabugeode.app.ui.screens.HikesScreen
 import com.vabugeode.app.ui.screens.SettingsScreen
+import com.vabugeode.app.ui.screens.SettingsPage
 import com.vabugeode.app.ui.screens.AchievementsScreen
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
@@ -138,6 +139,14 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var openHikeId by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
+    var settingsPage by rememberSaveable(settings) { mutableStateOf<SettingsPage?>(null) }
+    fun backFromSettings() {
+        when (settingsPage) {
+            SettingsPage.GUIDE -> settingsPage = SettingsPage.WATCH
+            null -> settings = false
+            else -> settingsPage = null
+        }
+    }
     var achievements by rememberSaveable {mutableStateOf(openAchievements>0)}
     LaunchedEffect(openAchievements){if(openAchievements>0)achievements=true}
     val snackbar = remember { SnackbarHostState() }
@@ -229,7 +238,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         }
     }
     ExpeditionCues(vm)
-    BackHandler(enabled = settings) { settings = false }
+    BackHandler(enabled = settings) { backFromSettings() }
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
     BackHandler(enabled = !settings && achievements) {achievements=false;tab=Tab.HIKES}
 
@@ -348,11 +357,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (settings || achievements) {
-                    IconButton(onClick = { if(settings)settings=false else {achievements=false;tab=Tab.HIKES} }) {
+                    IconButton(onClick = { if(settings) backFromSettings() else {achievements=false;tab=Tab.HIKES} }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Palette.Text)
                     }
                     val titleStyle = if (LocalDensity.current.fontScale > 1.3f) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
-                    HeaderLabel(if (settings) "Настройки" else "Достижения", titleStyle, Palette.Text, Modifier.weight(1f))
+                    HeaderLabel(if (settings) settingsPage?.title ?: "Настройки" else "Достижения", titleStyle, Palette.Text, Modifier.weight(1f))
                 } else {
                     val inDetail = tab == Tab.HIKES && openHikeId != null
                     if (inDetail) {
@@ -429,7 +438,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
             LocalSkipFinish provides { stage = FinishStage.DONE; celebration = null },
         ) {
             if (settings) {
-                SettingsScreen(vm, padding)
+                SettingsScreen(vm, padding, settingsPage) { settingsPage = it }
             } else if (achievements) {
                 AchievementsScreen(vm, padding)
             } else if (tab == Tab.MAP) {

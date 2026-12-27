@@ -21,9 +21,9 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 
 @Composable
-internal fun BackupPanel(localArchive: Boolean = false) {
+internal fun BackupPanel(localArchive: Boolean = false, initiallyExpanded: Boolean = false) {
     val context = LocalContext.current
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     var enabled by remember { mutableStateOf(HikeBackups.enabled(context)) }
     var file by rememberSaveable { mutableStateOf<File?>(null) }
     var uri by rememberSaveable { mutableStateOf<Uri?>(null) }

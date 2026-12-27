@@ -51,9 +51,9 @@ internal val climates = linkedMapOf(
 )
 
 @Composable
-internal fun ClimateChamber(vm: AppViewModel) {
+internal fun ClimateChamber(vm: AppViewModel, initiallyExpanded: Boolean = false) {
     val state by vm.climate.collectAsStateWithLifecycle()
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     Panel {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically) {

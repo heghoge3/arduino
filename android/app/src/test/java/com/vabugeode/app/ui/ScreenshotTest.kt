@@ -493,9 +493,10 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Свернуть датчики").assertExists()
         compose.onNodeWithContentDescription("Назад к устройству").performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithContentDescription("Настройки").performClick()
         shot("5_settings")
-        compose.onNodeWithText("Оформление и отклик").performClick()
+        compose.onNodeWithText("Оформление и отклик").performScrollTo().performClick()
         shot("preferences")
     }
 
@@ -786,6 +787,71 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun settingsSearchAndReturn() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
+            .putString("gadget", "AA:BB:CC:DD:EE:01").commit()
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Прошивка прибора").assertIsDisplayed()
+        compose.onNodeWithText("Проверить").assertDoesNotExist()
+        capture("settings-directory")
+        compose.onNode(hasSetTextAction()).performTextReplacement("  БЭКАП ")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Прошивка прибора").assertDoesNotExist()
+        compose.onNodeWithText("Резервные копии").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Автокопии на телефоне").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Прошивка прибора").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Очистить поиск настроек").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Прошивка прибора").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Проверить").assertIsDisplayed()
+        capture("settings-firmware")
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        ShadowLooper.idleMainLooper()
+        compose.mainClock.advanceTimeBy(600)
+        capture("settings-return")
+        compose.onNodeWithText("Офлайн-карты").assertExists()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun settingsAtLargeFont() {
+        RuntimeEnvironment.setFontScale(2f)
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    com.vabugeode.app.ui.screens.SettingsScreen(vm, androidx.compose.foundation.layout.PaddingValues(0.dp), null) {}
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(300)
+        capture("settings-200")
+        compose.onNode(hasSetTextAction()).performTextReplacement("небывалый пункт")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Все настройки").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Офлайн-карты").assertExists()
+        repeat(5) {
+            compose.onRoot().performTouchInput { swipeUp() }
+            compose.mainClock.advanceTimeBy(1000)
+        }
+        compose.onNodeWithText("О приложении").assertIsDisplayed()
+        capture("settings-200-end")
+    }
+
+    @Test
     fun switchFromGadgetToEmulator() {
         val app = RuntimeEnvironment.getApplication()
         val preferences = app.getSharedPreferences("link", 0)
@@ -820,6 +886,8 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
 
         org.junit.Assert.assertEquals("EMULATOR", preferences.getString("source", null))
+        compose.onNodeWithText("Эмулятор V2").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
         val walkingSpeed = compose.onNodeWithContentDescription("Скорость ходьбы эмулятора")
         walkingSpeed.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(6.5f) }
         val rest = compose.onNodeWithText("Привал")
@@ -840,6 +908,9 @@ class ScreenshotTest {
 
         compose.onNodeWithContentDescription("Назад").performClick()
         compose.mainClock.advanceTimeBy(500)
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Устройство").performClick()
         shot("device-after-switch-to-emulator")
         compose.onNodeWithText("Нужны разрешения", ignoreCase = true).assertDoesNotExist()
@@ -1005,10 +1076,15 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithContentDescription("Настройки").performClick()
         compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Эмулятор V2").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Проверка сбоев").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Сбой и перезапуск прибора").performScrollTo().performClick()
         compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
         waitForState(HikeStateMsg.ACTIVE)
         org.junit.Assert.assertEquals(hike, vm.repo.lifecycle.value!!.hike)
         org.junit.Assert.assertTrue(vm.demo.recorded().first.any { it.src == 3 && it.breakBefore })
