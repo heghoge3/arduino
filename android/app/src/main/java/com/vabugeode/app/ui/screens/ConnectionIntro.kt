@@ -5,10 +5,8 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -21,8 +19,6 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
@@ -167,16 +163,10 @@ internal fun ConnectionIntro(
                                 if (power) onStartPairing()
                                 index = if (step == null || repeat) 0 else step.ordinal + 1
                             },
-                            modifier = Modifier.size(54.dp).testTag("guide-next").drawWithCache {
-                                val radius = size.width / 2 + 16.dp.toPx()
-                                val glow = Brush.radialGradient(
-                                    listOf(Mint.copy(alpha = .08f), Mint.copy(alpha = 0f)), radius = radius,
-                                )
-                                onDrawBehind { drawCircle(glow, radius) }
-                            }.background(ButtonGlass, CircleShape).border(1.25.dp, Mint, CircleShape),
-                            shape = CircleShape,
+                            modifier = Modifier.size(52.dp).testTag("guide-next"),
+                            shape = RoundedCornerShape(14.dp),
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = Color.Transparent, contentColor = Color(0xFFC4FFE8),
+                                containerColor = Mint, contentColor = Color(0xFF07251F),
                             ),
                         ) {
                             Icon(
@@ -203,8 +193,6 @@ internal fun ConnectionIntro(
         }
     }
 }
-
-private val ButtonGlass = Brush.verticalGradient(listOf(Color(0x3689FFD1), Color(0x0E5BE3C0)))
 
 @Composable
 private fun StepIndicator(step: PairingStep) {

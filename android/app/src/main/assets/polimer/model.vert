@@ -22,7 +22,7 @@ void main() {
         }
         vec3 positioned = (uRotation * vec4(local, 1.0)).xyz;
         vNormal = (uRotation * vec4(aNormal, 0.0)).xyz;
-        vSurface = aPosition;
+        vSurface = local;
         vPosition = positioned;
         gl_Position = vec4(positioned.xy / uExtent, -positioned.z * .5, 1.0);
     }

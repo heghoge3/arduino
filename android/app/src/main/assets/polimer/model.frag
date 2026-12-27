@@ -8,6 +8,7 @@ uniform vec2 uFinish;
 uniform mediump vec2 uExtent;
 uniform bool uBackdrop;
 uniform bool uGlass;
+uniform bool uHardware;
 uniform float uShadowY;
 uniform float uReveal;
 uniform float uPhase;
@@ -171,17 +172,35 @@ void main() {
         color += .21*exp(-13.0*abs(crossSlot-.09)) + .09*exp(-10.0*abs(length(slot)-1.91));
     }
     if (mm.y < -59.4) color = switchGuide(color);
-    if (mm.y < -57.7 && abs(mm.x)<5.0 && abs(mm.z-8.1)<5.0 && plastic<.5) {
-        float grip = 1.0-smoothstep(.93,1.08,abs(mm.x));
-        color = mix(color*.48,vec3(.81,.56,.27) * (.89+.11*cos(mm.z*6.28)),grip);
+    if (uHardware) {
+        // The entire slide is orange. Use actual relief for the five ribs.
+        float raised = smoothstep(58.12,59.08,-mm.y);
+        float ridge = smoothstep(59.08,59.32,-mm.y);
+        vec2 gap = vec2(3.2,4.3)-abs(mm.xz-vec2(0.,8.1));
+        float clearance = min(gap.x,gap.y);
+        float shade = .56 + .44*smoothstep(-.14,.84,clearance);
+        color = mix(color, rgb, .57);
+        color *= mix(.98*shade, .64+.52*ridge, raised);
     }
-    if (plastic > .5 && mm.y < -57.0 && mm.z < -11. && abs(mm.x)<8.) color *= .2+.8*smoothstep(59.18,59.59,-mm.y);
-    if (mm.x < -36.45 && abs(mm.z-3.7)<2.4 && abs(mm.y-3.49)<2.15)
-        color *= .18+.82*smoothstep(36.75,37.,-mm.x);
     if (mm.y > -59.5 && mm.y < -58.8 && abs(mm.z-8.1) < 1.5 && abs(mm.x)>12.5 && abs(mm.x)<25.6)
         color *= .2;
     float glint = vPosition.y + .22*vPosition.x + 1.18 - 2.36*uFound;
     color += vec3(.34,.24,.14)*exp(-72.0*glint*glint);
     color += grain * (.014 + .031*plastic);
+    // The four slots share a dark interior, even during the pairing glint.
+    if (mm.y < -56.8 && abs(mm.x)<8. && abs(mm.z+15.6)<2.65) {
+        vec2 slot = vec2(abs(abs(mm.x)-4.4)-2.2, mm.z+15.6);
+        vec2 corner = max(abs(slot)-vec2(.25,1.85), .0);
+        float inside = 1.-smoothstep(.68,.78,length(corner));
+        float depth = max(0., mm.y+59.56);
+        vec3 shadow = vec3(.031,.022,.017) + vec3(.041,.018,.006)*smoothstep(.4,2.5,-slot.y);
+        color = mix(color, shadow, inside*(1.-exp(-2.55*depth)));
+    }
+    // Both arrows are recessed by 0.5 mm. The upper one follows the R8.8 corner.
+    if (mm.x < -35. && abs(mm.z-3.7)<2.4 && (abs(mm.y-3.49)<2.1 || abs(mm.y-48.06)<2.1)) {
+        float dy = max(0., mm.y-45.6);
+        float depth = mm.x+28.2+sqrt(8.8*8.8-dy*dy);
+        color = mix(color, vec3(.05,.038,.03)+.06*color, smoothstep(.08,.34,depth));
+    }
     gl_FragColor = vec4(color,1.0);
 }

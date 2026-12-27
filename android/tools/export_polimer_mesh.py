@@ -25,7 +25,7 @@ SHELL, INK, LCD, RINGS, FACES, SLIDE, LED, STEEL, DARK = range(9)
 MATERIALS = (
     (.94, .36, .12, .48, 0), (.15, .16, .17, .50, .26),
     (.16, .20, .22, .29, .12), (.55, .57, .60, .31, .75),
-    (.42, .44, .47, .39, .68), (.30, .32, .35, .50, .08),
+    (.42, .44, .47, .39, .68), (.94, .36, .12, .52, 0),
     (.54, .71, .12, .38, 0), (.47, .50, .56, .42, .61),
     (.065, .085, .11, .65, .02),
 )
@@ -88,7 +88,8 @@ def build(plate, clip):
     # Ribbed 6.2 slide on the lower end. Its 3.2 mm travel is animated in model.vert.
     slide, faces = plate_mesh(plate, 5)
     slide = slide[:, [1, 0, 2]] * [-1, 1, 1] + [0, -56.62, 8.1]
-    batches[SLIDE].append(simplify(slide, faces, 1100))
+    # Preserve the shallow grooves and the plate behind the raised grip.
+    batches[SLIDE].append(simplify(slide, faces, len(faces)))
 
     # STEP contains the clip and fasteners in closed position. B8b sockets are
     # at Y=47.8, compared to Y=51.8 on B3. Seat the stand on Z=-21.5.
@@ -103,6 +104,9 @@ def build(plate, clip):
         shape = cq.Workplane("XY").box(*size).edges("|" + axis).fillet(radius)
         part(material, shape.val().translate(pos))
 
+    # The empty display model has no electronics to occlude light through
+    # the four vents. Put a shadow surface behind the 2.4 mm wall.
+    box(DARK, (0, -57.0, -15.6), (16.4, .3, 6.0), .12, "Y")
     box(DARK, (0, 25.75, 18.6), (54, 29, 1.2), .9, "Z")
     box(LCD, (0, 25.75, 19.35), (49, 25, .3), .7, "Z")
     for x in (-23.5, 23.5):
