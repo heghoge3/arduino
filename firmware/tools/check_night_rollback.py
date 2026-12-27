@@ -27,6 +27,9 @@ COMMITS = {
     "F13": "46e77dfc2b7bb166bf9fc92280455d8f20600735",
     "F11a": "794186a9768f25614c28b8a3f7d8aa50138d989a",
     "F13a": "8381fee3e60fc788ced14fff8db6a93e43af8576",
+    "F16": "987dd6e47a1df5eebd88218cb8c4abb23e2520bb",
+    "F17": "a5ed1a7f567f94dde5758a91189bcee2c70f35a9",
+    "F18": "72cb3d3c6945f6f5a87529e87ba5ad5728da4498",
 }
 REQUIRES = {
     "F02": {"F01"},
@@ -39,6 +42,9 @@ REQUIRES = {
     "F13": {"F11", "F12"},
     "F11a": {"F11"},
     "F13a": {"F13"},
+    "F16": {"F11"},
+    "F17": {"F16"},
+    "F18": {"F17", "F13"},
 }
 FEATURES = tuple(k for k in COMMITS if not k.endswith("a"))
 
@@ -84,7 +90,7 @@ def main(args):
         print(json.dumps({"inverse_patch_plans": len(plans), "firmware_back_to_base": True}))
         return
     if not args or any(key not in FEATURES for key in args):
-        sys.exit("Укажите F01–F08 или F11–F13 через пробел или --check-all")
+        sys.exit("Укажите F01–F08, F11–F13 или F16–F18 через пробел или --check-all")
     names = plan(args)
     check(names)
     print("Проверены обратные патчи", " ".join(names))
