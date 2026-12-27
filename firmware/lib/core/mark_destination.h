@@ -45,7 +45,9 @@ Recent recentDestinations(uint32_t count, Read read) {
     if (!mark.lat7 && !mark.lon7) continue;
     const navigation::Coordinate pos{mark.lat7, mark.lon7};
     if (!pos.valid()) return result;
-    result.entries[found++] = {mark.id, pos};
+    auto& point = result.entries[found++];
+    point.id = mark.id;
+    point.position = pos;
     if (found == Recent::capacity) break;
   }
   return result;
