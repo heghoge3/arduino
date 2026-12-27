@@ -5,6 +5,13 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.rememberModalBottomSheetState
+import com.vabugeode.app.data.HikeGoal
+import com.vabugeode.app.data.GoalDirection
+import com.vabugeode.app.data.directionTo
+import com.vabugeode.app.data.goalName
+import com.vabugeode.app.data.navigationFix
 import android.os.Build
 import android.graphics.Bitmap
 import android.graphics.Paint
@@ -181,6 +188,11 @@ private fun hasInternet(context: Context): Boolean {
     return online
 }
 
+private data class GoalDraft(
+    val local: HikeGoalKey?, val device: HikeStateMsg?,
+    val lat: String, val lon: String, val name: String = "",
+)
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String) -> Unit) {
@@ -194,47 +206,91 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val lifecycle by vm.repo.lifecycle.collectAsStateWithLifecycle()
     val lifecycleFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
     val selectedDevice = vm.repo.currentTransport
-    var choosingTarget by remember(selectedDevice) { mutableStateOf(false) }
-    var showTargetForm by remember(selectedDevice) { mutableStateOf(false) }
-    var targetFor by remember(selectedDevice) { mutableStateOf<HikeStateMsg?>(null) }
-    val scope = rememberCoroutineScope()
-    var latitude by remember { mutableStateOf("") }
-    var longitude by remember { mutableStateOf("") }
     val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
-    var showGoals by rememberSaveable { mutableStateOf(false) }
+    var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(false) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
-    var chooseGoalFor by remember(selectedDevice, start) { mutableStateOf<HikeGoalKey?>(null) }
     var goalIcon by rememberSaveable { mutableStateOf(GoalIcon.CIRCLE) }
+    var draft by remember(selectedDevice, start) { mutableStateOf<GoalDraft?>(null) }
+    var picking by remember(selectedDevice, start) { mutableStateOf(false) }
+    var sending by remember(selectedDevice, start) { mutableStateOf(false) }
+    var focusGoal by remember(goals.key) { mutableStateOf<HikeGoal?>(null) }
+    val scope = rememberCoroutineScope()
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
-    val canTarget = link == LinkState.CONNECTED && lifecycleFresh &&
-        vm.repo.supportsHikeTarget() && (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
-    fun saveTarget(position: Pair<Double, Double>?) {
-        val expected = targetFor ?: return
-        scope.launch {
-            val saved = vm.repo.setHikeTarget(expected, position)
-            if (saved) {
-                showTargetForm = false
-                onAdded(if (position == null) "Цель убрана с прибора" else "Цель сохранена на приборе")
-            } else {
-                onAdded("Устройство не подтвердило цель следующего похода")
+    val firmwareConfirmed by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
+    val pending by vm.repo.lifecyclePending.collectAsStateWithLifecycle()
+    val ready = firmwareConfirmed && link == LinkState.CONNECTED && lifecycleFresh && !pending
+    val canPrepare = ready && vm.repo.supportsHikeTarget() &&
+        (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
+    val canUpdate = ready && fresh && vm.repo.supportsActiveTarget() &&
+        lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == goals.key?.hike
+    fun localDraft(lat: Double? = null, lon: Double? = null, name: String = "", pick: Boolean = false) {
+        val key = goals.key ?: return
+        addedGoal = null
+        showGoals = false
+        draft = GoalDraft(key, null, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(), goalName(name))
+        picking = pick
+    }
+    fun deviceDraft(goal: HikeGoal? = null) {
+        val expected = lifecycle ?: return
+        if (!canPrepare && !canUpdate) return
+        showGoals = false
+        draft = GoalDraft(null, expected, goal?.lat?.goalText().orEmpty(), goal?.lon?.goalText().orEmpty())
+    }
+    val editor = draft
+    if (editor != null && !picking) {
+        val expected = editor.device
+        val active = expected?.phase == HikeStateMsg.ACTIVE
+        val available = if (editor.local != null) editor.local == goals.key
+            else !settingBusy && (if (active) canUpdate else canPrepare) &&
+                expected != null && expected.phase == lifecycle?.phase && expected.hike == lifecycle?.hike &&
+                expected.revision == lifecycle?.revision
+        fun close() {
+            draft = null
+            showGoals = editor.local != null && editor.local == goals.key
+        }
+        fun saveTarget(position: Pair<Double, Double>?) {
+            if (sending || !available || expected == null || vm.repo.currentTransport !== selectedDevice) return
+            sending = true
+            scope.launch {
+                try {
+                    if (vm.repo.currentTransport !== selectedDevice) return@launch
+                    val saved = if (active) vm.repo.setActiveTarget(expected, position)
+                        else vm.repo.setHikeTarget(expected, position)
+                    if (saved) {
+                        draft = null
+                        onAdded(if (position == null) "Цель убрана с прибора" else "Цель сохранена на приборе")
+                    } else onAdded("Прибор не подтвердил изменение цели")
+                } finally { sending = false }
             }
         }
-    }
-
-    if (showTargetForm) {
-        BackHandler { showTargetForm = false }
-        Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(contentPadding).padding(16.dp)) {
-            val targetMatches = targetFor?.let { it.hike == lifecycle?.hike && it.revision == lifecycle?.revision } == true
-            HikeTargetForm(
-                latitude, longitude, !settingBusy && canTarget && targetMatches,
-                onCancel = { showTargetForm = false },
-                onMap = { (lat, lon) -> latitude = lat; longitude = lon; showTargetForm = false; choosingTarget = true },
-                onConfirm = { lat, lon -> saveTarget(lat to lon) },
-                onClearTarget = { saveTarget(null) },
-            )
+        ModalBottomSheet(
+            onDismissRequest = { if (!sending) close() },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = Palette.Bg, contentColor = Palette.Text,
+        ) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                HikeTargetForm(
+                    editor.lat, editor.lon, available, onCancel = ::close,
+                    onMap = { (lat, lon) -> draft = editor.copy(lat = lat, lon = lon); picking = true },
+                    onConfirm = { lat, lon ->
+                        if (editor.local == null) saveTarget(lat to lon)
+                        else if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
+                            val before = vm.hikeGoals.plan.value.goals.size
+                            vm.hikeGoals.add(editor.local, lat, lon, goalIcon, editor.name)
+                            val after = vm.hikeGoals.plan.value
+                            if (after.key == editor.local && after.goals.size > before) {
+                                addedGoal = after.goals.last().id
+                                close()
+                            }
+                        }
+                    },
+                    onClearTarget = { saveTarget(null) }, active = active, saving = sending,
+                    localName = editor.name.takeIf { editor.local != null },
+                    onNameChange = { draft = editor.copy(name = it) },
+                )
+            }
         }
-        return
     }
 
     val live = link == LinkState.CONNECTED && fresh
@@ -250,14 +306,9 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         PowerMode.MOVING -> false
     }
     val unreliable = current?.let { it.gps.spoof || it.gps.recovering || it.alerts and Proto.AL_SPOOF != 0 } == true
-    val reportedPoint = current?.let { sample ->
-        val lat = sample.lat
-        val lon = sample.lon
-        if (sample.positionSource == PositionSource.GPS && !unreliable &&
-            (sample.gps.fix == GpsFix.FIX_2D || sample.gps.fix == GpsFix.FIX_3D) &&
-            lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
-        ) ReplayPoint(sample.timeUtcMs, lat, lon) else null
-    }
+    val report = current?.navigationFix()
+    val fix = report?.takeIf { live }
+    val reportedPoint = report?.let { ReplayPoint(it.timeMs, it.lat, it.lon) }
     val lastPoint = remember(track) {
         track.lastGpsPoint()
             ?.let { ReplayPoint(it.tsUtcMs, it.lat, it.lon) }
@@ -285,20 +336,10 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
         currentPoint != null -> current?.gps?.speedKmh?.takeIf { it.isFinite() && it >= 0.0 }
         else -> null
     }
-    val choosingGoal = chooseGoalFor?.let { it == goals.key } == true
-    LaunchedEffect(goals.key) {
-        if (chooseGoalFor != goals.key) chooseGoalFor = null
-    }
-    fun finishGoalPicking() {
-        chooseGoalFor = null
-        showGoals = true
-    }
     val cursor = remember(route) { HikeMapCursor(route, Long.MAX_VALUE, completed = false, liveMap = true) }
     var readoutHeight by remember { mutableIntStateOf(0) }
 
-    BackHandler(enabled = choosingTarget || choosingGoal) {
-        if (choosingGoal) finishGoalPicking() else choosingTarget = false
-    }
+    BackHandler(enabled = picking) { picking = false }
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
         // MapLibre actions occupy 48 dp each, with 10 dp gaps and 12 dp outer padding.
         val actionSpace = if (currentPoint != null) 188.dp else 130.dp
@@ -315,29 +356,20 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             },
             me = currentPoint?.let { it.lat to it.lon },
             cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
-            goalPlan = goals,
-            onPickPoint = when {
-                choosingGoal -> { lat, lon ->
-                    chooseGoalFor?.let { key ->
-                        val previous = vm.hikeGoals.plan.value
-                        vm.hikeGoals.add(key, lat, lon, goalIcon)
-                        val updated = vm.hikeGoals.plan.value
-                        if (updated.key == key && updated.goals.size > previous.goals.size) {
-                            addedGoal = updated.goals.last().id
-                        }
-                    }
-                    finishGoalPicking()
+            goalPlan = goals, focusGoal = focusGoal, onFocused = { focusGoal = null },
+            onPickPoint = if (picking && editor != null) { lat, lon ->
+                if (lat in -90.0..90.0 && lon in -180.0..180.0) {
+                    draft = editor.copy(lat = lat.goalText(), lon = lon.goalText())
+                    picking = false
                 }
-                choosingTarget && canTarget -> { lat, lon ->
-                    latitude = lat.toString()
-                    longitude = lon.toString()
-                    showTargetForm = true
-                    choosingTarget = false
-                }
-                else -> null
-            },
+            } else null,
             reviewOverlay = {
-                if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(10.dp))
+                if (picking) {
+                    Text("Коснитесь карты для выбора точки",
+                        modifier = Modifier.align(Alignment.TopStart).padding(10.dp).fillMaxWidth(0.7f)
+                            .background(Palette.Bg.copy(alpha = 0.9f)).padding(8.dp),
+                        style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+                } else if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(10.dp))
             },
         )
         LiveMapReadings(
@@ -354,40 +386,43 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             unreliable = unreliable,
             camping = camping,
             link = link,
-            activeGoalId = goals.activeId.takeUnless { choosingGoal || choosingTarget },
-            onGoals = { showGoals = true },
+            activeGoalId = goals.activeId,
+            direction = goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
+            onGoals = if (goals.key != null && !picking) ({ showGoals = true }) else null,
             targetLabel = when {
-                choosingGoal -> "Точка на телефоне · отмена"
-                choosingTarget -> "Цель на приборе · отмена"
-                canTarget -> "Цель на приборе"
+                picking -> "Отменить выбор"
+                canPrepare -> "Цель на приборе"
                 else -> null
             },
-            onTarget = {
-                if (choosingGoal) finishGoalPicking()
-                else if (choosingTarget) choosingTarget = false
-                else {
-                    targetFor = lifecycle
-                    latitude = ""
-                    longitude = ""
-                    showTargetForm = true
-                }
-            },
+            onTarget = { if (picking) picking = false else deviceDraft() },
         )
     }
 
-    if (showGoals) {
+    if (showGoals && goals.key != null) {
+        val firstGps = remember(track) {
+            track.firstOrNull { it.src == PositionSource.GPS && it.isRoutePoint() }
+        }
         HikeGoalsSheet(
             goals, goalIcon, onNewIcon = { goalIcon = it },
-            onAdd = { addedGoal = null; chooseGoalFor = goals.key; showGoals = false },
-            onMove = { id, offset -> goals.key?.let { vm.hikeGoals.move(it, id, offset) } },
-            onChangeIcon = { id, icon -> goals.key?.let { vm.hikeGoals.changeIcon(it, id, icon) } },
-            onRemove = { id -> goals.key?.let { vm.hikeGoals.remove(it, id) } },
+            onAdd = { localDraft(pick = true) },
+            onMove = { id, offset -> vm.hikeGoals.move(goals.key, id, offset) },
+            onChangeIcon = { id, icon -> vm.hikeGoals.changeIcon(goals.key, id, icon) },
+            onRemove = { id -> vm.hikeGoals.remove(goals.key, id) },
             addedGoal = addedGoal,
             onUndo = { id ->
-                goals.key?.let { vm.hikeGoals.remove(it, id) }
+                vm.hikeGoals.remove(goals.key, id)
                 addedGoal = null
             },
             onClose = { addedGoal = null; showGoals = false },
+            fix = fix,
+            actions = GoalActions(
+                coordinates = { localDraft() },
+                toStart = firstGps?.let { { localDraft(it.lat, it.lon, "Первая точка GPS") } },
+                rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
+                navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
+                locate = { focusGoal = it; showGoals = false },
+                send = if (canUpdate) ({ goal -> deviceDraft(goal) }) else null,
+            ),
         )
     }
 }
@@ -407,7 +442,8 @@ private fun LiveMapReadings(
     camping: Boolean,
     link: LinkState,
     activeGoalId: Int?,
-    onGoals: () -> Unit,
+    direction: GoalDirection?,
+    onGoals: (() -> Unit)?,
     targetLabel: String?,
     onTarget: () -> Unit,
 ) {
@@ -490,12 +526,11 @@ private fun LiveMapReadings(
                 if (hasDetails) PositionDetailsButton(expanded) { expanded = !expanded }
             }
             if (!compact && showDetails) Times()
-            // Keep existing navigation manageable while the general waypoints entry is hidden.
-            if (activeGoalId != null || targetLabel != null) {
+            if (onGoals != null || targetLabel != null) {
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (activeGoalId != null) {
+                    if (onGoals != null) {
                         OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(12.dp)) {
-                            Text("Цель · точка $activeGoalId")
+                            Text(activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута")
                         }
                     }
                     if (targetLabel != null) {
@@ -503,6 +538,9 @@ private fun LiveMapReadings(
                             Text(targetLabel)
                         }
                     }
+                }
+                if (direction != null && onGoals != null) {
+                    Text("До цели · ${direction.description()}", style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
                 }
             }
         }
@@ -616,6 +654,8 @@ internal fun TrackMap(
     sharedBaseMap: MutableState<BaseMap>? = null,
     liveMarker: MapPositionPin? = null,
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
+    focusGoal: HikeGoal? = null,
+    onFocused: () -> Unit = {},
     bottomOverlayPx: Int = 0,
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
     reviewReadings: @Composable (() -> Unit)? = null,
@@ -838,6 +878,15 @@ internal fun TrackMap(
             }
         }
         source.setGeoJson(FeatureCollection.fromFeatures(features))
+    }
+    LaunchedEffect(map, focusGoal, cameraBottomPx, onPickPoint != null) {
+        if (onPickPoint != null) follow = false
+        val point = focusGoal ?: return@LaunchedEffect
+        val m = map ?: return@LaunchedEffect
+        if (cameraBottomPx == 0) return@LaunchedEffect
+        follow = false
+        m.animateCamera(centerMapPosition(LatLng(point.lat, point.lon), 15.5, cameraBottomPx), 400)
+        onFocused()
     }
     // Следование за позицией
     LaunchedEffect(map, follow, me, cameraBottomPx) {

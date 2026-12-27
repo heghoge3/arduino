@@ -918,6 +918,66 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun liveGoalsCanStartEmptyKeepDraftAndSendOnlyOnConfirmation() {
+        compose.mainClock.autoAdvance = false
+        val app = RuntimeEnvironment.getApplication()
+        check(app.getSharedPreferences("emulator-v2", 0).edit().remove("checkpoint").commit())
+        runBlocking(Dispatchers.IO) { StoreDb.get(app).clearAllTables() }
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.runOnIdle { vm.repo.connect() }
+        fun waitFor(condition: () -> Boolean) {
+            compose.waitUntil(15_000) {
+                compose.mainClock.advanceTimeBy(100)
+                ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+                condition()
+            }
+            compose.mainClock.advanceTimeBy(500)
+        }
+        waitFor { vm.repo.lifecycleFresh.value && vm.repo.statusFresh.value && !vm.repo.hikeBusy.value }
+        compose.onNodeWithText("Начать поход").performClick()
+        waitFor { vm.hikeGoals.plan.value.key != null && vm.repo.status.value?.recording == true && !vm.repo.hikeBusy.value }
+        compose.onNodeWithText("Карта").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.mainClock.autoAdvance = true
+        fun tap(text: String) {
+            compose.onNodeWithText(text).performScrollTo().assertIsDisplayed().performClick()
+            compose.mainClock.advanceTimeBy(500)
+        }
+        compose.mainClock.advanceTimeBy(5000) // Allow the result of starting the hike to leave the map.
+        capture("live-goals-entry")
+        tap("Цели маршрута")
+        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        capture("live-goals-empty", withDialog = true)
+        tap("Ввести координаты")
+        compose.onNodeWithText("Название (по желанию)").performTextReplacement("Родник")
+        compose.onNodeWithText("Широта").performTextReplacement("59,95; 30,32")
+        compose.onNodeWithText("30.32").assertExists()
+        capture("live-goals-draft", withDialog = true)
+        tap("Выбрать на карте")
+        compose.onNodeWithText("Коснитесь карты для выбора точки").assertIsDisplayed()
+        tap("Отменить выбор")
+        compose.onNodeWithText("Родник").assertExists()
+        compose.onNodeWithText("59.95").assertExists()
+        tap("Сохранить на телефоне")
+        compose.onNodeWithText("Точка 1 сохранена на телефоне").assertIsDisplayed()
+        org.junit.Assert.assertEquals("Родник", vm.hikeGoals.plan.value.goals.single().name)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        capture("live-goals-saved", withDialog = true)
+        compose.onNodeWithContentDescription("Действия с точкой 1").performClick()
+        compose.onNodeWithText("Отправить на прибор").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        compose.onNodeWithText("Сохранить на устройстве").assertIsEnabled()
+        capture("live-goals-send", withMenu = true)
+        tap("Сохранить на устройстве")
+        waitFor { vm.demo.hikeTarget == 59.95 to 30.32 && !vm.repo.settingBusy.value }
+        compose.onNodeWithText("Цель · точка 1").assertExists()
+        capture("live-goals-navigation")
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun emulatorRebootFromSettingsContinuesTheRecentHike() {
         compose.mainClock.autoAdvance = false
