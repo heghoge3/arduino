@@ -1,0 +1,461 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>ПОЛИМЕР · Проверка корпуса</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0d1418;color:#f4f4ef;font:16px/1.5 system-ui,sans-serif}
+main{width:min(660px,94%);margin:4vh auto 12vh}header{color:#8fdbca;font-size:.81em;letter-spacing:.18em;font-weight:700}
+h1{font-size:clamp(28px,6vw,42px);line-height:1.15;letter-spacing:-.04em;margin:.45em 0}p{color:#bad0d2;margin:.6em 0 1.15em}
+label{display:block;border:1px solid #375157;border-radius:14px;padding:16px;background:#152329;margin:12px 0}
+input{display:block;margin-top:8px;color:#c4dfdf;width:100%;font-size:14px}
+button,input::file-selector-button,a{border-radius:8px;border:0;background:#9be2ce;color:#0a2328;cursor:pointer;font:600 16px system-ui;padding:.8em 1em;text-decoration:none}
+input::file-selector-button{background:#324850;color:white;font-size:14px;margin-right:10px}
+button:disabled{opacity:.55;cursor:default}#download{display:block;text-align:center;background:#ff985b;margin-top:16px}#download[hidden]{display:none}
+strong{color:#ffb384}output,pre{white-space:pre-wrap;overflow-wrap:anywhere;display:block;margin:14px 0}pre{color:#b4caca;font-size:13px}
+aside{margin-top:24px;padding-top:12px;border-top:1px solid #365157;font-size:.94rem}small{color:#abbbbe}
+</style>
+<main>
+<header>ПОЛИМЕР · КОРПУС ДЛЯ ПРИМЕРКИ</header>
+<h1>Кнопки справа</h1>
+<p>Если смотреть на экран, USB‑C и индикатор будут слева. Файлы обрабатываются на этом компьютере.</p>
+<label>1 · Основание B8b / J1
+<input type="file" id="base" accept=".3mf"></label>
+<label>2 · Пробник B9a / SS22
+<input type="file" id="sample" accept=".3mf">
+<small>Оставьте поле пустым, чтобы проверить только перенос боковых отверстий со старым низом B8b.</small></label>
+<button id="go" type="button" disabled>Проверить и собрать 3MF</button>
+<output id="status" role="status" aria-live="polite"></output>
+<pre id="report"></pre>
+<a id="download" hidden>Сохранить основание</a>
+<aside>
+<strong>Перед печатью</strong>
+<p>В файле одна деталь без профиля печати. Крышка, клипса и подвижная клавиша остаются отдельными. Проверьте сечения в слайсере, высоту порта, доступ к кнопкам, крепления и зазоры перевёрнутой платы. Для SS22 проверьте свободный ход и оба крайних положения.</p>
+<small>Для объединения нужен нижний торец на всю ширину корпуса с двумя отверстиями крышки. Если образец меньше, сохраните исходники для ручной подгонки.</small>
+</aside>
+</main>
+<script>
+'use strict';
+
+function crc32(a){const t=Uint32Array.from({length:256},(_,c)=>{for(let k=0;k<8;k++)c=(c>>>1)^((c&1)?0xedb88320:0);return c});let s=0xffffffff;for(let i=0;i<a.length;i++)s=(s>>>8)^t[(s^a[i])&255];return (~s)>>>0}
+
+function zip(entries) {
+  const local=[], central=[];
+  let offset=0, size=0;
+  for (const [name,text] of Object.entries(entries)) {
+    const path=new TextEncoder().encode(name);
+    const data=typeof text==='string'?new TextEncoder().encode(text):text;
+    const h=new Uint8Array(30+path.length), view=new DataView(h.buffer);
+    view.setUint32(0,0x04034b50,true);
+    view.setUint16(4,20,true);
+    view.setUint16(6,0x800,true);
+    view.setUint16(12,33,true);
+    view.setUint32(14,crc32(data),true);
+    view.setUint32(18,data.length,true);
+    view.setUint32(22,data.length,true);
+    view.setUint16(26,path.length,true);
+    h.set(path,30);
+    const c=new Uint8Array(46+path.length), d=new DataView(c.buffer);
+    d.setUint32(0,0x02014b50,true);
+    d.setUint16(4,20,true);
+    c.set(h.subarray(4,30),6);
+    d.setUint32(42,offset,true);
+    c.set(path,46);
+    local.push(h,data);
+    central.push(c);
+    size+=c.length;
+    offset+=h.length+data.length;
+  }
+  const end=new Uint8Array(22), v=new DataView(end.buffer);
+  v.setUint32(0,0x06054b50,true);
+  v.setUint16(8,central.length,true);
+  v.setUint16(10,central.length,true);
+  v.setUint32(12,size,true);
+  v.setUint32(16,offset,true);
+  const bytes=new Uint8Array(offset+size+22);
+  let i=0;
+  for (const a of [...local,...central,end]) {bytes.set(a,i); i+=a.length}
+  return bytes
+}
+
+function indexZIP(bytes) {
+  const v=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  const u16=k=>v.getUint16(k,true),u32=k=>v.getUint32(k,true);
+  let i=bytes.length-22;
+  while (i>=Math.max(0,bytes.length-65557) && u32(i)!==0x06054b50) i--;
+  if (i<0 || u32(i)!==0x06054b50 || u16(i+4) || u16(i+6)) throw Error('Нужен обычный 3MF');
+  const files=new Map();
+  let j=u32(i+16);
+  for (let k=0;k<u16(i+10);k++) {
+    if (u32(j)!==0x02014b50) throw Error('Повреждён заголовок 3MF');
+    const name=new TextDecoder().decode(bytes.subarray(j+46,j+46+u16(j+28)));
+    const at=u32(j+42), method=u16(j+10), length=u32(j+24), crc=u32(j+16);
+    if (files.has(name) || u32(at)!==0x04034b50) throw Error('Неоднозначный каталог 3MF');
+    const start=at+30+u16(at+26)+u16(at+28);
+    const packed=bytes.subarray(start,start+u32(j+20));
+    files.set(name,async function read(){
+      if (length>64000000 || (method!==0 && method!==8)) throw Error('Неподдерживаемая упаковка 3MF');
+      let raw=packed;
+      if (method===8) {
+        const stream=new Blob([packed]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+        const reader=stream.getReader();
+        raw=new Uint8Array(length);
+        let n=0;
+        while (true) {
+          const {value,done}=await reader.read();
+          if (done) break;
+          if (value.length+n>length) {await reader.cancel(); throw Error('Превышен размер модели')}
+          raw.set(value,n);
+          n+=value.length;
+        }
+        if (n!==length) throw Error('Неполная модель')
+      }
+      if (raw.length!==length || crc32(raw)!==crc) throw Error('Повреждены данные геометрии');
+      return new TextDecoder().decode(raw)
+    });
+    j+=46+u16(j+28)+u16(j+30)+u16(j+32);
+  }
+  return files
+}
+
+function reverseSides(V,F, lower=null, cut=-22.355) {
+  // Millimetres in the B8b base's own coordinates. Two cross-sections
+  // bracket a narrow band well below the buttons, above the switch bay.
+  const v=[], f=[], half=lower ? .005 : .075;
+  function check(condition, message='Не удалось проверить стык') {if(!condition)throw Error(message)}
+  function add(p) {v.push(p);return v.length-1}
+  function section(right,V,F) {
+    const reflect=right && !lower, sign=reflect?-1:1, plane=cut+(right?half:-half);
+    const original=new Map(), intersections=new Map(), links=new Map();
+    function point(p){return add([sign*p[0],p[1],p[2]])}
+    function source(i){if(!original.has(i))original.set(i,point(V[i]));return original.get(i)}
+    function cutEdge(i,j){
+      const key=Math.min(i,j)*V.length+Math.max(i,j);
+      if(!intersections.has(key)) {
+        const a=V[i], b=V[j], t=(plane-a[1])/(b[1]-a[1]);
+        intersections.set(key,point([a[0]+t*(b[0]-a[0]),plane,a[2]+t*(b[2]-a[2])]))
+      }
+      return intersections.get(key)
+    }
+    const inside=V.map(p=>{
+      check(Math.abs(p[1]-plane)>1e-7,'Вершина на линии разреза');
+      return (p[1]>plane)===right
+    })
+    for(const face of F) {
+      const poly=[];
+      for(let k=0;k<3;k++){
+        const a=face[k], b=face[(k+1)%3];
+        if(inside[a])poly.push(source(a));
+        if(inside[a]!==inside[b])poly.push(cutEdge(a,b));
+      }
+      if(reflect)poly.reverse();
+      for(let i=2;i<poly.length;i++)f.push([poly[0],poly[i-1],poly[i]]);
+      for(let i=0;i<poly.length;i++){
+        const a=poly[i],b=poly[(i+1)%poly.length];
+        if(v[a][1]===plane && v[b][1]===plane){
+          check(!links.has(a));links.set(a,b)
+        }
+      }
+    }
+    const loops=[];
+    while(links.size){
+      const start=links.keys().next().value,ring=[];let a=start;
+      do{
+        check(links.has(a));ring.push(a);
+        const b=links.get(a);links.delete(a);a=b
+      }while(a!==start);
+      check(ring.length>2);
+      loops.push(right?ring.reverse():ring)
+    }
+    return loops;
+  }
+  function dist(a,b) {return Math.hypot(v[a][0]-v[b][0],v[a][2]-v[b][2])}
+  function perimeter(loop) {
+    const d=[0];
+    for(let i=0;i<loop.length;i++)d.push(d[i]+dist(loop[i],loop[(i+1)%loop.length]));
+    return d;
+  }
+  function rotate(a,i){return a.slice(i).concat(a.slice(0,i))}
+  function at(r,d,x,k) {
+    const j=(k+1)%r.length,t=(x-d[k])/(d[k+1]-d[k]);
+    return [0,2].map(n=>v[r[k]][n]*(1-t)+v[r[j]][n]*t)
+  }
+  const low=section(false,lower?lower.v:V,lower?lower.f:F),high=section(true,V,F);
+  check(low.length && low.length===high.length,'У сечений разное число контуров');
+  let error=0;
+  for(let a of low){
+    let best=1e9,posA,posB,which;
+    for(let i=0;i<a.length;i++)for(let k=0;k<high.length;k++)for(let j=0;j<high[k].length;j++){
+      const d=dist(a[i],high[k][j]);
+      if(d<best){best=d;posA=i;posB=j;which=k}
+    }
+    check(best<.04,'Нет совпадающей точки контура');
+    a=rotate(a,posA);
+    const b=rotate(high.splice(which,1)[0],posB),da=perimeter(a),db=perimeter(b);
+    const la=da[a.length],lb=db[b.length];
+    check(Math.abs(la-lb)<.08,'Периметры сечений расходятся');
+    let i=0,j=0;
+    while(i<a.length||j<b.length){
+      const x=a[i%a.length],y=b[j%b.length];
+      const ca=i<a.length?da[i+1]/la:2,cb=j<b.length?db[j+1]/lb:2;
+      if(ca<=cb){const u=a[(i+1)%a.length];f.push([u,x,y]);i++}
+      else{const w=b[(j+1)%b.length];f.push([x,y,w]);j++}
+      const t=Math.min(ca,cb);
+      const p=at(a,da,t*la,Math.min(a.length-1,ca<=cb?i-1:i));
+      const q=at(b,db,t*lb,Math.min(b.length-1,cb<ca?j-1:j));
+      error=Math.max(error,Math.hypot(p[0]-q[0],p[1]-q[1]));
+    }
+  }
+  check(error<.05,'Расхождение стыка более 0,05 мм');
+  return {v,f,error};
+}
+
+function verifyMesh(v,f) {
+  const edges=new Map();
+  let volume=0, area=0;
+  for(const tri of f) {
+    const [a,b,c]=tri.map(i=>v[i]);
+    if(!a||!b||!c)throw Error('Неверные индексы');
+    const x=b[0]-a[0],y=b[1]-a[1],z=b[2]-a[2],u=c[0]-a[0],w=c[1]-a[1],r=c[2]-a[2];
+    const nx=y*r-z*w,ny=z*u-x*r,nz=x*w-y*u,twice=Math.hypot(nx,ny,nz);
+    if(!(twice>1e-11))throw Error('Вырожденная грань');
+    area+=twice*.5;
+    volume+=(nx*a[0]+ny*a[1]+nz*a[2])/6;
+    for(let i=0;i<3;i++){
+      const a=tri[i],b=tri[(i+1)%3],k=Math.min(a,b)*v.length+Math.max(a,b);
+      const sign=a<b?1:2,old=edges.get(k)||0;
+      if(old&sign)throw Error('Повтор грани или неверная ориентация');
+      edges.set(k,old|sign);
+    }
+  }
+  if(edges.size*2!==f.length*3)throw Error('Незамкнутая оболочка');
+  if(!(volume>0))throw Error('Неверная ориентация поверхности');
+  return {volume, area, euler:v.length-edges.size+f.length}
+}
+
+// Use a horizontal section through the two countersinks as independent
+// registration marks. Do not infer the SS22 footprint from its part number.
+function screwCentres(v,f,z) {
+  const links=new Map(), pts=new Map();
+  for (const tri of f) {
+    const cut=[];
+    for (let i=0;i<3;i++) {
+      const a=tri[i],b=tri[(i+1)%3];
+      if ((v[a][2]>z)===(v[b][2]>z)) continue;
+      const key=Math.min(a,b)*v.length+Math.max(a,b);
+      const t=(z-v[a][2])/(v[b][2]-v[a][2]);
+      pts.set(key,[0,1].map(k=>v[a][k]+t*(v[b][k]-v[a][k])));
+      cut.push(key)
+    }
+    for (const i of cut) {
+      if (!links.has(i)) links.set(i,[]);
+      links.get(i).push(cut[0]===i?cut[1]:cut[0]);
+    }
+  }
+  const holes=[];
+  while (links.size) {
+    let k=links.keys().next().value;
+    const ring=[];
+    while (links.has(k)) {
+      ring.push(pts.get(k));
+      const next=links.get(k);
+      links.delete(k);
+      k=next.find(i=>links.has(i))
+    }
+    if (ring.length<10) continue;
+    const [x0,y0,,x1,y1]=bounds(ring.map(([x,y])=>[x,y,0]));
+    const x=(x0+x1)/2,y=(y0+y1)/2;
+    if (ring.every(p=>Math.abs(Math.hypot(p[0]-x,p[1]-y)-1.55)<.04)) holes.push([x,y])
+  }
+  return holes
+}
+
+function alignSample(part) {
+  const {v,f}=part;
+  const [x0,y0,z0,x1,y1,z1]=bounds(v);
+  if (Math.abs(z1-z0-43)>.03 || x1-x0<70.55 || x1-x0>76.65 || y1-y0<11) return null;
+  verifyMesh(v,f);
+  const corners=screwCentres(v,f,z0+36.855).filter(([x,y])=>Math.abs(y-y0-4.8)<.03);
+  if (corners.length!==2) return null;
+  const [[ax,ay],[bx,by]]=corners.sort((a,b)=>a[0]-b[0]);
+  if (Math.abs(bx-ax-47)>.03 || Math.abs(ay-by)>.02) return null;
+  const points=v.map(([x,y,z])=>[x-(ax+bx)/2,y-(ay+by)/2-56.1,z-z0-21.5]);
+  return {v:points,f}
+}
+
+function fitBottom(model,part) {
+  const top=bounds(part.v)[4];
+  const before=verifyMesh(model.v,model.f);
+  // Two matching contours required. The sample must extend beyond the
+  // chosen cut, so that a flat cap on a test print cannot close the body.
+  const cuts=[-25.355,-28.355,-34.355,-39.355,-42.355,-45.355,-47.355,-48.355,-49.355,-50.355];
+  let witness, trial;
+  for (const y of cuts) {
+    if (top<y+.5) continue;
+    try {
+      const m=reverseSides(model.v,model.f,part,y);
+      if (m.error>.03) continue;
+      const after=verifyMesh(m.v,m.f);
+      if (Math.abs(after.volume-before.volume)>before.volume*.15) continue;
+      if (!witness) {witness=y; trial={...m,cut:y}; continue}
+      if (witness-y<.9) continue;
+      const t=verifyMesh(trial.v,trial.f);
+      if (Math.abs(t.volume-after.volume)>.5 || t.euler!==after.euler ||
+          Math.abs(t.area-after.area)>1.5) continue;
+      return trial
+    } catch { /* a contour may pass through a vertex or differ between revisions */ }
+  }
+  throw Error('Нет двух согласованных сечений для нижнего торца. Сборка остановлена.')
+}
+
+async function inspectSample(bytes) {
+  const parts=[], lines=[];
+  let sum=0;
+  const entries=[...indexZIP(bytes)].filter(([n])=>/^3D\/Objects\/object_\d+\.model$/i.test(n));
+  if (!entries.length || entries.length>64) throw Error('Ожидался проект Bambu Studio с отдельными деталями');
+  for (const [name,read] of entries) {
+    const xml=await read();
+    if (/<model[^>]+unit="(?!millimeter")/.test(xml)) throw Error('Для обмера нужны миллиметры');
+    sum+=xml.length;
+    if (sum>96000000) throw Error('Слишком много деталей');
+    for (const match of xml.matchAll(/<mesh\b[^>]*>[\s\S]*?<\/mesh>/g)) {
+      const m=parseMesh(match[0]);
+      const [x,y,z,X,Y,Z]=bounds(m.v);
+      const dims=[X-x,Y-y,Z-z].map(n=>n.toFixed(3)).join(' × ');
+      lines.push(name.split('/').pop()+'    '+dims+' мм    '+m.f.length+' граней');
+      const fit=alignSample(m);
+      if (fit) parts.push(fit)
+    }
+  }
+  if (!lines.length) throw Error('В пробнике не найдена геометрия');
+  return {parts,lines}
+}
+
+function parseMesh(xml) {
+  const pos=[],v=[],f=[],index=new Map();
+  if ((xml.match(/<mesh\b/g)||[]).length!==1 || /<model[^>]+unit="(?!millimeter")/.test(xml))
+    throw Error('Ожидалась одна сетка в миллиметрах');
+  for (const m of xml.matchAll(/<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"/g)) {
+    const p=m.slice(1,4).map(Number);
+    if (!p.every(Number.isFinite)) throw Error('Некорректная вершина');
+    const key=p.join(',');
+    if (!index.has(key)) {index.set(key,v.length); v.push(p)}
+    pos.push(index.get(key))
+  }
+  for (const m of xml.matchAll(/<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"/g)) {
+    const tri=m.slice(1,4).map(i=>pos[Number(i)]);
+    if (tri.includes(undefined)) throw Error('Вершина не найдена');
+    f.push(tri)
+  }
+  if (!v.length || !f.length || f.length!==(xml.match(/<triangle\b/g)||[]).length ||
+      pos.length!==(xml.match(/<vertex\b/g)||[]).length) throw Error('Неполная сетка');
+  if (new Set(f.flat()).size!==v.length) throw Error('Есть несвязанные вершины');
+  return {v,f}
+}
+
+function bounds(v) {
+  const low=[Infinity,Infinity,Infinity],high=low.map(x=>-x);
+  for (const p of v) for (let k=0;k<3;k++) {
+    low[k]=Math.min(low[k],p[k]);
+    high[k]=Math.max(high[k],p[k])
+  }
+  return low.concat(high)
+}
+
+function writeBase(v,f) {
+  const header='<?xml version="1.0" encoding="UTF-8"?>';
+  const model=[header,'<model unit="millimeter" xml:lang="ru-RU" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+    '<resources><object id="1" type="model" name="Polimer B8b Right - fit check"><mesh><vertices>'];
+  for (const [x,y,z] of v) model.push('<vertex x="'+x+'" y="'+y+'" z="'+z+'"/>');
+  model.push('</vertices><triangles>');
+  for (const [a,b,c] of f) model.push('<triangle v1="'+a+'" v2="'+b+'" v3="'+c+'"/>');
+  const lift=-bounds(v)[2];
+  model.push('</triangles></mesh></object></resources>',
+    '<build><item objectid="1" transform="1 0 0 0 1 0 0 0 1 90 90 '+lift+'"/></build></model>');
+  return zip({
+    '[Content_Types].xml':header+'<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
+    '_rels/.rels':header+'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="r1" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',
+    '3D/3dmodel.model':model.join('\n')
+  })
+}
+
+async function convert(bytes,sample=null) {
+  const read=indexZIP(bytes).get('3D/Objects/object_1.model');
+  if (!read) throw Error('В архиве отсутствует основание B8b');
+  const {v,f}=parseMesh(await read());
+  const expected=[-38.3,-60.9,-21.5,38.3,60.9,21.5];
+  const checkBounds=points=>{
+    if (bounds(points).some((n,i)=>Math.abs(n-expected[i])>.02)) throw Error('Проверьте габариты основания')
+  };
+  checkBounds(v);
+  const a=verifyMesh(v,f);
+  const m=reverseSides(v,f);
+  checkBounds(m.v);
+  const b=verifyMesh(m.v,m.f);
+  if (b.euler!==a.euler || Math.abs(b.volume-a.volume)>a.volume*.0001 ||
+      Math.abs(b.area-a.area)>a.area*.0001) throw Error('Изменилась топология, площадь или объём детали');
+  const final=sample?fitBottom(m,sample):m;
+  checkBounds(final.v);
+  const reference=verifyMesh(final.v,final.f);
+  const data=writeBase(final.v,final.f);
+  const readBack=indexZIP(data).get('3D/3dmodel.model');
+  const saved=parseMesh(await readBack());
+  if (verifyMesh(saved.v,saved.f).volume!==reference.volume) throw Error('Ошибка записи геометрии');
+  return {data,count:final.f.length,error:Math.max(m.error,final.error),cut:final.cut}
+}
+
+const $=id=>document.getElementById(id);
+const base=$('base'), sample=$('sample'), go=$('go'), statusText=$('status'), report=$('report'), link=$('download');
+const expected='3d1e44ccd666e65c6cac3c805c1003c504c9576105617d39f73787aaee64a346';
+async function digest(bytes) {
+  const sha=await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(sha),n=>n.toString(16).padStart(2,'0')).join('')
+}
+function clearOutput() {
+  if (link.hasAttribute('href')) URL.revokeObjectURL(link.href);
+  link.removeAttribute('href');
+  link.hidden=true;
+  go.disabled=!(base.files.length||sample.files.length);
+  go.textContent=!base.files.length && sample.files.length?'Обмерить пробник':'Проверить и собрать 3MF';
+  report.textContent=statusText.textContent=''
+}
+async function readFile(file) {
+  if (file.size>64*1024*1024) throw Error('Размер файла превышает 64 МБ');
+  return new Uint8Array(await file.arrayBuffer())
+}
+base.onchange=sample.onchange=clearOutput;
+go.onclick=async ()=>{
+  clearOutput();
+  go.disabled=base.disabled=sample.disabled=true;
+  statusText.textContent='Проверяю геометрию…';
+  try {
+    let bottom=null;
+    if (sample.files.length) {
+      const file=sample.files[0];
+      const data=await readFile(file);
+      const {parts,lines}=await inspectSample(data);
+      report.textContent=lines.join('\n');
+      if (!base.files.length) {
+        statusText.textContent=parts.length===1?'Найдены оба отверстия нижнего торца. Добавьте B8b для проверки стыка.':'Размеры пробника в локальных осях. Не удалось опознать целый нижний торец.';
+        return
+      }
+      if (!/B9a.*SS22/i.test(file.name) || await digest(data)===expected) throw Error('Во втором поле нужен исходный пробник B9a SS22');
+      if (parts.length!==1) throw Error('Не найден единственный целый торец с двумя отверстиями крышки. Для SS22 нужна ручная подгонка.');
+      bottom=parts[0]
+    }
+    const original=await readFile(base.files[0]);
+    if (await digest(original)!==expected) throw Error('Нужен оригинальный Polimer-B8b-J1-A1mini-PETG.3mf без пересохранения в слайсере');
+    const result=await convert(original,bottom);
+    link.href=URL.createObjectURL(new Blob([result.data],{type:'model/3mf'}));
+    link.download=bottom?'Polimer-B8b-Right-B9a-fit-check.3mf':'Polimer-B8b-Right-original-switch-fit-check.3mf';
+    link.textContent=bottom?'Сохранить 3MF с торцом пробника':'Сохранить 3MF с низом B8b';
+    link.hidden=false;
+    const desc=bottom?'Торец взят из пробника. Сечение на Y = '+result.cut+' мм.':'Оставлен нижний выключатель B8b.';
+    statusText.textContent=desc+'\nОболочка замкнута. Граней '+result.count.toLocaleString('ru-RU')+'. Расхождение сечений до '+(Math.ceil(result.error*1000)/1000).toFixed(3).replace('.',',')+' мм. Проверьте посадку вручную.'
+  } catch (e) {
+    statusText.textContent='3MF не создан. '+(e.message||String(e))
+  } finally {go.disabled=base.disabled=sample.disabled=false}
+};
+</script>
+</html>
