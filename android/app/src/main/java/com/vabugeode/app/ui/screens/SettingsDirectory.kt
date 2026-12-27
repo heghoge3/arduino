@@ -53,6 +53,8 @@ internal enum class SettingsPage(
         "сценарий движение ходьба время перезапуск sd", Source.EMULATOR),
     CLIMATE("Климатическая камера", Icons.Filled.Cloud, "Погода учебного похода",
         "эмулятор дождь снег температура ветер гроза", Source.EMULATOR),
+    DEPARTURE("Перед выходом", Icons.Filled.FactCheck, "Заряд, SD и сигнал GPS",
+        "проверка готовность старт подготовка карта памяти питание аккумулятор"),
     GPS("GPS и запись", Icons.Filled.GpsFixed, "Шаги, интервалы и аномалии GPS",
         "компас азимут длина шага шаг калибровка геолокация жпс гпс зоны диаметр радиус подмена области наблюдения трек"),
     MAPS("Офлайн-карты", Icons.Filled.Map, "Схема и спутниковые снимки",
@@ -91,24 +93,36 @@ internal fun backupSummary(enabled: Boolean, busy: Boolean, latest: Long?): Stri
     return if (latest != null) "$state · ${Fmt.dayMonth(latest)}" else "$state · копий пока нет"
 }
 
+internal data class PhoneFiles(val maps: String, val copies: String)
+
 @Composable
-internal fun SettingsDirectory(
-    vm: AppViewModel, source: Source, query: String, onQuery: (String) -> Unit,
-    open: (SettingsPage) -> Unit,
-) {
-    val focus = LocalFocusManager.current
+internal fun rememberPhoneFiles(): PhoneFiles {
     val context = LocalContext.current
     val scheme by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
     val satellite by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
     val copies by HikeBackups.copies.collectAsStateWithLifecycle()
     val copying by HikeBackups.busy.collectAsStateWithLifecycle()
     val autoBackup = remember(context) { HikeBackups.enabled(context) }
-    val areas by vm.repo.blacklist.collectAsStateWithLifecycle()
-    val stride by vm.pdrSettings.collectAsStateWithLifecycle()
     LaunchedEffect(context) {
         HikeBackups.refresh(context)
         withContext(Dispatchers.IO) { OfflineMap.refresh(context) }
     }
+    return PhoneFiles(
+        offlineSummary(scheme, satellite),
+        backupSummary(autoBackup, copying, copies.firstOrNull()?.nameWithoutExtension?.toLongOrNull()),
+    )
+}
+
+@Composable
+internal fun SettingsDirectory(
+    vm: AppViewModel, source: Source, query: String, onQuery: (String) -> Unit,
+    open: (SettingsPage) -> Unit,
+) {
+    val focus = LocalFocusManager.current
+    val files = rememberPhoneFiles()
+    val departure = rememberDeparture(vm)
+    val areas by vm.repo.blacklist.collectAsStateWithLifecycle()
+    val stride by vm.pdrSettings.collectAsStateWithLifecycle()
     val ota by vm.repo.ota.state.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
@@ -167,16 +181,19 @@ internal fun SettingsDirectory(
     if (pages.isEmpty()) {
         Text("Нет подходящих настроек", color = Palette.Text)
         val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
-        Text(if (matchingSettings(other, query).isNotEmpty())
+        val suggestion = if (matchingSettings(other, query).isNotEmpty()) {
             "Очистите поиск и выберите режим «${other.title}»."
-            else "Попробуйте «карты», «копии» или «звук».", color = Palette.TextDim)
+        } else {
+            "Попробуйте «карты», «копии» или «звук»."
+        }
+        Text(suggestion, color = Palette.TextDim)
         TextButton(onClick = { onQuery(""); focus.clearFocus() }) { Text("Все настройки") }
     }
     pages.groupBy { page ->
         when (page) {
             SettingsPage.CONNECTION, SettingsPage.FIRMWARE, SettingsPage.WATCH -> "Прибор"
             SettingsPage.WALK, SettingsPage.CLIMATE -> "Учебный поход"
-            SettingsPage.GPS, SettingsPage.MAPS -> "Маршрут"
+            SettingsPage.DEPARTURE, SettingsPage.GPS, SettingsPage.MAPS -> "Маршрут"
             else -> "Приложение"
         }
     }.forEach { (group, items) ->
@@ -200,9 +217,9 @@ internal fun SettingsDirectory(
                     }
                     SettingsPage.GPS -> if (source == Source.EMULATOR) "Областей наблюдения · ${areas.size}"
                         else "Шаг ${stride.strideCm} см · зон GPS ${areas.size}"
-                    SettingsPage.MAPS -> offlineSummary(scheme, satellite)
-                    SettingsPage.BACKUPS -> backupSummary(autoBackup, copying,
-                        copies.firstOrNull()?.nameWithoutExtension?.toLongOrNull())
+                    SettingsPage.DEPARTURE -> departure?.summary ?: page.hint
+                    SettingsPage.MAPS -> files.maps
+                    SettingsPage.BACKUPS -> files.copies
                     else -> page.hint
                 }
                 Row(

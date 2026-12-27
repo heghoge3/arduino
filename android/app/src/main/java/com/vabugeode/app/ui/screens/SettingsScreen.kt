@@ -94,6 +94,7 @@ internal fun SettingsScreen(
                 SettingsPage.WATCH -> WatchPanel(vm) { open(SettingsPage.GUIDE) }
                 SettingsPage.WALK -> EmulatorPanel(vm)
                 SettingsPage.CLIMATE -> ClimateChamber(vm, initiallyExpanded = true)
+                SettingsPage.DEPARTURE -> DepartureSettings(vm, source, open)
                 SettingsPage.GPS -> GpsSettings(vm, source)
                 SettingsPage.MAPS -> OfflineMapsPanel()
                 SettingsPage.BACKUPS -> BackupPanel(initiallyExpanded = true)

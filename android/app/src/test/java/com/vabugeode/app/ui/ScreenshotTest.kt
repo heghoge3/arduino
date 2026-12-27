@@ -824,6 +824,54 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun settingsDeparture() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
+            .putString("gadget", "AA:BB:CC:DD:EE:01").commit()
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNode(hasSetTextAction()).performTextReplacement("заряд")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Перед выходом").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Нет свежих показаний").assertIsDisplayed()
+        capture("settings-departure")
+        compose.onNodeWithText("Резервные копии").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Автокопии на телефоне").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun settingsDepartureShowsCurrentWarnings() {
+        val state = com.vabugeode.app.ui.screens.Departure(
+            "11 %", "SD доступна", "3D · спутников 9", "Запись не идёт",
+            listOf(GadgetIssue("battery-low", "Низкий заряд", "Осталось 11 %. Подготовьте внешний аккумулятор.")),
+        )
+        val files = com.vabugeode.app.ui.screens.PhoneFiles("На телефоне · схема", "Автокопии вкл. · 27 дек.")
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                        com.vabugeode.app.ui.screens.DeparturePanel(
+                            state, files, com.vabugeode.app.data.Source.EMULATOR,
+                        ) {}
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("Эмулятор · учебные данные").assertIsDisplayed()
+        compose.onNodeWithText("Низкий заряд").assertIsDisplayed()
+        capture("settings-live")
+    }
+
+    @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun settingsAtLargeFont() {
         RuntimeEnvironment.setFontScale(2f)
