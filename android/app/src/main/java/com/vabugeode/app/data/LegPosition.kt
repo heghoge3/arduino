@@ -45,3 +45,12 @@ internal fun GoalLeg.positionOf(fix: GoalFix): LegPosition? {
     }
     return LegPosition(zone, offset, (along / length).coerceIn(0.0, 1.0), start, end)
 }
+
+// Difference between two lines of sight from a single fix. A positive
+// rotation is clockwise. Do not use rounded absolute bearings to compute it.
+internal fun GoalLeg.sightAngle(fix: GoalFix): Int? {
+    val point = positionOf(fix) ?: return null
+    if (min(point.startMetres, point.endMetres) < 100.0 || abs(fix.lat) == 90.0) return null
+    val turn = course(fix.lat, fix.lon, to.lat, to.lon) - course(fix.lat, fix.lon, from.lat, from.lon)
+    return Math.toDegrees(atan2(sin(turn), cos(turn))).roundToInt()
+}
