@@ -44,6 +44,7 @@ inline const char* operation(const Detail& f) {
     case Step::Restore: return "Возврат";
     default:
       switch(f.phase) {
+        case Stage::Place: case Stage::Ready: case Stage::Drain: return "Сигнал INT";
         case Stage::Tilt: return "Наклон";
         case Stage::Replace: return "На столе";
         case Stage::Countdown: return "До сна";
@@ -64,7 +65,26 @@ inline const char* problem(Fault code) {
   }
 }
 
-inline void details(U8G2& d,const Detail& f) {
+inline const char* readyLabel(const Trial& t) {
+  if (t.readyUnsupported) return "INT не включён";
+  if (!t.readyReleased || t.readySamples!=3) return "INT не проверен";
+  if (t.readyConfirmed()) return t.readyMatches==3 ? "INT да 3/3" : "INT да 2/3";
+  if (!t.readyFlags) return t.readyPins ? "INT без флага" : "INT нет данных";
+  if (!t.readyPins) return "INT нет GPIO4";
+  return t.readyMatches ? "INT спорно 1/3" : "INT спорно 0/3";
+}
+
+inline void summary(U8G2& d,const Trial& t,int y) {
+  char reg[16];
+  small(d);
+  d.drawUTF8(0,y,readyLabel(t));
+  if (t.have20) {
+    snprintf(reg,sizeof(reg),"0x20=0x%02X",unsigned(t.initial20));
+    right(d,y,reg);
+  }
+}
+
+inline void details(U8G2& d,const Trial& t,const Detail& f) {
   const bool restore=f.step==Step::Restore;
   char buf[64];
   small(d);
@@ -73,7 +93,7 @@ inline void details(U8G2& d,const Detail& f) {
   right(d,8,buf);
   d.drawHLine(0,11,128);
   normal(d);
-  center(d,26,restore ? "Выключите питание" : problem(f.fault));
+  center(d,23,restore ? "Выключите питание" : problem(f.fault));
   small(d);
   if (f.hasExpected && f.hasActual)
     snprintf(buf,sizeof(buf),"Ждали 0x%02X  Ответ 0x%02X",unsigned(f.expected),unsigned(f.actual));
@@ -84,24 +104,33 @@ inline void details(U8G2& d,const Detail& f) {
   else if (f.hasActual)
     snprintf(buf,sizeof(buf),"Прочитано 0x%02X",unsigned(f.actual));
   else snprintf(buf,sizeof(buf),"%s",f.fault==Fault::InvalidAxes ? "Проверьте датчик" : "Нет данных");
-  center(d,42,buf);
+  center(d,35,buf);
+  summary(d,t,46);
   footer(d,"Меню",restore ? "" : "Держи 1,5 с");
 }
 
 inline void draw(U8G2& d,const Trial& t) {
   if (t.stage==Stage::Done) {
     const auto& f=t.result==Result::Restore ? t.restoreFailure : t.failure;
-    if (f.fault!=Fault::None) { details(d,f); return; }
+    if (f.fault!=Fault::None) { details(d,t,f); return; }
   }
   small(d);
-  d.drawUTF8(0,8,"ТЕСТ ДВИЖЕНИЯ");
-  right(d,8,t.stage==Stage::Done ? "ИТОГ" : "0x72");
+  if (t.stage==Stage::Done && t.have20) summary(d,t,8);
+  else if (t.active()) {
+    const bool first=t.stage==Stage::Place || t.stage==Stage::Ready || t.stage==Stage::Drain;
+    d.drawUTF8(0,8,first ? "1/2 СИГНАЛ INT" : "2/2 ДВИЖ.");
+    right(d,8,first ? "0x72" : readyLabel(t));
+  } else {
+    d.drawUTF8(0,8,"ТЕСТ ДВИЖЕНИЯ");
+    right(d,8,t.stage==Stage::Done ? "ИТОГ" : "0x72");
+  }
   d.drawHLine(0,11,128);
   const char* title="Положите на стол";
   const char* hint="";
   switch (t.stage) {
-    case Stage::Idle: title="Проверить INT?"; hint="Отключите Bluetooth"; break;
+    case Stage::Idle: title="INT и движение"; hint="Отключите Bluetooth"; break;
     case Stage::Place: hint="Отпустите кнопки"; break;
+    case Stage::Ready: case Stage::Drain: title="Не двигайте"; hint="Проверяем GPIO4"; break;
     case Stage::Warm: case Stage::Quiet: title="Не двигайте"; hint="Проверяем покой"; break;
     case Stage::Tilt: title="Наклоните на бок"; hint="Держите до подсказки"; break;
     case Stage::Replace: title="Верните на стол"; hint="Датчик и GPIO4 в норме"; break;
@@ -111,8 +140,8 @@ inline void draw(U8G2& d,const Trial& t) {
       title=reason(t.result);
       if (t.result==Result::Restore) hint="Сбой возврата настроек";
       else if (t.result==Result::NoMotion || t.motion) {
-        hint=t.motion ? (t.signal ? "Датчик да   GPIO4 да" : "Датчик да   GPIO4 нет")
-                      : (t.signal ? "Датчик ?    GPIO4 да" : "Датчик ?    GPIO4 нет");
+        hint=t.motion ? (t.signal ? "Наклон  MOT да  GPIO4 да" : "Наклон  MOT да  GPIO4 нет")
+                      : (t.signal ? "Наклон MOT нет  GPIO4 да" : "Наклон MOT нет  GPIO4 нет");
       } else if (t.result==Result::IdleHigh || t.result==Result::FalseAlarm) hint="Повторите в покое";
       else if (t.result==Result::Busy) hint="Повторите позже";
       else if (t.result==Result::Io || t.result==Result::Map) hint="Режим не подтверждён";

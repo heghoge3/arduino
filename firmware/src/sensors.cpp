@@ -61,7 +61,7 @@ RTC_DATA_ATTR motionprobe::Trial probe{};
 struct MpuBus {
   bool high() { return digitalRead(PIN_MPU_INT)==HIGH; }
   bool set(uint8_t r,uint8_t value) {
-    if (r!=0x1c && r!=0x1f && r!=0x20 && r!=0x37 && r!=0x38) return false;
+    if (r!=0x1c && r!=0x1f && r!=0x37 && r!=0x38) return false;
     Wire.beginTransmission(ADDR_MPU);
     Wire.write(r);
     Wire.write(value);

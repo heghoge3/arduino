@@ -72,14 +72,15 @@ struct Fixture {
     until(Stage::Sleep);
     t.sleepAt=12000000;
   }
-  void restored(Result expected) {
+  void restored(Result expected,uint8_t original20=11) {
     TEST_ASSERT_EQUAL(Stage::Done,t.stage);
     TEST_ASSERT_EQUAL(expected,t.result);
     TEST_ASSERT_FALSE(t.active());
     TEST_ASSERT_EQUAL_UINT8(0,t.dirty);
     TEST_ASSERT_EQUAL_UINT8(0,bus.regs[0x1c]);
     TEST_ASSERT_EQUAL_UINT8(7,bus.regs[0x1f]);
-    TEST_ASSERT_EQUAL_UINT8(11,bus.regs[0x20]);
+    TEST_ASSERT_EQUAL_UINT8(original20,bus.regs[0x20]);
+    for (unsigned i=0;i<bus.writes;++i) TEST_ASSERT_NOT_EQUAL(0x20,bus.order[i]);
     TEST_ASSERT_EQUAL_UINT8(0,bus.regs[0x37]);
     TEST_ASSERT_EQUAL_UINT8(0,bus.regs[0x38]);
   }
@@ -129,6 +130,7 @@ void saving_settings_reports_first_unreadable_register() {
     f.until(Stage::Done);
     f.restored(Result::Io);
     detail(f.t.failure,Stage::Place,Step::Save,Fault::Read,reg);
+    if (reg==0x20) TEST_ASSERT_FALSE(f.t.have20);
     TEST_ASSERT_EQUAL_UINT(0,f.bus.writes);
   }
 }
@@ -142,7 +144,7 @@ void quiet_check_retains_first_mismatch_even_if_cleanup_fails() {
   TEST_ASSERT_EQUAL(Result::Restore,f.t.result);
   detail(f.t.failure,Stage::Quiet,Step::Check,Fault::Different,0x37,0x20,0xff);
   detail(f.t.restoreFailure,Stage::Quiet,Step::Restore,Fault::Different,0x38,0,Mot);
-  TEST_ASSERT_EQUAL_UINT8(0x10,f.t.dirty);
+  TEST_ASSERT_EQUAL_UINT8(0x08,f.t.dirty);
   f.t.finish(f.bus,Result::Cancel);
   f.restored(Result::Cancel);
   f.t.begin(f.now,16384);
@@ -207,18 +209,116 @@ void refuses_conflicting_or_unsupported_configuration() {
 }
 
 void write_failure_or_ignored_write_restores_every_touched_register() {
-  const uint8_t wanted[]={4,20,5,0x20,Mot},original[]={0,7,11,0,0};
-  for (int i=1;i<=Count;++i) {
+  const struct { Stage phase; uint8_t reg,value,prior; } writes[]={
+    {Stage::Place,0x37,0x20,0}, {Stage::Place,0x38,1,0},
+    {Stage::Ready,0x38,0,1}, {Stage::Drain,0x1c,4,0},
+    {Stage::Drain,0x1f,20,7}, {Stage::Drain,0x38,Mot,0}
+  };
+  int i=0;
+  for (const auto& w : writes) {
     Fixture fail;
-    fail.bus.nackAt=i;
+    fail.bus.nackAt=++i;
     fail.until(Stage::Done);
     fail.restored(Result::Io);
-    detail(fail.t.failure,Stage::Place,Step::Set,Fault::Write,Registers[i-1],wanted[i-1]);
+    detail(fail.t.failure,w.phase,Step::Set,Fault::Write,w.reg,w.value);
+    if (w.reg==0x38 && w.value==1) continue;  // Unsupported DRDY is tested separately.
     Fixture ignore;
     ignore.bus.ignoredAt=i;
     ignore.until(Stage::Done);
     ignore.restored(Result::Io);
-    detail(ignore.t.failure,Stage::Place,Step::Verify,Fault::Different,Registers[i-1],wanted[i-1],original[i-1]);
+    detail(ignore.t.failure,w.phase,Step::Verify,Fault::Different,w.reg,w.value,w.prior);
+  }
+}
+
+void observed_register_is_read_only_through_sleep_and_restore() {
+  for (uint8_t value : {0,1,5,255}) {
+    Fixture f;
+    f.bus.regs[0x20]=value;
+    f.sleep();
+    f.bus.event();
+    f.t.wake(f.bus,Wake::External,f.t.sleepAt+3000000);
+    f.restored(Result::Pass,value);
+    TEST_ASSERT_TRUE(f.t.have20);
+    TEST_ASSERT_EQUAL_UINT8(value,f.t.initial20);
+  }
+}
+
+void ready_samples_require_simultaneous_status_and_gpio_and_cannot_prove_motion() {
+  // Exercise all three-sample sequences, including disjoint flags and pulses.
+  for (unsigned flags=0;flags<8;++flags) for (unsigned pins=0;pins<8;++pins) {
+    Fixture f;
+    f.until(Stage::Ready);
+    TEST_ASSERT_FALSE(f.t.readyUnsupported);
+    TEST_ASSERT_EQUAL_UINT8(0x20,f.bus.regs[0x37]);
+    TEST_ASSERT_EQUAL_UINT8(DataReady,f.bus.regs[0x38]);
+    unsigned flagCount=0,pinCount=0,matches=0;
+    for (unsigned bit : {1u,2u,4u}) {
+      TEST_ASSERT_EQUAL(Stage::Ready,f.t.stage);
+      TEST_ASSERT_FALSE(f.t.readyConfirmed());
+      bool flag=flags&bit,high=pins&bit;
+      f.bus.regs[Status]=flag ? DataReady : 0;
+      f.bus.pin=high;
+      f.advance();
+      flagCount+=flag;
+      pinCount+=high;
+      matches+=flag && high;
+    }
+    TEST_ASSERT_EQUAL(Stage::Drain,f.t.stage);
+    TEST_ASSERT_EQUAL_UINT8(0,f.bus.regs[0x38]);
+    TEST_ASSERT_EQUAL_UINT(flagCount,f.t.readyFlags);
+    TEST_ASSERT_EQUAL_UINT(pinCount,f.t.readyPins);
+    TEST_ASSERT_EQUAL_UINT(matches,f.t.readyMatches);
+    TEST_ASSERT_FALSE(f.t.readyConfirmed());  // Still waiting for GPIO4 to return low.
+    f.advance();
+    TEST_ASSERT_EQUAL(Stage::Warm,f.t.stage);
+    TEST_ASSERT_EQUAL(matches>=2,f.t.readyConfirmed());
+    f.tilt(false,false);
+    f.until(Stage::Done);
+    f.restored(Result::NoMotion);
+    TEST_ASSERT_FALSE(f.t.motion || f.t.signal);
+    TEST_ASSERT_EQUAL_UINT(matches,f.t.readyMatches);
+    TEST_ASSERT_EQUAL(matches>=2,f.t.readyConfirmed());
+  }
+}
+
+void unsupported_ready_still_allows_independent_motion_check() {
+  Fixture f;
+  f.bus.ignoredAt=2;
+  f.until(Stage::Drain);
+  TEST_ASSERT_TRUE(f.t.readyUnsupported);
+  TEST_ASSERT_FALSE(f.t.readyConfirmed());
+  TEST_ASSERT_EQUAL_UINT8(0,f.bus.regs[0x38]);
+  TEST_ASSERT_EQUAL_UINT8(0,f.t.readyMatches);
+  f.sleep();
+  f.bus.event();
+  f.t.wake(f.bus,Wake::External,f.t.sleepAt+3000000);
+  f.restored(Result::Pass);
+  detail(f.t.failure,Stage::Idle,Step::None,Fault::None,0);
+}
+
+void ready_failure_and_stuck_gpio_prevent_motion_setup() {
+  Fixture f;
+  f.until(Stage::Ready);
+  f.bus.unreadable=Status;
+  f.advance();
+  f.restored(Result::Io);
+  TEST_ASSERT_EQUAL(Fault::Read,f.t.failure.fault);
+  TEST_ASSERT_EQUAL_UINT8(Status,f.t.failure.reg);
+  Fixture stuck;
+  stuck.until(Stage::Ready);
+  for (int i=0;i<3;++i) {
+    stuck.bus.pin=true;
+    stuck.bus.regs[Status]=DataReady;
+    stuck.advance();
+  }
+  TEST_ASSERT_EQUAL(Stage::Drain,stuck.t.stage);
+  stuck.bus.pin=true;
+  stuck.advance();
+  stuck.restored(Result::IdleHigh);
+  TEST_ASSERT_FALSE(stuck.t.readyConfirmed());
+  for (unsigned i=0;i<stuck.bus.writes;++i) {
+    TEST_ASSERT_NOT_EQUAL(0x1c,stuck.bus.order[i]);
+    TEST_ASSERT_NOT_EQUAL(0x1f,stuck.bus.order[i]);
   }
 }
 
@@ -229,7 +329,7 @@ void failure_to_restore_is_visible_and_other_registers_are_recovered() {
   f.t.finish(f.bus,Result::Cancel);
   TEST_ASSERT_EQUAL(Result::Restore,f.t.result);
   TEST_ASSERT_EQUAL_UINT8(Mot,f.bus.regs[0x38]);
-  TEST_ASSERT_EQUAL_UINT8(0x10,f.t.dirty);
+  TEST_ASSERT_EQUAL_UINT8(0x08,f.t.dirty);
   TEST_ASSERT_EQUAL_UINT8(0,f.bus.regs[0x1c]);
   TEST_ASSERT_EQUAL_UINT8(0,f.bus.regs[0x37]);
   f.t.finish(f.bus,Result::Cancel);
@@ -373,7 +473,7 @@ void real_external_wake_samples_gpio_before_clearing_status_and_restores() {
   TEST_ASSERT_TRUE(f.t.wakePin);
   TEST_ASSERT_EQUAL(Mot,f.t.wakeStatus);
   TEST_ASSERT_FALSE(f.bus.pin);
-  const uint8_t expected[]={0x1c,0x1f,0x20,0x37,0x38,0x38,0x37,0x20,0x1f,0x1c};
+  const uint8_t expected[]={0x37,0x38,0x38,0x1c,0x1f,0x38,0x38,0x37,0x1f,0x1c};
   TEST_ASSERT_EQUAL_UINT(sizeof(expected),f.bus.writes);
   TEST_ASSERT_EQUAL_UINT8_ARRAY(expected,f.bus.order,sizeof(expected));
   f.t.wake(f.bus,Wake::Timer,f.t.sleepAt+12000000);
@@ -440,7 +540,7 @@ void explicit_menu_hold_required_for_motion_test() {
 }
 
 void cancel_during_any_armed_stage_restores_configuration() {
-  for (Stage phase : {Stage::Warm,Stage::Quiet,Stage::Tilt,Stage::Replace,Stage::Countdown,Stage::Sleep}) {
+  for (Stage phase : {Stage::Ready,Stage::Drain,Stage::Warm,Stage::Quiet,Stage::Tilt,Stage::Replace,Stage::Countdown,Stage::Sleep}) {
     Fixture f;
     if (phase==Stage::Replace || phase==Stage::Countdown || phase==Stage::Sleep) f.tilt();
     if (phase==Stage::Countdown || phase==Stage::Sleep) {
@@ -465,6 +565,10 @@ int main() {
   RUN_TEST(requires_three_matching_reads_before_any_write);
   RUN_TEST(refuses_conflicting_or_unsupported_configuration);
   RUN_TEST(write_failure_or_ignored_write_restores_every_touched_register);
+  RUN_TEST(observed_register_is_read_only_through_sleep_and_restore);
+  RUN_TEST(ready_samples_require_simultaneous_status_and_gpio_and_cannot_prove_motion);
+  RUN_TEST(unsupported_ready_still_allows_independent_motion_check);
+  RUN_TEST(ready_failure_and_stuck_gpio_prevent_motion_setup);
   RUN_TEST(failure_to_restore_is_visible_and_other_registers_are_recovered);
   RUN_TEST(identity_change_stops_even_restore_writes);
   RUN_TEST(sensor_or_status_read_error_never_qualifies_for_sleep);

@@ -4,7 +4,7 @@
 // Only for the explicitly requested, idle-board test. Matching the accel
 // data layout does not qualify an unknown chip for routine wake-on-motion.
 namespace motionprobe {
-enum class Stage : uint8_t { Idle, Place, Warm, Quiet, Tilt, Replace, Countdown, Sleep, Done };
+enum class Stage : uint8_t { Idle, Place, Warm, Quiet, Tilt, Replace, Countdown, Sleep, Done, Ready, Drain };
 enum class Result : uint8_t {
   None, Hike, Phone, Power, Busy, Sensor, Map, Io, Restore, Cancel, Unstable,
   IdleHigh, FalseAlarm, NoTilt, NoMotion, NoPin, Setup, Timer, Early, Unconfirmed, Pass
@@ -23,8 +23,11 @@ struct Detail {
   bool hasExpected, hasActual;
 };
 constexpr unsigned SleepSeconds=12;
-constexpr uint8_t Status=0x3a, Mot=0x40;
-constexpr uint8_t Registers[]={0x1c,0x1f,0x20,0x37,0x38};
+constexpr uint8_t Status=0x3a, Mot=0x40, DataReady=0x01;
+// Only these registers can be written, including during recovery. The
+// reported 0x72 part read back 0x01 after a write of 0x05 to 0x20.
+enum Index : uint8_t { Filter, Threshold, PinConfig, Enable };
+constexpr uint8_t Registers[]={0x1c,0x1f,0x37,0x38};
 constexpr uint8_t Count=sizeof(Registers);
 
 // POD retained in RTC RAM for one diagnostic sleep and its result. No
@@ -34,6 +37,9 @@ struct Trial {
   Result result;
   Detail failure, restoreFailure;
   uint8_t saved[Count], dirty;
+  uint8_t initial20, readySamples, readyFlags, readyPins, readyMatches;
+  bool have20, readyUnsupported, readyReleased;
+  bool readyConfirmed() const { return readyReleased && readySamples==3 && readyMatches>=2; }
   bool motion, signal;
   uint8_t tiltStatus, wakeStatus;
   bool wakePin;
@@ -74,6 +80,14 @@ struct Trial {
     if (i>=Count || !expect(b,reverting ? Step::Restore : Step::Id,mpu::IdentityRegister,0x72)) return false;
     dirty |= 1u<<i; // A failed ACK can still mean the chip accepted a write.
     if (!b.set(Registers[i],v)) return failed(step,Fault::Write,Registers[i],v);
+    // The optional DATA_RDY bit can be absent. Only a verified, fully
+    // disabled interrupt mask allows proceeding to the independent MOT test.
+    if (!reverting && i==Enable && v==DataReady) {
+      uint8_t actual;
+      if (!b.reg(Registers[i],actual)) return failed(Step::Verify,Fault::Read,Registers[i],v);
+      readyUnsupported=actual==0;
+      return readyUnsupported || actual==v || failed(Step::Verify,Fault::Different,Registers[i],v,actual);
+    }
     return expect(b,reverting ? Step::Restore : Step::Verify,Registers[i],v);
   }
   template<class Bus> void finish(Bus& b,Result why) {
@@ -86,7 +100,7 @@ struct Trial {
     stage=Stage::Done;
   }
 
-  template<class Bus> Result arm(Bus& b) {
+  template<class Bus> Result startReady(Bus& b) {
     uint8_t pwr,axes;
     // Observe the existing three reads without issuing extra I2C transactions.
     struct IdCheck {
@@ -104,23 +118,24 @@ struct Trial {
     } id{*this,b};
     if (!mpu::identify(id).candidate72()) return Result::Sensor;
     if (!read(b,Step::Save,0x6b,pwr) || !read(b,Step::Save,0x6c,axes)) return Result::Io;
+    have20=read(b,Step::Save,0x20,initial20);
+    if (!have20) return Result::Io;
     for (unsigned i=0;i<Count;++i) if (!read(b,Step::Save,Registers[i],saved[i])) return Result::Io;
     // Require an idle interrupt configuration. Never overwrite another owner,
     // self-test, range, power, gyro, auxiliary bus or reset bits.
     if ((pwr&0xf0) || (pwr&7)>5) failed(Step::Save,Fault::Map,0x6b,-1,pwr);
     else if (axes&0xf8) failed(Step::Save,Fault::Map,0x6c,-1,axes);
-    else if ((saved[0]&0xe7) || scale!=float(16384>>(saved[0]>>3)))
-      failed(Step::Save,Fault::Map,0x1c,-1,saved[0]);
-    else if (saved[3]) failed(Step::Save,Fault::Map,0x37,0,saved[3]);
-    else if (saved[4]) failed(Step::Save,Fault::Map,0x38,0,saved[4]);
+    else if ((saved[Filter]&0xe7) || scale!=float(16384>>(saved[Filter]>>3)))
+      failed(Step::Save,Fault::Map,0x1c,-1,saved[Filter]);
+    else if (saved[PinConfig]) failed(Step::Save,Fault::Map,0x37,0,saved[PinConfig]);
+    else if (saved[Enable]) failed(Step::Save,Fault::Map,0x38,0,saved[Enable]);
     if (failure.fault!=Fault::None) return Result::Map;
     if (b.high()) return Result::IdleHigh;
-    // MPU6050 hypothesis: HPF 0.63 Hz, MOT_THR 20, MOT_DUR 5, latched
-    // active HIGH and only MOT_EN. Units on this part are not established.
-    const uint8_t values[]={uint8_t(saved[0]|4),20,5,0x20,Mot};
-    for (unsigned i=0;i<Count;++i) {
-      if (values[i]!=saved[i] && !writeChecked(b,i,values[i])) return Result::Io;
-    }
+    uint8_t stale;
+    if (!writeChecked(b,PinConfig,0x20) || !read(b,Step::Check,Status,stale)) return Result::Io;
+    if (b.high()) return Result::IdleHigh;
+    if (!writeChecked(b,Enable,DataReady)) return Result::Io;
+    if (readyUnsupported && !read(b,Step::Check,Status,stale)) return Result::Io;
     return Result::None;
   }
 
@@ -137,9 +152,9 @@ struct Trial {
     }
     return now-stable>=1500;
   }
-  template<class Bus> bool status(Bus& b,uint8_t& v,Step step=Step::Check) {
+  template<class Bus> bool status(Bus& b,uint8_t& v,Step step=Step::Check,uint8_t mask=Mot) {
     // INT_STATUS clears the motion latch. Never read it again for the report.
-    return expect(b,step,mpu::IdentityRegister,0x72) && expect(b,step,0x38,Mot) &&
+    return expect(b,step,mpu::IdentityRegister,0x72) && expect(b,step,0x38,mask) &&
            expect(b,step,0x37,0x20) && read(b,step,Status,v);
   }
 
@@ -162,8 +177,35 @@ struct Trial {
     switch (stage) {
       case Stage::Place: {
         if (!atRest(a,now)) break;
-        const Result err=arm(b);
+        const Result err=startReady(b);
         if (err!=Result::None) { finish(b,err); return; }
+        stage=readyUnsupported ? Stage::Drain : Stage::Ready; entered=now;
+        break;
+      }
+      case Stage::Ready: {
+        // Sample the line before reading the flag. Never combine evidence
+        // from separate samples, or carry it over to the tilt test.
+        const bool high=b.high();
+        if (!status(b,flags,Step::Check,DataReady)) { finish(b,Result::Io); return; }
+        const bool fresh=flags&DataReady;
+        readyFlags+=fresh; readyPins+=high; readyMatches+=fresh && high;
+        if (++readySamples<3) break;
+        if (!writeChecked(b,Enable,0) || !read(b,Step::Check,Status,flags)) {
+          finish(b,Result::Io); return;
+        }
+        stage=Stage::Drain; entered=now;
+        break;
+      }
+      case Stage::Drain: {
+        // No DATA_RDY source may remain armed. Check the line with IRQs
+        // disabled after a full tick, before changing any MOT settings.
+        const bool high=b.high();
+        if (!status(b,flags,Step::Check,0)) { finish(b,Result::Io); return; }
+        if (high || b.high()) { finish(b,Result::IdleHigh); return; }
+        readyReleased=true;
+        if (!writeChecked(b,Filter,uint8_t(saved[Filter]|4)) ||
+            (saved[Threshold]!=20 && !writeChecked(b,Threshold,20)) ||
+            !writeChecked(b,Enable,Mot)) { finish(b,Result::Io); return; }
         stage=Stage::Warm; entered=now;
         break;
       }

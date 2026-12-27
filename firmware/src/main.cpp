@@ -1970,6 +1970,10 @@ void logMotionFailure(const motionprobe::Detail& f) {
 }
 void logMotionTest() {
   const auto& t=sensors::trial();
+  if (t.have20)
+    LOGI(M_PWR,"MOT72 init20=0x%02X drdy n=%u flag=%u pin=%u both=%u off=%u",
+         unsigned(t.initial20),unsigned(t.readySamples),unsigned(t.readyFlags),
+         unsigned(t.readyPins),unsigned(t.readyMatches),unsigned(t.readyUnsupported));
   LOGI(M_PWR,"MOT72 result=%u tilt=0x%02x gpio=%u wake=0x%02x pin=%u dirty=%u",
        unsigned(t.result),unsigned(t.tiltStatus),unsigned(t.signal),unsigned(t.wakeStatus),
        unsigned(t.wakePin),unsigned(t.dirty));
