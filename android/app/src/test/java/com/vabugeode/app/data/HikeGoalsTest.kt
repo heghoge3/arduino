@@ -80,4 +80,18 @@ class HikeGoalsTest {
         store.accept(first.copy(timeMs = 7_000))
         assertNull(store.plan.value.activeId)
     }
+
+    @Test fun badCoordinatesAndLongGapsBreakTheArrivalSequence() {
+        val store = HikeGoals(prefs)
+        store.select(key)
+        store.add(key, 0.0, 0.0, GoalIcon.CIRCLE)
+        val first = GoalFix(1000, 0.0, 0.0)
+        store.accept(first)
+        store.accept(first.copy(timeMs = 2000, lat = Double.NaN))
+        store.accept(first.copy(timeMs = 3000))
+        store.accept(first.copy(timeMs = 33001))
+        assertEquals(1, store.plan.value.activeId)
+        store.accept(first.copy(timeMs = 63001))
+        assertNull(store.plan.value.activeId)
+    }
 }

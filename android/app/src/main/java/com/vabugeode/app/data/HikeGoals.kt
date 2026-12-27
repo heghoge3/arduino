@@ -66,13 +66,13 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         val plan = current.value
         val key = plan.key ?: return
         val target = plan.goals.firstOrNull { !it.reached } ?: return
-        if (fix == null) {
+        if (fix == null || !fix.valid) {
             nearbyFix = null
             return
         }
         if (fix.timeMs <= (lastFixTime ?: Long.MIN_VALUE)) return
         lastFixTime = fix.timeMs
-        if (distanceM(fix.lat, fix.lon, target.lat, target.lon) > 25.0) {
+        if (distanceM(fix.lat, fix.lon, target.lat, target.lon) > GOAL_RADIUS_M) {
             nearbyFix = null
             return
         }

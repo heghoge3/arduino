@@ -9,7 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.vabugeode.app.data.VisibleWindows
 import com.vabugeode.app.data.LinkManager
 import com.vabugeode.app.data.BlacklistSettings
-import com.vabugeode.app.data.GoalFix
+import com.vabugeode.app.data.navigationFix
 import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.data.HikeGoals
 import com.vabugeode.app.log.AppLog
@@ -41,7 +41,6 @@ import com.vabugeode.app.demo.EmulatorRestMode
 import com.vabugeode.app.demo.EmulatorStorage
 import com.vabugeode.app.model.BlacklistPoint
 import com.vabugeode.app.model.LinkState
-import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.transport.BleScanner
 import com.vabugeode.app.transport.BleTransport
@@ -125,17 +124,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         viewModelScope.launch {
-            combine(repo.hikeStartMs, repo.lifecycle, repo.status, repo.statusFresh, repo.link) { start, state, sample, fresh, link ->
+            val session = combine(repo.lifecycle, repo.lifecycleFresh) { state, fresh -> state to fresh }
+            combine(repo.hikeStartMs, session, repo.status, repo.statusFresh, repo.link) { start, sessionState, sample, fresh, link ->
+                val (state, stateFresh) = sessionState
                 val hike = start?.div(1000)?.takeIf { id ->
                     id > 0 && (state?.let { it.hike == id && it.phase == HikeStateMsg.ACTIVE } ?: (sample?.recording == true))
                 }
                 val key = hike?.let { HikeGoalKey(repo.currentTransport.key, it) }
-                val lat = sample?.lat
-                val lon = sample?.lon
-                val fix = if (key != null && fresh && link == LinkState.CONNECTED && sample?.recording == true &&
-                    sample.positionSource == PositionSource.GPS && !sample.gps.spoof && !sample.gps.recovering &&
-                    lat != null && lat in -90.0..90.0 && lon != null && lon in -180.0..180.0
-                ) GoalFix(sample.timeUtcMs, lat, lon) else null
+                val sessionConfirmed = if (repo.supportsLifecycle()) stateFresh && state != null else true
+                val fix = if (key != null && fresh && sessionConfirmed && link == LinkState.CONNECTED &&
+                    sample?.recording == true && sample.timeUtcMs >= start
+                ) sample.navigationFix() else null
                 key to fix
             }.collect { (key, fix) ->
                 hikeGoals.select(key)
