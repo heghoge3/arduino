@@ -100,6 +100,7 @@ char g_pendingSplash[64]{};
 screeninput::Controls g_controls(SCREEN_ON_MS, BTN_DEBOUNCE_MS, BTN_LONG_MS);
 using hike::Page;
 hike::Menu g_menu;
+marks::Result g_markResult{};
 options::Editor editor;
 RTC_DATA_ATTR hike::ScreenReturn bookmark;
 uint64_t rtcMs() { return esp_rtc_get_time_us()/1000; }
@@ -122,7 +123,7 @@ void resetMenu() {
   g_menu.powerAvailable=powergate::available() && !powergate::sliderProfile();
   g_revision=H.revision;
   g_phase=H.phase;
-  g_recording=P.recording;
+  g_recording=g_menu.recording=P.recording;
 }
 
 }  // namespace
@@ -161,7 +162,7 @@ Button poll(bool actionsBlocked) {
   const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
   // Do not leave a frozen navigation arrow on screen during an exclusive operation.
   if (changed || actionsBlocked) bookmark.clear();
-  if (changed || (actionsBlocked && (g_menu.navigationPage() || g_menu.page==Page::Settings))) {
+  if (changed || (actionsBlocked && (g_menu.navigationPage() || g_menu.page==Page::Settings || g_menu.page==Page::Mark))) {
     resetMenu();
     if (g_screenOn && g_displayOk) draw();
   }
@@ -264,6 +265,14 @@ void hikeResult(bool ok) {
   draw();
 }
 
+void markResult(marks::Result result) {
+  resetMenu();
+  g_markResult=result;
+  g_menu.page=Page::MarkResult;
+  g_controls.show(millis());
+  draw();
+}
+
 void screenOn() {
   if (!g_screenOn) { bookmark.clear(); resetMenu(); }
   g_screenOn = true;
@@ -339,6 +348,7 @@ void draw(bool periodic) {
     panel::splash(oled,g_pendingSplash);
     g_pendingSplash[0]=0;
   } else if (g_menu.page==Page::Motion) motionlcd::draw(oled,sensors::trial(),sensors::motionHistory());
+  else if (g_menu.page==Page::MarkResult) panel::markResult(oled,g_markResult);
   else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
   else if (g_menu.page==Page::Settings) {
     optionslcd::draw(oled,g_menu.selected,editor,S);

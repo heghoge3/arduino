@@ -9,6 +9,7 @@
 #include "config.h"
 #include "gps.h"
 #include "hike_menu.h"
+#include "hike_marks.h"
 #include "lcd_widgets.h"
 #include "navigation_lcd.h"
 #include "radio.h"
@@ -22,6 +23,7 @@ inline const char* label(Page p) {
     case Page::Home: return "Домой";
     case Page::List: return "Назад в меню";
     case Page::Hike: return "Поход";
+    case Page::Mark: return "Поставить метку";
     case Page::Path: return "Путь и трек";
     case Page::Track: return "Трек";
     case Page::Target: return "К цели";
@@ -83,6 +85,9 @@ inline void icon(U8G2& d, int x, int y, Page p) {
     case Page::Home:
       d.drawLine(x,y+5,x+5,y); d.drawLine(x+5,y,x+10,y+5);
       d.drawFrame(x+2,y+5,7,5); d.drawVLine(x+5,y+7,3); break;
+    case Page::Mark:
+      d.drawCircle(x+5,y+3,3); d.drawPixel(x+5,y+3);
+      d.drawTriangle(x+2,y+5,x+8,y+5,x+5,y+10); break;
     case Page::Path:
       d.drawCircle(x+2,y+7,2); d.drawCircle(x+8,y+2,2);
       d.drawHLine(x+4,y+7,5); d.drawVLine(x+8,y+4,4); break;
@@ -161,17 +166,38 @@ inline void confirm(U8G2& d, Page p, uint32_t heldMs) {
   const bool pairing=p==Page::Pair;
   head(d,pairing ? "ТЕЛЕФОН" : p==Page::PowerKeep || p==Page::PowerEnd ? "ПИТАНИЕ" : "ПОХОД");
   normal(d);
-  center(d,25,pairing ? "Новый телефон?" : p==Page::Finish ? "Завершить поход?" :
+  center(d,25,p==Page::Mark ? "Поставить метку?" : pairing ? "Новый телефон?" : p==Page::Finish ? "Завершить поход?" :
         p==Page::Resume ? "Продолжить поход?" : p==Page::Start ? "Начать поход?" :
         p==Page::PowerEnd ? "Завершить и выкл.?" : "Выключить прибор?");
   small(d);
-  center(d,36,pairing ? "Доступ на 2 минуты" : p==Page::Finish || p==Page::PowerEnd ?
+  center(d,36,p==Page::Mark ? "Без GPS останется время" : pairing ? "Доступ на 2 минуты" : p==Page::Finish || p==Page::PowerEnd ?
          "Запись завершится" : p==Page::PowerKeep ? "Сохранить и выключить" :
          p==Page::Resume ? "Сохранится тот же поход" : "Новая запись на SD");
   d.drawFrame(2,40,124,7);
   const unsigned w = heldMs>=BTN_LONG_MS ? 120 : 120*heldMs/BTN_LONG_MS;
   if (w) d.drawBox(4,42,w,3);
   footer(d,"Отмена","Держи 1,5 с");
+}
+
+inline void markResult(U8G2& d, marks::Result result) {
+  using marks::Status;
+  head(d, "МЕТКА");
+  if (result.stored()) {
+    char text[32];
+    snprintf(text, sizeof(text), "На SD  #%u", unsigned(result.id));
+    normal(d); center(d, 27, text);
+    small(d); center(d, 38, result.located ? "Есть координаты GPS" : "Без координат GPS");
+    if (result.status == Status::CsvWarning) center(d, 47, "Ошибка копии CSV");
+  } else {
+    normal(d);
+    center(d, 27, result.status == Status::Volatile ? "Только в памяти" :
+                  result.status == Status::Limit ? "Лимит 65535 меток" :
+                  result.status == Status::Failed ? "Проверь SD" : "Запись недоступна");
+    small(d);
+    center(d, 42, result.status == Status::Volatile ? "Синхр. до выключения" :
+                  result.status == Status::Failed ? "Нет подтверждения SD" : "Метка не добавлена");
+  }
+  footer(d, "Меню", "Домой");
 }
 
 inline bool freshGps() {

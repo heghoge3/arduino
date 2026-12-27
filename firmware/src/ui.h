@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 #include "screen_input.h"
+#include "hike_marks.h"
 #include "polimer_sounds.h"
 
 namespace ui {
@@ -16,6 +17,7 @@ void begin(bool coldBoot, int wakePin = -1, bool motionResult = false);
 Button poll(bool actionsBlocked = false);
 Button menuButton(Button event);
 void hikeResult(bool ok);
+void markResult(marks::Result result);
 bool anyHeld();
 bool buttonPressed();
 uint8_t buttonMask();

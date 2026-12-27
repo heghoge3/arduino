@@ -213,6 +213,37 @@ void lifecycle_wire_vectors_and_reject_truncation() {
   TEST_ASSERT_EQUAL(20,proto::encodeHikeState(3,255,8,100,200,44,bytes,sizeof(bytes)));
   TEST_ASSERT_EQUAL_MEMORY(expected,bytes,20);
 }
+void mark_requires_a_new_long_press_during_active_recording() {
+  hike::Menu m;
+  m.recording = true;
+  auto press = [&](Button key) { return m.input(key, hike::ACTIVE); };
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::A_SHORT));
+  TEST_ASSERT_EQUAL(Page::Hike, m.item(0, hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Page::Mark, m.item(1, hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Page::Path, m.item(2, hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::B_SHORT));
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::A_SHORT));
+  TEST_ASSERT_TRUE(m.confirming());
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::B_SHORT));
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::A_SHORT));
+  TEST_ASSERT_EQUAL(Page::List, m.page);
+  TEST_ASSERT_EQUAL(Page::Mark, m.item(m.selected, hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::A_SHORT));
+  TEST_ASSERT_EQUAL(Button::HIKE_MARK, press(Button::B_LONG));
+  TEST_ASSERT_EQUAL(Page::Home, m.page);
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::B_LONG));
+  for (auto phase : {hike::IDLE, hike::ENDED, hike::RECOVERY, hike::ERROR, hike::ACTIVE}) {
+    m.page=Page::List;
+    m.recording=phase!=hike::ACTIVE;
+    TEST_ASSERT_EQUAL(Page::Path, m.item(1, phase));
+    m.page=Page::Mark;
+    TEST_ASSERT_EQUAL(Button::NONE,m.input(Button::B_LONG,phase));
+  }
+  m.page=Page::MarkResult;
+  TEST_ASSERT_EQUAL(Button::NONE, press(Button::B_SHORT));
+  TEST_ASSERT_EQUAL(Page::Home, m.page);
+}
+
 int main(int,char**) {
   UNITY_BEGIN();
   RUN_TEST(finish_is_separate_from_start_and_idempotent);
@@ -226,6 +257,7 @@ int main(int,char**) {
   RUN_TEST(data_pages_return_to_their_section);
   RUN_TEST(target_page_is_optional_and_keeps_the_same_compass_session);
   RUN_TEST(menu_requires_a_new_hold_and_allows_cancel);
+  RUN_TEST(mark_requires_a_new_long_press_during_active_recording);
   RUN_TEST(lifecycle_wire_vectors_and_reject_truncation);
   return UNITY_END();
 }

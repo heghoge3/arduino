@@ -10,7 +10,7 @@ namespace hike {
 enum class Page : uint8_t {
   Home, List, Hike, Path, Track, Target, Return, Compass, Weather, Altitude, Sunset,
   Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4, Settings,
-  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion
+  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion, Mark, MarkResult
 };
 
 class Menu {
@@ -18,6 +18,7 @@ class Menu {
   using Key = screeninput::Button;
   Page page = Page::Home;
   bool powerAvailable = false;
+  bool recording = false;
   bool hasTarget = false;
   bool navigationPage() const {
     return page==Page::Track || page==Page::Target || page==Page::Return;
@@ -30,12 +31,12 @@ class Menu {
   bool list() const { return page == Page::List || page == Page::Hike || page == Page::Power; }
   bool confirming() const {
     return page == Page::Start || page == Page::Finish || page == Page::Resume ||
-           page == Page::PowerEnd || page == Page::PowerKeep || page == Page::Pair;
+           page == Page::PowerEnd || page == Page::PowerKeep || page == Page::Pair || page == Page::Mark;
   }
 
   uint8_t count(Phase phase) const {
     if (page == Page::Hike || page == Page::Power) return open(phase) ? 3 : 2;
-    return sizeof(items_) / sizeof(items_[0]) + (powerAvailable && phase != ERROR ? 1 : 0);
+    return sizeof(items_) / sizeof(items_[0]) + (canMark(phase) ? 1 : 0) + (powerAvailable && phase != ERROR ? 1 : 0);
   }
 
   Page item(uint8_t index, Phase phase) const {
@@ -46,6 +47,10 @@ class Menu {
       if (index == 1) return Page::Finish;
       if (phase == RECOVERY) return Page::Resume;
       return phase == ACTIVE ? Page::Pause : Page::Start;
+    }
+    if (canMark(phase)) {
+      if (index == 1) return Page::Mark;
+      if (index > 1) --index;
     }
     return index < sizeof(items_) / sizeof(items_[0]) ? items_[index] : Page::Power;
   }
@@ -88,8 +93,8 @@ class Menu {
     if (key == Key::A_LONG) { home(); return Key::NONE; }
     if (confirming()) {
       if (key == Key::A_SHORT) {
-        page = section();
-        selected = 0;
+        if (page == Page::Mark) menu(phase);
+        else { page = section(); selected = 0; }
       } else if (key == Key::B_LONG) {
         const auto command = confirmed(phase);
         if (page == Page::Pair) page = Page::Phone;
@@ -117,6 +122,7 @@ class Menu {
   }
 
  private:
+  bool canMark(Phase phase) const { return recording && phase == ACTIVE; }
   static bool open(Phase phase) { return phase == ACTIVE || phase == RECOVERY; }
   Page section() const {
     switch (page) {
@@ -131,6 +137,7 @@ class Menu {
     }
   }
   Key confirmed(Phase phase) const {
+    if (page == Page::Mark && canMark(phase)) return Key::HIKE_MARK;
     if (page == Page::Start && (phase == IDLE || phase == ENDED)) return Key::HIKE_START;
     if (page == Page::Resume && phase == RECOVERY) return Key::HIKE_RESUME;
     if (page == Page::Finish && open(phase)) return Key::HIKE_FINISH;

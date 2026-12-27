@@ -1485,6 +1485,12 @@ void handleButton(ui::Button e) {
       ui::hikeResult(result==proto::ACK_OK); sendInfo();
       break;
     }
+    case ui::Button::HIKE_MARK: {
+      const auto result = addMark(0, "", 0);
+      ui::play(result.stored() ? ui::Sound::Mark : ui::Sound::Fail);
+      ui::markResult(result);
+      break;
+    }
     case ui::Button::HIKE_PAUSE:
       ui::hikeResult(setMeasurementRecording(!P.recording)==proto::ACK_OK);
       break;
