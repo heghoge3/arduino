@@ -417,7 +417,7 @@ class DemoDevice(
         logLine(1, 6, "часы не проверены — ждём телефон или GPS")
         logLine(2, 0, "новый поход ${startMs / 1000}")
         logResting = false; logSpoof = false; logIndoor = false; lastBeatMs = startMs
-        addMarkInternal(MarkType.MARK, "Старт похода")
+        if (historyMin > 0) addMarkInternal(MarkType.MARK, "Старт похода")
         val historyEnd = startMs + historyMin * 60_000L
         while (simMs < historyEnd) {
             advance(5_000)
@@ -467,7 +467,7 @@ class DemoDevice(
             32 to (MarkType.INTERESTING to "Старая водонапорная башня"),
             70 to (MarkType.ENTER to "Зашли на территорию"),
             82 to (MarkType.FOUND to "Граффити на стене цеха"),
-            84 to (MarkType.SYNC to ""),
+            84 to (MarkType.TEXT to "Вода"),
             101 to (MarkType.GUARD to "Собака, уходим"),
             196 to (MarkType.ENTER to "Зашли в корпус"),
             206 to (MarkType.FOUND to "Крыша, вид на закат"),
@@ -555,16 +555,17 @@ class DemoDevice(
 
     private fun walkingSpeedSampleKmh() = (walkingSpeedTarget.value + rnd.nextGaussian() * 0.3).coerceAtLeast(0.0)
 
+    private fun positionSource(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) = when {
+        lifecycle.value.phase != HikeStateMsg.ACTIVE -> PositionSource.NONE
+        !recording -> PositionSource.PAUSE
+        resting || pdrActive || indoor || spoof != null -> PositionSource.NONE
+        else -> PositionSource.GPS
+    }
+
     private fun makePoint(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean): TrackPoint {
         val env = envNow(resting)
         val gps = gpsNow(resting || !recording || lifecycle.value.phase!=1, spoof, indoor)
-        val src = when {
-            lifecycle.value.phase!=1 -> PositionSource.NONE
-            !recording -> PositionSource.PAUSE
-            pdrActive || indoor || spoof!=null -> PositionSource.NONE
-            resting -> PositionSource.NONE
-            else -> PositionSource.GPS
-        }
+        val src = positionSource(resting, spoof, indoor)
         val (pLat, pLon) = if(!recording) Double.NaN to Double.NaN else if (pdrActive) pdrLat to pdrLon else lat to lon
         val pw = powerNow()
         return TrackPoint(
@@ -687,14 +688,9 @@ class DemoDevice(
             humidity = last?.humidity ?: Double.NaN, pressureHpa = last?.pressureHpa ?: Double.NaN,
             altBaro = last?.altBaro ?: Double.NaN, pressureTrend3h = Double.NaN,
         ) else envNow(resting)
-        val src = when {
-            lifecycle.value.phase!=1 -> PositionSource.NONE
-            !recording -> PositionSource.PAUSE
-            pdrActive || indoor || spoof!=null -> PositionSource.NONE
-            resting -> PositionSource.NONE
-            else -> PositionSource.GPS
-        }
+        val src = positionSource(resting, spoof, indoor)
         val pos = when {
+            src == PositionSource.GPS -> lat to lon
             pdrActive -> pdrLat to pdrLon
             else -> points.lastOrNull { !it.spoof }?.let { it.lat to it.lon } ?: (lat to lon)
         }
@@ -889,11 +885,12 @@ class DemoDevice(
                 }
             }
             is Cmd.Mark -> {
-                if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return Proto.ACK_BUSY
                 val type = MarkType.entries.getOrNull(cmd.type) ?: return Proto.ACK_BAD_ARGS
-                addMarkInternal(type, cmd.text)
+                if (Codec.markTextBytes(cmd.text) !in 0..Proto.MAX_TEXT || cmd.text.any { it.isISOControl() })
+                    return Proto.ACK_BAD_ARGS
+                if (!addMarkInternal(type, cmd.text, persist = true)) return Proto.ACK_BUSY
             }
-            Cmd.Clap -> {if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return Proto.ACK_BUSY;addMarkInternal(MarkType.SYNC, "")}
+            Cmd.Clap -> if (!addMarkInternal(MarkType.SYNC, "", persist = true)) return Proto.ACK_BUSY
             Cmd.Find -> {} // пищать нечему
             Cmd.AchievementChime -> {}
             is Cmd.SetIntervals -> {
@@ -915,11 +912,22 @@ class DemoDevice(
         return Proto.ACK_OK
     }
 
-    private fun addMarkInternal(type: MarkType, text: String) {
-        if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return
-        val p = points.lastOrNull { !it.spoof }
-        markList.add(Mark(++markSeq, simMs, type, text, p?.lat?.takeIf{it.isFinite()} ?: lat, p?.lon?.takeIf{it.isFinite()} ?: lon))
+    private fun addMarkInternal(type: MarkType, text: String, persist: Boolean = false): Boolean {
+        if (!powered.value || lifecycle.value.phase != HikeStateMsg.ACTIVE || !recording ||
+            sdFailed.value || markSeq >= 0xffff
+        ) return false
+        // Never substitute the most recent track point for a live GPS fix. In particular a
+        // rest stop, spoofing episode or dead reckoning produces a time-only mark.
+        val located = positionSource(isResting(), spoofTarget(), isIndoor()) == PositionSource.GPS &&
+            lat in -90.0..90.0 && lon in -180.0..180.0
+        markList.add(Mark(++markSeq, simMs, type, text, lat.takeIf { located }, lon.takeIf { located }))
+        if (persist && !checkpoint()) {
+            markList.removeAt(markList.lastIndex)
+            markSeq--
+            return false
+        }
         logLine(2, 8, "метка #$markSeq ${type.title}")
+        return true
     }
 
     // ---- Журнал ----

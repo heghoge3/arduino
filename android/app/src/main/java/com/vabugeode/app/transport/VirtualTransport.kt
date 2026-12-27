@@ -129,6 +129,13 @@ class VirtualTransport(
             emit(Channel.EVENT,device.stateMessage(result,cmd.operation))
             return true
         }
+        if (cmd is Cmd.Mark) {
+            // The firmware can broadcast the mark before its ACK. Losing only the ACK
+            // must still leave a real row in history without a duplicate on reconnect.
+            pushNew()
+            if (!device.loseNextReply.compareAndSet(true, false)) emit(Channel.EVENT, AckMsg(code, result))
+            return true
+        }
         emit(Channel.EVENT, AckMsg(code, result))
         when (cmd) {
             is Cmd.DeleteHike -> emit(Channel.EVENT, HikeResultMsg(code, result, cmd.hike))
