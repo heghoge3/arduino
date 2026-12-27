@@ -133,9 +133,48 @@ int main() {
   N.spoof=true;
   draw(Page::DegreePosition);
 
+  // Check the widest IDs even in the smallest space beside the compass.
+  using marks::Landmark;
+  for (auto kind:{Landmark::Other,Landmark::Water,Landmark::Camp,Landmark::Fork,Landmark::View,Landmark::Risk}) {
+    marks::Destination point{65535,{500020000,199980000},kind};
+    char title[32];
+    navlcd::landmarkTitle(title,point,false);
+    lcd::small(display);
+    assert(display.getUTF8Width(title)<=80);
+    lcd::normal(display);
+    assert(display.getUTF8Width(title)<=128);
+    navlcd::landmarkTitle(title,point,true);
+    lcd::small(display);
+    assert(display.getUTF8Width(title)+display.getUTF8Width("Меню")<=90);
+  }
+  N.spoof=false;
+  N.lat=50;
+  N.lon=20;
+  withCompass=true;
+  menu.recent={};
+  menu.recent.entries[0]={65535,{499990000,200010000},Landmark::Fork};
+  menu.recent.entries[1]={65534,{500020000,199980000},Landmark::Camp};
+  menu.recent.entries[2]={65533,{500000001,200000001},Landmark::Water};
+  draw(Page::MarkRoute);
+  assert(menu.recent.advance());
+  draw(Page::MarkRoute);
+  assert(menu.recent.advance());
+  draw(Page::MarkRoute);
+  menu.recent={};
+  menu.recent.entries[0]={43,{499990000,200010000},Landmark::View};
+  menu.recent.entries[1]={42,{500020000,199980000},Landmark::Risk};
+  menu.recent.entries[2]={41,{500020000,199980000},Landmark::Fork};
+  withCompass=false;
+  draw(Page::MarkRoute);
+  assert(menu.recent.advance());
+  draw(Page::MarkRoute);
+  assert(menu.recent.advance());
+  N.spoof=true;
+  draw(Page::MarkRoute);
+
   // Grayscale PGM with nearest-neighbour scaling. Grab bits in the same page
   // order as the LCD driver. All sample screens use synthetic coordinates.
-  constexpr int cols=3, rows=7, width=128, height=64, gap=6, scale=3;
+  constexpr int cols=3, rows=9, width=128, height=64, gap=6, scale=3;
   assert(frames.size()==cols*rows);
   constexpr int sheetWidth=cols*(width+gap)+gap, sheetHeight=rows*(height+gap)+gap;
   printf("P5\n%d %d\n255\n",sheetWidth*scale,sheetHeight*scale);
