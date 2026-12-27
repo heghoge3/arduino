@@ -79,6 +79,7 @@ uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0;
 RTC_DATA_ATTR uint32_t g_lastResyncS = 0;
 RTC_DATA_ATTR campsleep::Stats g_campStats{};
 RTC_DATA_ATTR bool g_parkingRadio = false;
+RTC_DATA_ATTR sleep_power::Cycle g_deepCycle{};
 RTC_DATA_ATTR uint64_t g_parkSampleUs = 0;
 RTC_DATA_ATTR uint32_t g_maxParkGapMs = 0, g_reserveCheckS = 0;
 RTC_DATA_ATTR campsleep::Parked g_parkedMotion{};
@@ -1543,6 +1544,8 @@ void heartbeat() {
        (unsigned long)g_campStats.naps, (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
   LOGI(M_PWR, "CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu", (unsigned long)g_campStats.shortPolls,
        (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls);
+  LOGI(M_PWR, "DEEP ok=%lu miss=%lu last=%lums mA=%.1f", (unsigned long)P.deepSamples,
+       (unsigned long)P.deepMissed, (unsigned long)P.deepLastMs, P.deepLastMa);
   LOGI(M_SYS, "WAKE timer=%lu btn=%lu motion=%lu ble=%lu reject=%lu", (unsigned long)c.wakeTimer,
        (unsigned long)c.wakeButton, (unsigned long)c.wakeMotion, (unsigned long)c.bleConnects,
        (unsigned long)c.bleRejects);
@@ -1959,11 +1962,24 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
 #endif
   (void)quietBeforeSleep;
   (void)motionArmed;
-  P.sleepStartS = clockx::uptimeS();
+  const bool measureDeep = !parkRadio && !probe && !measurementsPaused() &&
+      N.pwr.batteryKnown() && N.pwr.voltage >= 2.0f && N.pwr.voltage <= 4.5f;
+  // The beacon can stop between two ticks. Account for the remaining awake
+  // fraction using the last reading before taking the RTC snapshot.
+  if (measureDeep && !g_firstPowerTick) {
+    const uint32_t tailMs = millis() - g_lastSecondMs;
+    if (tailMs && tailMs < 1000)
+      P.usedMah += P.dischargeAverage.observe(N.pwr.currentMa, tailMs,
+          P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct);
+  }
   memcpy(g_rtcBlob, &P, sizeof(P));
   g_parkingRadio=parkRadio;
   if (parkRadio) ++g_campStats.parks;
   dlog::beforeSleep(parkRadio ? 0 : (uint32_t)sleepS);
+  g_deepCycle.plannedMs = parkRadio ? 0 : uint32_t(sleepS) * 1000;
+  // No logging, peripheral shutdown or flash writes after triggering the ADC.
+  g_deepCycle.armed = measureDeep && sensors::triggerSleepPower();
+  g_deepCycle.startUs = esp_rtc_get_time_us();
   esp_deep_sleep_start();
 }
 
@@ -2075,6 +2091,8 @@ void printHardware() {
   Serial.printf("LOAD avg=%.1f moving=%.1f camp=%.1f BLE=%.1f sleep=%lus forecast=%u\n",
       load.all.ma, load.moving.ma, load.resting.ma, load.bluetooth.ma,
       (unsigned long)P.sleptS, unsigned(P.dischargeAverage.state()));
+  Serial.printf("DEEP ok=%lu miss=%lu last=%lums mA=%.1f\n", (unsigned long)P.deepSamples,
+      (unsigned long)P.deepMissed, (unsigned long)P.deepLastMs, P.deepLastMa);
   Serial.printf("CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums\n",
       (unsigned long)g_campStats.lightS, (unsigned long)g_campStats.naps,
       (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
@@ -2431,6 +2449,7 @@ bool navigationTargetPrepared() { return targetPrepared(); }
 
 
 void setup() {
+  const uint64_t bootUs = esp_rtc_get_time_us() - uint64_t(esp_timer_get_time());
   const bool backlightOk=backlight::begin(); // Before OTA rollback and peripheral init.
   ota::earlyBoot();
   powergate::begin();
@@ -2483,6 +2502,7 @@ void setup() {
     LOGW(M_PWR,"MOT72 profile save failed");
   bool rtcOk = clockx::begin(cold);
   N.now = clockx::now();
+  const uint32_t deepMs = cold || g_parkingRadio ? 0 : g_deepCycle.elapsedMs(bootUs);
   if (cold) {
     g_campStats={}; g_lastResyncS=0; g_tick=0; g_reserveCheckS=0;
     g_maxParkGapMs=0; g_parkSampleUs=0; g_parkingRadio=false;
@@ -2492,8 +2512,9 @@ void setup() {
     if (!rtcOk) LOGE(M_RTC, "DS3231: нет ответа I2C 0x68; проверь питание, SDA/SCL и общий GND");
     else if (!clockx::trusted()) LOGW(M_RTC, "часы не проверены: стояли или не ставились");
   } else {
-    const uint32_t delta = clockx::uptimeS() - P.sleepStartS;
-    if (!g_parkingRadio && delta <= 3610) P.sleptS += delta;
+    P.deepRemainderMs += deepMs;
+    P.sleptS += P.deepRemainderMs / 1000;
+    P.deepRemainderMs %= 1000;
     dlog::Counters& c = dlog::counters();
     if (wake == ESP_SLEEP_WAKEUP_TIMER) c.wakeTimer++;
     else if (wake == ESP_SLEEP_WAKEUP_EXT1) c.wakeButton++;
@@ -2505,6 +2526,17 @@ void setup() {
   }
   loadLifecycle();
   const bool bootPaused=H.phase==hike::ACTIVE && (cold ? !g_prefs.getBool("rec",true) : !P.recording);
+  if (!cold && !bootPaused && !g_parkingRadio && !probeWake) {
+    P.deepLastMs = deepMs;
+    P.deepLastMa = g_deepCycle.sampleReady(deepMs, wake == ESP_SLEEP_WAKEUP_TIMER)
+        ? sensors::readSleepMa() : NAN;
+    const float charge = P.dischargeAverage.observeDeep(P.deepLastMa, deepMs);
+    if (charge > 0) {
+      P.usedMah += charge;
+      ++P.deepSamples;
+    } else ++P.deepMissed;
+  }
+  g_deepCycle = {};
   if (bootPaused) {
     if (cold) sensors::pauseMeasurements();
     N.env={false,NAN,NAN,NAN,NAN,NAN,NAN};

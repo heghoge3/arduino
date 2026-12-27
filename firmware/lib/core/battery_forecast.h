@@ -3,6 +3,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <stdint.h>
+#include "sleep_power.h"
 
 namespace battery {
 
@@ -56,8 +57,8 @@ class Level {
   uint32_t lastS_ = 0, riseS_ = 0;
 };
 
-// Load-side shunt. Bluetooth overlaps either activity. Sleeping current is
-// unknown, never a zero sample. Each mean has its own measured time base.
+// Load-side shunt. Bluetooth overlaps either activity. Missing samples,
+// including failed sleep conversions, never stand for zero current.
 enum class Forecast : uint8_t { Missing = 0, Learning = 1, Rising = 2, Ready = 3 };
 
 struct LoadMean {
@@ -65,11 +66,13 @@ struct LoadMean {
   uint32_t ms = 0;
   static constexpr uint32_t window = 1800000;
   void add(float current, uint32_t dt) {
+    // One deep sleep can be longer than the entire smoothing window.
+    if (dt >= window) { ms = window; ma = current; return; }
     ms = ms + dt > window ? window : ms + dt;
     ma += (current - ma) * (float(dt) / ms);
   }
-  bool valid() const {
-    return ms == 0 ? ma == 0 : ms <= window && ma >= 1 && ma <= 3200;
+  bool valid(float minimum = 1.0f) const {
+    return ms == 0 ? ma == 0 : ms <= window && ma >= minimum && ma <= 3200;
   }
   uint16_t tenths() const { return ms >= 60000 ? uint16_t(lroundf(ma * 10)) : 0; }
 };
@@ -103,6 +106,18 @@ class DischargeAverage {
     return current * dt / 3600000.0f;
   }
 
+  // Extrapolate a completed one-shot shunt conversion only across its own
+  // deep cycle. Light sleep is already covered by the normal one-second tick.
+  // Do not advance awake warm-up, voltage settling or BLE exposure in sleep.
+  float observeDeep(float ma, uint32_t ms) {
+    if (!std::isfinite(ma) || ma < 0.1f || ma >= 400 || ms < 100 || ms > sleep_power::MaxMs)
+      return 0;
+    profile_.all.add(ma, ms);
+    profile_.resting.add(ma, ms);
+    if (dirtyMs_ < 900000) dirtyMs_ += ms;
+    return ma * ms / 3600000.0f;
+  }
+
   Forecast state() const {
     if (!measured_) return Forecast::Missing;
     if (settleMs_) return Forecast::Rising;
@@ -116,8 +131,9 @@ class DischargeAverage {
   }
   const LoadProfile& profile() const { return profile_; }
   bool restore(const LoadProfile& p) {
-    if (p.version != 1 || p.all.ms < 60000 || !p.all.valid() ||
-        !p.moving.valid() || !p.resting.valid() || !p.bluetooth.valid()) return false;
+    // Only the overall and resting profiles can include sub-mA shunt samples.
+    if (p.version != 1 || p.all.ms < 60000 || !p.all.valid(0.1f) ||
+        !p.moving.valid() || !p.resting.valid(0.1f) || !p.bluetooth.valid()) return false;
     *this = DischargeAverage();
     profile_ = p;
     // Relearn after hardware/settings changes. Never restore voltage, charge

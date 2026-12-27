@@ -305,6 +305,39 @@ bool campAveraging(bool enable) {
 #endif
 }
 
+bool triggerSleepPower() {
+#ifndef FAKE_SENSORS
+  if (!g_pres.ina) return false;
+  Wire.beginTransmission(ADDR_INA);
+  Wire.write(INA219_REG_CONFIG);
+  Wire.write(uint8_t(sleep_power::Config >> 8));
+  Wire.write(uint8_t(sleep_power::Config));
+  return Wire.endTransmission() == 0;
+#else
+  return false;
+#endif
+}
+
+float readSleepMa() {
+#ifndef FAKE_SENSORS
+  auto read = [](uint8_t reg, uint16_t& word) {
+    Wire.beginTransmission(ADDR_INA);
+    Wire.write(reg);
+    if (Wire.endTransmission(false) != 0 ||
+        Wire.requestFrom(ADDR_INA, uint8_t(2)) != 2) return false;
+    const int hi = Wire.read(), lo = Wire.read();
+    if (hi < 0 || lo < 0) return false;
+    word = (uint16_t(hi) << 8) | uint16_t(lo);
+    return true;
+  };
+  uint16_t config, bus, shunt;
+  if (read(INA219_REG_CONFIG, config) && read(INA219_REG_BUSVOLTAGE, bus) &&
+      read(INA219_REG_SHUNTVOLTAGE, shunt))
+    return sleep_power::estimateMa(config, bus, shunt);
+#endif
+  return NAN;
+}
+
 void pauseMeasurements() {
   averaging=false;
   compassusb::stop();

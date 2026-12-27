@@ -15,7 +15,7 @@
 #include "altitude_filter.h"
 #include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x5642473D;  // RTC snapshot includes measured load profiles.
+constexpr uint32_t PERSIST_MAGIC = 0x5642473E;  // RTC snapshot with deep sleep accounting.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки NVS. Общие поля меняются с прибора и по BLE.
@@ -58,7 +58,9 @@ struct Persist {
   float usedMah;
   battery::DischargeAverage dischargeAverage;
   battery::Level batteryLevel;
-  uint32_t sleepStartS = 0, sleptS = 0;
+  uint32_t sleptS = 0, deepRemainderMs = 0;
+  uint32_t deepSamples = 0, deepMissed = 0, deepLastMs = 0;
+  float deepLastMa = NAN;
   uint16_t seq;
   uint8_t beaconCounter;
   uint8_t spoofMaskLast;

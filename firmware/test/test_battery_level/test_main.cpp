@@ -153,6 +153,91 @@ void profile_survives_power_cycle_without_seeding_a_voltage() {
   bad=before.profile(); bad.version=2;
   TEST_ASSERT_FALSE(cold.restore(bad));
 }
+
+void sleep_result_requires_matching_trigger_and_complete_conversion() {
+  constexpr uint16_t cfg = 0x01FB;
+  constexpr uint16_t ready = (1000u << 3) | 2u;  // 4 V
+  TEST_ASSERT_EQUAL_HEX16(cfg, sleep_power::Config);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 2.3f, sleep_power::estimateMa(cfg, ready, 23));
+  TEST_ASSERT_TRUE(std::isnan(sleep_power::estimateMa(0x399F, ready, 23)));
+  TEST_ASSERT_TRUE(std::isnan(sleep_power::estimateMa(cfg, ready & ~2u, 23)));
+  TEST_ASSERT_TRUE(std::isnan(sleep_power::estimateMa(cfg, ready | 1, 23)));
+  TEST_ASSERT_TRUE(std::isnan(sleep_power::estimateMa(cfg, 2, 23)));
+  for (uint16_t shunt : {0, 4000, 65535})
+    TEST_ASSERT_TRUE(std::isnan(sleep_power::estimateMa(cfg, ready, shunt)));
+}
+
+void rtc_sleep_uses_the_elapsed_interval_and_rejects_bad_time() {
+  sleep_power::Cycle sleep;
+  sleep.plannedMs = 59000;
+  TEST_ASSERT_EQUAL(0, sleep.elapsedMs(59000000));
+  sleep.startUs = UINT64_C(5000000000);
+  TEST_ASSERT_FALSE(sleep.sampleReady(59000, true)); // trigger failed
+  sleep.armed = true;
+  TEST_ASSERT_FALSE(sleep.sampleReady(89, true));
+  TEST_ASSERT_FALSE(sleep.sampleReady(999, false));
+  TEST_ASSERT_TRUE(sleep.sampleReady(59000, true));
+  TEST_ASSERT_TRUE(sleep.sampleReady(50234, false));
+  TEST_ASSERT_EQUAL(59000, sleep.elapsedMs(sleep.startUs + 59123456));
+  TEST_ASSERT_EQUAL(50234, sleep.elapsedMs(sleep.startUs + 50234567));
+  TEST_ASSERT_EQUAL(0, sleep.elapsedMs(sleep.startUs - 1));
+  TEST_ASSERT_EQUAL(0, sleep.elapsedMs(sleep.startUs + 90000000));
+  sleep.plannedMs = 0;  // radio restart
+  TEST_ASSERT_EQUAL(0, sleep.elapsedMs(sleep.startUs + 30000));
+  TEST_ASSERT_FALSE(sleep.sampleReady(1000, true));
+}
+
+void measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time() {
+  battery::DischargeAverage avg;
+  for (int i=0; i<60; ++i) avg.observe(100, 1000, true, true, 3.9f, 70);
+  TEST_ASSERT_FLOAT_WITHIN(0.0001f, 0.05f, avg.observeDeep(3, 60000));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 51.5f, avg.averageMa());
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 3500.0f / 51.5f, avg.hoursLeft(70, 5000));
+  TEST_ASSERT_EQUAL(60000, avg.profile().moving.ms);
+  TEST_ASSERT_EQUAL(60000, avg.profile().bluetooth.ms);
+  TEST_ASSERT_EQUAL(30, avg.profile().resting.tenths());
+  for (float invalid : {NAN, -1.0f, 0.0f, 400.0f})
+    TEST_ASSERT_EQUAL_FLOAT(0, avg.observeDeep(invalid, 60000));
+  for (uint32_t gap : {0, 30, 99, 3600001})
+    TEST_ASSERT_EQUAL_FLOAT(0, avg.observeDeep(3, gap));
+  TEST_ASSERT_EQUAL(120000, avg.profile().all.ms);
+}
+
+void long_sleep_does_not_extrapolate_past_window_or_confirm_charge_state() {
+  battery::DischargeAverage avg;
+  avg.observe(100, 1000, false, false, 3.9f, 70);
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f, avg.observeDeep(0.5f, 3600000));
+  TEST_ASSERT_TRUE(avg.state() == battery::Forecast::Learning);
+  TEST_ASSERT_EQUAL_FLOAT(0, avg.hoursLeft(70, 5000));
+  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f, avg.averageMa());
+  TEST_ASSERT_EQUAL(1800000, avg.profile().all.ms);
+  battery::DischargeAverage cold;
+  TEST_ASSERT_TRUE(cold.restore(avg.profile()));
+  TEST_ASSERT_EQUAL_FLOAT(0, cold.hoursLeft(70, 5000));
+  auto bad = avg.profile();
+  bad.bluetooth = bad.all;
+  TEST_ASSERT_FALSE(cold.restore(bad));
+  avg.observe(100, 1000, false, false, 4.1f, 71);
+  avg.observeDeep(2, 3600000);
+  TEST_ASSERT_TRUE(avg.state() == battery::Forecast::Rising);
+}
+
+void timer_cycles_and_button_wake_retain_energy_through_rtc() {
+  battery::DischargeAverage avg;
+  for (int i=0; i<60; ++i) avg.observe(100, 1000, false, true, 4.05f, 90);
+  float mah = 0;
+  for (int i=0; i<25; ++i) {
+    battery::DischargeAverage wake;
+    memcpy(&wake, &avg, sizeof(wake));
+    mah += wake.observeDeep(2, i==24 ? 50000 : 60000);
+    mah += wake.observe(50, 2000, false, true, 4.05f, 90);
+    avg = wake;
+  }
+  const float expected = (1490 * 2 + 50 * 50) / 3600.0f;
+  TEST_ASSERT_FLOAT_WITHIN(.0001f, expected, mah);
+  TEST_ASSERT_FLOAT_WITHIN(.001f, (6000 + expected * 3600) / 1600, avg.averageMa());
+  TEST_ASSERT_EQUAL(110000, avg.profile().bluetooth.ms);
+}
 }
 
 int main() {
@@ -165,5 +250,10 @@ int main() {
   RUN_TEST(installed_capacity_sets_hours_and_rate);
   RUN_TEST(charging_step_hides_time_but_keeps_load);
   RUN_TEST(profile_survives_power_cycle_without_seeding_a_voltage);
+  RUN_TEST(sleep_result_requires_matching_trigger_and_complete_conversion);
+  RUN_TEST(rtc_sleep_uses_the_elapsed_interval_and_rejects_bad_time);
+  RUN_TEST(measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time);
+  RUN_TEST(long_sleep_does_not_extrapolate_past_window_or_confirm_charge_state);
+  RUN_TEST(timer_cycles_and_button_wake_retain_energy_through_rtc);
   return UNITY_END();
 }
