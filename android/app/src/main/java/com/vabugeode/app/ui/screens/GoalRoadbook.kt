@@ -5,6 +5,8 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Place
+import androidx.compose.material.icons.outlined.GpsFixed
+import com.vabugeode.app.data.GoalFix
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -21,9 +23,17 @@ import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.roundToInt
 
 @Composable
-internal fun GoalRoadbook(plan: HikeGoalPlan, locate: ((HikeGoal) -> Unit)?, backToList: () -> Unit) {
+internal fun GoalRoadbook(
+    plan: HikeGoalPlan, locate: ((HikeGoal) -> Unit)?, fix: GoalFix?, backToList: () -> Unit,
+) {
     var reverse by remember(plan.key) { mutableStateOf(false) }
     val legs = remember(plan.goals, reverse) { plan.legs(reverse) }
+    // Leave the reading if the remaining route changes, never switch legs silently.
+    var checking by remember(legs) { mutableStateOf(false) }
+    if (checking && !legs.isNullOrEmpty()) {
+        LegCheckSheet(legs, fix) { checking = false }
+        return
+    }
     HikeConfirmationSheet(onDismiss = backToList) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = backToList) {
@@ -72,6 +82,8 @@ internal fun GoalRoadbook(plan: HikeGoalPlan, locate: ((HikeGoal) -> Unit)?, bac
                 }
             }
         }
+        CompactHikeButton("Сверить с GPS", Icons.Outlined.GpsFixed, Palette.Geo, true, false,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { checking = true }
         Text("Только непройденные точки. Показаны прямые отрезки без подхода к первой точке. Тропы и рельеф не учтены. Порядок целей не меняется.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
     }

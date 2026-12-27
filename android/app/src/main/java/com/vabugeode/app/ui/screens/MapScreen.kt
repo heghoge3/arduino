@@ -308,7 +308,11 @@ internal fun MapScreen(
     }
     val unreliable = current?.let { it.gps.spoof || it.gps.recovering || it.alerts and Proto.AL_SPOOF != 0 } == true
     val report = current?.navigationFix()
-    val fix = report?.takeIf { live }
+    // A paused or still synchronising session can report a cached GPS fix.
+    // Keep the map context, but do not use it as a live navigation reference.
+    val currentSession = !vm.repo.supportsLifecycle() || (lifecycleFresh &&
+        lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == goals.key?.hike)
+    val fix = report?.takeIf { live && current?.recording == true && currentSession && !pending }
     val reportedPoint = report?.let { ReplayPoint(it.timeMs, it.lat, it.lon) }
     val lastPoint = remember(track) {
         track.lastGpsPoint()
