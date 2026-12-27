@@ -1910,9 +1910,9 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if (probe) {
     const auto pin=gpio_num_t(PIN_MPU_INT);
     if (rtc_gpio_init(pin)!=ESP_OK || rtc_gpio_set_direction(pin,RTC_GPIO_MODE_INPUT_ONLY)!=ESP_OK ||
-        rtc_gpio_pullup_dis(pin)!=ESP_OK || rtc_gpio_pulldown_en(pin)!=ESP_OK ||
-        esp_sleep_enable_ext0_wakeup(pin,1)!=ESP_OK || rtc_gpio_get_level(pin)!=0 ||
-        !sensors::trialPrepareSleep(esp_rtc_get_time_us()) || rtc_gpio_get_level(pin)!=0 ||
+        rtc_gpio_pulldown_dis(pin)!=ESP_OK || rtc_gpio_pullup_en(pin)!=ESP_OK ||
+        esp_sleep_enable_ext0_wakeup(pin,0)!=ESP_OK || rtc_gpio_get_level(pin)!=1 ||
+        !sensors::trialPrepareSleep(esp_rtc_get_time_us()) || rtc_gpio_get_level(pin)!=1 ||
         !inputsReleased() || !radio::settledForSleep(millis())) {
       esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT0);
       esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
@@ -1972,9 +1972,9 @@ void logMotionTest() {
   const auto& t=sensors::trial();
   LOGI(M_PWR,"MOT72 quiet=%05X skip=%05X tried=%05X pass=%05X",
        unsigned(t.quietMask),unsigned(t.skipped),unsigned(t.tried),unsigned(t.passed));
-  LOGI(M_PWR,"MOT72 flags=%05X pins=%05X picked=%u saved=%u",
+  LOGI(M_PWR,"WOM72 flags=%05X pins=%05X picked=%u saved=%u",
        unsigned(t.motionMask),unsigned(t.pinMask),unsigned(t.selected),
-       unsigned(sensors::motionHistory().confirmed));
+       unsigned(sensors::motionHistory().womConfirmed));
   if (t.have20)
     LOGI(M_PWR,"MOT72 init20=0x%02X drdy n=%u flag=%u pin=%u both=%u off=%u",
          unsigned(t.initial20),unsigned(t.readySamples),unsigned(t.readyFlags),

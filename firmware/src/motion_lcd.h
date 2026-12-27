@@ -82,7 +82,7 @@ inline void summary(U8G2& d,const Trial& t,int y) {
   if (t.have20) {
     snprintf(reg,sizeof(reg),"0x20=0x%02X",unsigned(t.initial20));
     right(d,y,reg);
-  }
+  } else if (t.wom) right(d,y,"WOM");
 }
 
 inline void details(U8G2& d,const Trial& t,const Detail& f) {
@@ -117,19 +117,16 @@ inline void draw(U8G2& d,const Trial& t,const History& history) {
   }
   char line[64];
   small(d);
-  const bool resting=t.stage==Stage::Warm || t.stage==Stage::Quiet;
-  const bool moving=t.stage==Stage::TiltWarm || t.stage==Stage::Tilt;
-  if (resting || moving) {
-    d.drawUTF8(0,8,resting ? "1/3 ПОКОЙ" : "2/3 ДВИЖЕНИЕ");
-    snprintf(line,sizeof(line),"%02u / %u",unsigned(t.index)+1,unsigned(t.limit));
-    right(d,8,line);
-  } else if (t.stage==Stage::Done && t.have20) summary(d,t,8);
+  const bool resting=t.stage==Stage::Warm || t.stage==Stage::Quiet || t.stage==Stage::TiltWarm;
+  if (t.stage==Stage::Done && (t.have20 || t.readySamples)) summary(d,t,8);
   else if (t.active()) {
     const bool first=t.stage==Stage::Place || t.stage==Stage::Ready || t.stage==Stage::Drain;
-    d.drawUTF8(0,8,first ? "1/3 СИГНАЛ INT" : "3/3 СОН");
+    const char* phase=first ? "1/3 СИГНАЛ INT" : resting ? "1/3 ПОКОЙ" :
+                      t.stage==Stage::Tilt ? "2/3 НАКЛОН" : "3/3 СОН";
+    d.drawUTF8(0,8,phase);
     right(d,8,first ? "0x72" : readyLabel(t));
   } else {
-    d.drawUTF8(0,8,"ТЕСТ ДВИЖЕНИЯ");
+    d.drawUTF8(0,8,"ДВИЖЕНИЕ WOM");
     right(d,8,t.stage==Stage::Done ? "ИТОГ" : "0x72");
   }
   d.drawHLine(0,11,128);
@@ -137,42 +134,45 @@ inline void draw(U8G2& d,const Trial& t,const History& history) {
   const char* hint="";
   switch (t.stage) {
     case Stage::Idle:
-      title="Автоподбор и сон";
-      if (history.confirmed<Profiles) {
-        snprintf(line,sizeof(line),"Сохранён   П%u  Ф%u",unsigned(thresholdOf(history.confirmed)),unsigned(filterOf(history.confirmed)));
-        hint=line;
-      } else hint="Отключите Bluetooth";
+      title="Сон и пробуждение";
+      hint="Отключите Bluetooth";
       break;
     case Stage::Place: hint="Отпустите кнопки"; break;
     case Stage::Ready: case Stage::Drain: title="Не двигайте"; hint="Проверяем GPIO4"; break;
-    case Stage::Warm: case Stage::Quiet:
-      title="Оставьте на столе"; hint="Ищем ложные сигналы"; break;
-    case Stage::TiltWarm: case Stage::Tilt:
-      title="Качайте влево-вправо"; hint="Без пауз до подсказки"; break;
+    // The tilt baseline is sampled at the end of TiltWarm.
+    case Stage::Warm: case Stage::Quiet: case Stage::TiltWarm:
+      title="Не двигайте"; hint="Ждите команды"; break;
+    case Stage::Tilt:
+      title="Быстро наклоните"; hint="Набок и удерживайте"; break;
     case Stage::Replace:
-      title="Верните на стол";
-      snprintf(line,sizeof(line),"Порог %u   Фильтр %u",unsigned(thresholdOf(t.selected)),unsigned(filterOf(t.selected)));
-      hint=line;
-      break;
+      title="Верните на стол"; hint="Как в начале теста"; break;
     case Stage::Countdown: case Stage::Sleep:
-      title="Когда экран погаснет"; hint="Ждите 2 с, наклоните"; break;
+      normal(d);
+      center(d,23,"Когда экран погаснет");
+      small(d);
+      center(d,35,"Подождите 2 с");
+      center(d,46,"Быстро наклоните набок");
+      footer(d,"Отмена","");
+      return;
     case Stage::Done:
       title=reason(t.result);
       if (t.result==Result::Restore) hint="Сбой возврата настроек";
-      else if (t.result==Result::NoMotion || t.result==Result::NoPin) {
-        snprintf(line,sizeof(line),"Пробы %u/%u   GPIO4 %s",unsigned(__builtin_popcount(t.tried)),
-                 unsigned(t.limit),t.pinMask ? "да" : "нет");
+      else if (t.result==Result::NoPin && t.wom && !t.readyConfirmed()) {
+        title="INT не подтверждён";
+        hint="WOM не проверялся";
+      } else if (t.result==Result::NoMotion || t.result==Result::NoPin) {
+        snprintf(line,sizeof(line),"WOM %s   GPIO4 %s",t.motionMask ? "да" : "нет",
+                 t.pinMask ? "да" : "нет");
         if (t.result==Result::NoPin && t.pinMask) title="Нет совпадения";
         hint=line;
-      } else if (t.selected<Profiles && (t.passed&bitFor(t.selected)) && !t.dirty) {
-        const char* label=t.result==Result::Pass ?
-             (history.confirmed==t.selected ? "Сохранён" : "Сбой записи") : "Кандидат";
-        snprintf(line,sizeof(line),"%s   П%u  Ф%u",label,unsigned(thresholdOf(t.selected)),unsigned(filterOf(t.selected)));
-        hint=line;
-      } else if (t.result==Result::IdleHigh || t.result==Result::FalseAlarm) hint="Повторите в покое";
+      } else if (t.result==Result::Pass) {
+        hint=t.wom && history.womConfirmed && !t.dirty ? "Сохранён" : "Сбой записи";
+      } else if (t.result==Result::Timer || t.result==Result::Early || t.result==Result::Unconfirmed)
+        hint="WOM не подтверждён";
+      else if (t.result==Result::IdleHigh || t.result==Result::FalseAlarm) hint="Повторите в покое";
       else if (t.result==Result::Busy) hint="Повторите позже";
       else if (t.result==Result::Io || t.result==Result::Map) hint="Режим не подтверждён";
-      else if (t.result==Result::NoTilt) hint="Качайте без пауз";
+      else if (t.result==Result::NoTilt) hint="Наклоняйте быстрее";
       else hint="Сон не проверен";
       break;
   }

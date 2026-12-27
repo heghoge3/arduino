@@ -26,11 +26,14 @@ constexpr unsigned SleepSeconds=12;
 constexpr uint8_t Status=0x3a, Mot=0x40, DataReady=0x01;
 // Only these registers can be written, including during recovery. The
 // reported 0x72 part read back 0x01 after a write of 0x05 to 0x20.
-enum Index : uint8_t { Filter, Threshold, PinConfig, Enable };
-constexpr uint8_t Registers[]={0x1c,0x1f,0x37,0x38};
+enum Index : uint8_t { Filter, Threshold, PinConfig, Enable, Power, AxesPower, AccelConfig2, Rate, Intel };
+constexpr uint8_t Registers[]={0x1c,0x1f,0x37,0x38,0x6b,0x6c,0x1d,0x1e,0x69};
+constexpr uint8_t WomThreshold=0x26, WomPin=0xa0, WomIntel=0xc0, WomRate=7;
+constexpr uint8_t WomFilter=1, WomGyroOff=7, WomAwake=8, WomCycle=0x28;
 constexpr uint8_t Count=sizeof(Registers);
-// MPU6050 hypothesis only. Four active HPF codes, then the unmodified
-// baseline (0). Never try reserved codes, HOLD or a new register on 0x72.
+static_assert(Count<=16,"restore mask overflow");
+// Historical MPU6050 sweep. Retained for old results and regression tests.
+// The 0x72 screen now starts only the separate MPU6500-style WOM probe.
 constexpr uint8_t Thresholds[]={20,10,5,1};
 constexpr uint8_t Profiles=5*sizeof(Thresholds), NoProfile=255;
 constexpr uint32_t TrialTimeoutMs=120000;
@@ -45,7 +48,9 @@ struct Trial {
   Stage stage;
   Result result;
   Detail failure, restoreFailure;
-  uint8_t saved[Count], dirty;
+  uint8_t saved[Count];
+  uint16_t dirty;
+  bool wom;
   uint8_t initial20, readySamples, readyFlags, readyPins, readyMatches;
   bool have20, readyUnsupported, readyReleased;
   bool readyConfirmed() const { return readyReleased && readySamples==3 && readyMatches>=2; }
@@ -72,6 +77,12 @@ struct Trial {
     scale=counts;
     stage=Stage::Place;
   }
+
+  void beginWom(uint32_t now,float counts) {
+    begin(now,counts,1);
+    wom=true;
+  }
+  template<class Bus> bool asserted(Bus& b) const { return b.high()!=wom; }
 
   bool failed(Step step,Fault fault,uint8_t reg,int expected=-1,int actual=-1) {
     Detail& d=step==Step::Restore ? restoreFailure : failure;
@@ -119,8 +130,19 @@ struct Trial {
   template<class Bus> void finish(Bus& b,Result why) {
     // Disable the interrupt first. Continue best-effort on individual errors,
     // always checking identity before a write, even during recovery.
-    for (int i=Count-1;i>=0;--i) {
+    // Enable is required to have been zero. Stop IRQs and leave CYCLE
+    // before restoring the detector, sampling, pin and axis settings.
+    const uint16_t touched=dirty;
+    const uint8_t order[]={Enable,Power,Intel,Rate,AccelConfig2,PinConfig,Threshold,Filter,AxesPower};
+    static_assert(sizeof(order)==Count,"incomplete restore order");
+    for (unsigned i:order) {
       if ((dirty & (1u<<i)) && writeChecked(b,i,saved[i],true)) dirty &= ~(1u<<i);
+    }
+    if (wom && touched) {
+      // Check the final state too, not just individual writes. If a
+      // register aliases another one on this part, do not claim success.
+      for (unsigned i=0;i<Count;++i)
+        if (!expect(b,Step::Restore,Registers[i],saved[i])) dirty|=1u<<i;
     }
     result=dirty ? Result::Restore : why;
     stage=Stage::Done;
@@ -146,9 +168,23 @@ struct Trial {
     if (!read(b,Step::Save,0x6b,pwr) || !read(b,Step::Save,0x6c,axes)) return Result::Io;
     have20=read(b,Step::Save,0x20,initial20);
     if (!have20) return Result::Io;
-    for (unsigned i=0;i<Count;++i) if (!read(b,Step::Save,Registers[i],saved[i])) return Result::Io;
+    for (unsigned i=0;i<(wom ? Count : uint8_t(Power));++i)
+      if (!read(b,Step::Save,Registers[i],saved[i])) return Result::Io;
+    if (wom) {
+      // No reset or FIFO/auxiliary-bus writes on an unidentified part.
+      uint8_t fifo,user;
+      if (!read(b,Step::Save,0x23,fifo) || !read(b,Step::Save,0x6a,user)) return Result::Io;
+      if (fifo) failed(Step::Save,Fault::Map,0x23,0,fifo);
+      else if (user) failed(Step::Save,Fault::Map,0x6a,0,user);
+      else if (saved[Power]!=pwr) failed(Step::Save,Fault::Different,0x6b,pwr,saved[Power]);
+      else if (saved[AxesPower]!=axes) failed(Step::Save,Fault::Different,0x6c,axes,saved[AxesPower]);
+      else if (saved[Filter]) failed(Step::Save,Fault::Map,0x1c,0,saved[Filter]);
+      else if (saved[AccelConfig2]&0xf0) failed(Step::Save,Fault::Map,0x1d,-1,saved[AccelConfig2]);
+      else if (saved[Rate]&0xf0) failed(Step::Save,Fault::Map,0x1e,-1,saved[Rate]);
+      else if (saved[Intel]) failed(Step::Save,Fault::Map,0x69,0,saved[Intel]);
+    }
     // Require an idle interrupt configuration. Never overwrite another owner,
-    // self-test, range, power, gyro, auxiliary bus or reset bits.
+    // self-test, range, auxiliary bus or reset bits.
     if ((pwr&0xf0) || (pwr&7)>5) failed(Step::Save,Fault::Map,0x6b,-1,pwr);
     else if (axes&0xf8) failed(Step::Save,Fault::Map,0x6c,-1,axes);
     else if ((saved[Filter]&0xe7) || scale!=float(16384>>(saved[Filter]>>3)))
@@ -180,6 +216,13 @@ struct Trial {
   }
   template<class Bus> bool status(Bus& b,uint8_t& v,Step step=Step::Check,uint8_t mask=Mot) {
     // INT_STATUS clears the motion latch. Never read it again for the report.
+    if (wom && mask==Mot)
+      return expect(b,step,mpu::IdentityRegister,0x72) &&
+             expect(b,step,0x38,Mot) && expect(b,step,0x37,WomPin) &&
+             expect(b,step,0x69,WomIntel) && expect(b,step,0x1f,WomThreshold) &&
+             expect(b,step,0x1c,saved[Filter]) && expect(b,step,0x1d,WomFilter) &&
+             expect(b,step,0x1e,WomRate) && expect(b,step,0x6b,WomCycle) &&
+             expect(b,step,0x6c,WomGyroOff) && read(b,step,Status,v);
     return expect(b,step,mpu::IdentityRegister,0x72) && expect(b,step,0x38,mask) &&
            expect(b,step,0x37,0x20) &&
            (mask!=Mot || (expect(b,step,0x1c,uint8_t(saved[Filter]|filterOf(index))) &&
@@ -191,6 +234,16 @@ struct Trial {
   // enabling MOT. A later warm-up tick drains any start-up transients.
   template<class Bus> bool configure(Bus& b,bool optional) {
     uint8_t stale;
+    if (wom) {
+      // MPU6500-style WOM sequence from SmartBand (see docs/firmware-v2.md).
+      // 0x69 here is the ACCEL_INTEL_CTRL register on the accel itself.
+      // IRQs off, normal +/-2g and FIFO off have already been verified.
+      return writeChecked(b,Power,WomAwake) && writeChecked(b,AxesPower,WomGyroOff) &&
+             writeChecked(b,AccelConfig2,WomFilter) && writeChecked(b,Threshold,WomThreshold) &&
+             writeChecked(b,PinConfig,WomPin) && writeChecked(b,Intel,WomIntel) &&
+             read(b,Step::Check,Status,stale) && writeChecked(b,Enable,Mot) &&
+             writeChecked(b,Rate,WomRate) && writeChecked(b,Power,WomCycle);
+    }
     const uint8_t thr=thresholdOf(index);
     if (stage!=Stage::Drain && !writeChecked(b,Enable,0)) return false;
     if (!writeChecked(b,Filter,uint8_t(saved[Filter]|filterOf(index)),false,optional)) return false;
@@ -280,6 +333,7 @@ struct Trial {
         if (!status(b,flags,Step::Check,0)) { finish(b,Result::Io); return; }
         if (high || b.high()) { finish(b,Result::IdleHigh); return; }
         readyReleased=true;
+        if (wom && !readyConfirmed()) { finish(b,Result::NoPin); return; }
         original=anchor=a;
         advance(b,now,false,0);
         break;
@@ -299,16 +353,16 @@ struct Trial {
         break;
       case Stage::Quiet:
       case Stage::Countdown: {
-        const bool high=b.high(); // sample GPIO before INT_STATUS clears the latch
+        const bool pin=asserted(b); // before INT_STATUS clears the latch
         if (!status(b,flags)) { finish(b,Result::Io); return; }
-        if (delta2(a)>0.06f*0.06f || (stage==Stage::Countdown && (high || (flags&Mot)))) {
+        if (delta2(a)>0.06f*0.06f || (stage==Stage::Countdown && (pin || (flags&Mot)))) {
           finish(b,Result::FalseAlarm); return;
         }
         if (stage==Stage::Countdown) {
           if (age>=3500) { stage=Stage::Sleep; entered=now; }
           break;
         }
-        noisy|=high || (flags&Mot);
+        noisy|=pin || (flags&Mot);
         if (noisy && limit==1) { finish(b,Result::FalseAlarm); return; }
         if (age>=720) {
           if (!noisy) quietMask|=bitFor(index);
@@ -326,7 +380,7 @@ struct Trial {
           staleMask|=bitFor(index);
         }
         if (!tilted && delta2(a)>=0.15f*0.15f) { tilted=true; changed=now; }
-        const bool pin=b.high();
+        const bool pin=asserted(b);
         if (!status(b,flags)) { finish(b,Result::Io); return; }
         if (!edgeSeen && (pin || (flags&Mot))) { edgeSeen=true; edgeAt=now; }
         if (flags&Mot) {
@@ -334,7 +388,7 @@ struct Trial {
           motion=true;
         } else if (!motion && pin) signal=true;
         if (pin) pinMask|=bitFor(index);
-        if (!tilted || now-changed<1000) break;
+        if (!tilted || now-changed<(wom ? 2000u : 1000u)) break;
         tried|=bitFor(index);
         if (motion) motionMask|=bitFor(index);
         if (!noisy && motion && signal) {
@@ -368,7 +422,7 @@ struct Trial {
       why=Result::Unconfirmed;
     else if (nowUs-sleepAt<1500000) why=Result::Early;
     else if (selected==index && (passed&bitFor(index)) &&
-             motion && signal && wakePin && (wakeStatus&Mot)) why=Result::Pass;
+             motion && signal && (wakePin!=wom) && (wakeStatus&Mot)) why=Result::Pass;
     finish(b,why);
   }
 };
@@ -378,10 +432,13 @@ struct Trial {
 // This is diagnostic history, never an instruction to arm on a hike.
 struct History {
   uint8_t confirmed=NoProfile;
+  bool womConfirmed=false;
+  static constexpr uint32_t womCode=0x72020000u | (uint32_t(WomRate)<<8) | WomThreshold;
   static constexpr uint32_t encode(uint8_t i) {
     return 0x72010000u | (uint32_t(filterOf(i))<<8) | thresholdOf(i);
   }
   template<class Store> void load(Store& s) {
+    womConfirmed=s.getUInt("mot72-wom-v1",0)==womCode;
     const uint32_t code=s.getUInt("mot72-v1",0);
     confirmed=NoProfile;
     for (uint8_t i=0;i<Profiles;++i) if (code==encode(i)) confirmed=i;
@@ -389,6 +446,14 @@ struct History {
   template<class Store> bool remember(Store& s,const Trial& t) {
     if (t.stage!=Stage::Done || t.result!=Result::Pass || t.dirty ||
         t.selected>=Profiles || !(t.passed & bitFor(t.selected))) return false;
+    if (t.wom) {
+      if (t.selected || t.index || !t.readyConfirmed() || t.wakePin || !(t.wakeStatus&Mot)) return false;
+      if (womConfirmed) return true;
+      if (s.putUInt("mot72-wom-v1",womCode)!=sizeof(womCode) ||
+          s.getUInt("mot72-wom-v1",0)!=womCode) return false;
+      womConfirmed=true;
+      return true;
+    }
     if (t.selected==confirmed) return true;
     const uint32_t code=encode(t.selected);
     if (s.putUInt("mot72-v1",code)!=sizeof(code) || s.getUInt("mot72-v1",0)!=code) return false;

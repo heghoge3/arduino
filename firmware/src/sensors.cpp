@@ -61,7 +61,9 @@ RTC_DATA_ATTR motionprobe::Trial probe{};
 struct MpuBus {
   bool high() { return digitalRead(PIN_MPU_INT)==HIGH; }
   bool set(uint8_t r,uint8_t value) {
-    if (r!=0x1c && r!=0x1f && r!=0x37 && r!=0x38) return false;
+    bool allowed=false;
+    for (uint8_t reg:motionprobe::Registers) if (r==reg) allowed=true;
+    if (!allowed) return false;
     Wire.beginTransmission(ADDR_MPU);
     Wire.write(r);
     Wire.write(value);
@@ -194,14 +196,21 @@ void trialStart() {
   if (probe.dirty) return; // Require a power cycle after an unverified restore.
   rtc_gpio_deinit(gpio_num_t(PIN_MPU_INT));
   pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
-  probe.begin(millis(),g_accel72.scale());
+  probe.beginWom(millis(),g_accel72.scale());
 }
 void trialStop(motionprobe::Result why) {
   if (!probe.active() && probe.dirty) return;
   if (!probe.active()) probe={};
   probe.finish(mpuBus,why);
+  pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
 }
-void trialStep() { probe.tick(mpuBus,millis()); }
+void trialStep() {
+  const auto before=probe.stage;
+  probe.tick(mpuBus,millis());
+  if (before==motionprobe::Stage::Drain && probe.stage==motionprobe::Stage::Warm)
+    pinMode(PIN_MPU_INT,INPUT_PULLUP);  // WOM is latched active low
+  if (!probe.active()) pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
+}
 bool trialPrepareSleep(uint64_t nowUs) {
   uint8_t status;
   if (!probe.sleeping() || !probe.status(mpuBus,status,motionprobe::Step::BeforeSleep) || (status&motionprobe::Mot)) return false;
@@ -210,8 +219,9 @@ bool trialPrepareSleep(uint64_t nowUs) {
 }
 void trialWake(motionprobe::Wake cause,uint64_t nowUs) {
   rtc_gpio_deinit(gpio_num_t(PIN_MPU_INT));
-  pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
+  pinMode(PIN_MPU_INT,INPUT_PULLUP);
   probe.wake(mpuBus,cause,nowUs);
+  pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
 }
 
 bool displayNacksOnly() { return g_displayNacksOnly; }
