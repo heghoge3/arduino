@@ -178,10 +178,15 @@ internal fun HikeDetailsReview(
     val stage = LocalFinishStage.current
     val playback = rememberPlayback(review.startMs)
     val route = content.route
-    val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || data.second.any { it.lat != null && it.lon != null }
+    val mapMarks = remember(completed, data.second, review.startMs, review.endMs) {
+        if (!completed) data.second
+        else data.second.filter { it.replayStatus(review.startMs, review.endMs) == MarkReplay.AVAILABLE }
+    }
+    val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || mapMarks.any { it.lat != null && it.lon != null }
     if (stage < FinishStage.ROUTE) return
-    ReviewMap(data.second, review, route, completed, playback, content)
+    ReviewMap(mapMarks, review, route, completed, playback, content)
     if (stage == FinishStage.ROUTE) return
+    if (completed) ArchivedMarks(data.second, review.startMs, review.endMs, playback::open)
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
     PaceHistory(review, hike.km)

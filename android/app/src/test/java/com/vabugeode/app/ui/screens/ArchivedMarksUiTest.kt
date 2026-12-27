@@ -1,0 +1,99 @@
+package com.vabugeode.app.ui.screens
+
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.unit.Density
+import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.model.Mark
+import com.vabugeode.app.model.MarkType
+import com.vabugeode.app.ui.theme.Palette
+import com.vabugeode.app.ui.theme.VabuTheme
+import java.time.LocalDateTime
+import java.time.ZoneId
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w320dp-h568dp-xhdpi")
+class ArchivedMarksUiTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun onlyPositionedMarksOpenTheirOwnMoment() {
+        val start = 1_780_050_000_000L
+        val marks = listOf(
+            Mark(1, start + 5_000L, MarkType.MARK, "Стоянка", null, null),
+            Mark(2, start + 45_000L, MarkType.FOUND, "Ёлка на склоне", 54.0, 31.0),
+            Mark(3, start + 60_000L, MarkType.INTERESTING, "Мост", null, null),
+            Mark(4, start + 75_000L, MarkType.ENTER, "", 54.2, 31.2),
+            Mark(5, start + 85_000L, MarkType.MARK, "Вода", null, null),
+        )
+        var opened: Long? = null
+        compose.setContent {
+            CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1.5f)) {
+                VabuTheme {
+                    Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                        Column {
+                            ArchivedMarks(marks, start, start + 90_000L) { opened = it }
+                        }
+                    }
+                }
+            }
+        }
+        compose.onNodeWithText("На карте · 2 из 5").assertIsDisplayed()
+        compose.onNodeWithText("Метки похода · 5").performClick()
+        compose.onNodeWithText("№1 · Стоянка").assertIsDisplayed().assertHasNoClickAction()
+        compose.onNode(hasSetTextAction()).performTextReplacement("елка")
+        compose.onNodeWithText("№1 · Стоянка").assertDoesNotExist()
+        assertNull(opened)
+        compose.onNodeWithText("№2 · Ёлка на склоне").performScrollTo().performClick()
+        compose.onNodeWithContentDescription("Закрыть метки").assertDoesNotExist()
+        assertEquals(marks[1].tsUtcMs, opened)
+    }
+
+    @Test fun markListIsAvailableWithoutATrackAndSeeksToTheRecordedTime() {
+        val start = LocalDateTime.parse("2026-07-14T10:00").atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val mark = Mark(1, start + 75_000L, MarkType.MARK, "Стоянка", null, null)
+        val marks = androidx.compose.runtime.mutableStateOf(listOf(mark))
+        val row = HikeSummary("unit", start / 1000, null, start, start + 120_000L, 0.0, 0.0, 0.0, 1, 0, 0)
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    Column(Modifier.verticalScroll(rememberScrollState())) {
+                        HikeDetailsReview(row, emptyList<com.vabugeode.app.model.TrackPoint>() to marks.value,
+                            .75, true, {}, {}, {}, {})
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Метки похода · 1").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Маршрут не записан").assertExists()
+        compose.onNodeWithText("Метки похода · 1").performScrollTo().performClick()
+        compose.onNodeWithText("№1 · Стоянка").assertHasNoClickAction()
+        compose.onNodeWithContentDescription("Закрыть метки").performClick()
+        compose.runOnIdle { marks.value = listOf(mark.copy(lat = 54.0, lon = 31.0)) }
+        compose.onNodeWithText("Метки похода · 1").performScrollTo().performClick()
+        compose.onNodeWithText("№1 · Стоянка").performClick()
+        val full = compose.onNode(hasAnyAncestor(isDialog()) and hasContentDescription("Время на треке"))
+        assertEquals("10:01", full.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        compose.onNodeWithContentDescription("Закрыть карту").performClick()
+        compose.onNodeWithText("Метки похода · 1").assertExists()
+    }
+}
