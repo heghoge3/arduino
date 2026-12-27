@@ -4,6 +4,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.WbTwilight
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -15,6 +16,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.astro.SunSchedule
+import com.vabugeode.app.data.GoalFix
 import com.vabugeode.app.data.HikePace
 import com.vabugeode.app.data.daylightPlan
 import com.vabugeode.app.data.usableDaylightPace
@@ -28,6 +30,7 @@ internal fun DaylightSheet(
     schedule: SunSchedule?,
     pace: HikePace?,
     trustworthy: Boolean,
+    position: GoalFix? = null,
     onClose: () -> Unit,
 ) {
     var pause by rememberSaveable { mutableIntStateOf(15) }
@@ -37,6 +40,14 @@ internal fun DaylightSheet(
     // Never switch from an observed pace to a preset without telling the walker.
     val seconds = if (speed == 0) observed else 3600 / speed
     val plan = if (trustworthy) daylightPlan(nowMs, schedule, seconds ?: 900, pause, reserve) else null
+    var showShadow by rememberSaveable { mutableStateOf(false) }
+    val shadow = remember(nowMs, position, plan != null) {
+        if (plan != null && position != null) shadowAt(nowMs, position) else null
+    }
+    if (showShadow) {
+        ShadowSheet(shadow) { showShadow = false }
+        return
+    }
     val nextRise = schedule?.next(SunSchedule.Kind.SUNRISE, nowMs)?.timeMs
     val nextSet = schedule?.next(SunSchedule.Kind.SUNSET, nowMs)?.timeMs
     fun whenAt(time: Long) = if (Fmt.dayMonth(time) == Fmt.dayMonth(nowMs)) Fmt.time(time)
@@ -96,6 +107,12 @@ internal fun DaylightSheet(
                     Text("Если идти обратно · разворот в ${whenAt(it)}", color = Palette.Text,
                         style = MaterialTheme.typography.bodyMedium)
                 }
+            }
+        }
+
+        if (shadow != null) {
+            HikeActionButton("Север по тени", Icons.Filled.Explore, Palette.Geo, true, Modifier.fillMaxWidth()) {
+                showShadow = true
             }
         }
 
