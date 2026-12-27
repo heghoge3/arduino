@@ -23,6 +23,23 @@ class SettingsDirectoryTest {
         }
     }
 
+    @Test fun localPhrasesAndCorrectionsDoNotSwitchModes() {
+        fun find(query: String) = matchingSettings(Source.GADGET, query)
+        assertEquals(listOf(SettingsPage.FIRMWARE), find("Как обновить прошивку?"))
+        assertEquals(listOf(SettingsPage.BACKUPS), find("Резервная копия"))
+        assertEquals(listOf(SettingsPage.GPS), find("Где изменить длину шага"))
+        assertEquals(listOf(SettingsPage.MAPS), find("Карта без сети"))
+        assertEquals(listOf(SettingsPage.LOOK), find("как отключить звук"))
+        assertTrue(find("???").isEmpty())
+        assertTrue(find("прошивак").isEmpty())
+        assertEquals("прошивка", settingsCorrection(Source.GADGET, "ПРОШИВАК"))
+        assertEquals("аккумулятор", settingsCorrection(Source.GADGET, "акумулятор"))
+        assertEquals("компас", settingsCorrection(Source.GADGET, "компасс"))
+        assertNull(settingsCorrection(Source.GADGET, "климаат"))
+        assertNull(settingsCorrection(Source.GADGET, "зар"))
+        assertNull(settingsCorrection(Source.GADGET, "два слова"))
+    }
+
     @Test fun statesDoNotPromiseACopyOrMapUntilItExists() {
         val none = OfflineMap.State.None
         val ready = OfflineMap.State.Ready(200, OfflineMap.Format.PMTILES_VECTOR)

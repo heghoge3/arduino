@@ -46,6 +46,7 @@ import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
@@ -784,6 +785,43 @@ class ScreenshotTest {
         compose.waitForIdle()
         compose.onNodeWithTag("awakening").assertDoesNotExist()
         org.junit.Assert.assertEquals(1, finishes)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun settingsCorrectionIsOptIn() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
+            .putString("gadget", "AA:BB:CC:DD:EE:01").commit()
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        val input = compose.onNode(hasSetTextAction())
+        input.performTextReplacement("прошивак")
+        compose.mainClock.advanceTimeBy(300)
+        input.performImeAction()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Искать «прошивка»").assertIsDisplayed()
+        capture("settings-typo")
+        compose.onNodeWithText("Искать «прошивка»").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Прошивка прибора").assertIsDisplayed()
+        input.performImeAction()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Проверить").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("прошивка").assertExists()
+        input.performTextReplacement("GPS")
+        compose.mainClock.advanceTimeBy(300)
+        input.performImeAction()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("GPS и запись").assertIsDisplayed()
+        compose.onNodeWithText("Перед выходом").assertIsDisplayed()
+        capture("settings-results")
     }
 
     @Test

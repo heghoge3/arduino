@@ -7,6 +7,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.Help
+import androidx.compose.material.icons.automirrored.filled.FactCheck
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,38 +47,65 @@ internal enum class SettingsPage(
     val keywords: String = "", val source: Source? = null,
 ) {
     CONNECTION("Связь с прибором", Icons.Filled.Bluetooth, "Поиск и выбор устройства",
-        "bluetooth блютуз блютус ble подключение сопряжение разрешения", Source.GADGET),
+        "bluetooth блютуз блютус ble подключение подключить сопряжение разрешения устройство поиск прибора", Source.GADGET),
     FIRMWARE("Прошивка прибора", Icons.Filled.SystemUpdate, "Проверка обновлений",
-        "версия ota установка обновить", Source.GADGET),
+        "версия ota установка обновить обновление прошивки прошивку", Source.GADGET),
     WATCH("Фоновое наблюдение", Icons.Filled.Notifications, "Маячок и уведомления",
         "поиск сигнал xos инфиникс infinix батарея разрешения фон", Source.GADGET),
     WALK("Эмулятор V2", Icons.AutoMirrored.Filled.DirectionsWalk, "Скорость, привал и проверка сбоев",
         "сценарий движение ходьба время перезапуск sd", Source.EMULATOR),
     CLIMATE("Климатическая камера", Icons.Filled.Cloud, "Погода учебного похода",
         "эмулятор дождь снег температура ветер гроза", Source.EMULATOR),
-    DEPARTURE("Перед выходом", Icons.Filled.FactCheck, "Заряд, SD и сигнал GPS",
-        "проверка готовность старт подготовка карта памяти питание аккумулятор"),
+    DEPARTURE("Перед выходом", Icons.AutoMirrored.Filled.FactCheck, "Заряд, SD и сигнал GPS",
+        "проверка готовность старт подготовка карта памяти питание аккумулятор сколько заряда перед походом"),
     GPS("GPS и запись", Icons.Filled.GpsFixed, "Шаги, интервалы и аномалии GPS",
-        "компас азимут длина шага шаг калибровка геолокация жпс гпс зоны диаметр радиус подмена области наблюдения трек"),
+        "компас азимут длина длину шага шаг калибровка геолокация жпс гпс зоны диаметр радиус подмена области наблюдения трек"),
     MAPS("Офлайн-карты", Icons.Filled.Map, "Схема и спутниковые снимки",
-        "карта спутник без интернета офлайн карты mbtiles pmtiles дороги тропы"),
+        "карта карту выбрать файл загрузить спутник без интернета сети офлайн карты mbtiles pmtiles дороги тропы"),
     BACKUPS("Резервные копии", Icons.Filled.Save, "Сохранение и восстановление походов",
-        "автокопии автокопия бэкап бекап backup архив импорт экспорт файл вернуть восстановить polymer"),
+        "автокопии автокопия резервная копия резервную копию сохранить поход бэкап бекап backup архив импорт экспорт файл вернуть восстановить polymer"),
     LOOK("Оформление и отклик", Icons.Filled.Tune, "Стекло, спутник, звук и журнал",
-        "вибрация тактильный эффекты нашивки глаза погода анимация обложки"),
+        "вибрация вибро отклик отключить звук сигналы тактильный эффекты нашивки глаза погода анимация обложки"),
     ABOUT("О приложении", Icons.Filled.Info, "ПОЛИМЕР · ${BuildConfig.VERSION_NAME}",
         "версия шрифты лицензии авторы"),
     GUIDE("Фоновый режим", Icons.AutoMirrored.Filled.Help, "");
 }
 
-private fun String.searchKey() = lowercase().replace('ё', 'е').replace('-', ' ')
+private val separators = Regex("""[^\p{L}\p{N}]+""")
+private fun String.searchKey() = lowercase().replace('ё', 'е').replace(separators, " ").trim()
+private val filler = setOf("как", "где", "мне", "найти", "настроить", "изменить", "на", "в", "для", "с", "и")
+private fun SettingsPage.index() = "$title $hint $keywords".searchKey()
+private fun SettingsPage.visible(source: Source) = this != SettingsPage.GUIDE && (this.source == null || this.source == source)
 
 internal fun matchingSettings(source: Source, query: String): List<SettingsPage> {
-    val words = query.searchKey().split(Regex("\\s+")).filter { it.isNotBlank() }
+    val key = query.searchKey()
+    if (key.isEmpty() && query.isNotBlank()) return emptyList()
+    val words = key.split(' ')
+    val meaningful = words.filterNot { it in filler }.ifEmpty { words }
     return SettingsPage.entries.filter { page ->
-        page != SettingsPage.GUIDE && (page.source == null || page.source == source) &&
-            words.all { it in "${page.title} ${page.hint} ${page.keywords}".searchKey() }
+        val index = page.index()
+        page.visible(source) && meaningful.all { it in index }
     }
+}
+
+// Only suggest a single explicit correction. Never open a guessed page on the keyboard action.
+internal fun settingsCorrection(source: Source, query: String): String? {
+    val word = query.searchKey()
+    if (word.length !in 5..32 || ' ' in word) return null
+    fun oneEdit(candidate: String): Boolean {
+        if (candidate.length < 5 || kotlin.math.abs(candidate.length - word.length) > 1) return false
+        val i = candidate.commonPrefixWith(word).length
+        if (word.length != candidate.length) {
+            val (short, long) = if (candidate.length < word.length) candidate to word else word to candidate
+            return short.substring(i) == long.substring(i + 1)
+        }
+        if (i == word.length) return false
+        return candidate.substring(i + 1) == word.substring(i + 1) ||
+            i + 1 < word.length && candidate[i] == word[i + 1] && candidate[i + 1] == word[i] &&
+            candidate.substring(i + 2) == word.substring(i + 2)
+    }
+    return SettingsPage.entries.filter { it.visible(source) }.flatMap { it.index().split(' ') }
+        .distinct().filter(::oneEdit).singleOrNull()
 }
 
 internal fun offlineSummary(scheme: OfflineMap.State?, satellite: OfflineMap.State?): String = when {
@@ -149,7 +177,10 @@ internal fun SettingsDirectory(
             IconButton(onClick = { onQuery("") }) { Icon(Icons.Filled.Close, "Очистить поиск настроек") }
         }),
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+        keyboardActions = KeyboardActions(onSearch = {
+            focus.clearFocus()
+            if (query.isNotBlank()) pages.singleOrNull()?.let(open)
+        }),
     )
     if (query.isBlank()) {
         val canSwitch = !ota.busy && !ota.awaitingBoot
@@ -193,12 +224,26 @@ internal fun SettingsDirectory(
     if (pages.isEmpty()) {
         Text("Нет подходящих настроек", color = Palette.Text)
         val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
-        val suggestion = if (matchingSettings(other, query).isNotEmpty()) {
+        val otherMode = matchingSettings(other, query).isNotEmpty()
+        val correction = remember(source, query, otherMode) {
+            if (otherMode) null else settingsCorrection(source, query)
+        }
+        if (correction != null) {
+            Row(Modifier.fillMaxWidth().readingPanelSurface().quietClick {
+                focus.clearFocus()
+                onQuery(correction)
+            }.heightIn(min = 52.dp).padding(12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("Искать «$correction»", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
+            }
+        }
+        val suggestion = if (otherMode) {
             "Очистите поиск и выберите режим «${other.title}»."
         } else {
             "Попробуйте «карты», «копии» или «звук»."
         }
-        Text(suggestion, color = Palette.TextDim)
+        if (correction == null) Text(suggestion, color = Palette.TextDim)
         TextButton(onClick = { onQuery(""); focus.clearFocus() }) { Text("Все настройки") }
     }
     pages.groupBy { page ->
