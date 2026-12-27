@@ -33,6 +33,6 @@ internal fun daylightPlan(
     val walking = (remaining - pauseMinutes - reserveMinutes).coerceAtLeast(0)
     val tenths = walking * 600 / secondsPerKm
     // Equal outward and return legs. The whole stop is budgeted after reaching the turn.
-    return DaylightPlan(sunset, remaining, walking, tenths, tenths / 2,
+    return DaylightPlan(sunset, remaining, walking, tenths, (walking / 2) * 600 / secondsPerKm,
         if (walking >= 2) nowMs + (walking / 2) * 60_000L else null)
 }

@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.astro.SunSchedule
+import com.vabugeode.app.data.navigationFix
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import com.vabugeode.app.data.*
 import com.vabugeode.app.model.*
 import com.vabugeode.app.protocol.HikeStateMsg
@@ -286,6 +288,12 @@ private fun HikeDisplay(
         }
     }
 
+    var showDaylight by rememberSaveable(hikeStart) { mutableStateOf(false) }
+    if (showDaylight) {
+        DaylightSheet(now, sun, pace.takeIf { distance != null },
+            live && st.timeSynced != false && st.navigationFix() != null && climate == null) { showDaylight = false }
+    }
+
     @Composable
     fun Sun() {
         if (climate != null) {
@@ -293,10 +301,12 @@ private fun HikeDisplay(
         } else if (nextEvent != null) {
             val rising = nextEvent.kind == SunSchedule.Kind.SUNRISE
             val color = if (rising) Palette.Sunrise else Palette.SunsetSun
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.testTag("daylight-open").quietClick("Открыть расчёт светового дня") { showDaylight = true },
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(if (rising) Icons.Filled.WbSunny else Icons.Filled.WbTwilight, null, tint = color, modifier = Modifier.size(16.dp))
                 Text("${if (rising) "Восход" else "Закат"} ${Fmt.time(nextEvent.timeMs)}",
                     style = MaterialTheme.typography.labelLarge, color = color)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = color, modifier = Modifier.size(14.dp))
             }
         }
     }

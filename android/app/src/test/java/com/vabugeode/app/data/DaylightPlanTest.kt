@@ -24,6 +24,12 @@ class DaylightPlanTest {
         assertEquals(t + 75 * minute, p.turnAtMs)
     }
 
+    @Test fun turnDistanceUsesWholeMinutesAtFastPace() {
+        val p = checkNotNull(plan(now = t + 139 * minute, sec = 300))
+        assertEquals(11, p.walkingMinutes)
+        assertEquals(10, p.outAndBackTenthsKm)
+    }
+
     @Test fun neverCountTwilightOrBorrowTomorrow() {
         assertNull(plan(now = t + 240 * minute))
         assertNull(plan(now = t + 241 * minute))

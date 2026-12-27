@@ -1437,6 +1437,24 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun opensDaylightFromTheInstrumentWithoutSwitchingTabs() {
+        activeHome(freezeClock = true)
+        val button = compose.onNodeWithTag("daylight-open")
+        compose.waitUntil(10_000) {
+            settleHomeTransition()
+            compose.onAllNodesWithTag("daylight-open").fetchSemanticsNodes().isNotEmpty()
+        }
+        button.assertIsDisplayed().performClick()
+        compose.mainClock.autoAdvance = true
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Световой день").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Закрыть расчёт").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        button.assertIsDisplayed()
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
     fun narrowHomeAtLargeText() = checkHomeScale(1.5f, "home-150")
 
