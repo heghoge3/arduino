@@ -1,0 +1,76 @@
+package com.vabugeode.app.data
+
+import java.time.ZoneOffset
+import org.junit.Assert.*
+import org.junit.Test
+
+class KilometerReviewTest {
+    private fun sample(start: Int, end: Int, meters: Int) =
+        ActivitySample(start * 1000L, end * 1000L, meters.toDouble())
+
+    private fun review(vararg samples: ActivitySample, track: Boolean = true) = HikeReview(
+        0, samples.lastOrNull()?.endMs ?: 0L, samples.toList(), emptyList(),
+        AltitudeReview(emptyList(), null, null), ZoneOffset.UTC, fromTrack = track,
+    )
+
+    @Test fun excludesStopsAndIncompleteFinishAndInterpolatesSamplesCrossingBoundaries() {
+        val hike = review(sample(0, 360, 600), sample(360, 960, 0), sample(960, 1560, 1200),
+            sample(1560, 1700, 200), sample(1700, 1760, 300))
+        val result = checkNotNull(hike.kilometerReview())
+        assertEquals(listOf(560, 540), result.splits.map { it.seconds })
+        assertEquals(listOf(null, -20), result.splits.map { it.previousDelta })
+        assertEquals(300.0, result.remainingMeters, 0.0)
+        assertEquals(hike.fastestKilometer?.first?.plus(1), result.fastest?.number)
+        assertEquals(550, result.median)
+        assertEquals(20, result.spread)
+    }
+
+    @Test fun interruptedFastSplitCannotWinAndCannotBeTheReferenceForTheNextOne() {
+        val result = checkNotNull(review(sample(0, 600, 1000), sample(600, 750, 500),
+            sample(1000, 1150, 500), sample(1150, 1800, 1000), sample(1800, 2520, 1000)).kilometerReview())
+        assertEquals(3, result.counted)
+        assertEquals(1, result.fastest?.number)
+        assertEquals(650, result.median)
+        assertEquals(120, result.spread)
+        assertTrue(result.splits[1].interrupted)
+        assertNull(result.splits[1].seconds)
+        assertEquals(listOf(null, null, null, 70), result.splits.map { it.previousDelta })
+    }
+
+    @Test fun gapAtBoundaryAllowsBothSplitsButBreaksComparisonAndStopsDoNot() {
+        val result = checkNotNull(review(sample(0, 600, 1000), sample(1200, 1799, 1000),
+            sample(1799, 2000, 0), sample(2000, 2599, 1000)).kilometerReview())
+        assertEquals(3, result.counted)
+        assertTrue(result.splits[1].breakBefore)
+        assertEquals(listOf(null, null, 0), result.splits.map { it.previousDelta })
+        assertEquals(2, result.fastest?.number)
+        assertEquals(599, result.median)
+    }
+
+    @Test fun noManufacturedPaceForMissingDataShortWalksOrHourlySummaries() {
+        assertNull(review().kilometerReview())
+        assertNull(review(sample(0, 600, 999)).kilometerReview())
+        assertNull(review(sample(0, 3600, 4000), track = false).kilometerReview())
+        val result = checkNotNull(review(sample(0, 300, 500), sample(500, 800, 500)).kilometerReview())
+        assertEquals(0, result.counted)
+        assertNull(result.fastest)
+        assertNull(result.median)
+        assertNull(result.spread)
+    }
+
+    @Test fun singleFullSplitAndStoppedTailDoNotCreateASpread() {
+        val result = checkNotNull(review(sample(0, 600, 1000), sample(600, 700, 0)).kilometerReview())
+        assertEquals(1, result.counted)
+        assertEquals(600, result.fastest?.seconds)
+        assertNull(result.median)
+        assertNull(result.spread)
+        assertEquals(0.0, result.remainingMeters, 0.0)
+    }
+
+    @Test fun roundsMedianToSecondsAndKeepsEarliestTiedBest() {
+        val result = checkNotNull(review(sample(0, 1200, 2000), sample(1200, 2402, 2000)).kilometerReview())
+        assertEquals(601, result.median)
+        assertEquals(1, result.fastest?.number)
+        assertEquals(1, result.spread)
+    }
+}
