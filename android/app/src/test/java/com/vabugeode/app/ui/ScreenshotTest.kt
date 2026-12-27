@@ -1808,6 +1808,8 @@ class ScreenshotTest {
             }
         }
         checkLegend()
+        fullyVisible(compose.onNodeWithContentDescription("Метки"))
+        fullyVisible(compose.onNodeWithContentDescription("Цели маршрута"))
         fullyVisible(compose.onNodeWithTag("map-distance"))
         fullyVisible(compose.onNodeWithTag("map-current-speed"))
         capture(name)
@@ -1825,6 +1827,15 @@ class ScreenshotTest {
         settleHomeTransition()
         fullyVisible(compose.onNodeWithTag("map-distance"))
         checkLegend()
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithContentDescription("Цели маршрута").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        capture("$name-goals", withDialog = true)
+        compose.onNodeWithText("Ввести координаты").performScrollTo().assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Широта").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Сохранить на телефоне").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
     }
 
     private fun checkTabs(scale: Float, name: String) {

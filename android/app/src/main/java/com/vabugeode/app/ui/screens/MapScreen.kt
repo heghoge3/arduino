@@ -129,6 +129,7 @@ import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.fittedLabel
 import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.components.recessedDisplay
+import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.protocol.HikeStateMsg
 import kotlinx.coroutines.Dispatchers
@@ -370,6 +371,13 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
                 } else if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(10.dp))
             },
         )
+        // On small screens the readings scroll. Keep field actions outside that scroll area.
+        val compactActions = panelLimit < 160.dp + 110.dp * LocalDensity.current.fontScale
+        val targetLabel = when {
+            picking -> "Отменить выбор"
+            canPrepare -> "Цель на приборе"
+            else -> null
+        }
         LiveMapReadings(
             status = current,
             startMs = start,
@@ -385,24 +393,45 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             camping = camping,
             link = link,
             activeGoalId = goals.activeId,
-            direction = goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
-            onGoals = if (goals.key != null && !picking) ({ showGoals = true }) else null,
-            onMarks = if (goals.key != null && !picking) ({ showMarks = true }) else null,
+            direction = if (picking) null else goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
+            onGoals = if (!compactActions && goals.key != null && !picking) ({ showGoals = true }) else null,
+            onMarks = if (!compactActions && goals.key != null && !picking) ({ showMarks = true }) else null,
             markCount = marks.size,
-            targetLabel = when {
-                picking -> "Отменить выбор"
-                canPrepare -> "Цель на приборе"
-                else -> null
-            },
+            targetLabel = targetLabel.takeUnless { compactActions },
             onTarget = { if (picking) picking = false else deviceDraft() },
         )
+        if (compactActions && (goals.key != null || targetLabel != null)) {
+            val bottom = with(LocalDensity.current) { readoutHeight.toDp() }
+            Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = bottom + 6.dp)
+                .readingPanelSurface().testTag("compact-field-actions")) {
+                if (goals.key != null && !picking) {
+                    IconButton(onClick = { showMarks = true }) {
+                        Icon(Icons.Filled.Place, "Метки", tint = Palette.Geo)
+                    }
+                    IconButton(onClick = { showGoals = true }) {
+                        Icon(Icons.Filled.Flag, "Цели маршрута", tint = if (goals.activeId == null) Palette.Geo else Palette.Good)
+                    }
+                }
+                if (targetLabel != null) {
+                    IconButton(onClick = { if (picking) picking = false else deviceDraft() }) {
+                        Icon(if (picking) Icons.Filled.Close else Icons.Filled.Flag, targetLabel,
+                            tint = if (picking) Palette.Warn else Palette.Geo)
+                    }
+                }
+            }
+        }
     }
 
     if (showMarks && goals.key != null) {
         ModalBottomSheet(
             onDismissRequest = { showMarks = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = Palette.Bg, contentColor = Palette.Text,
+            sheetMaxWidth = 460.dp,
+            shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+            containerColor = lerp(Palette.Surface, Palette.SurfaceHigh, 0.6f),
+            scrimColor = Color.Black.copy(alpha = 0.54f), contentColor = Palette.Text,
+            dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle(
+                width = 34.dp, height = 3.dp, color = Palette.TextDim) },
         ) {
             MarksPanel(vm, marks, start, onAdded, onClose = { showMarks = false },
                 modifier = Modifier.fillMaxWidth(),
@@ -563,10 +592,10 @@ private fun LiveMapReadings(
                             Modifier.weight(1f).heightIn(min = 48.dp), onTarget)
                     }
                 }
-                if (direction != null && onGoals != null) {
-                    Text("До цели · ${direction.description()}", modifier = Modifier.padding(vertical = 5.dp),
-                        style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
-                }
+            }
+            if (direction != null) {
+                Text("До цели · ${direction.description()}", modifier = Modifier.padding(vertical = 5.dp),
+                    style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
             }
         }
         BoxWithConstraints(
