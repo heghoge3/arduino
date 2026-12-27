@@ -133,7 +133,7 @@ class LinkManager(
             if (!localArchive || selectedId.value != null) _scanner.value.start()
             maybeConnect()
             reconnectJob = scope.launch {
-                // После 133 не ждём следующего 8-секундного такта. Смена состояния
+                // После сбоя GATT не ждём следующего 8-секундного такта. Смена состояния
                 // отменяет паузу, сворачивание отменяет и таймер, и эту подписку.
                 launch {
                     repo.link.collectLatest { state ->

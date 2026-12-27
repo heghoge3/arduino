@@ -19,6 +19,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.TestScope
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -51,16 +52,22 @@ class BleTransportTest {
     @Implements(BluetoothGatt::class)
     class DelayedGatt : ShadowBluetoothGatt() {
         val writes = mutableListOf<BluetoothGattDescriptor>()
+        var refusal = BluetoothStatusCodes.SUCCESS
 
         @Implementation(minSdk = 33)
         fun writeDescriptor(descriptor: BluetoothGattDescriptor, value: ByteArray): Int {
             writes += descriptor
-            return BluetoothStatusCodes.SUCCESS
+            return refusal
         }
     }
 
-    @Config(shadows = [DelayedGatt::class])
-    @Test fun lateMtuWrongDescriptorAndUnrelatedWritesCannotCompletePendingOperation() = runTest {
+    private data class Setup(
+        val t: BleTransport, val g: BluetoothGatt, val stack: DelayedGatt,
+        val cb: BluetoothGattCallback, val command: BluetoothGattCharacteristic,
+        val descriptors: List<BluetoothGattDescriptor>,
+    )
+
+    private fun TestScope.startSetup(): Setup {
         enableBluetooth()
         val t = BleTransport(RuntimeEnvironment.getApplication(), backgroundScope, "AA:BB:CC:DD:EE:01", "test")
         t.connect()
@@ -84,6 +91,103 @@ class BleTransportTest {
         stack.addDiscoverableService(service)
         cb.onConnectionStateChange(g, 0, BluetoothProfile.STATE_CONNECTED)
         runCurrent()
+        return Setup(t, g, stack, cb, command, descriptors)
+    }
+
+    private fun TestScope.startSubscriptions(): Setup = startSetup().apply {
+        cb.onMtuChanged(g, 247, 0)
+        runCurrent()
+        cb.onServicesDiscovered(g, 0)
+        runCurrent()
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun temporaryEncryptionFailureRetriesOnlyFailedSubscription() = runTest {
+        val (t, g, stack, cb, _, d) = startSubscriptions()
+        cb.onDescriptorWrite(g, d[0], 0)
+        runCurrent()
+        cb.onDescriptorWrite(g, d[1], BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION)
+        runCurrent()
+        assertEquals(LinkState.CONNECTING, t.state.value)
+        assertFalse(t.send(byteArrayOf(1)))
+        advanceTimeBy(249)
+        assertEquals(d, stack.writes)
+        advanceTimeBy(2)
+        assertEquals(d + d[1], stack.writes)
+        cb.onDescriptorWrite(g, d[1], 0)
+        runCurrent()
+        assertEquals(LinkState.CONNECTED, t.state.value)
+        assertNull(t.retryInMs())
+        t.close()
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun refusedDescriptorWriteHasBoundedRetriesThenClosesAndBacksOff() = runTest {
+        val (t, g, stack, cb, _, d) = startSubscriptions()
+        stack.refusal = BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY
+        cb.onDescriptorWrite(g, d[0], 0)
+        runCurrent()
+        advanceTimeBy(751)
+        assertEquals(listOf(d[0], d[1], d[1], d[1]), stack.writes)
+        assertTrue(stack.isClosed)
+        assertEquals(LinkState.DISCONNECTED, t.state.value)
+        assertTrue(t.retryInMs()!! in 1..1000L)
+        t.connect()
+        val next = gatt(t)
+        cb.onDescriptorWrite(g, d[1], 0)
+        runCurrent()
+        assertEquals(LinkState.CONNECTING, t.state.value)
+        shadowOf(next).gattCallback.onConnectionStateChange(next, 8, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue(shadowOf(next).isClosed)
+        assertTrue(t.retryInMs()!! in 1001..2000L)
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun disconnectDuringSubscriptionDelayCannotRetryOnNewConnection() = runTest {
+        val (t, g, stack, cb, _, d) = startSubscriptions()
+        cb.onDescriptorWrite(g, d[0], BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION)
+        runCurrent()
+        cb.onConnectionStateChange(g, 8, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue(t.retryInMs()!! > 0)
+        t.connect()
+        advanceTimeBy(1000)
+        assertEquals(listOf(d[0]), stack.writes)
+        assertTrue(stack.isClosed)
+        assertEquals(LinkState.CONNECTING, t.state.value)
+        t.close()
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun cancelWhileWaitingForEncryptionStopsRetriesWithoutStartingRecovery() = runTest {
+        val (t, g, stack, cb, _, d) = startSubscriptions()
+        cb.onDescriptorWrite(g, d[0], BluetoothGatt.GATT_INSUFFICIENT_ENCRYPTION)
+        runCurrent()
+        t.disconnect()
+        assertTrue(stack.isClosed)
+        assertEquals(LinkState.DISCONNECTED, t.state.value)
+        cb.onDescriptorWrite(g, d[0], 0)
+        advanceTimeBy(3000)
+        assertEquals(listOf(d[0]), stack.writes)
+        assertNull(t.retryInMs())
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun missingResponseAnd133NeverRepeatDescriptorOnOldGatt() = runTest {
+        for (error in listOf(null, 133)) {
+            val (t, g, stack, cb, _, d) = startSubscriptions()
+            if (error != null) cb.onDescriptorWrite(g, d[0], error)
+            advanceTimeBy(6000)
+            assertEquals(listOf(d[0]), stack.writes)
+            assertTrue(stack.isClosed)
+            assertNotNull(t.retryInMs())
+            cb.onDescriptorWrite(g, d[0], 0)
+            assertEquals(LinkState.DISCONNECTED, t.state.value)
+        }
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun lateMtuWrongDescriptorAndUnrelatedWritesCannotCompletePendingOperation() = runTest {
+        val (t, g, stack, cb, command, descriptors) = startSetup()
         advanceTimeBy(5_001)
         cb.onMtuChanged(g, 247, 0)
         runCurrent()
