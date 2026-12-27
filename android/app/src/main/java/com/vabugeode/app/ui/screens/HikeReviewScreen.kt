@@ -88,6 +88,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
@@ -758,11 +759,11 @@ private fun ReviewScrubber(
 }
 
 @Composable
-internal fun RoutePinLegend(pin: ReviewPin, label: String) {
+internal fun RoutePinLegend(pin: ReviewPin, label: String, style: TextStyle = MaterialTheme.typography.labelSmall) {
     val icon = remember(pin) { reviewPinBitmap(pin).asImageBitmap() }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+        Text(label, style = style, color = Palette.TextDim)
     }
 }
 

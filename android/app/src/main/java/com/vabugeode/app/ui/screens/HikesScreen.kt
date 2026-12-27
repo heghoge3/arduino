@@ -4,7 +4,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,7 +38,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
-import androidx.compose.material3.ripple
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Close
@@ -82,7 +80,6 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -101,6 +98,7 @@ import com.vabugeode.app.ui.components.Waiting
 import com.vabugeode.app.ui.components.drawPixelTrace
 import com.vabugeode.app.ui.components.pixelTraceStep
 import com.vabugeode.app.ui.components.quietClick
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import java.time.Instant
@@ -342,7 +340,7 @@ private fun HikeCard(
     val frameAccent = if (h.demo) Palette.Outline else Palette.Geo
     Row(
         Modifier.fillMaxWidth().readingPanelSurface(frameAccent).clip(RoundedCornerShape(7.dp))
-            .clickable(interactionSource = null, indication = ripple(color = Palette.Geo), role = Role.Button, onClick = onClick)
+            .frameAction(Palette.Geo, onClick = onClick)
             .heightIn(min = if (h.demo) 52.dp else 80.dp).padding(horizontal = 9.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(9.dp),
@@ -466,7 +464,7 @@ private fun HikeMenuAction(label: String, remove: Boolean = false, onClick: () -
     val accent = if (remove) Palette.Bad else Palette.Geo
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(6.dp))
-            .clickable(interactionSource = null, indication = ripple(color = accent), role = Role.Button, onClick = onClick)
+            .frameAction(accent, shape = RoundedCornerShape(6.dp), onClick = onClick)
             .heightIn(min = 48.dp).padding(horizontal = 8.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -538,8 +536,7 @@ private fun HikeDetail(
                     }) {
                         if (stage >= FinishStage.TOTALS) clock.Miniature(h.id(), art, Modifier.matchParentSize()
                             .semantics { contentDescription = "Открыть отпечаток похода" }
-                            .clip(CircleShape).clickable(interactionSource = null, indication = ripple(color = Palette.Geo),
-                                role = Role.Button, enabled = art != null) { inspect = true })
+                            .clip(CircleShape).frameAction(Palette.Geo, shape = CircleShape, enabled = art != null) { inspect = true })
                     }
                 }
                 Box {

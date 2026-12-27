@@ -1,7 +1,6 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.Icons
@@ -44,7 +43,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -64,6 +62,7 @@ import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.PanelDisclosure
 import com.vabugeode.app.ui.components.LineChart
 import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.chartPointAt
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.theme.Palette
@@ -98,7 +97,7 @@ private data class ChartPrompt(
 @Composable
 fun ChartsScreen(
     vm: AppViewModel, contentPadding: PaddingValues, selected: Metric, onSelect: (Metric) -> Unit,
-    onHome: () -> Unit, onHikes: () -> Unit, onDevice: () -> Unit, openAtTop: Int = 0,
+    onHome: () -> Unit, onDevice: () -> Unit, openAtTop: Int = 0,
 ) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
     val sun by vm.sun.collectAsStateWithLifecycle()
@@ -116,8 +115,10 @@ fun ChartsScreen(
                 ChartPrompt("Поход не начат", "Начните поход, чтобы увидеть графики.", "На главную" to onHome)
             hikeKnown && hike?.phase == HikeStateMsg.RECOVERY ->
                 ChartPrompt("Поход прерван", "Продолжите запись или завершите поход.", "На главную" to onHome)
-            hikeKnown && hike?.phase == HikeStateMsg.ENDED ->
-                ChartPrompt("Поход завершён", "Посмотрите сохранённую запись.", "Открыть походы" to onHikes)
+            hikeKnown && hike?.phase == HikeStateMsg.ENDED -> ChartPrompt(
+                "Поход завершён",
+                if (track.isEmpty()) "Нет замеров для графика." else "Один замер. Для графика нужны два.",
+            )
             hikeKnown && hike?.phase == HikeStateMsg.ERROR ->
                 ChartPrompt("Состояние похода неизвестно", "Проверьте диагностику прибора.", "К устройству" to onDevice)
             link == LinkState.CONNECTING -> ChartPrompt("Подключаем устройство", "Графики появятся после загрузки замеров.")
@@ -384,9 +385,10 @@ private fun ChartThumbnail(
     title: String, value: String, unit: String, color: Color, selected: Boolean,
     onClick: () -> Unit, preview: @Composable (Modifier) -> Unit,
 ) {
-    Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(6.dp))
+    val shape = RoundedCornerShape(6.dp)
+    Box(Modifier.fillMaxWidth().clip(shape)
         .background(if (selected) color.copy(alpha = 0.1f) else Color.Transparent)
-        .selectable(selected, role = Role.RadioButton, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp)) {
+        .frameAction(color, shape = shape, selected = selected, onClick = onClick).padding(horizontal = 12.dp, vertical = 7.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(title.uppercase(), style = MaterialTheme.typography.labelSmall, color = if (selected) color else Palette.TextDim)

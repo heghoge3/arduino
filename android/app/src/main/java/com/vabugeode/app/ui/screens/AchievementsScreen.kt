@@ -13,6 +13,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -126,7 +127,7 @@ private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
         },
         confirmButton = { TextButton(onClick = { expanded = false }) { Text("Закрыть") } },
     )
-    Panel(Modifier.fillMaxWidth().clickable(enabled=p.new || patches){
+    Panel(Modifier.fillMaxWidth().frameAction(color, shape=RectangleShape, enabled=p.new || patches){
         if(p.new) onRead(b.id)
         if(patches) expanded = true
     },accent=if(p.unlocked)color else color.copy(alpha=.6f)){

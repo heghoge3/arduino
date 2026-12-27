@@ -30,6 +30,12 @@ import com.vabugeode.app.data.routeSegments
 import com.vabugeode.app.data.correctedRoute
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
@@ -86,12 +92,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +117,7 @@ import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.fittedLabel
 import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
@@ -338,6 +345,8 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             startMs = start,
             finishedAtMs = lifecycle?.endedAt?.takeIf { it > 0 }?.times(1_000),
             speedKmh = speedKmh,
+            // Reserve enough height for the readouts, status and up to five lines of legend.
+            compact = panelLimit < 110.dp + 110.dp * LocalDensity.current.fontScale,
             modifier = Modifier.align(Alignment.BottomCenter).heightIn(max = panelLimit)
                 .onSizeChanged { readoutHeight = it.height },
             live = live,
@@ -390,6 +399,7 @@ private fun LiveMapReadings(
     startMs: Long?,
     finishedAtMs: Long?,
     speedKmh: Double?,
+    compact: Boolean,
     modifier: Modifier,
     live: Boolean,
     marker: MapPositionPin?,
@@ -425,84 +435,116 @@ private fun LiveMapReadings(
         else -> "$reason · точка в ${Fmt.time(fixTime)}"
     }
     val hasDetails = elapsedLabel != null || status != null
+    val scroll = rememberScrollState()
+    val showDetails = expanded && hasDetails
+    LaunchedEffect(showDetails) { scroll.scrollTo(0) }
     Column(
         modifier.fillMaxWidth().padding(6.dp)
             .testTag("live-map-readings")
-            // Keep gestures on the panel from reaching the map underneath.
-            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-            .recessedDisplay()
-            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 10.dp)
-            .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .recessedDisplay(),
     ) {
-        Row(
-            Modifier.fillMaxWidth().drawBehind {
-                val x = size.width / 2
-                drawLine(Palette.Geo.copy(alpha = 0.22f), Offset(x, 6.dp.toPx()), Offset(x, size.height - 4.dp.toPx()))
-            },
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Column(Modifier.weight(1f).testTag("map-distance")) {
-                SectionLabel("Пройдено")
-                HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, compact = true, stale = !live, unit = if (distance != null) "км" else "")
-            }
-            Column(Modifier.weight(1f).testTag("map-current-speed")) {
-                SectionLabel("Скорость")
-                val speed = speedKmh?.let { if (it == 0.0) "0" else Fmt.num(it) } ?: "—"
-                HikeDisplayValue(speed, "00,0", animate = false, compact = true, unit = if (speedKmh != null) "км/ч" else "")
-            }
-        }
-        HorizontalDivider(color = Palette.Outline)
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            SignalLamp(if (located) Palette.Good else Palette.Warn, lit = true, pulsing = link == LinkState.CONNECTING)
-            Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-            if (hasDetails) {
-                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("map-position")) {
-                    Icon(
-                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                        if (expanded) "Свернуть подробности" else "Показать подробности",
-                        tint = Palette.TextDim,
-                    )
-                }
-            }
-        }
-        if (expanded && hasDetails) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (elapsedLabel != null) {
-                    Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                }
-                status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
-            }
-        }
-        FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        // Measure the legend first. Only the readings above it can scroll.
+        Column(
+            Modifier.fillMaxWidth().weight(1f, fill = false)
+                .verticalScroll(scroll).padding(start = 12.dp, end = 12.dp, top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            RoutePinLegend(ReviewPin.START, "Старт")
-            Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-            RoutePinLegend(ReviewPin.LATEST, "Точка трека")
-            RoutePinLegend(ReviewPin.STOP, "Стоянка")
-            RoutePinLegend(ReviewPin.LAST_KNOWN, "Последняя позиция")
-        }
-        // Keep existing navigation manageable while the general waypoints entry is hidden.
-        if (activeGoalId != null || targetLabel != null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                if (activeGoalId != null) {
-                    OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(12.dp)) {
-                        Text("Цель · точка $activeGoalId")
+            @Composable
+            fun Times() {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (elapsedLabel != null) {
+                        Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                     }
+                    status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
                 }
-                if (targetLabel != null) {
-                    OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(12.dp)) {
-                        Text(targetLabel)
+            }
+            // On a short display, swap just the two readings for timing details.
+            // Keep the GPS status, the collapse button and the legend in reach.
+            if (compact && showDetails) {
+                Box(Modifier.fillMaxWidth().heightIn(min = 84.dp), contentAlignment = Alignment.CenterStart) { Times() }
+            } else Row(
+                Modifier.fillMaxWidth().drawBehind {
+                    val x = size.width / 2
+                    drawLine(Palette.Geo.copy(alpha = 0.22f), Offset(x, 6.dp.toPx()), Offset(x, size.height - 4.dp.toPx()))
+                },
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f).testTag("map-distance")) {
+                    SectionLabel("Пройдено")
+                    HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, compact = true, stale = !live, unit = if (distance != null) "км" else "")
+                }
+                Column(Modifier.weight(1f).testTag("map-current-speed")) {
+                    SectionLabel("Скорость")
+                    val speed = speedKmh?.let { if (it == 0.0) "0" else Fmt.num(it) } ?: "—"
+                    HikeDisplayValue(speed, "00,0", animate = false, compact = true, unit = if (speedKmh != null) "км/ч" else "")
+                }
+            }
+            HorizontalDivider(color = Palette.Outline)
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SignalLamp(if (located) Palette.Good else Palette.Warn, lit = true, pulsing = link == LinkState.CONNECTING)
+                Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+                if (hasDetails) PositionDetailsButton(expanded) { expanded = !expanded }
+            }
+            if (!compact && showDetails) Times()
+            // Keep existing navigation manageable while the general waypoints entry is hidden.
+            if (activeGoalId != null || targetLabel != null) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (activeGoalId != null) {
+                        OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(12.dp)) {
+                            Text("Цель · точка $activeGoalId")
+                        }
+                    }
+                    if (targetLabel != null) {
+                        OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(12.dp)) {
+                            Text(targetLabel)
+                        }
                     }
                 }
             }
         }
+        BoxWithConstraints(
+            Modifier.fillMaxWidth().testTag("live-map-legend")
+                .scrollable(scroll, Orientation.Vertical, reverseDirection = true)
+                .padding(start = 12.dp, end = 12.dp, top = 4.dp, bottom = 10.dp),
+        ) {
+            val label = MaterialTheme.typography.labelSmall
+            // Reserve room for the first two labels on one line (16 dp pin, 4 dp gap, 8 dp between keys).
+            val style = if (compact) fittedLabel("Старт ┅ Участок без GPS", label,
+                constraints.maxWidth - with(LocalDensity.current) { 28.dp.roundToPx() }) else label
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                RoutePinLegend(ReviewPin.START, "Старт", style)
+                Text("┅ Участок без GPS", style = style, color = Palette.TextDim)
+                RoutePinLegend(ReviewPin.LATEST, "Точка трека", style)
+                RoutePinLegend(ReviewPin.STOP, "Стоянка", style)
+                RoutePinLegend(ReviewPin.LAST_KNOWN, "Последняя позиция", style)
+            }
+        }
+    }
+}
+
+@Composable
+private fun PositionDetailsButton(expanded: Boolean, onToggle: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    Box(
+        Modifier.size(48.dp).testTag("map-position")
+            .clickable(source, indication = null, role = Role.Button, onClick = onToggle)
+            .drawBehind {
+                if (pressed) drawCircle(Palette.Geo.copy(alpha = .16f), radius = 15.dp.toPx())
+                if (focused) drawCircle(Palette.Geo, radius = 15.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+            if (expanded) "Свернуть подробности" else "Показать подробности",
+            tint = if (pressed || focused) Palette.Geo else Palette.TextDim,
+        )
     }
 }
 

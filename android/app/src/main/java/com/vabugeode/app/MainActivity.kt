@@ -469,7 +469,6 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     Tab.CHARTS -> chartState.SaveableStateProvider("charts") {
                         ChartsScreen(vm, padding, metric, { metric = it },
                             onHome = { tab = Tab.HOME },
-                            onHikes = { openHikeId = null; tab = Tab.HIKES },
                             onDevice = { gadgetRequest++; tab = Tab.DEVICE },
                             openAtTop = chartRequest,
                         )

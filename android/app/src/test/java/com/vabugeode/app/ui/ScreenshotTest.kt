@@ -1327,6 +1327,22 @@ class ScreenshotTest {
         compose.onNodeWithText("Ждём второй замер").assertIsDisplayed()
         compose.onNodeWithText("Первый замер в ${Fmt.time(saved.first().tsUtcMs)}").assertIsDisplayed()
         capture("charts-await-second")
+        val active = checkNotNull(vm.repo.lifecycle.value)
+        for (count in 0..1) {
+            compose.runOnIdle {
+                vm.repo.track.value = saved.take(count)
+                vm.repo.lifecycle.value = active.copy(phase = HikeStateMsg.ENDED)
+            }
+            compose.mainClock.advanceTimeBy(100)
+            compose.onNodeWithText("Поход завершён").assertIsDisplayed()
+            compose.onNodeWithText(if (count == 0) "Нет замеров для графика." else "Один замер. Для графика нужны два.")
+                .assertIsDisplayed()
+            compose.onNodeWithText("Прошлые походы").assertDoesNotExist()
+            compose.onNodeWithText("Открыть походы").assertDoesNotExist()
+            compose.onNodeWithText("Посмотрите сохранённую запись.").assertDoesNotExist()
+            capture("charts-ended-$count")
+        }
+        compose.runOnIdle { vm.repo.lifecycle.value = active }
         compose.runOnIdle { vm.repo.status.value = status.copy(recording = false) }
         compose.mainClock.advanceTimeBy(100)
         compose.onNodeWithText("Запись на паузе").assertIsDisplayed()
@@ -1521,6 +1537,50 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w393dp-h873dp-xhdpi")
     fun tabsWhileRecording() = checkTabs(1f, "tabs")
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun mapLegendStaysVisibleWithLargeText() = checkMapLegend(1.5f, "map-150")
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun mapLegendStaysVisibleAtDoubleTextSize() = checkMapLegend(2f, "map-200")
+
+    private fun checkMapLegend(scale: Float, name: String) {
+        activeHome(scale = scale, freezeClock = true)
+        compose.onNodeWithText("Карта").performClick()
+        settleHomeTransition()
+        val arrow = compose.onNodeWithTag("map-position")
+        val legend = hasAnyAncestor(hasTestTag("live-map-legend"))
+        fun fullyVisible(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
+            val n = node.assertIsDisplayed().fetchSemanticsNode()
+            org.junit.Assert.assertEquals(n.size.height.toFloat(), n.boundsInRoot.height, 1f)
+            org.junit.Assert.assertEquals(n.size.width.toFloat(), n.boundsInRoot.width, 1f)
+        }
+        fun checkLegend() {
+            for (label in listOf("Старт", "Участок без GPS", "Точка трека", "Стоянка", "Последняя позиция")) {
+                fullyVisible(compose.onNode(legend and androidx.compose.ui.test.hasText(label, substring = true)))
+            }
+        }
+        checkLegend()
+        fullyVisible(compose.onNodeWithTag("map-distance"))
+        fullyVisible(compose.onNodeWithTag("map-current-speed"))
+        capture(name)
+        fullyVisible(arrow)
+        arrow.performClick()
+        settleHomeTransition()
+        checkLegend()
+        fullyVisible(compose.onNodeWithText("Длительность ·", substring = true))
+        fullyVisible(compose.onNodeWithText("Замер ", substring = true))
+        capture("$name-details")
+        compose.onNodeWithTag("live-map-readings").performTouchInput { swipeUp() }
+        settleHomeTransition()
+        checkLegend()
+        arrow.performClick()
+        settleHomeTransition()
+        fullyVisible(compose.onNodeWithTag("map-distance"))
+        checkLegend()
+    }
 
     private fun checkTabs(scale: Float, name: String) {
         val vm = activeHome(scale, seedHistory = true, freezeClock = true)
@@ -1886,7 +1946,47 @@ class ScreenshotTest {
         capture("review-narrow-moments")
     }
 
-    private fun imprintPixels(node: androidx.compose.ui.test.SemanticsNodeInteraction): Bitmap {
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xhdpi")
+    fun pressFeedbackStaysInsideItsControl() {
+        activeHome(freezeClock = true)
+        fun checkPress(node: androidx.compose.ui.test.SemanticsNodeInteraction, name: String,
+                       inside: (Int, Int, Int, Int) -> Boolean) {
+            val before = nodePixels(node)
+            node.performTouchInput { down(center) }
+            val pressed = try {
+                compose.mainClock.advanceTimeBy(260)
+                capture("press-$name")
+                nodePixels(node)
+            } finally {
+                node.performTouchInput { cancel() }
+                compose.mainClock.advanceTimeBy(300)
+            }
+            val w = before.width
+            val h = before.height
+            org.junit.Assert.assertFalse(name, before.sameAs(pressed))
+            for (y in 0 until h) for (x in 0 until w) {
+                if (before.getPixel(x, y) != pressed.getPixel(x, y)) {
+                    org.junit.Assert.assertTrue("$name at $x,$y of $w x $h", inside(x, y, w, h))
+                }
+            }
+        }
+        // The header only changes its chevron, the tile only its rounded border.
+        checkPress(compose.onNodeWithTag("home-sensors"), "sensors") { x, _, w, _ -> x > w * .85f }
+        checkPress(compose.onNodeWithText("ДАВЛЕНИЕ"), "pressure") { x, y, w, h ->
+            minOf(x, y, w - 1 - x, h - 1 - y) < 14
+        }
+        compose.onNodeWithText("Карта").performClick()
+        settleHomeTransition()
+        val arrow = compose.onNodeWithTag("map-position")
+        arrow.assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
+        checkPress(arrow, "map") { x, y, w, h ->
+            kotlin.math.hypot(x - w / 2.0, y - h / 2.0) < w * .35
+        }
+        compose.onNodeWithContentDescription("Показать подробности").assertIsDisplayed()
+    }
+
+    private fun nodePixels(node: androidx.compose.ui.test.SemanticsNodeInteraction): Bitmap {
         val r = node.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
         val view = compose.activity.window.decorView
         val image = Bitmap.createBitmap(r.width.toInt(), r.height.toInt(), Bitmap.Config.ARGB_8888)
@@ -1946,9 +2046,9 @@ class ScreenshotTest {
         }
         capture("imprint-archive")
         val stampNode = compose.onAllNodesWithTag("archive-imprint", useUnmergedTree = true)[0]
-        val still = imprintPixels(stampNode)
+        val still = nodePixels(stampNode)
         compose.mainClock.advanceTimeBy(1250)
-        org.junit.Assert.assertFalse("Visible archive stamp should move", still.sameAs(imprintPixels(stampNode)))
+        org.junit.Assert.assertFalse("Visible archive stamp should move", still.sameAs(nodePixels(stampNode)))
         val power = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.PowerManager::class.java))
         fun setSaving(saving: Boolean) {
             power.setIsPowerSaveMode(saving)
@@ -1957,11 +2057,11 @@ class ScreenshotTest {
         }
         try {
             setSaving(true)
-            val frozen = imprintPixels(stampNode)
+            val frozen = nodePixels(stampNode)
             compose.mainClock.advanceTimeBy(1100)
-            org.junit.Assert.assertTrue("Power saver should freeze the rings", frozen.sameAs(imprintPixels(stampNode)))
+            org.junit.Assert.assertTrue("Power saver should freeze the rings", frozen.sameAs(nodePixels(stampNode)))
             setSaving(false)
-            org.junit.Assert.assertFalse("Waves should resume", frozen.sameAs(imprintPixels(stampNode)))
+            org.junit.Assert.assertFalse("Waves should resume", frozen.sameAs(nodePixels(stampNode)))
         } finally {
             setSaving(false)
         }
@@ -1992,15 +2092,15 @@ class ScreenshotTest {
         compose.onNodeWithText("Пропустить").assertDoesNotExist()
         compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()
         val detailStamp = compose.onNodeWithContentDescription("Открыть отпечаток похода")
-        val small = imprintPixels(detailStamp)
+        val small = nodePixels(detailStamp)
         compose.mainClock.advanceTimeBy(1400)
-        org.junit.Assert.assertFalse("Small header stamp should move", small.sameAs(imprintPixels(detailStamp)))
+        org.junit.Assert.assertFalse("Small header stamp should move", small.sameAs(nodePixels(detailStamp)))
         compose.onNodeWithContentDescription("Назад к походам").performClick()
         app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", false).commit()
         settleHomeTransition()
-        val quiet = imprintPixels(stampNode)
+        val quiet = nodePixels(stampNode)
         compose.mainClock.advanceTimeBy(1300)
-        org.junit.Assert.assertTrue("Disabled motion should stay still", quiet.sameAs(imprintPixels(stampNode)))
+        org.junit.Assert.assertTrue("Disabled motion should stay still", quiet.sameAs(nodePixels(stampNode)))
         compose.onNodeWithText(names[1]).performClick()
         settleHomeTransition()
         compose.onNodeWithTag("finish-eyes").assertDoesNotExist()

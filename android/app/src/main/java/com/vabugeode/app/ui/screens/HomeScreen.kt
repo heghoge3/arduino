@@ -5,14 +5,12 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
@@ -264,7 +262,7 @@ private fun HikeDisplay(
 
     val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
     val chartAction = if (onOpenChart != null && recent.isNotEmpty()) {
-        Modifier.chartAction(tempColor, "График температуры") { onOpenChart(Metric.TEMP) }
+        Modifier.frameAction(tempColor, "График температуры") { onOpenChart(Metric.TEMP) }
     } else Modifier
     @Composable
     fun Chart(height: Dp) {
@@ -574,15 +572,6 @@ private fun DeviceReadings(st: DeviceStatus, live: Boolean, paused: Boolean, pha
 }
 
 @Composable
-private fun Modifier.chartAction(tint: Color, label: String, onClick: () -> Unit): Modifier {
-    val interaction = remember { MutableInteractionSource() }
-    val pressed by interaction.collectIsPressedAsState()
-    val focused by interaction.collectIsFocusedAsState()
-    val input = clickable(interaction, null, role = Role.Button, onClickLabel = label, onClick = onClick)
-    return if (pressed || focused) input.border(1.5.dp, tint, RoundedCornerShape(7.dp)) else input
-}
-
-@Composable
 private fun ReadingsHeader(expanded: Boolean, showAction: Boolean, onToggle: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val focused by interaction.collectIsFocusedAsState()
@@ -698,7 +687,7 @@ private fun SensorReadouts(
                     Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (item in line) {
                             val action = if (onOpenChart != null && item.metric != null) {
-                                Modifier.chartAction(item.tint, "Открыть график") {
+                                Modifier.frameAction(item.tint, "Открыть график") {
                                     onOpenChart(item.metric)
                                 }
                             } else Modifier

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -24,11 +25,34 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.ui.theme.Palette
+
+/** Feedback follows the visible frame, independent of the clickable area and selected fill. */
+@Composable
+internal fun Modifier.frameAction(
+    tint: Color,
+    label: String? = null,
+    shape: Shape = RoundedCornerShape(7.dp),
+    selected: Boolean? = null,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+): Modifier {
+    val source = remember { MutableInteractionSource() }
+    val pressed by source.collectIsPressedAsState()
+    val focused by source.collectIsFocusedAsState()
+    val input = if (selected == null) {
+        clickable(source, indication = null, enabled = enabled, role = Role.Button, onClickLabel = label, onClick = onClick)
+    } else {
+        selectable(selected, source, indication = null, enabled = enabled, role = Role.RadioButton, onClick = onClick)
+    }
+    return if (enabled && (pressed || focused)) input.border(1.5.dp, tint, shape) else input
+}
 
 // The switch, eyes or chevron already respond to a tap. Keep keyboard focus visible.
 @Composable
