@@ -23,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
@@ -88,6 +89,18 @@ class LinkManagerTest {
             virtual, { ble }, { id, name -> FakeTransport(name).also { transports[id] = it } },
             selectionChanged = { watchSelections += prefs.source to prefs.gadgetId },
         )
+    }
+
+    @Test
+    fun manualConnectionRestoresForegroundAndCancelsQuietTimeout() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "tracker"))
+        rig.link.setForeground(false)
+        advanceTimeBy(31_000)
+        rig.link.connectNow()
+        runCurrent()
+        assertTrue(rig.repo.foreground)
+        assertEquals(1, rig.transports.getValue("A").connects)
+        assertTrue(rig.ble.scanning.value)
     }
 
     @Test

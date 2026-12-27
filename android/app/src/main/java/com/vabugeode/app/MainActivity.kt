@@ -85,6 +85,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vabugeode.app.data.Source
+import com.vabugeode.app.data.TransferStage
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.GadgetIssue
@@ -384,9 +385,19 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     else -> null
                 }
                 val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
-                if (progress.active) {
+                val transfer by vm.repo.transfer.collectAsStateWithLifecycle()
+                val series = transfer
+                val phase = when {
+                    series?.stage == TransferStage.TRACK -> "Трек · ${series.received}"
+                    series?.stage == TransferStage.MARKS -> "Метки · ${series.received}"
+                    progress.active && progress.total > 0 -> "Архив ${progress.completed}/${progress.total}"
+                    progress.active -> "Архив"
+                    series?.stage == TransferStage.LOG -> "Журнал · ${series.received}"
+                    else -> null
+                }
+                if (phase != null) {
                     Row(
-                        Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "Синхронизация походов") {
+                        Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "Ход обмена с прибором") {
                             settings = false
                             achievements = false
                             gadgetRequest++
@@ -396,7 +407,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
-                        ConnectionIndicator(sourceLabel, gadgetColor)
+                        ConnectionIndicator(sourceLabel, gadgetColor, status = phase)
                     }
                 } else ConnectionIndicator(
                     sourceLabel,

@@ -120,6 +120,7 @@ class CodecTest {
             Cmd.Blacklist(listOf(Cmd.Blacklist.Entry(60.0346, 30.5693, 1000), Cmd.Blacklist.Entry(60.1161, 31.3864, 1000))),
             Cmd.GetInfo,
             Cmd.SyncTrack(1_793_000_000), Cmd.SyncMarks(0),
+            Cmd.SyncLog(5, 64), Cmd.SyncLog(0, 1), Cmd.Session(false, includeAltitude = true, statusOnly = true),
             Cmd.Session(true), Cmd.Session(false), Cmd.Session(false, includeAltitude = true), Cmd.Bye,
             Cmd.SetGpsMode(true, 45), Cmd.SetRadio(0), Cmd.AckAlert(3),
         )

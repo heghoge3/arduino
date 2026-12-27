@@ -78,6 +78,10 @@ data class LogEntry(
     val error: Boolean = false,
 )
 
+/** Packet totals include live readings. Only the current transfer belongs in the progress UI. */
+enum class TransferStage { TRACK, MARKS, LOG }
+data class TransferProgress(val stage: TransferStage, val received: Long = 0)
+
 /** Счётчики обмена. */
 data class LinkStats(
     val packetsIn: Long = 0,
@@ -167,6 +171,15 @@ class ProtocolDeviceRepository(
     /** Проверенная граница выдачи журнала. Принятые строки могут опережать её. */
     private var logSeq = 0L
     private var logTransfer: LogTransfer? = null
+    private var pageJob: Job? = null
+    private var logRows = 0L
+    private var deferLegacyLog = false
+    private val _transfer = MutableStateFlow<TransferProgress?>(null)
+    val transfer: StateFlow<TransferProgress?> = _transfer
+
+    private fun supportsLogPages() = lastInfo?.let {
+        it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 51)
+    } == true
 
     /** Подробный журнал на гаджете (отладка). Отправляется при каждом подключении */
     var debugLog: Boolean = true
@@ -313,7 +326,7 @@ class ProtocolDeviceRepository(
     }
 
     internal fun syncArchive() {
-        val dao = store ?: return
+        val dao = store ?: return requestLog()
         if (!_firmwareConfirmed.value || link.value != LinkState.CONNECTED || historySync != null) return
         if (archiveJob?.isActive == true) {
             repeatArchive = true
@@ -323,7 +336,7 @@ class ProtocolDeviceRepository(
         val target = transport
         val key = target.key
         fun connected() = target === transport && epoch == connectionEpoch && target.state.value == LinkState.CONNECTED
-        archiveJob = scope.launch {
+        archiveJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
             val arrivals = mutableListOf<Pair<String, Long>>()
             suspend fun sendArchive(bytes: ByteArray, submitted: (() -> Unit)? = null): Boolean {
                 while (connected() && (historySync != null || ota.busy || hikeBusy.value || settingBusy.value)) delay(200)
@@ -375,9 +388,14 @@ class ProtocolDeviceRepository(
                 if (connected()) _archiveProgress.value = _archiveProgress.value.copy(active = false, complete = false, message = "Архив недоступен")
             } finally {
                 if (arrivals.isNotEmpty()) _archiveArrivals.tryEmit(arrivals.distinct())
-                if (connected()) archiveSession = null
+                if (connected() && isActive) {
+                    archiveSession = null
+                    archiveJob = null
+                    requestLog()
+                }
             }
         }
+        archiveJob?.start()
     }
 
     private class HistorySync(
@@ -424,7 +442,7 @@ class ProtocolDeviceRepository(
         scope.launch {
             while (isActive) {
                 delay(20_000)
-                if (link.value == LinkState.CONNECTED && !stats.value.syncing) send(Cmd.Session(live = liveWanted))
+                if (link.value == LinkState.CONNECTED) sendSession()
             }
         }
         // Запись в базу пачками раз в секунду
@@ -502,7 +520,7 @@ class ProtocolDeviceRepository(
         stats.value = LinkStats()
         log.value = emptyList()
         logSeq = 0L
-        logTransfer = null
+        resetLogTransfer()
         lastSavedMs = 0L
         lastSeenMs.value = null
         lastStatusBytes = null
@@ -516,7 +534,7 @@ class ProtocolDeviceRepository(
     fun setLive(on: Boolean) {
         if (liveWanted == on) return
         liveWanted = on
-        if (link.value == LinkState.CONNECTED && !stats.value.syncing) send(Cmd.Session(live = on))
+        if (link.value == LinkState.CONNECTED) sendSession()
     }
 
     /** Попрощаться: гаджет сразу вернётся к маячку и не будет ждать 60 с */
@@ -690,7 +708,7 @@ class ProtocolDeviceRepository(
                     val was = link.value
                     if (st != was) {
                         connectionEpoch++
-                        logTransfer = null
+                        resetLogTransfer()
                         finishLifecycleWait()
                         stopArchive()
                         altitudePackets = false
@@ -850,8 +868,13 @@ class ProtocolDeviceRepository(
             var bytes = Codec.encode(cmd)
             if (sendLock.withLock {
                 if (target !== transport || epoch != connectionEpoch) return@launch
-                if (cmd is Cmd.Session && cmd.live && stats.value.syncing) return@launch
-                if (cmd is Cmd.Session) bytes = Codec.encode(cmd.copy(includeAltitude = altitudePackets))
+                // Re-evaluate the live/quiet choice after waiting behind other BLE writes.
+                if (cmd is Cmd.Session) bytes = Codec.encode(session())
+                if (cmd is Cmd.SyncLog && !canReadLog()) {
+                    logTransfer = null
+                    clearLogProgress()
+                    return@launch
+                }
                 if(cmd is Cmd.PhoneEvidence){
                     val age=cmd.ageMs+(elapsedMs()-queuedAt).coerceAtLeast(0)
                     if(age>30000 || epoch!=connectionEpoch)return@withLock false
@@ -862,6 +885,10 @@ class ProtocolDeviceRepository(
                 addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, bytes.toHex()))
                 stats.value = stats.value.copy(packetsOut = stats.value.packetsOut + 1)
             } else {
+                if (cmd is Cmd.SyncLog && epoch == connectionEpoch) {
+                    logTransfer = null
+                    clearLogProgress()
+                }
                 AppLog.w("BLE", "команда ${cmdName(bytes)} не ушла: нет связи")
                 _notices.tryEmit(if (requireFreshStatus) "Команда не отправлена: дождитесь свежих показаний устройства"
                     else "Устройство не подключено")
@@ -910,7 +937,7 @@ class ProtocolDeviceRepository(
     fun refreshReadings() {
         if (link.value != LinkState.CONNECTED) return
         liveWanted = true
-        if (!stats.value.syncing) send(Cmd.Session(live = true))
+        sendSession()
         send(Cmd.GetInfo)
     }
 
@@ -933,33 +960,85 @@ class ProtocolDeviceRepository(
         historyTimeout?.cancel()
         historyTimeout = null
         historySync = null
-        if (!keepSyncing) stats.value = stats.value.copy(syncing = false)
+        if (!keepSyncing) {
+            stats.value = stats.value.copy(syncing = false)
+            if (_transfer.value?.stage != TransferStage.LOG) _transfer.value = null
+        }
     }
 
+    private fun session() = Cmd.Session(
+        live = liveWanted && !stats.value.syncing,
+        includeAltitude = altitudePackets,
+        statusOnly = liveWanted && stats.value.syncing && supportsLogPages(),
+    )
+
+    private fun sendSession() = send(session())
+
+    private fun clearLogProgress() {
+        logRows = 0
+        if (_transfer.value?.stage == TransferStage.LOG) _transfer.value = null
+    }
+
+    private fun resetLogTransfer() {
+        pageJob?.cancel()
+        pageJob = null
+        logTransfer = null
+        deferLegacyLog = false
+        clearLogProgress()
+    }
+
+    private fun canReadLog() = !deferLegacyLog && !ota.busy && !stats.value.syncing &&
+        archiveJob?.isActive != true && !hikeBusy.value && !settingBusy.value &&
+        link.value == LinkState.CONNECTED && transport.state.value == LinkState.CONNECTED
+
     private fun requestLog(retry: Boolean = false, gap: Long? = null) {
-        if (ota.busy || stats.value.syncing || link.value != LinkState.CONNECTED) return
+        if (!canReadLog() || pageJob?.isActive == true) return
         val now = elapsedMs()
-        // При потере SYNC_DONE повторяем с сохранённой границы на ближайшем штатном INFO.
-        if (logTransfer?.let { now - it.lastActivityMs < 30_000 } == true) return
-        logTransfer = LogTransfer(logSeq, now, retry, gap)
-        send(Cmd.SyncLog(logSeq))
+        val previous = logTransfer
+        if (previous != null) {
+            if (now - previous.lastActivityMs < 30_000) return
+            logTransfer = null
+            clearLogProgress()
+            if (previous.largeLegacyBatch(previous.received)) {
+                deferLegacyLog = true
+                AppLog.w("SYNC", "Нет подтверждения большого журнала. Продолжим при подключении")
+                return
+            }
+        }
+        val limit = if (supportsLogPages()) Proto.MAX_LOG_PAGE else null
+        logTransfer = LogTransfer(logSeq, now, retry, gap, limit)
+        send(Cmd.SyncLog(logSeq, limit))
+    }
+
+    private fun nextLogPage() {
+        // Leave the command queue free for a finish, settings, or another hike.
+        pageJob = scope.launch {
+            delay(180)
+            pageJob = null
+            if (canReadLog() && liveWanted) requestLog() else clearLogProgress()
+        }
     }
 
     private suspend fun finishLog(sent: Long) {
         val batch = logTransfer ?: return
         logTransfer = null
         val outcome = batch.finish(sent)
+        val more = !outcome.incomplete && batch.limit?.toLong() == sent && outcome.through > logSeq
+        if (!more) clearLogProgress()
         val epoch = connectionEpoch
         val key = transport.key
         if (outcome.through > logSeq) {
             // Сначала строки. Сбой между этими записями вызовет только безопасный повтор
             // (ключ device,seq уникален), но не пропуск после перезапуска.
-            if (!flushPending() || epoch != connectionEpoch) return
+            val saved = flushPending()
+            if (epoch != connectionEpoch) return
+            if (!saved) return clearLogProgress()
             try {
                 store?.saveLogThrough(LogSyncRow(key, outcome.through))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (epoch == connectionEpoch) clearLogProgress()
                 AppLog.e("SYNC", "Не удалось сохранить позицию журнала: ${e.javaClass.simpleName}")
                 return
             }
@@ -971,20 +1050,22 @@ class ProtocolDeviceRepository(
                 AppLog.w("SYNC", "Неполная выгрузка журнала. Повтор после строки $logSeq")
                 requestLog(retry = true, gap = outcome.gap)
             }
-            outcome.incomplete -> AppLog.w("SYNC", "Журнал получен не полностью. Продолжим со строки $logSeq")
-            outcome.gap != null -> AppLog.w("SYNC", "Прибор повторно не выдал строку журнала ${outcome.gap}")
+            outcome.incomplete -> {
+                if (batch.largeLegacyBatch(sent)) deferLegacyLog = true
+                AppLog.w("SYNC", "Журнал получен не полностью. Продолжим со строки $logSeq")
+            }
+            outcome.gap != null -> AppLog.w("SYNC", "Прибор не выдал строку журнала ${outcome.gap}. Число пакетов совпало")
         }
-    }
-
-    private fun resumeLiveAfterHistory() {
-        send(Cmd.Session(live = liveWanted))
-        requestLog()
+        if (more) nextLogPage()
     }
 
     private suspend fun startHistorySync(hike: Long, allowFollowUp: Boolean = true) {
         if (historySync != null || ota.busy) return
         val key = transport.key
         val epoch = connectionEpoch
+        pageJob?.cancel()
+        clearLogProgress()
+        _transfer.value = TransferProgress(TransferStage.TRACK)
         stats.value = stats.value.copy(syncing = true)
         val needsAltitudeBackfill = altitudePackets && points.values.any { it.relativeAltitudeM == null }
         val since = if (needsAltitudeBackfill) 0L else store?.trackSyncThrough(key, hike)
@@ -1000,7 +1081,7 @@ class ProtocolDeviceRepository(
         })
         // POINT uses the same packet for history and live data. Keep the live stream
         // quiet until SYNC_DONE so its count describes the batch unambiguously.
-        send(Cmd.Session(live = false))
+        sendSession()
         send(Cmd.SyncTrack(since))
         // A live mark can arrive beyond a hole in the previous batch.
         send(Cmd.SyncMarks(verifiedMarkTime))
@@ -1009,7 +1090,7 @@ class ProtocolDeviceRepository(
                 delay(HISTORY_IDLE_TIMEOUT_MS)
                 if (historySync === sync && elapsedMs() - sync.activityAt >= HISTORY_IDLE_TIMEOUT_MS) {
                     clearHistorySync()
-                    resumeLiveAfterHistory()
+                    sendSession()
                     syncArchive()
                     AppLog.w("SYNC", "Выгрузка прервана по тайм-ауту. Точек: ${sync.pointsReceived}. Конец трека: ${sync.trackDone}, конец меток: ${sync.marksDone}")
                     _notices.tryEmit("История загружена не полностью. Догрузка продолжится при подключении.")
@@ -1026,6 +1107,7 @@ class ProtocolDeviceRepository(
             Proto.CMD_SYNC_TRACK -> {
                 if (sync.trackDone) return
                 sync.trackDone = true
+                _transfer.value = TransferProgress(TransferStage.MARKS, sync.markIds.size.toLong())
                 if (msg.count == sync.pointsReceived) {
                     // Periodic saves and this final write share one lock. The marker
                     // only advances in the transaction that stores the last batch.
@@ -1061,7 +1143,7 @@ class ProtocolDeviceRepository(
             } else {
                 AppLog.i("SYNC", "Выгрузка истории завершена. Точек в последней порции: ${sync.pointsReceived}")
             }
-            resumeLiveAfterHistory()
+            sendSession()
             syncArchive()
             if (!supportsArchive() && sync.trackVerified && sync.marksVerified &&
                 lifecycle.value?.phase == HikeStateMsg.ENDED && lifecycle.value?.hike == sync.hike) {
@@ -1142,6 +1224,7 @@ class ProtocolDeviceRepository(
                 historySync?.let { sync ->
                     if (!sync.marksDone && msg.timeUtc >= verifiedMarkTime) {
                         sync.markIds.add(msg.id)
+                        if (sync.trackDone) _transfer.value = TransferProgress(TransferStage.MARKS, sync.markIds.size.toLong())
                         sync.marksThrough = maxOf(sync.marksThrough, msg.timeUtc)
                         sync.activityAt = elapsedMs()
                     }
@@ -1154,6 +1237,8 @@ class ProtocolDeviceRepository(
                 historySync?.let { sync ->
                     if (!sync.trackDone && msg.timeUtc >= sync.since) {
                         sync.pointsReceived++
+                        if (sync.pointsReceived == 1L || sync.pointsReceived % 8 == 0L)
+                            _transfer.value = TransferProgress(TransferStage.TRACK, sync.pointsReceived)
                         sync.through = maxOf(sync.through, msg.timeUtc)
                         sync.activityAt = elapsedMs()
                     }
@@ -1177,7 +1262,12 @@ class ProtocolDeviceRepository(
                 }
             }
             is LogMsg -> {
-                logTransfer?.receive(msg.seq, elapsedMs())
+                logTransfer?.let {
+                    it.receive(msg.seq, elapsedMs())
+                    // Avoid flashing a progress indicator for routine 3–4 row polls.
+                    if (!stats.value.syncing && ++logRows % 8 == 0L)
+                        _transfer.value = TransferProgress(TransferStage.LOG, logRows)
+                }
                 if (store != null) synchronized(pendingPoints) {
                     pendingLogs += GadgetLogRow(
                         transport.key, msg.seq, msg.timeUtc * 1000, msg.uptimeSec, msg.level, msg.timeOk, msg.module, msg.text,
@@ -1241,13 +1331,13 @@ class ProtocolDeviceRepository(
             if (key != transport.key || epoch != connectionEpoch) return
             send(Cmd.SetDebug(debugLog))
             if (hike != null) startHistorySync(hike)
-            else send(Cmd.Session(live = liveWanted))
+            else sendSession()
         }
-        // Журнал гаджета — при каждом INFO (раз в 30 с): только новые строки
-        if (!stats.value.syncing) requestLog()
         info.value = buildInfo(m, status.value)
         if (epoch == connectionEpoch && current.state.value == LinkState.CONNECTED) _firmwareConfirmed.value = true
-        if ((firstInfo || newHike) && m.hikeStartUtc == null) syncArchive()
+        if (firstInfo || newHike) {
+            if (m.hikeStartUtc == null) syncArchive()
+        } else requestLog()
     }
 
     private fun onStatus(m: StatusMsg) {

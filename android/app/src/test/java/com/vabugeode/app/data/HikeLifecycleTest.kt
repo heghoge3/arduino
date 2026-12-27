@@ -34,19 +34,22 @@ class HikeLifecycleTest {
         var alertMask=0
         var alertAcks=0
         var trackRequests=0
+        var holdLog=false
+        var patch=21
+        val commands = mutableListOf<Cmd>()
         var endedAt=200L
         override fun connect() { state.value=LinkState.CONNECTED }
         override fun disconnect() { state.value=LinkState.DISCONNECTED }
         suspend fun emit(m: DeviceMsg) { incoming.emit(Packet(Channel.EVENT,Codec.encode(m))) }
         suspend fun snapshot() {
-            emit(InfoMsg(0,1,21,1,10,100,90,0,life.hike,emptyList()))
+            emit(InfoMsg(0,1,patch,1,10,100,90,0,life.hike,emptyList()))
             emit(life.copy(result=255))
             val hex=Regex("\"status\": \"([0-9a-f]+)\"").find(File("../../docs/protocol_vectors.json").readText())!!.groupValues[1]
             val status=Codec.decodeMsg(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()) as StatusMsg
             emit(status.copy(alerts=alertMask,flags=if(life.phase==1) Proto.F_RECORDING else 0))
         }
         override suspend fun send(data: ByteArray): Boolean {
-            when (val c=Codec.decodeCmd(data)) {
+            when (val c=Codec.decodeCmd(data).also(commands::add)) {
                 is Cmd.AckAlert -> alertAcks++
                 Cmd.GetInfo -> snapshot()
                 is Cmd.SyncTrack -> {
@@ -54,7 +57,7 @@ class HikeLifecycleTest {
                     emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK,0))
                 }
                 is Cmd.SyncMarks -> emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS,0))
-                is Cmd.SyncLog -> emit(SyncDoneMsg(Proto.CMD_SYNC_LOG,0))
+                is Cmd.SyncLog -> if (!holdLog) emit(SyncDoneMsg(Proto.CMD_SYNC_LOG,0))
                 is Cmd.HikeAction -> {
                     actions++
                     val ok=!failSave && c.expectedHike==life.hike && c.revision==life.revision
@@ -70,6 +73,34 @@ class HikeLifecycleTest {
             }
             return true
         }
+    }
+
+    @Test fun finishDuringLogKeepsOneFinishAndChecksTheTail() = runTest {
+        val device = Gadget().apply { patch = 51; holdLog = true }
+        val repo = ProtocolDeviceRepository(backgroundScope, device, emptyList(),
+            elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repo.connect()
+        runCurrent()
+        val commands = device.commands
+        val status = commands.indexOfFirst { it is Cmd.Session && it.statusOnly && !it.live }
+        val track = commands.indexOfFirst { it is Cmd.SyncTrack }
+        val live = commands.indexOfFirst { it is Cmd.Session && it.live }
+        val log = commands.indexOfFirst { it is Cmd.SyncLog }
+        assertTrue(status >= 0 && status < track && track < live && live < log)
+        for (i in 1L..8L) device.emit(LogMsg(i, 1000, 1, 0, true, 1, "test"))
+        runCurrent()
+        assertEquals(TransferStage.LOG, repo.transfer.value?.stage)
+        assertTrue(repo.changeHike(HikeStateMsg.FINISH))
+        runCurrent()
+        assertEquals(1, device.actions)
+        assertEquals(2, device.trackRequests)
+        assertEquals(HikeStateMsg.ENDED, repo.lifecycle.value?.phase)
+        device.emit(SyncDoneMsg(Proto.CMD_SYNC_LOG, 8))
+        runCurrent()
+        assertFalse(repo.stats.value.syncing)
+        assertNull(repo.transfer.value)
+        assertEquals(1, commands.filterIsInstance<Cmd.SyncLog>().size)
     }
 
     @Test fun receivingStatusNeverAcknowledgesDeviceAlerts() = runTest {

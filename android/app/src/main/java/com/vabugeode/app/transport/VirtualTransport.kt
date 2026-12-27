@@ -40,6 +40,7 @@ class VirtualTransport(
     private var session: Job? = null
     /** Живой сеанс: STATUS и SATS шлются только после SESSION live — как в прошивке. */
     private var live = false
+    private var statusOnly = false
     private var seq = 0
     private var sentPoints = 0
     private var sentMarks = 0
@@ -66,12 +67,13 @@ class VirtualTransport(
             sentPoints = device.pointCount
             sentMarks = device.markCount
             live = false
+            statusOnly = false
             state.value = LinkState.CONNECTED
             var tick = 0
             while (isActive) {
-                if (live) {
+                if (live || statusOnly) {
                     emit(Channel.STATUS, device.statusMsg(seq++))
-                    if (tick % 5 == 0) emit(Channel.STATUS, device.satsMsg())
+                    if (live && tick % 5 == 0) emit(Channel.STATUS, device.satsMsg())
                 }
                 pushNew()
                 tick++
@@ -148,11 +150,14 @@ class VirtualTransport(
             }
             is Cmd.SyncLog -> {
                 val from = device.firstLogAfter(cmd.sinceSeq)
-                val to = device.logCount
+                val to = cmd.limit?.let { minOf(device.logCount, from + it) } ?: device.logCount
                 for (i in from until to) emit(Channel.EVENT, device.logMsg(i))
                 emit(Channel.EVENT, SyncDoneMsg(Proto.CMD_SYNC_LOG, (to - from).toLong()))
             }
-            is Cmd.Session -> live = cmd.live
+            is Cmd.Session -> {
+                live = cmd.live
+                statusOnly = cmd.statusOnly
+            }
             Cmd.Bye -> disconnect()
             else -> pushNew() // метка по команде появится сразу
         }

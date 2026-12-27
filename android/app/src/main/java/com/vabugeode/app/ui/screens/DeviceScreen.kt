@@ -60,6 +60,7 @@ import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.data.Source
+import com.vabugeode.app.data.TransferStage
 import com.vabugeode.app.ui.components.PermissionWarning
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.SnrBars
@@ -108,6 +109,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val source by vm.link.source.collectAsStateWithLifecycle()
         LinkPanel(vm, showIndicators = true)
+        TransferPanel(vm)
         if (source == Source.GADGET) PermissionWarning()
         val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
         val showResult = !archive.complete || (st?.sdOk == true && issues.none { it.key == "sd" })
@@ -117,7 +119,8 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
                 if (showResult && archive.message.isNotBlank() && (!archive.active || archive.message != "Синхронизация походов")) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (archive.complete) Icon(Icons.Filled.CheckCircle, null, tint = Palette.Good, modifier = Modifier.size(18.dp))
-                        Text(archive.message, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                        Text(if (archive.complete) "Походы синхронизированы" else archive.message,
+                            style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
                     }
                 }
                 if (archive.active && archive.total > 0) {
@@ -293,6 +296,26 @@ private fun GadgetIssuesPanel(issues: List<GadgetIssue>) {
     }
 }
 
+@Composable
+private fun TransferPanel(vm: AppViewModel) {
+    val progress by vm.repo.transfer.collectAsStateWithLifecycle()
+    val current = progress ?: return
+    val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
+    if (archive.active && current.stage == TransferStage.LOG) return
+    Panel(fill = Palette.Surface) {
+        val label = when (current.stage) {
+            TransferStage.TRACK -> "Получаем трек" to "Получено точек"
+            TransferStage.MARKS -> "Получаем метки" to "Получено меток"
+            TransferStage.LOG -> "Журнал прибора" to "Получено записей"
+        }
+        SectionLabel(label.first)
+        KeyValue(label.second, current.received.toString())
+        if (current.stage == TransferStage.LOG) {
+            Text("Диагностика загружается в фоне.", color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+}
+
 private enum class DevicePage { OVERVIEW, DIAGNOSTICS, LOG }
 
 @Composable
@@ -322,7 +345,10 @@ private fun DeviceDiagnostics(
         }
         LogEntryPanel(vm, onLog)
         if (info != null && status != null) DeviceDetails(info, status)
+        TransferPanel(vm)
         Panel(title = "Обмен с устройством") {
+            Text("Счётчик включает текущие показания и растёт, пока есть связь.",
+                color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
             KeyValue("Принято пакетов", "${stats.packetsIn} | ${Fmt.num(stats.bytesIn / 1024.0)} КБ")
             KeyValue("Отправлено команд", "${stats.packetsOut}")
             KeyValue("Потеряно STATUS", "${stats.lostStatus}", if (stats.lostStatus > 0) Palette.Warn else Palette.Text)

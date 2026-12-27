@@ -30,7 +30,13 @@ class LogSyncTest {
     }
     @After fun close() = db.close()
 
-    private class Device(override val key: String) : Transport {
+    private class Device(override val key: String, val patch: Int = 21) : Transport {
+        val pages = mutableListOf<Cmd.SyncLog>()
+        var listing: ArchiveWire.Request? = null
+        suspend fun completeArchive() {
+            val request = checkNotNull(listing)
+            incoming.emit(Packet(Channel.EVENT, ArchiveWire.entry(request.token, 0, 0)))
+        }
         override val deviceName = "test"
         override val state = MutableStateFlow(LinkState.DISCONNECTED)
         override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 600)
@@ -38,13 +44,17 @@ class LogSyncTest {
         override fun connect() { state.value = LinkState.CONNECTED }
         override fun disconnect() { state.value = LinkState.DISCONNECTED }
         suspend fun emit(msg: DeviceMsg) = incoming.emit(Packet(Channel.EVENT, Codec.encode(msg)))
-        suspend fun info() = emit(InfoMsg(0, 1, 21, 1, 10, 100, 90, 0, null, emptyList()))
+        suspend fun info() = emit(InfoMsg(0, 1, patch, 1, 10, 100, 90, 0, null, emptyList()))
         suspend fun row(seq: Long) = emit(LogMsg(seq, 1000, 1, 0, true, 1, "test"))
         suspend fun done(n: Long) = emit(SyncDoneMsg(Proto.CMD_SYNC_LOG, n))
         override suspend fun send(data: ByteArray): Boolean {
+            ArchiveWire.parseRequest(data)?.let { listing = it; return true }
             when (val cmd = Codec.decodeCmd(data)) {
                 Cmd.GetInfo -> info()
-                is Cmd.SyncLog -> requests += cmd.sinceSeq
+                is Cmd.SyncLog -> {
+                    pages += cmd
+                    requests += cmd.sinceSeq
+                }
                 else -> Unit
             }
             return true
@@ -59,6 +69,84 @@ class LogSyncTest {
         repo.connect()
         runCurrent()
         return device
+    }
+
+    @Test fun decemberLogDoesNotReplay6560RowsForMissingSixOnOldFirmware() = runTest {
+        dao.saveLogThrough(LogSyncRow("a", 5))
+        val device = Device("a", 48)
+        val repo = ProtocolDeviceRepository(backgroundScope, device, emptyList(), dao,
+            elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repo.connect()
+        runCurrent()
+        assertTrue(device.requests.isEmpty())
+        device.completeArchive()
+        runCurrent()
+        assertEquals(listOf(Cmd.SyncLog(5)), device.pages)
+        for (seq in 7L..6566L) device.row(seq)
+        device.done(6560)
+        runCurrent()
+        assertEquals(listOf(5L), device.requests)
+        assertEquals(6566L, dao.logThrough("a"))
+        assertEquals(6560, dao.gadgetLogSize())
+        assertNull(repo.transfer.value)
+        device.info()
+        runCurrent()
+        assertEquals(listOf(5L, 6566L), device.requests)
+    }
+
+    @Test fun pagedLogWaitsForArchiveRechecksOnlyOnePageAndResumesFromDisk() = runTest {
+        dao.saveLogThrough(LogSyncRow("a", 5))
+        val device = Device("a", 51)
+        val repo = ProtocolDeviceRepository(backgroundScope, device, emptyList(), dao,
+            elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repo.connect()
+        runCurrent()
+        assertTrue(repo.archiveProgress.value.active)
+        device.info()
+        runCurrent()
+        assertTrue(device.requests.isEmpty())
+        device.completeArchive()
+        runCurrent()
+        assertTrue(repo.archiveProgress.value.complete)
+        assertEquals(listOf(Cmd.SyncLog(5, 64)), device.pages)
+        for (seq in 7L..70L) device.row(seq)
+        runCurrent()
+        assertEquals(TransferProgress(TransferStage.LOG, 64), repo.transfer.value)
+        assertFalse(repo.stats.value.syncing)
+        device.done(64)
+        runCurrent()
+        assertEquals(listOf(5L, 5L), device.requests)
+        for (seq in 7L..70L) device.row(seq)
+        device.done(64)
+        runCurrent()
+        assertEquals(70L, dao.logThrough("a"))
+        assertEquals(64, dao.gadgetLogSize())
+        advanceTimeBy(250)
+        runCurrent()
+        assertEquals(Cmd.SyncLog(70, 64), device.pages.last())
+        for (seq in 71L..134L) device.row(seq)
+        device.done(64)
+        runCurrent()
+        device.disconnect()
+        runCurrent()
+        advanceTimeBy(1000)
+        assertEquals(3, device.pages.size)
+        assertNull(repo.transfer.value)
+        assertEquals(134L, dao.logThrough("a"))
+        assertEquals(listOf(134L), start().requests)
+    }
+
+    @Test fun unverifiedLargeLegacyTransferNeverAdvancesOrLoopsOnInfo() = runTest {
+        val device = start()
+        for (seq in 7L..100L) device.row(seq)
+        device.done(95)
+        runCurrent()
+        repeat(3) { device.info() }
+        runCurrent()
+        assertEquals(listOf(0L), device.requests)
+        assertNull(dao.logThrough("a"))
     }
 
     @Test fun missingPacketNeverMovesCursorPastTheGapEvenAfterRestart() = runTest {

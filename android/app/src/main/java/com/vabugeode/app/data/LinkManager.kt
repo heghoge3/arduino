@@ -224,6 +224,12 @@ class LinkManager(
     fun connectNow() {
         if (selectedId.value == null) return
         AppLog.i("LINK", "подключить (кнопка)")
+        // A visible manual action can follow a stale ON_STOP from another activity.
+        // Cancel the old quiet/BYE timers and ask for fresh readings again.
+        if (!foreground) {
+            setForeground(true)
+            return
+        }
         if (!_scanner.value.scanning.value) _scanner.value.start()
         repo.connect()
     }

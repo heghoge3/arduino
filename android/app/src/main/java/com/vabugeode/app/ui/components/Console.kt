@@ -176,7 +176,7 @@ internal fun ConnectionIndicator(text: String, lampColor: Color?, modifier: Modi
                 maxLines = 1, overflow = TextOverflow.Ellipsis,
             )
             if (status != null) {
-                Text(status, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                Text(status, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }
     }

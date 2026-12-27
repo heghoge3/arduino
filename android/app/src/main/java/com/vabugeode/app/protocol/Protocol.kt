@@ -112,6 +112,8 @@ object Proto {
     const val POINT_SIZE = 51
     const val STATUS_ALT_SIZE = STATUS_SIZE + 2
     const val POINT_ALT_SIZE = POINT_SIZE + 9
+    const val MAX_LOG_PAGE = 64
+    const val SESSION_STATUS_ONLY = 4
     const val SESSION_LIVE = 1
     const val SESSION_ALTITUDE = 2
     const val INFO_ALTITUDE_TRACK = 0x80
@@ -298,14 +300,16 @@ sealed interface Cmd {
         data class Entry(val lat: Double, val lon: Double, val radiusM: Int)
     }
     data object GetInfo : Cmd
-    data class Session(val live: Boolean, val includeAltitude: Boolean = false) : Cmd
+    data class Session(val live: Boolean, val includeAltitude: Boolean = false, val statusOnly: Boolean = false) : Cmd
     data object Bye : Cmd
     data class SetGpsMode(val pulse: Boolean, val pulseS: Int) : Cmd
     data class SetRadio(val beaconS: Int) : Cmd
     data class AckAlert(val mask: Int) : Cmd
     data class SyncTrack(val sinceUtc: Long) : Cmd
     data class SyncMarks(val sinceUtc: Long) : Cmd
-    data class SyncLog(val sinceSeq: Long) : Cmd
+    data class SyncLog(val sinceSeq: Long, val limit: Int? = null) : Cmd {
+        init { require(limit == null || limit in 1..Proto.MAX_LOG_PAGE) }
+    }
     data class SetDebug(val on: Boolean) : Cmd
 }
 
@@ -357,7 +361,8 @@ object Codec {
         Cmd.AchievementChime -> packet(Proto.CMD_ACHIEVEMENT, 0) {}
         Cmd.GetInfo -> packet(Proto.CMD_GET_INFO, 0) {}
         is Cmd.Session -> packet(Proto.CMD_SESSION, 1) {
-            u8((if (cmd.live) Proto.SESSION_LIVE else 0) or (if (cmd.includeAltitude) Proto.SESSION_ALTITUDE else 0))
+            u8((if (cmd.live) Proto.SESSION_LIVE else 0) or (if (cmd.includeAltitude) Proto.SESSION_ALTITUDE else 0)
+                or (if (cmd.statusOnly) Proto.SESSION_STATUS_ONLY else 0))
         }
         Cmd.Bye -> packet(Proto.CMD_BYE, 0) {}
         is Cmd.SetGpsMode -> packet(Proto.CMD_SET_GPS_MODE, 3) { u8(if (cmd.pulse) 1 else 0); u16(cmd.pulseS) }
@@ -365,7 +370,10 @@ object Codec {
         is Cmd.AckAlert -> packet(Proto.CMD_ACK_ALERT, 1) { u8(cmd.mask) }
         is Cmd.SyncTrack -> packet(Proto.CMD_SYNC_TRACK, 4) { u32(cmd.sinceUtc) }
         is Cmd.SyncMarks -> packet(Proto.CMD_SYNC_MARKS, 4) { u32(cmd.sinceUtc) }
-        is Cmd.SyncLog -> packet(Proto.CMD_SYNC_LOG, 4) { u32(cmd.sinceSeq) }
+        is Cmd.SyncLog -> packet(Proto.CMD_SYNC_LOG, if (cmd.limit == null) 4 else 5) {
+            u32(cmd.sinceSeq)
+            cmd.limit?.let { u8(it) }
+        }
         is Cmd.SetDebug -> packet(Proto.CMD_SET_DEBUG, 1) { u8(if (cmd.on) 1 else 0) }
     }
 
@@ -417,7 +425,7 @@ object Codec {
             }
             Proto.CMD_GET_INFO -> Cmd.GetInfo
             Proto.CMD_SESSION -> r.u8().let { flags ->
-                Cmd.Session(flags and Proto.SESSION_LIVE != 0, flags and Proto.SESSION_ALTITUDE != 0)
+                Cmd.Session(flags and Proto.SESSION_LIVE != 0, flags and Proto.SESSION_ALTITUDE != 0, flags and Proto.SESSION_STATUS_ONLY != 0)
             }
             Proto.CMD_BYE -> Cmd.Bye
             Proto.CMD_SET_GPS_MODE -> Cmd.SetGpsMode(r.u8() != 0, r.u16())
@@ -425,7 +433,12 @@ object Codec {
             Proto.CMD_ACK_ALERT -> Cmd.AckAlert(r.u8())
             Proto.CMD_SYNC_TRACK -> Cmd.SyncTrack(r.u32())
             Proto.CMD_SYNC_MARKS -> Cmd.SyncMarks(r.u32())
-            Proto.CMD_SYNC_LOG -> Cmd.SyncLog(r.u32())
+            Proto.CMD_SYNC_LOG -> {
+                val since = r.u32()
+                val limit = if (r.buf.hasRemaining()) r.u8() else null
+                if (limit != null && limit !in 1..Proto.MAX_LOG_PAGE) throw ProtocolException("Неверный размер порции журнала")
+                Cmd.SyncLog(since, limit)
+            }
             Proto.CMD_SET_DEBUG -> Cmd.SetDebug(r.u8() != 0)
             else -> throw ProtocolException("Неизвестная команда 0x%02X".format(code))
         }.also { r.expectEnd() }
