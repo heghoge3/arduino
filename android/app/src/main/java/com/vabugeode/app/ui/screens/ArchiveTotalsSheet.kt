@@ -39,6 +39,7 @@ import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
+import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -70,17 +71,23 @@ internal fun ArchiveTotalsButton(
         val periods = remember(rows, demo, zone) { ArchivePeriods(rows, demo, System.currentTimeMillis(), zone) }
         var year by rememberSaveable(demo) { mutableStateOf<Int?>(null) }
         val selected = year?.takeIf { it in periods.years }
-        var expanded by rememberSaveable(demo, selected) { mutableStateOf<String?>(null) }
+        var seasonal by rememberSaveable { mutableStateOf(false) }
+        var metric by rememberSaveable { mutableStateOf(SeasonMetric.DISTANCE) }
+        var expanded by rememberSaveable(demo, selected, seasonal) { mutableStateOf<String?>(null) }
         val months = remember(periods, selected) { periods.byYear(selected) }
         val total = remember(months) { ArchiveTotals(months.values.flatMap { it.hikes }) }
-        val peakKm = months.values.maxOfOrNull { it.km ?: 0.0 } ?: 0.0
+        val groups = remember(months, seasonal) {
+            if (seasonal) archiveSeasons(months)
+            else months.map { (month, stats) -> ArchiveSlice(month.toString(), month.format(monthName), stats) }
+        }
+        val peak = remember(groups, metric) { (if (seasonal) metric else SeasonMetric.DISTANCE).peak(groups) }
         val scroll = rememberLazyListState()
         LaunchedEffect(expanded) {
-            val month = expanded ?: return@LaunchedEffect
+            val group = expanded ?: return@LaunchedEffect
             // Wait for the expanded list to be measured. A new hike may be entirely below the fold.
             withFrameNanos { }
             val layout = scroll.layoutInfo
-            val row = layout.visibleItemsInfo.firstOrNull { it.key == month } ?: return@LaunchedEffect
+            val row = layout.visibleItemsInfo.firstOrNull { it.key == group } ?: return@LaunchedEffect
             val first = layout.visibleItemsInfo.firstOrNull { it.index == row.index + 1 }
             if (first == null || first.offset + first.size > layout.viewportEndOffset) {
                 scroll.animateScrollToItem(row.index)
@@ -128,17 +135,19 @@ internal fun ArchiveTotalsButton(
                     Text("Пропущено за все годы · ${periods.skipped}. Нужны подтверждённый финиш и верные даты.",
                         style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
-                item {
-                    Text("По месяцу старта", Modifier.padding(top = 8.dp).semantics { heading() },
-                        style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                item("period-tabs") { ArchivePeriodTabs(seasonal) { seasonal = it } }
+                if (seasonal) item("season-controls") {
+                    SeasonComparisonControls(
+                        selected ?: periods.years.singleOrNull(), metric,
+                        partial = groups.any { it.stats.measured in 1 until it.stats.hikes.size },
+                    ) { metric = it }
                 }
-                for ((month, stats) in months) {
-                    val id = month.toString()
+                for ((id, label, stats, season) in groups) {
                     val showHikes = expanded == id
                     item(id) {
-                        MonthRow(month.format(monthName), stats, peakKm, showHikes) {
-                            expanded = if (showHikes) null else id
-                        }
+                        val toggle = { expanded = if (showHikes) null else id }
+                        if (season == null) MonthRow(label, stats, peak, showHikes, toggle)
+                        else SeasonRow(season, stats, metric, peak, showHikes, toggle)
                     }
                     if (showHikes) items(stats.hikes, key = { "trip-${it.device}|${it.hike}" }) { hike ->
                         Row(Modifier.fillMaxWidth().quietClick("Открыть поход") {
@@ -148,7 +157,11 @@ internal fun ArchiveTotalsButton(
                             verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text(title(hike), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
-                                Text("${Fmt.dayMonth(hike.startMs)} · ${distanceLabel(hike.archiveDistance())}",
+                                val day = Fmt.dayMonth(hike.startMs, zone)
+                                val date = if (seasonal && selected == null && periods.years.size > 1) {
+                                    "$day ${Instant.ofEpochMilli(hike.startMs).atZone(zone).year}"
+                                } else day
+                                Text("$date · ${archiveDistanceLabel(hike.archiveDistance())}",
                                     style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                             }
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.Geo)
@@ -168,7 +181,7 @@ private fun distanceReading(km: Double?) = when {
     else -> Fmt.num(km) to "км"
 }
 
-private fun distanceLabel(km: Double?) =
+internal fun archiveDistanceLabel(km: Double?) =
     distanceReading(km)?.let { (value, unit) -> "$value $unit" } ?: "Дистанция неизвестна"
 
 @Composable
@@ -199,7 +212,7 @@ private fun PeriodSummary(stats: ArchiveTotals) {
                 Column(modifier) {
                     Text("Пройдено", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                     if (distance == null || distance.first.length > 7) {
-                        Text(distanceLabel(stats.km), style = MaterialTheme.typography.bodyMedium, color = Palette.Geo)
+                        Text(archiveDistanceLabel(stats.km), style = MaterialTheme.typography.bodyMedium, color = Palette.Geo)
                     } else {
                         BigValue(distance.first, distance.second, Palette.Geo, if (distance.first.length > 5) 29.sp else 38.sp)
                     }
@@ -230,13 +243,13 @@ private fun PeriodSummary(stats: ArchiveTotals) {
         }
         HorizontalDivider(color = Palette.Outline)
         ArchiveCounters(stats)
-        PartialDistance(stats)
+        ArchivePartialDistance(stats)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ArchiveCounters(stats: ArchiveTotals, includeTime: Boolean = false) {
+internal fun ArchiveCounters(stats: ArchiveTotals, includeTime: Boolean = false) {
     FlowRow(
         Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -255,7 +268,7 @@ private fun ArchiveCounters(stats: ArchiveTotals, includeTime: Boolean = false) 
 }
 
 @Composable
-private fun PartialDistance(stats: ArchiveTotals) {
+internal fun ArchivePartialDistance(stats: ArchiveTotals) {
     if (stats.measured in 1 until stats.hikes.size) {
         Text("Дистанция по данным ${stats.measured} из ${stats.hikes.size} походов",
             style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -276,7 +289,7 @@ private fun MonthRow(label: String, stats: ArchiveTotals, peakKm: Double, expand
             FlowRow(Modifier.weight(1f).padding(end = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(label, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                Text(distanceLabel(stats.km), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
+                Text(archiveDistanceLabel(stats.km), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
             }
             Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
                 null, Modifier.size(18.dp), tint = Palette.Geo)
@@ -285,6 +298,6 @@ private fun MonthRow(label: String, stats: ArchiveTotals, peakKm: Double, expand
             Meter((stats.km / peakKm).toFloat(), Palette.Geo, height = 6.dp)
         }
         ArchiveCounters(stats, includeTime = true)
-        PartialDistance(stats)
+        ArchivePartialDistance(stats)
     }
 }
