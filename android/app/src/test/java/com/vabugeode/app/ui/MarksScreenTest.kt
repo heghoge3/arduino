@@ -1,5 +1,7 @@
 package com.vabugeode.app.ui
 
+import android.content.ClipDescription
+import android.content.ClipboardManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import androidx.activity.ComponentActivity
@@ -159,5 +161,45 @@ class MarksScreenTest {
         compose.onNodeWithContentDescription("Закрыть метки").assertIsDisplayed().performClick()
         assertTrue(closed)
         assertTrue(sent.isEmpty())
+    }
+
+    @Test fun searchRespectsCaseVariantsIdsAndGpsWithoutDiscardingTheDraft() {
+        show()
+        compose.onNodeWithText("Лагерь").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("Мой черновик")
+        compose.onNodeWithContentDescription("Поиск меток").performClick()
+        compose.onNodeWithTag("marks-submit").assertDoesNotExist()
+        val search = compose.onNode(hasSetTextAction())
+        search.performTextReplacement("РОДНИК")
+        compose.onNodeWithText("Вода · Родник").assertIsDisplayed()
+        compose.onNodeWithText("Старый мост").assertDoesNotExist()
+        search.performTextReplacement("#2")
+        compose.onNodeWithText("Лагерь · У сосен").assertIsDisplayed()
+        compose.onNodeWithText("Только с GPS").performClick()
+        compose.onNodeWithText("НИЧЕГО НЕ НАЙДЕНО").assertIsDisplayed()
+        search.performTextReplacement("нашли")
+        compose.onNodeWithText("Старый мост").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Очистить запрос").performClick()
+        compose.onNodeWithText("Лагерь · У сосен").assertDoesNotExist()
+        shot("search")
+        compose.onNodeWithContentDescription("Завершить поиск").performClick()
+        compose.onNodeWithText("Мой черновик").assertExists()
+        compose.onNodeWithText("Лагерь").assertIsSelected()
+        assertTrue(sent.isEmpty())
+    }
+
+    @Test fun copyOnlyIncludesCoordinatesAndMasksTheSystemPreview() {
+        show(blocker = "Нет связи")
+        compose.onNodeWithContentDescription("Скопировать координаты метки 2").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Скопировать координаты метки 3").performClick()
+        compose.runOnIdle {
+            val clipboard = compose.activity.getSystemService(ClipboardManager::class.java)
+            val clip = requireNotNull(clipboard?.primaryClip)
+            assertEquals(1, clip.itemCount)
+            assertEquals("58.32490, 42.29229", clip.getItemAt(0).text)
+            assertTrue(clip.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+        }
+        assertTrue(sent.isEmpty())
+        assertNull(goal)
     }
 }

@@ -1,10 +1,18 @@
 package com.vabugeode.app.ui.screens
 
+import android.content.ClipData
+import android.content.ClipDescription
+import android.content.ClipboardManager
+import android.os.Build
+import android.os.PersistableBundle
+import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -14,6 +22,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
@@ -53,10 +62,12 @@ private fun ProtocolDeviceRepository.markContext() = MarkContext(
     currentTransport.key, markDestination, markBlocker(), status.value?.markGps(statusFresh.value),
 )
 
-private fun coordinates(lat: Double?, lon: Double?): String? =
-    if (lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0 &&
+private fun hasCoordinates(lat: Double?, lon: Double?): Boolean =
+    lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0 &&
         (lat != 0.0 || lon != 0.0)
-    ) Fmt.coord(lat, lon) else null
+
+private fun coordinates(lat: Double?, lon: Double?): String? =
+    if (lat != null && lon != null && hasCoordinates(lat, lon)) Fmt.coord(lat, lon) else null
 
 internal fun DeviceStatus.markGps(fresh: Boolean): String? {
     if (!fresh || alerts and Proto.AL_SPOOF != 0 || positionSource != PositionSource.GPS || gps.spoof || gps.recovering ||
@@ -132,6 +143,15 @@ internal fun MarksContent(
     var preset by remember { mutableStateOf<MarkPreset?>(null) }
     var note by remember { mutableStateOf("") }
     var waiting by remember { mutableStateOf(false) }
+    var searching by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var locatedOnly by remember { mutableStateOf(false) }
+    val list = rememberLazyListState()
+    val visible = remember(marks, searching, query, locatedOnly) {
+        if (searching) findMarks(marks, query, locatedOnly) else marks
+    }
+    BackHandler(enabled = searching) { searching = false }
+    LaunchedEffect(searching, query, locatedOnly) { list.scrollToItem(0) }
     val focus = LocalFocusManager.current
     LaunchedEffect(delivery, waiting) {
         if (waiting && delivery == MarkDelivery.ACCEPTED) {
@@ -148,10 +168,20 @@ internal fun MarksContent(
         ) {
             Text("Метки · ${marks.size}", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge,
                 color = Palette.Text)
+            if (marks.isNotEmpty() || searching) {
+                IconButton(
+                    enabled = delivery != MarkDelivery.PENDING,
+                    onClick = { focus.clearFocus(); searching = !searching },
+                ) {
+                    if (searching) Icon(Icons.Outlined.SearchOff, "Завершить поиск", tint = Palette.Geo)
+                    else Icon(Icons.Outlined.Search, "Поиск меток", tint = Palette.TextDim)
+                }
+            }
             IconButton(onClick = onClose) { Icon(Icons.Outlined.Close, "Закрыть метки", tint = Palette.TextDim) }
         }
         LazyColumn(
             Modifier.weight(1f, fill = false).fillMaxWidth(),
+            state = list,
             contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         ) {
             if (delivery.message != null && delivery != MarkDelivery.PENDING) {
@@ -162,7 +192,32 @@ internal fun MarksContent(
                         style = MaterialTheme.typography.bodyMedium)
                 }
             }
-            if (blocker != null) {
+            if (searching) {
+                item("search") {
+                    OutlinedTextField(
+                        query, { query = it }, Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Подпись, тип или номер") },
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
+                        trailingIcon = if (query.isBlank()) null else {
+                            { IconButton(onClick = { query = "" }) { Icon(Icons.Outlined.Close, "Очистить запрос") } }
+                        },
+                    )
+                    FilterChip(
+                        selected = locatedOnly, onClick = { locatedOnly = !locatedOnly },
+                        label = { Text("Только с GPS") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Palette.Geo,
+                            selectedLabelColor = Palette.Bg,
+                            selectedLeadingIconColor = Palette.Bg,
+                        ),
+                        leadingIcon = if (!locatedOnly) null else {
+                            { Icon(Icons.Outlined.Check, null, Modifier.size(18.dp)) }
+                        },
+                    )
+                }
+            } else if (blocker != null) {
                 item("blocked") {
                     Text(blocker, Modifier.fillMaxWidth().padding(vertical = 8.dp),
                         style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
@@ -200,13 +255,29 @@ internal fun MarksContent(
                 }
             }
             item("history") {
-                SectionLabel(if (marks.isEmpty()) "Пока нет меток" else "Сначала новые",
-                    Modifier.padding(top = 20.dp, bottom = 6.dp))
+                val heading = when {
+                    marks.isEmpty() -> "Пока нет меток"
+                    visible.isEmpty() -> "Ничего не найдено"
+                    searching -> "Найдено · ${visible.size}"
+                    else -> "Сначала новые"
+                }
+                SectionLabel(heading, Modifier.padding(top = if (searching) 4.dp else 20.dp, bottom = 6.dp))
             }
-            items(marks.asReversed(), key = { it.id }) { mark ->
+            items(visible.asReversed(), key = { it.id }) { mark ->
                 MarkLine(mark, start, onUseAsGoal = onUseAsGoal)
             }
         }
+    }
+}
+
+private fun findMarks(marks: List<Mark>, query: String, locatedOnly: Boolean): List<Mark> {
+    val term = query.trim()
+    if (term.isEmpty() && !locatedOnly) return marks
+    val id = term.removePrefix("#").toIntOrNull()
+    return marks.filter {
+        (!locatedOnly || hasCoordinates(it.lat, it.lon)) &&
+            (term.isEmpty() || id == it.id || it.text.contains(term, ignoreCase = true) ||
+                it.type.title.contains(term, ignoreCase = true))
     }
 }
 
@@ -314,9 +385,8 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
             Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
         }
         if (gps != null) {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(gps, Modifier.align(Alignment.CenterVertically),
-                    style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                CopyCoordinates(gps, m.id)
                 if (onUseAsGoal != null) {
                     TextButton(onClick = { onUseAsGoal(m) }) {
                         Icon(Icons.Outlined.Flag, null, Modifier.size(18.dp))
@@ -330,4 +400,34 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
         }
     }
     HorizontalDivider(color = Palette.Outline)
+}
+
+@Composable
+private fun CopyCoordinates(gps: String, id: Int) {
+    val context = LocalContext.current
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(gps, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
+            color = Palette.TextDim)
+        IconButton(onClick = {
+            val clip = ClipData.newPlainText("Координаты", gps)
+            clip.description.extras = PersistableBundle().apply {
+                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+            }
+            val clipboard = context.getSystemService(ClipboardManager::class.java)
+            val success = try {
+                clipboard?.setPrimaryClip(clip)
+                clipboard != null
+            } catch (_: SecurityException) {
+                false
+            }
+            // Android 13+ provides its own redacted clipboard confirmation.
+            if (!success || Build.VERSION.SDK_INT < 33) {
+                val text = if (success) "Координаты скопированы" else "Не удалось скопировать координаты"
+                Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
+            }
+        }) {
+            Icon(Icons.Outlined.ContentCopy, "Скопировать координаты метки $id",
+                Modifier.size(18.dp), tint = Palette.Geo)
+        }
+    }
 }
