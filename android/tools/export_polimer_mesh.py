@@ -1,129 +1,145 @@
 #!/usr/bin/env python3
-"""Build the Android presentation mesh from the Polimer V2 STEP and CadQuery source."""
+"""Build the Android presentation mesh from the B8b/J1 print plate and K1 assembly.
+
+Usage: export_polimer_mesh.py Polimer-B8b-J1-A1mini-PETG.3mf Polimer-K1.step model.plm
+The print coordinates are not assembly coordinates. Use the base centre as the
+origin, +Y towards GPS, +Z towards the LCD, and 74 mm per PLM1 unit.
+"""
 import argparse
 import gzip
-from pathlib import Path
-import runpy
+import hashlib
+import re
 import struct
+import zipfile
+from pathlib import Path
 
 import cadquery as cq
 import numpy as np
+from vtkmodules.util.numpy_support import numpy_to_vtk, numpy_to_vtkIdTypeArray, vtk_to_numpy
+from vtkmodules.vtkCommonCore import vtkPoints
+from vtkmodules.vtkCommonDataModel import vtkCellArray, vtkPolyData
+from vtkmodules.vtkFiltersCore import vtkPolyDataNormals, vtkQuadricDecimation
 
-
-# Display materials in sRGB, followed by roughness and metallic strength.
+# Indexed batches. In PolimerRenderer, 2 is the LCD and 5 is the moving slide.
+SHELL, INK, LCD, RINGS, FACES, SLIDE, LED, STEEL, DARK = range(9)
 MATERIALS = (
-    (("base", "lid", "sensor_cap"), (.94, .36, .12, .48, 0)),
-    (("lcd_bezel", "m2", "m3", "base_marks", "lid_mark"), (.15, .16, .17, .50, .26)),
-    (("lcd_glass",), (.16, .20, .22, .29, .12)),
-    (("button_rings",), (.55, .57, .60, .31, .75)),
-    (("button_faces",), (.42, .44, .47, .39, .68)),
-    (("slider", "usb_cover"), (.11, .13, .15, .52, .03)),
-    (("led",), (.54, .71, .12, .38, 0)),
+    (.94, .36, .12, .48, 0), (.15, .16, .17, .50, .26),
+    (.16, .20, .22, .29, .12), (.55, .57, .60, .31, .75),
+    (.42, .44, .47, .39, .68), (.30, .32, .35, .50, .08),
+    (.54, .71, .12, .38, 0), (.47, .50, .56, .42, .61),
+    (.065, .085, .11, .65, .02),
 )
 
 
-def triangles_with_normals(shape):
-    points, faces = shape.tessellate(.12, .16)
-    vertices = np.asarray([point.toTuple() for point in points], dtype=np.float64)
-    indices = np.asarray(faces, dtype=np.intp)
-    a, b, c = vertices[indices].transpose(1, 0, 2)
-    normals = np.cross(b - a, c - a)
-    lengths = np.linalg.norm(normals, axis=1)
-    valid = lengths > 1e-10
-    indices, normals = indices[valid], normals[valid]
-    normals /= lengths[valid, None]
-    smooth = np.zeros_like(vertices)
-    for corner in range(3):
-        np.add.at(smooth, indices[:, corner], normals)
-    lengths = np.linalg.norm(smooth, axis=1)
-    smooth /= np.maximum(lengths[:, None], 1e-10)
-    return vertices[indices].reshape(-1, 3), smooth[indices].reshape(-1, 3)
+def simplify(vertices, faces, limit):
+    mesh = vtkPolyData()
+    points = vtkPoints()
+    points.SetData(numpy_to_vtk(vertices, deep=True))
+    mesh.SetPoints(points)
+    cells = vtkCellArray()
+    indices = np.ascontiguousarray(faces.reshape(-1), dtype=np.int64)
+    cells.SetData(3, numpy_to_vtkIdTypeArray(indices, deep=True))
+    mesh.SetPolys(cells)
+    if len(faces) > limit:
+        reducer = vtkQuadricDecimation()
+        reducer.SetTargetReduction(1 - limit / len(faces))
+        reducer.SetInputData(mesh)
+        reducer.Update()
+        mesh = reducer.GetOutput()
+    normals = vtkPolyDataNormals()
+    normals.SetInputData(mesh)
+    normals.SetFeatureAngle(42)
+    normals.Update()
+    surface = normals.GetOutput()
+    positions = vtk_to_numpy(surface.GetPoints().GetData())
+    directions = vtk_to_numpy(surface.GetPointData().GetNormals())
+    ids = vtk_to_numpy(surface.GetPolys().GetConnectivityArray())
+    return np.column_stack((positions / 74, directions))[ids].astype("<f4")
 
 
-def side_inserts():
-    """Fill the dust-cover recess around the smaller open socket and back the switch."""
-    # The front of the insert is flush with the right side, below the indicator.
-    frame = np.array([[.5029, y, z, 1, 0, 0] for y, z in
-                      [(.383, -.08), (.606, -.08), (.606, .05), (.383, .05)]], dtype="<f4")
-    return np.concatenate((frame[[0, 1, 2, 0, 2, 3]], slider_backing()))
+def plate_mesh(plate, number):
+    # The source is pinned below. Only read geometry, never slicer settings or G-code.
+    raw = plate.read(f"3D/Objects/object_{number}.model")
+    vertices = re.findall(rb'<vertex x="([^"]+)" y="([^"]+)" z="([^"]+)"', raw)
+    triangles = re.findall(rb'<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"', raw)
+    return np.asarray(vertices, float), np.asarray(triangles, np.int64)
 
 
-def slider_backing():
-    """Dark recessed backing behind the moving switch, inside the existing slot."""
-    corners = np.array([[.483, y, z, 1, 0, 0] for y, z in
-                        [(-.315, .11), (-.165, .11), (-.165, .189), (-.315, .189)]], dtype="<f4")
-    return corners[[0, 1, 2, 0, 2, 3]]
+def build(plate, clip):
+    batches = [[] for _ in MATERIALS]
 
+    def part(material, shape, limit=4000):
+        points, triangles = shape.tessellate(.09, .22)
+        batches[material].append(simplify(np.array([p.toTuple() for p in points]), np.asarray(triangles), limit))
 
-def usb_socket():
-    """Open USB-C shell, recessed back and centre tongue in normalized PLM1 coordinates."""
-    triangles = []
+    def disc(material, pos, direction, radius, height, bevel):
+        cylinder = cq.Solid.makeCylinder(radius, height, pos, direction)
+        part(material, cq.Workplane(obj=cylinder).edges("%Circle").fillet(bevel).val(), 550)
 
-    def ring(x, half_length, radius):
-        angles = np.linspace(-np.pi / 2, np.pi / 2, 17)
-        y = half_length - radius + radius * np.cos(angles)
-        z = radius * np.sin(angles)
-        return np.column_stack((np.full(34, x), .485 + np.r_[y, -y], -.015 + np.r_[z, -z]))
+    base, faces = plate_mesh(plate, 1)
+    batches[SHELL].append(simplify(base, faces, 32500))
+    lid, faces = plate_mesh(plate, 2)
+    # J1 is printed face down. Align the four lid screws at X=±23.5, Y=-2.6±53.5.
+    lid = lid * [-1, 1, -1] + [0, -2.6, 17.7]
+    inset = np.all(np.isclose(lid[faces, 2], 20.9), axis=1)
+    batches[SHELL].append(simplify(lid, faces[~inset], 7500))
+    batches[INK].append(simplify(lid, faces[inset], 1500))
 
-    def join(a, b):
-        for i in range(len(a)):
-            triangles.extend(((a[i-1], a[i], b[i]), (a[i-1], b[i], b[i-1])))
+    # Ribbed 6.2 slide on the lower end. Its 3.2 mm travel is animated in model.vert.
+    slide, faces = plate_mesh(plate, 5)
+    slide = slide[:, [1, 0, 2]] * [-1, 1, 1] + [0, -56.62, 8.1]
+    batches[SLIDE].append(simplify(slide, faces, 1100))
 
-    def close(edge):
-        centre = edge.mean(axis=0)
-        for i in range(len(edge)):
-            triangles.append((edge[i-1], edge[i], centre))
+    # STEP contains the clip and fasteners in closed position. B8b sockets are
+    # at Y=47.8, compared to Y=51.8 on B3. Seat the stand on Z=-21.5.
+    for name in ("stand", "jaw", "axle", "nut", "spring", "bolt0", "bolt1", "insert0", "insert1"):
+        shape = clip.objects["K1-" + name].toCompound().translate((0, -4, -21.5))
+        material = SHELL if name in ("stand", "jaw") else STEEL
+        part(material, shape, 2500 if material == SHELL else 850)
 
-    outer = ring(.508, .087, .039)
-    inner = ring(.508, .078, .030)
-    back = ring(.494, .077, .029)
-    join(ring(.492, .087, .039), outer)
-    join(outer, inner)
-    join(inner, back)
-    close(back)
-    tongue = ring(.503, .056, .008)
-    join(ring(.494, .056, .008), tongue)
-    close(tongue)
-    positions = np.asarray(triangles)
-    a, b, c = positions.transpose(1, 0, 2)
-    normals = np.cross(b - a, c - a)
-    normals /= np.linalg.norm(normals, axis=1)[:, None]
-    return np.column_stack((positions.reshape(-1, 3), normals.repeat(3, axis=0))).astype("<f4")
+    # Non-printed hardware for the presentation only. The glass sits behind
+    # the 50.4 x 26.6 opening. Only the outer surfaces are visible.
+    def box(material, pos, size, radius, axis):
+        shape = cq.Workplane("XY").box(*size).edges("|" + axis).fillet(radius)
+        part(material, shape.val().translate(pos))
+
+    box(DARK, (0, 25.75, 18.6), (54, 29, 1.2), .9, "Z")
+    box(LCD, (0, 25.75, 19.35), (49, 25, .3), .7, "Z")
+    for x in (-23.5, 23.5):
+        for y in (-56.1, 50.9):
+            disc(INK, (x, y, 20.35), (0, 0, 1), 2.19, 1.05, .26)
+    for x in (-9.5, 9.5):
+        disc(STEEL, (x, -57.52, 8.1), (0, -1, 0), 2.13, 1.84, .25)
+    for y in (35.65, 15.9):
+        disc(RINGS, (-36.6, y, 3.7), (-1, 0, 0), 9, 2.4, .44)
+        disc(FACES, (-38.9, y, 3.7), (-1, 0, 0), 5.85, .72, .24)
+    box(DARK, (35.1, 38.38, .95), (3.15, 13.95, 7.77), 1.5, "X")
+    box(STEEL, (36.65, 38.38, .95), (.6, 10.1, 4.2), 1.97, "X")
+    box(DARK, (36.91, 38.38, .95), (.2, 9.2, 3.38), 1.58, "X")
+    box(INK, (37.01, 38.38, .95), (.18, 6.5, .82), .37, "X")
+    disc(LED, (36.5, 38.38, 9.15), (1, 0, 0), 1.68, 1.04, .4)
+    disc(DARK, (35.4, 15.88, .95), (1, 0, 0), 1.87, .7, .19)
+    return batches
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("step", type=Path)
-    parser.add_argument("cadquery_source", type=Path, help="Local, trusted polimer_v2.py")
+    parser.add_argument("plate", type=Path)
+    parser.add_argument("clip", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    assembly = cq.Assembly.importStep(str(args.step))
-    shell = {name: assembly.objects[part].obj for name, part in
-             (("base", "Base"), ("lid", "Front_lid"), ("sensor_cap", "BME280_bay_cover"))}
-    cad = runpy.run_path(str(args.cadquery_source))
-    parts = cad["preview_parts"](**shell)
-    batches = []
-    for names, material in MATERIALS:
-        meshes = [triangles_with_normals(parts[name]) for name in names]
-        positions, normals = (np.concatenate(arrays) for arrays in zip(*meshes))
-        batches.append((material, positions, normals))
-
-    positions = np.concatenate([positions for _, positions, _ in batches])
-    center = (positions.min(axis=0) + positions.max(axis=0)) / 2
-    radius = np.linalg.norm(positions - center, axis=1).max()
-    args.output.parent.mkdir(parents=True, exist_ok=True)
+    digest = hashlib.sha256(args.plate.read_bytes()).hexdigest()
+    if digest != "3d1e44ccd666e65c6cac3c805c1003c504c9576105617d39f73787aaee64a346":
+        parser.error("Expected the B8b/J1 3MF plate. Recheck part order and anchors before using another revision.")
+    with zipfile.ZipFile(args.plate) as plate:
+        batches = build(plate, cq.Assembly.importStep(str(args.clip)))
     with args.output.open("wb") as file, gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as out:
         out.write(struct.pack("<4sI", b"PLM1", len(batches)))
-        for material, positions, normals in batches:
-            vertices = np.concatenate(((positions - center) / radius, normals), axis=1)
-            if "base" in names:
-                vertices = np.concatenate((vertices, side_inserts()))
-            if "usb_cover" in names:
-                # The STEP preview includes a closed dust cover above the cutout.
-                vertices = np.concatenate((vertices[vertices[:, 1] < 0], usb_socket()))
+        for material, parts in zip(MATERIALS, batches):
+            vertices = np.concatenate(parts)
+            assert len(vertices) % 3 == 0 and np.isfinite(vertices).all()
             out.write(struct.pack("<5fI", *material, len(vertices)))
-            out.write(vertices.astype("<f4").tobytes())
-    print(f"Exported {len(batches)} materials")
+            out.write(vertices.tobytes())
 
 
 if __name__ == "__main__":

@@ -582,7 +582,7 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
-    fun firstConnectionRotatesAndOnlyTheSwitchStartsTheEmulator() {
+    fun firstConnectionRotatesAndOnlyTheDemoActionStartsTheEmulator() {
         val app = RuntimeEnvironment.getApplication()
         GZIPInputStream(app.assets.open("polimer/model.plm")).use { model ->
             val header = ByteArray(4).also { DataInputStream(model).readFully(it) }
@@ -598,17 +598,18 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Настройки").assertDoesNotExist()
         compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
-        compose.onNodeWithTag("power-switch").assertIsDisplayed()
+        compose.onNodeWithTag("power-switch").assertDoesNotExist()
+        compose.onNodeWithTag("enter-demo").assertIsDisplayed()
         compose.onNodeWithText("Посмотреть демо").assertDoesNotExist()
         compose.onNodeWithText("Проведите по модели, чтобы повернуть").assertDoesNotExist()
         capture("first-connection")
         val model = compose.onNodeWithTag("polimer-model")
         compose.onNodeWithText("Подключить устройство").assertDoesNotExist()
-        val resting = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид справа")
+        val resting = SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид снизу")
         model.assert(resting)
         model.performTouchInput {
             down(center)
-            moveTo(Offset(width * .98f, center.y))
+            moveTo(Offset(center.x, center.y - width * .32f))
         }
         model.assert(SemanticsMatcher.expectValue(SemanticsProperties.StateDescription, "Вид спереди"))
         model.performTouchInput { up() }
@@ -617,31 +618,89 @@ class ScreenshotTest {
         model.assert(resting)
         model.performTouchInput { click(Offset(width * .2f, height * .35f)) }
         compose.onNodeWithTag("first-connection").assertIsDisplayed()
-        compose.onNodeWithTag("power-switch").performTouchInput { click() }
-        ShadowLooper.idleMainLooper(2, TimeUnit.SECONDS)
-        org.junit.Assert.assertEquals(com.vabugeode.app.model.LinkState.CONNECTED, vm.repo.link.value)
-        compose.mainClock.advanceTimeBy(4500)
+        model.performTouchInput { click(Offset(width * .48f, height * .64f)) }
+        org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.GADGET, vm.link.source.value)
+        compose.mainClock.autoAdvance = false
+        compose.onNodeWithTag("enter-demo").performClick()
+        compose.mainClock.advanceTimeBy(150)
+        compose.onNodeWithTag("first-connection").assertIsDisplayed()
+        compose.onNodeWithText("Главная").assertDoesNotExist()
+        compose.onNodeWithTag("awakening").assertDoesNotExist()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            vm.repo.statusFresh.value
+        }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithTag("awakening").assertIsDisplayed()
+        compose.onNodeWithText("Главная").assertDoesNotExist()
+        compose.mainClock.advanceTimeBy(3000)
         compose.onNodeWithText("Главная").assertIsSelected()
         org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.EMULATOR, vm.link.source.value)
     }
 
     @Test
-    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
     fun introWaitsForConnectionAndFinishesAfterBoot() {
         compose.mainClock.autoAdvance = false
-        val connected = androidx.compose.runtime.mutableStateOf(false)
+        val ready = androidx.compose.runtime.mutableStateOf(false)
         var finished = false
         compose.setContent {
-            VabuTheme { ConnectionIntro(connected.value, { finished = true }, { connected.value = true }) {} }
+            VabuTheme { ConnectionIntro(false, ready.value, null, { finished = true }, {}, {}) {} }
         }
         compose.mainClock.advanceTimeBy(3000)
-        compose.onNodeWithTag("power-switch").assertIsDisplayed().performClick()
-        compose.mainClock.advanceTimeBy(900)
-        compose.onNodeWithText("Включите ПОЛИМЕР").assertDoesNotExist()
-        compose.onNodeWithTag("power-switch").assertDoesNotExist()
+        compose.onNodeWithTag("awakening").assertDoesNotExist()
+        repeat(6) { i ->
+            compose.onNodeWithTag("guide-next").performClick()
+            compose.mainClock.advanceTimeBy(600)
+            compose.onNodeWithTag("guide-lcd").assertIsDisplayed()
+            if (i == 1) capture("intro-buttons")
+        }
+        compose.onNodeWithText("Ждём подключения").assertIsDisplayed()
+        fun setReady(value: Boolean) {
+            compose.runOnUiThread {
+                ready.value = value
+                androidx.compose.runtime.snapshots.Snapshot.sendApplyNotifications()
+            }
+            compose.mainClock.advanceTimeByFrame()
+            compose.waitForIdle()
+        }
+        setReady(true)
+        compose.mainClock.advanceTimeBy(1100)
+        compose.waitForIdle()
+        capture("intro-awake")
         org.junit.Assert.assertFalse(finished)
-        compose.mainClock.advanceTimeBy(3300)
+        compose.onNodeWithTag("awakening").assertExists()
+        setReady(false)
+        compose.mainClock.advanceTimeBy(3000)
+        compose.onNodeWithTag("awakening").assertDoesNotExist()
+        org.junit.Assert.assertFalse(finished)
+        setReady(true)
+        compose.mainClock.advanceTimeBy(2250)
+        compose.onNodeWithTag("landing-o").assertIsDisplayed()
+        capture("intro-landing")
+        org.junit.Assert.assertFalse(finished)
+        compose.mainClock.advanceTimeBy(500)
         compose.runOnIdle { org.junit.Assert.assertTrue(finished) }
+    }
+
+    @Test
+    fun introHonorsReducedMotionAndShowsGuideOnDetection() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", false).commit()
+        val ready = androidx.compose.runtime.mutableStateOf(false)
+        var finishes = 0
+        compose.setContent {
+            VabuTheme { ConnectionIntro(true, ready.value, null, { finishes++ }, {}, {}) {} }
+        }
+        compose.onNodeWithText("Откройте меню").assertIsDisplayed()
+        compose.onNodeWithTag("guide-lcd").assertIsDisplayed()
+        compose.onNodeWithText("Назад").performClick()
+        compose.onNodeWithTag("enter-demo").assertIsDisplayed()
+        compose.runOnIdle { ready.value = true }
+        compose.waitForIdle()
+        compose.onNodeWithTag("awakening").assertDoesNotExist()
+        org.junit.Assert.assertEquals(1, finishes)
     }
 
     @Test
@@ -731,10 +790,11 @@ class ScreenshotTest {
         compose.onNodeWithText("Цель на приборе").assertIsDisplayed()
         compose.onNodeWithText("Главная").performClick()
         compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithTag("standby-eyes").assertIsDisplayed()
-        compose.onNodeWithTag("logo-eyes").assertDoesNotExist()
+        compose.onNodeWithTag("standby-eyes").assertDoesNotExist()
+        compose.onNodeWithTag("standby-time").assertIsDisplayed()
+        compose.onNodeWithTag("logo-eyes").assertIsDisplayed()
         compose.onNodeWithText("ПРОЙДЕНО").assertDoesNotExist()
-        capture("home-standby-eyes")
+        capture("home-standby-time")
         compose.onNodeWithText("Начать поход").assertIsEnabled().performClick()
         waitForState(HikeStateMsg.ACTIVE)
         compose.onNodeWithTag("standby-eyes").assertDoesNotExist()
@@ -1144,7 +1204,10 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w393dp-h873dp-xhdpi")
     fun homeOpensSensorChartAndKeepsContext() {
-        activeHome()
+        // This checks the cursor against a fixed last sample across tab changes.
+        // At the normal demo speed a new sample can arrive during navigation.
+        val vm = activeHome()
+        compose.runOnIdle { vm.demo.speed.value = 0 }
         compose.onNodeWithTag("home-forecast").performClick()
         compose.mainClock.advanceTimeBy(350)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()

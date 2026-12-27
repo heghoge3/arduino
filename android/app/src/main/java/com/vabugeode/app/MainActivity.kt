@@ -12,7 +12,8 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.currentStateAsState
 import com.vabugeode.app.ui.screens.autoReview
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.graphicsLayer
+import com.vabugeode.app.ui.components.pocketLogoSize
 import com.vabugeode.app.ui.screens.PocketLogo
 import com.vabugeode.app.ui.screens.FinishStage
 import com.vabugeode.app.ui.screens.FirmwareUpdates
@@ -151,8 +152,6 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val tabs = rememberSaveableStateHolder()
     val history = rememberLazyListState()
     var chartRequest by rememberSaveable { mutableIntStateOf(0) }
-    val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
-    val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
     // Keep the scene mounted while the selected transport changes and live data arrives.
@@ -215,15 +214,31 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         }
     }
 
+    var justPaired by remember { mutableStateOf(false) }
     if ((intro || (source == Source.GADGET && selectedId == null)) &&
         !settings && !achievements && tab == Tab.HOME) {
         FirstConnectionScreen(vm, permissions, onArchive = {
             openHikeId = null
             tab = Tab.HIKES
-        }) { intro = false }
+        }) {
+            justPaired = true
+            intro = false
+        }
         return
     }
 
+    // Transport-keyed navigation state must not recreate the connection scene
+    // when the first selection changes from no source to a device or demo.
+    val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
+    val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
+    val motion = finishMotion()
+    val readings = remember { Animatable(if (justPaired && motion) 0f else 1f) }
+    LaunchedEffect(justPaired) {
+        if (justPaired) {
+            readings.animateTo(1f, tween(360))
+            justPaired = false
+        }
+    }
     ExpeditionCues(vm)
     BackHandler(enabled = settings) { settings = false }
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
@@ -232,7 +247,6 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var celebration by remember { mutableStateOf<String?>(null) }
     var stage by remember { mutableStateOf(FinishStage.DONE) }
     val imprintProgress = remember(celebration) { Animatable(0f) }
-    val motion = finishMotion()
     val eyes = companionVisible()
     var batch by remember { mutableStateOf(emptySet<String>()) }
     fun hasImprint(id: String?) = id != null && vm.hikes.value?.any {
@@ -361,14 +375,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "К подключению", tint = Palette.TextDim)
                         }
                     } else Spacer(Modifier.width(8.dp))
-                    val narrow = LocalConfiguration.current.screenWidthDp < 350
-                    val size = with(LocalDensity.current) {
-                        when {
-                            fontScale > 1.3f && (inDetail || narrow) -> 13.dp
-                            fontScale > 1.3f || inDetail || narrow -> 17.dp
-                            else -> 20.dp
-                        }.toSp()
-                    }
+                    val size = pocketLogoSize(inDetail)
                     if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
                     else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, size) }
                 }
@@ -447,14 +454,19 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 when (currentTab) {
                     Tab.HOME -> tabs.SaveableStateProvider("home") {
                         key(source, selectedId, hikeStart) {
-                            HomeScreen(vm, padding, issues, onOpenChart = {
-                                metric = it
-                                chartRequest++
-                                tab = Tab.CHARTS
-                            }, onOpenGadget = {
-                                gadgetRequest++
-                                tab = Tab.DEVICE
-                            })
+                            Box(Modifier.graphicsLayer {
+                                alpha = readings.value
+                                translationY = 10.dp.toPx() * (1f - readings.value)
+                            }) {
+                                HomeScreen(vm, padding, issues, onOpenChart = {
+                                    metric = it
+                                    chartRequest++
+                                    tab = Tab.CHARTS
+                                }, onOpenGadget = {
+                                    gadgetRequest++
+                                    tab = Tab.DEVICE
+                                })
+                            }
                         }
                     }
                     Tab.MAP -> Unit

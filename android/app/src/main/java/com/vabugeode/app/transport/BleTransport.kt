@@ -30,7 +30,7 @@ import java.util.UUID
  * Настоящий гаджет по Bluetooth LE (docs/protocol.md, «GATT» и «Порядок при подключении»).
  * Подключение → MTU 247 → поиск сервиса → подписка на Status и Event → CONNECTED.
  * Сопряжение: команды пишутся только по шифрованной связи; первый раз Android покажет
- * запрос сопряжения — на гаджете перед этим нужно долго нажать B (окно сопряжения).
+ * запрос сопряжения — на приборе сначала откройте окно добавления телефона.
  *
  * На реальном железе не проверено.
  */
@@ -320,7 +320,7 @@ class BleTransport(
         if (st in AUTH_ERRORS) {
             if (started) return false
             // Команды — только по шифрованной связи: ждём, пока Android проведёт сопряжение, и пробуем снова
-            lastError.value = "Подтвердите сопряжение на телефоне (на устройстве — долгое нажатие B)"
+            lastError.value = "Подтвердите запрос сопряжения на телефоне"
             val bonded = withTimeoutOrNull(30_000) {
                 try {
                     while (g === gatt && g.device.bondState != BluetoothDevice.BOND_BONDED) delay(500)

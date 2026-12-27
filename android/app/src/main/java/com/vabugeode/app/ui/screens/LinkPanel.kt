@@ -153,8 +153,8 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
             val candidates = found.values.sortedByDescending { it.seenAtMs }
             if (candidates.none { it.id != selectedId }) {
                 Text(
-                    "Разбудите экран прибора, удерживайте B и выберите «Подключить телефон». " +
-                        "В старых прошивках удержание B сразу открывает подключение.",
+                    "Разбудите экран прибора. С главного экрана нажмите ▲, выберите «Телефон» кнопкой ▼ " +
+                        "и откройте его кнопкой ▲. Нажмите ▼ «Добавить», затем удерживайте ▼ 1,5 с.",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
                 )
             }

@@ -59,6 +59,18 @@ import com.vabugeode.app.R
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
 
+@Composable
+internal fun pocketLogoSize(inDetail: Boolean = false): TextUnit {
+    val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 350
+    return with(LocalDensity.current) {
+        when {
+            fontScale > 1.3f && (inDetail || narrow) -> 13.dp
+            fontScale > 1.3f || inDetail || narrow -> 17.dp
+            else -> 20.dp
+        }.toSp()
+    }
+}
+
 /** Shared ten-unit cap height. The second glyph doubles as the instrument's orange bezel. */
 @Composable
 fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composable (Modifier) -> Unit)? = null) {

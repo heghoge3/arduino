@@ -157,7 +157,6 @@ internal fun HomeScreen(
             }
         }
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
-            standby = vm.takeIf { lifecycle?.phase == HikeStateMsg.IDLE && companionVisible() },
             stopped = stopped, quiet = critical || !live, onOpenChart = charts)
         DeviceReadings(st, live, paused, lifecycle?.phase, charts)
         WeatherPanel(vm)
@@ -216,7 +215,6 @@ private fun HikeDisplay(
     strideMeters: Double,
     forecast: Weather.Forecast?,
     climate: Climate?,
-    standby: AppViewModel?,
     stopped: Long?,
     quiet: Boolean,
     onOpenChart: ((Metric) -> Unit)?,
@@ -228,6 +226,7 @@ private fun HikeDisplay(
         sun?.next(SunSchedule.Kind.SUNSET, now), sun?.next(SunSchedule.Kind.SUNRISE, now),
     ).minByOrNull { it.timeMs }
     val phase = lifecycle?.phase
+    val idle = phase == HikeStateMsg.IDLE
     val hikeStart = startMs?.takeIf { it > 0 && phase != HikeStateMsg.IDLE && phase != HikeStateMsg.ERROR }
     val latestSample = track.lastOrNull { it.tempRaw.isFinite() }?.tsUtcMs
     val elapsedEnd = when (phase) {
@@ -313,9 +312,12 @@ private fun HikeDisplay(
                 },
                 horizontalArrangement = Arrangement.spacedBy(22.dp),
             ) {
-                if (standby != null) {
-                    StandbyEyes(standby, Modifier.weight(1f).height(if (wideReadings) 98.dp else 134.dp)
-                        .align(Alignment.CenterVertically))
+                if (idle) Column(Modifier.weight(1f).testTag("standby-time")) {
+                    HikeDisplayLabel(Icons.Filled.Schedule, "Время", description = "Время на приборе")
+                    HikeDisplayValue(
+                        if (now > 0 && st.timeSynced != false) Fmt.time(now) else "—",
+                        reserve = "00:00", stale = !live, animate = false,
+                    )
                 } else Column(Modifier.weight(1f)) {
                     HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, if (wideReadings) "Путь" else "Пройдено")
                     HikeDisplayValue(
@@ -328,7 +330,7 @@ private fun HikeDisplay(
                         HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
                     }
                 }
-                Column(Modifier.weight(1f).align(if (standby == null) Alignment.Top else Alignment.CenterVertically)) {
+                Column(Modifier.weight(1f)) {
                     val label = when {
                         climate != null -> "Демо"
                         wideReadings -> "Датчик"
@@ -339,7 +341,7 @@ private fun HikeDisplay(
                         temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
                         reserve = "−00,0°", stale = !live, animate = live && !paused && !quiet,
                     )
-                    if (!wideReadings) {
+                    if (!wideReadings && !idle) {
                         Sun()
                         if (showChart) {
                             Spacer(Modifier.height(6.dp))
@@ -348,8 +350,8 @@ private fun HikeDisplay(
                     }
                 }
             }
-            if (wideReadings) {
-                if (standby == null) {
+            if (wideReadings || idle) {
+                if (!idle) {
                     Duration()
                     HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
                 }
