@@ -1,21 +1,28 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -24,7 +31,12 @@ import androidx.compose.ui.unit.sp
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.BigValue
+import com.vabugeode.app.ui.components.ConsoleKey
+import com.vabugeode.app.ui.components.Meter
+import com.vabugeode.app.ui.components.SignalLamp
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.quietClick
+import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
 import java.time.ZoneId
@@ -44,7 +56,12 @@ internal fun ArchiveTotalsButton(
     ModalBottomSheet(
         onDismissRequest = { visible = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = Palette.Bg, contentColor = Palette.Text, sheetMaxWidth = 500.dp,
+        sheetMaxWidth = 460.dp,
+        shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
+        containerColor = lerp(Palette.Surface, Palette.SurfaceHigh, .6f),
+        contentColor = Palette.Text,
+        scrimColor = Color.Black.copy(alpha = .54f),
+        dragHandle = { BottomSheetDefaults.DragHandle(width = 34.dp, height = 3.dp, color = Palette.TextDim) },
     ) {
         val mixed = rows.any { it.demo } && rows.any { !it.demo }
         var showDemo by rememberSaveable { mutableStateOf(false) }
@@ -57,21 +74,41 @@ internal fun ArchiveTotalsButton(
         val months = remember(periods, selected) { periods.byYear(selected) }
         val total = remember(months) { ArchiveTotals(months.values.flatMap { it.hikes }) }
         val peakKm = months.values.maxOfOrNull { it.km ?: 0.0 } ?: 0.0
+        val scroll = rememberLazyListState()
+        LaunchedEffect(expanded) {
+            val month = expanded ?: return@LaunchedEffect
+            // Wait for the expanded list to be measured. A new hike may be entirely below the fold.
+            withFrameNanos { }
+            val layout = scroll.layoutInfo
+            val row = layout.visibleItemsInfo.firstOrNull { it.key == month } ?: return@LaunchedEffect
+            val first = layout.visibleItemsInfo.firstOrNull { it.index == row.index + 1 }
+            if (first == null || first.offset + first.size > layout.viewportEndOffset) {
+                scroll.animateScrollToItem(row.index)
+            }
+        }
         LazyColumn(
-            Modifier.fillMaxWidth().padding(horizontal = 16.dp), contentPadding = PaddingValues(bottom = 16.dp),
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp), state = scroll,
+            contentPadding = PaddingValues(bottom = 16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             item {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Filled.BarChart, null, Modifier.padding(end = 9.dp).size(22.dp), tint = Palette.Geo)
                     Text("Итоги походов", Modifier.weight(1f).semantics { heading() },
-                        style = MaterialTheme.typography.titleLarge, color = Palette.Geo)
+                        style = MaterialTheme.typography.titleLarge, color = Palette.Text)
                     IconButton(onClick = { visible = false }) { Icon(Icons.Filled.Close, "Закрыть итоги") }
                 }
             }
             if (mixed) item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { PeriodChoice("Мои походы", !demo) { showDemo = false } }
-                    item { PeriodChoice("Демо", demo) { showDemo = true } }
+                Row(Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline).padding(3.dp)) {
+                    for (sample in listOf(false, true)) {
+                        val active = demo == sample
+                        ConsoleKey(Palette.Geo, { showDemo = sample }, Modifier.weight(1f), selected = active) {
+                            Text(if (sample) "Демо" else "Мои походы", Modifier.padding(4.dp),
+                                color = if (active) Palette.Geo else Palette.TextDim,
+                                style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
             } else if (demo) item { Text("Демо-походы", color = Palette.Warn) }
             if (periods.years.size > 1) item {
@@ -92,7 +129,7 @@ internal fun ArchiveTotalsButton(
                         style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
                 item {
-                    Text("По месяцу старта", Modifier.semantics { heading() },
+                    Text("По месяцу старта", Modifier.padding(top = 8.dp).semantics { heading() },
                         style = MaterialTheme.typography.titleMedium, color = Palette.Text)
                 }
                 for ((month, stats) in months) {
@@ -136,30 +173,84 @@ private fun distanceLabel(km: Double?) =
 
 @Composable
 private fun PeriodChoice(text: String, selected: Boolean, change: () -> Unit) {
-    FilterChip(
-        selected = selected, onClick = change, label = { Text(text) },
-        colors = FilterChipDefaults.filterChipColors(
-            selectedContainerColor = Palette.Geo, selectedLabelColor = Palette.Bg, labelColor = Palette.TextDim,
-        ),
-    )
+    Row(
+        Modifier.frameAction(Palette.Geo, selected = selected, onClick = change)
+            .heightIn(min = 48.dp).padding(vertical = 5.dp)
+            .readingPanelSurface(if (selected) Palette.Geo else Palette.Outline)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        SignalLamp(Palette.Geo, lit = selected)
+        Text(text, style = MaterialTheme.typography.labelLarge, color = if (selected) Palette.Geo else Palette.TextDim)
+    }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PeriodSummary(stats: ArchiveTotals) {
     Column(
-        Modifier.fillMaxWidth().recessedDisplay().padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+        Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 18.dp, vertical = 17.dp),
+        verticalArrangement = Arrangement.spacedBy(9.dp),
     ) {
         val distance = distanceReading(stats.km)
-        if (distance == null || distance.first.length > 7) {
-            Text(distanceLabel(stats.km), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
-        } else {
-            BigValue(distance.first, distance.second, Palette.Geo, size = 36.sp)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val stacked = maxWidth / LocalDensity.current.fontScale < 254.dp
+            @Composable fun Distance(modifier: Modifier) {
+                Column(modifier) {
+                    Text("Пройдено", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    if (distance == null || distance.first.length > 7) {
+                        Text(distanceLabel(stats.km), style = MaterialTheme.typography.bodyMedium, color = Palette.Geo)
+                    } else {
+                        BigValue(distance.first, distance.second, Palette.Geo, if (distance.first.length > 5) 29.sp else 38.sp)
+                    }
+                }
+            }
+            @Composable fun Elapsed(modifier: Modifier) {
+                Column(modifier) {
+                    Text("С остановками", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    if (stats.elapsedMs < 1_000 || stats.elapsedMs >= 86_400_000L) {
+                        Text(Fmt.activityDuration(stats.elapsedMs), style = MaterialTheme.typography.bodyLarge, color = Palette.Geo)
+                    } else {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for ((value, unit) in Fmt.activityDuration(stats.elapsedMs).split(' ').chunked(2)) {
+                                BigValue(value, unit, Palette.Geo, 38.sp)
+                            }
+                        }
+                    }
+                }
+            }
+            if (stacked) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Distance(Modifier.fillMaxWidth())
+                Elapsed(Modifier.fillMaxWidth())
+            } else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Distance(Modifier.weight(.9f))
+                VerticalDivider(Modifier.height(52.dp), color = Palette.Outline)
+                Elapsed(Modifier.weight(1.1f))
+            }
         }
-        Text("Походов · ${stats.hikes.size}    Меток · ${stats.marks}", style = MaterialTheme.typography.bodyMedium)
-        Text("${Fmt.activityDuration(stats.elapsedMs)} с остановками",
-            style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+        HorizontalDivider(color = Palette.Outline)
+        ArchiveCounters(stats)
         PartialDistance(stats)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ArchiveCounters(stats: ArchiveTotals, includeTime: Boolean = false) {
+    FlowRow(
+        Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        @Composable fun Counter(icon: androidx.compose.ui.graphics.vector.ImageVector, text: String) {
+            Row(Modifier.padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                Icon(icon, null, Modifier.size(14.dp), tint = Palette.TextDim)
+                Text(text, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            }
+        }
+        if (includeTime) Counter(Icons.Filled.Timer, Fmt.activityDuration(stats.elapsedMs))
+        Counter(Icons.Filled.DirectionsWalk, "Походов · ${stats.hikes.size}")
+        Counter(Icons.Filled.Place, "Меток · ${stats.marks}")
     }
 }
 
@@ -171,28 +262,29 @@ private fun PartialDistance(stats: ArchiveTotals) {
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MonthRow(label: String, stats: ArchiveTotals, peakKm: Double, expanded: Boolean, toggle: () -> Unit) {
     Column(
-        Modifier.fillMaxWidth().quietClick(onClick = toggle)
+        Modifier.fillMaxWidth().readingPanelSurface(if (expanded) Palette.Geo else Palette.TextFaint)
+            .frameAction(Palette.Geo, onClick = toggle)
             .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
-            .heightIn(min = 56.dp).padding(vertical = 6.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .heightIn(min = 56.dp).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge, color = Palette.Text)
+            FlowRow(Modifier.weight(1f).padding(end = 10.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(label, Modifier.padding(end = 12.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                Text(distanceLabel(stats.km), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
+            }
             Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                null, tint = Palette.Geo)
+                null, Modifier.size(18.dp), tint = Palette.Geo)
         }
         if (peakKm > 0 && stats.km != null) {
-            Box(Modifier.fillMaxWidth().height(5.dp).background(Palette.Outline)) {
-                Box(Modifier.fillMaxHeight().fillMaxWidth((stats.km / peakKm).toFloat()).background(Palette.Geo))
-            }
+            Meter((stats.km / peakKm).toFloat(), Palette.Geo, height = 6.dp)
         }
-        Text("${distanceLabel(stats.km)} · ${Fmt.activityDuration(stats.elapsedMs)}",
-            style = MaterialTheme.typography.bodyMedium, color = Palette.Geo)
-        Text("Походов · ${stats.hikes.size}    Меток · ${stats.marks}",
-            style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        ArchiveCounters(stats, includeTime = true)
         PartialDistance(stats)
     }
 }

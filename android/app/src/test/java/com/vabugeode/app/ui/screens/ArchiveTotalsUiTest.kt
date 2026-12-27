@@ -18,6 +18,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.GraphicsMode
 
@@ -32,6 +33,17 @@ class ArchiveTotalsUiTest {
         val end = start + 7_200_000L
         return HikeSummary("unit", start / 1000, name, start, end, km, 1.0, 5.0, 2, 0, 100,
             phase = HikeStateMsg.ENDED, completedAtMs = end)
+    }
+
+    private fun capture(name: String) {
+        compose.mainClock.advanceTimeBy(500)
+        val view = checkNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window).decorView
+        val bmp = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(bmp)) }
+        java.io.File("build/screenshots").mkdirs()
+        java.io.File("build/screenshots/$name.png").outputStream().use {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
     }
 
     @Test fun chooseYearAndMonthAndOpenOneTripWithoutMixingDemo() {
@@ -50,6 +62,7 @@ class ArchiveTotalsUiTest {
         }
         compose.onNodeWithContentDescription("Итоги походов").performClick()
         compose.onNodeWithText("21,5").assertIsDisplayed()
+        capture("archive-totals-ui")
         compose.onNodeWithText("Демо").performClick()
         compose.onNodeWithText("август 2023").assertIsDisplayed()
         compose.onNodeWithText("2024").assertDoesNotExist()
@@ -78,9 +91,34 @@ class ArchiveTotalsUiTest {
         compose.onNodeWithContentDescription("Итоги походов").performClick()
         compose.onNodeWithText("Пока нет походов", substring = true).assertIsDisplayed()
         compose.onNodeWithText("Демо").performClick()
-        compose.onNodeWithText("Дистанция неизвестна").assertIsDisplayed()
+        compose.onAllNodesWithText("Дистанция неизвестна").onFirst().assertIsDisplayed()
         compose.onNodeWithText("0 км", substring = true).assertDoesNotExist()
         compose.onNodeWithContentDescription("Закрыть итоги").performClick()
         compose.onNodeWithContentDescription("Закрыть итоги").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun narrowTotalsWithLargeText() {
+        val fontScale = RuntimeEnvironment.getFontScale()
+        RuntimeEnvironment.setFontScale(1.8f)
+        try {
+            val hike = trip("Лесное озеро", "2024-06-11", 17.5)
+            compose.setContent {
+                VabuTheme {
+                    Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                        Box { ArchiveTotalsButton(listOf(hike), { it.name.orEmpty() }) {} }
+                    }
+                }
+            }
+            compose.onNodeWithContentDescription("Итоги походов").performClick()
+            compose.onNodeWithText("17,5").assertIsDisplayed()
+            capture("archive-totals-large-ui")
+            compose.onNodeWithText("июнь 2024").performScrollTo().performClick()
+            compose.onNodeWithText("Лесное озеро").assertIsDisplayed()
+            capture("archive-totals-expanded-ui")
+        } finally {
+            RuntimeEnvironment.setFontScale(fontScale)
+        }
     }
 }
