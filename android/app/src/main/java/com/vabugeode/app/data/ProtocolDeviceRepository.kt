@@ -485,6 +485,18 @@ class ProtocolDeviceRepository(
     // because a live mark in Room does not prove receipt of older marks.
     private var verifiedMarkTime = 0L
 
+    // A Main.immediate collector may run synchronously inside attach() if already connected.
+    // BLE не принимает параллельные записи — команды строго по очереди
+    private val sendLock = Mutex()
+    private val hikeLock = Mutex()
+    private var hikeReply: Triple<Int, Long, CompletableDeferred<Int>>? = null
+    val hikeBusy = MutableStateFlow(false)
+
+    private val _markDelivery = MutableStateFlow(MarkDelivery.IDLE)
+    internal val markDelivery: StateFlow<MarkDelivery> = _markDelivery
+    private var markJob: Job? = null
+    private var markReply: CompletableDeferred<Int?>? = null
+
     init {
         attach(initialTransport)
         scope.launch {
@@ -820,12 +832,6 @@ class ProtocolDeviceRepository(
 
     // ---- Команды ----
 
-    // BLE не принимает параллельные записи — команды строго по очереди
-    private val sendLock = Mutex()
-    private val hikeLock = Mutex()
-    private var hikeReply: Triple<Int, Long, CompletableDeferred<Int>>? = null
-    val hikeBusy = MutableStateFlow(false)
-
     suspend fun manageHike(hike: Long, delete: Boolean): Boolean = manageHike(hike, delete, null)
 
     private suspend fun manageHike(hike: Long, delete: Boolean, attempt: DeletionAttempt?): Boolean = hikeLock.withLock {
@@ -984,10 +990,6 @@ class ProtocolDeviceRepository(
         }
     }
 
-    private val _markDelivery = MutableStateFlow(MarkDelivery.IDLE)
-    internal val markDelivery: StateFlow<MarkDelivery> = _markDelivery
-    private var markJob: Job? = null
-    private var markReply: CompletableDeferred<Int?>? = null
     internal val markDestination: MarkDestination
         get() = MarkDestination(connectionEpoch, hikeStartMs.value, lifecycle.value?.revision)
 

@@ -8,9 +8,11 @@ import com.vabugeode.app.transport.Packet
 import com.vabugeode.app.transport.Transport
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -53,6 +55,18 @@ class MarkDeliveryTest {
         device.packet(info); device.packet(active); device.packet(status); runCurrent()
         assertNull(repo.markBlocker())
         return repo
+    }
+
+    @Test fun alreadyConnectedTransportCanNotifyImmediatelyDuringRepositoryStartup() = runTest {
+        val scope = CoroutineScope(backgroundScope.coroutineContext + UnconfinedTestDispatcher(testScheduler))
+        val device = Device().apply { connect() }
+        val repo = ProtocolDeviceRepository(scope, device, emptyList(), elapsedMs = { testScheduler.currentTime })
+        assertEquals(LinkState.CONNECTED, repo.link.value)
+        device.packet(info); device.packet(active); device.packet(status)
+        assertTrue(repo.submitMark(MarkType.MARK, "", repo.markDestination))
+        assertEquals(1, device.writes.size)
+        device.packet(AckMsg(Proto.CMD_MARK, Proto.ACK_OK))
+        assertEquals(MarkDelivery.ACCEPTED, repo.markDelivery.value)
     }
 
     @Test fun noGpsAllowsTextButOnlyMatchingAckConfirmsAndOnlyMarkCreatesRows() = runTest {
