@@ -315,9 +315,15 @@ uint8_t decodeCommand(const uint8_t* in, size_t len, Command& c) {
       c.flag=r.u8(); c.time=r.u32(); c.revision=r.u32(); c.operation=r.u32();
       if(c.flag<1 || c.flag>3 || !c.operation || !c.revision) return ACK_BAD_ARGS;
       break;
+    case CMD_SYNC_LOG:
+      c.time = r.u32();
+      if (len == 7) {
+        c.logLimit = r.u8();
+        if (!c.logLimit || c.logLimit > MAX_LOG_PAGE) return ACK_BAD_ARGS;
+      }
+      break;
     case CMD_SYNC_TRACK:
     case CMD_SYNC_MARKS:
-    case CMD_SYNC_LOG:
     case CMD_NEW_HIKE:
     case CMD_GET_HIKE_END:
     case CMD_DELETE_HIKE: c.time = r.u32(); break;

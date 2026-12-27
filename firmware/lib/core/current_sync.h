@@ -9,6 +9,10 @@ struct SyncJob {
   uint32_t epoch = 0;
   uint8_t what = 0;
   uint32_t idx = 0, end = 0, sent = 0;
+  uint8_t logLimit = 0;
+
+  bool logOnly() const { return what == proto::CMD_SYNC_LOG; }
+  bool blocksChange(bool finishing) const { return active && !(finishing && logOnly()); }
 
   void checkSnapshot(bool complete) {
     if (what != proto::CMD_SYNC_LOG && (!complete || idx == UINT32_MAX || idx > end))
@@ -27,6 +31,8 @@ struct SyncJob {
       return false;
     }
     ++idx;
+    // Count accepted packets, not SD slots. An unreadable slot is not the end of a page.
+    if (logOnly() && logLimit && sent == logLimit) end = idx;
     return true;
   }
 

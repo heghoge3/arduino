@@ -21,6 +21,7 @@ struct CmdItem {
 bool g_init = false;
 State g_state = State::OFF;
 bool g_live = false;
+bool g_statusOnly = false;
 bool g_altitudePackets = false;
 bool g_secured = false;
 bool g_pairing = false;
@@ -49,6 +50,7 @@ class ServerCB : public NimBLEServerCallbacks {
     g_clientEpoch++;
     g_state = State::CONNECTED;
     g_live = false;
+    g_statusOnly = false;
     g_altitudePackets = false;
     g_secured = desc->sec_state.encrypted && desc->sec_state.bonded;
     g_bondsAtConnect = NimBLEDevice::getNumBonds();
@@ -64,6 +66,7 @@ class ServerCB : public NimBLEServerCallbacks {
     g_clientEpoch++;
     g_conn = 0xFFFF;
     g_live = false;
+    g_statusOnly = false;
     g_altitudePackets = false;
     g_dropSecured = g_secured;
     g_secured = false;
@@ -157,6 +160,7 @@ State state() { return g_state; }
 uint32_t clientEpoch() { return g_clientEpoch; }
 bool connected() { return g_state == State::CONNECTED; }
 bool live() { return connected() && g_live; }
+bool wantsStatus() { return connected() && (g_live || g_statusOnly); }
 bool secured() { return connected() && g_secured; }
 bool windowOpen() { return g_state == State::WINDOW; }
 bool pairingOpen() { return windowOpen() && g_pairing; }
@@ -242,12 +246,13 @@ bool popCommand(uint8_t* buf, size_t& len) {
   return true;
 }
 
-void setLive(bool on, bool altitude) {
+void setLive(bool on, bool altitude, bool statusOnly) {
   g_live = on;
+  g_statusOnly = statusOnly;
   g_altitudePackets = altitude;
   if (!connected() || g_conn == 0xFFFF) return;
   // Живой: интервал 15–30 мс; тихий: ~0,5 с с пропуском событий — радио почти спит
-  if (on) g_server->updateConnParams(g_conn, 12, 24, 0, 400);
+  if (on || statusOnly) g_server->updateConnParams(g_conn, 12, 24, 0, 400);
   else g_server->updateConnParams(g_conn, 320, 400, 4, 600);
 }
 
@@ -268,7 +273,7 @@ void shutdown() {
   // FreeRTOS может выполнять отложенные BLE-таймеры после отключения телефона.
   // Сам deep sleep выключает радио; после пробуждения setup запускается заново.
   g_state = State::OFF;
-  g_live = g_altitudePackets = g_secured = g_pairing = false;
+  g_live = g_statusOnly = g_altitudePackets = g_secured = g_pairing = false;
 }
 
 bool sendStatus(const uint8_t* data, size_t len) {

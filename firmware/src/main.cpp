@@ -927,8 +927,10 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
   uint8_t result=hike::transition(H,action,expectedId,revision,operation,newId,
       clockx::trusted()?N.now:0,next);
   if (result!=proto::ACK_OK) return result;
-  if (g_sync.active) return proto::ACK_BUSY;
-  for (const auto& job:g_syncWait) if (job.active) return proto::ACK_BUSY;
+  // Finishing never switches hike files. A diagnostic transfer only reads /logs.
+  const bool finishing = action == hike::FINISH;
+  if (g_sync.blocksChange(finishing)) return proto::ACK_BUSY;
+  for (const auto& job:g_syncWait) if (job.blocksChange(finishing)) return proto::ACK_BUSY;
   ensureStorage();
   if (!storage::sdOk() || g_sdError) return proto::ACK_BUSY;
   if (action==hike::START) {
@@ -982,8 +984,8 @@ uint8_t changeHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
 // Синхронизация
 // ---------------------------------------------------------------------------
 
-void startSync(uint8_t what, uint32_t since) {
-  flushCamp();
+void startSync(uint8_t what, uint32_t since, uint8_t logLimit) {
+  if (what != proto::CMD_SYNC_LOG) flushCamp();
   ensureStorage();
   SyncJob j;
   j.active = true;
@@ -993,6 +995,7 @@ void startSync(uint8_t what, uint32_t since) {
     j.idx = storage::firstPointSince(since);
     j.end = storage::pointCount();
   } else if (what == proto::CMD_SYNC_LOG) {
+    j.logLimit = logLimit;
     dlog::flush();  // свежие строки — сначала на SD, выгрузка идёт оттуда
     j.idx = dlog::syncStart(since);
     j.end = dlog::syncEnd();
@@ -1018,7 +1021,7 @@ void discardStaleTransfers() {
 }
 
 void pumpSync() {
-  if (!g_sync.active) {
+  if (!g_sync.active || (g_sync.logOnly() && g_archive.active())) {
     if (g_archive.active()) {
       ensureStorage();
       g_archive.pump(H, [](const uint8_t* bytes, size_t length) {
@@ -1027,7 +1030,9 @@ void pumpSync() {
     }
     return;
   }
-  uint8_t b[96];
+  // A full LOG is 17 header bytes and up to 80 UTF-8 bytes.
+  static_assert(proto::MAX_PACKET >= 17 + proto::MAX_LOG_TEXT, "LOG packet truncated");
+  uint8_t b[proto::MAX_PACKET];
   // Порция за итерацию: темп ограничен буферами BLE — подобрать на железе
   for (int i = 0; i < 4 && g_sync.idx < g_sync.end; i++) {
     size_t n = 0;
@@ -1048,7 +1053,8 @@ void pumpSync() {
     if (g_sync.epoch != radio::clientEpoch() ||
         !radio::sendEvent(b, proto::encodeSyncDone(g_sync.what, g_sync.doneCount(), b, sizeof(b)))) return;
     if (g_sync.failed) LOGW(M_SD,"Неполная выгрузка 0x%02X",g_sync.what);
-    if (g_sync.what != proto::CMD_SYNC_LOG || g_sync.sent) LOGD(M_BLE, "выгрузка 0x%02X: %lu записей", g_sync.what, (unsigned long)g_sync.sent);
+    if (!g_sync.logOnly() || (!g_sync.logLimit && g_sync.sent))
+      LOGD(M_BLE, "выгрузка 0x%02X: %lu записей", g_sync.what, (unsigned long)g_sync.sent);
     g_sync.active = false;
     for (SyncJob& w : g_syncWait) {
       if (w.active) {
@@ -1261,7 +1267,8 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_SESSION:
       // OTA requires fresh STATUS and a responsive link even if a queued SESSION
       // was created before the update began.
-      radio::setLive(ota::exclusive() || (c.flag & proto::SESSION_LIVE), c.flag & proto::SESSION_ALTITUDE);
+      radio::setLive(ota::exclusive() || (c.flag & proto::SESSION_LIVE),
+                     c.flag & proto::SESSION_ALTITUDE, c.flag & proto::SESSION_STATUS_ONLY);
       break;
     case proto::CMD_BYE:
       break;  // рвём после ACK
@@ -1278,7 +1285,7 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_SYNC_TRACK:
     case proto::CMD_SYNC_MARKS:
     case proto::CMD_SYNC_LOG:
-      startSync(c.code, c.time);
+      startSync(c.code, c.time, c.logLimit);
       break;
     case proto::CMD_SET_DEBUG:
       if (S.debug != (bool)c.flag) {
@@ -1525,11 +1532,11 @@ void publishReadings() {
   } else if (radio::state() == radio::State::WINDOW && g_tick % 5 == 0) {
     radio::updateBeacon(makeBeacon());
   }
-  if (radio::live()) {
+  if (radio::wantsStatus()) {
     proto::Status st = makeStatus();
     uint8_t b[proto::STATUS_ALT_SIZE];
     radio::sendStatus(b, proto::encodeStatus(st, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled));
-    if (N.gpsOn && g_tick % 5 == 0) sendSats();
+    if (radio::live() && N.gpsOn && g_tick % 5 == 0) sendSats();
   }
 }
 
@@ -2329,7 +2336,8 @@ void loop() {
       lo = fminf(lo, mag);
       hi = fmaxf(hi, mag);
       samples++;
-      if (ms - at >= 10000) {
+      // Aggregate the same samples for one minute. Step detection still runs per sample.
+      if (ms - at >= 60000) {
         LOGD(M_SENS, "ACC n=%lu g=%.3f..%.3f steps=%lu", (unsigned long)samples, lo, hi,
              (unsigned long)P.stepDet.count());
         lo = 100; hi = 0; samples = 0; at = ms;

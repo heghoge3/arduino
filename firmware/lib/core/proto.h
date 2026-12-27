@@ -115,12 +115,13 @@ constexpr size_t MAX_SATS = 24;
 constexpr size_t MAX_BLACKLIST = 24;
 constexpr size_t MAX_CHECKS = 12;
 constexpr size_t MAX_LOG_TEXT = 80;
+constexpr uint8_t MAX_LOG_PAGE = 64;
 
 constexpr size_t STATUS_SIZE = 64;
 constexpr size_t POINT_SIZE = 51;
 constexpr size_t STATUS_ALT_SIZE = STATUS_SIZE + 2;
 constexpr size_t POINT_ALT_SIZE = POINT_SIZE + 9;
-constexpr uint8_t SESSION_LIVE = 1, SESSION_ALTITUDE = 2;
+constexpr uint8_t SESSION_LIVE = 1, SESSION_ALTITUDE = 2, SESSION_STATUS_ONLY = 4;
 constexpr uint8_t ALT_MPU_QUIET = 1, ALT_STATIONARY = 2, ALT_GPS_CORRECTION = 4, ALT_GPS_USED = 8;
 constexpr uint8_t ALT_MOVING = 16;
 constexpr uint8_t INFO_ALTITUDE_TRACK = 0x80;
@@ -255,6 +256,7 @@ struct Command {
   uint32_t revision, operation;
   uint8_t code;
   uint32_t time;          // SET_TIME, SYNC_TRACK/MARKS; SYNC_LOG — номер строки
+  uint8_t logLimit;       // 0 for the original six-byte request
   int16_t tzMin;          // SET_TIME
   int32_t lat7, lon7;     // PHONE_POS
   uint16_t accuracyM;     // PHONE_POS

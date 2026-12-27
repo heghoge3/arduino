@@ -243,6 +243,21 @@ void test_commands_from_phone() {
   TEST_ASSERT_EQUAL_UINT8(proto::ACK_OK, proto::decodeCommand(b, n, c));
   TEST_ASSERT_EQUAL_UINT8(proto::CMD_SYNC_LOG, c.code);
   TEST_ASSERT_EQUAL_UINT32(4241, c.time);
+  TEST_ASSERT_EQUAL_UINT8(0, c.logLimit);
+  b[n] = 64;
+  TEST_ASSERT_EQUAL_UINT8(proto::ACK_OK, proto::decodeCommand(b, n+1, c));
+  TEST_ASSERT_EQUAL_UINT8(64, c.logLimit);
+  TEST_ASSERT_EQUAL_UINT32(4241, c.time);
+  b[n] = 1;
+  TEST_ASSERT_EQUAL_UINT8(proto::ACK_OK, proto::decodeCommand(b, n+1, c));
+  TEST_ASSERT_EQUAL_UINT8(proto::ACK_BAD_ARGS, proto::decodeCommand(b, n+2, c));
+  b[n] = 0;
+  TEST_ASSERT_EQUAL_UINT8(proto::ACK_BAD_ARGS, proto::decodeCommand(b, n+1, c));
+  b[n] = 65;
+  TEST_ASSERT_EQUAL_UINT8(proto::ACK_BAD_ARGS, proto::decodeCommand(b, n+1, c));
+  b[n] = 64;
+  b[1] = proto::CMD_SYNC_TRACK;
+  TEST_ASSERT_EQUAL_UINT8(proto::ACK_BAD_ARGS, proto::decodeCommand(b, n+1, c));
   n = vec("cmd_set_debug", b, sizeof(b));
   TEST_ASSERT_EQUAL_UINT8(proto::ACK_OK, proto::decodeCommand(b, n, c));
   TEST_ASSERT_EQUAL_UINT8(1, c.flag);
@@ -273,6 +288,10 @@ void test_log_vector() {
   memcpy(l.text, longText, proto::MAX_LOG_TEXT);
   n = proto::encodeLog(l, b, sizeof(b));
   TEST_ASSERT_TRUE(n > 0 && n <= proto::MAX_PACKET);
+  l.textLen = proto::MAX_LOG_TEXT;
+  TEST_ASSERT_EQUAL(97, proto::encodeLog(l, b, proto::MAX_PACKET));
+  TEST_ASSERT_TRUE(proto::decodeLog(b, 97, back));
+  TEST_ASSERT_EQUAL(80, back.textLen);
 }
 
 void test_log_ring() {

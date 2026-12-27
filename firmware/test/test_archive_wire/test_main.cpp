@@ -237,6 +237,34 @@ void legacy_snapshot_never_certifies_an_incomplete_batch() {
   TEST_ASSERT_EQUAL(0, logs.doneCount());
 }
 
+void diagnostic_pages_allow_finish_and_respect_backpressure() {
+  const uint8_t bytes[] = {2, proto::MSG_LOG};
+  SyncJob logs;
+  logs.active = true;
+  logs.what = proto::CMD_SYNC_LOG;
+  logs.end = 6560;
+  logs.logLimit = proto::MAX_LOG_PAGE;
+  TEST_ASSERT_FALSE(logs.blocksChange(true));
+  TEST_ASSERT_TRUE(logs.blocksChange(false));
+  TEST_ASSERT_TRUE(logs.push(bytes, 0, capture));  // unreadable slot
+  congested = true;
+  TEST_ASSERT_FALSE(logs.push(bytes, sizeof(bytes), capture));
+  TEST_ASSERT_EQUAL(1, logs.idx);
+  congested = false;
+  while (logs.idx < logs.end) TEST_ASSERT_TRUE(logs.push(bytes, sizeof(bytes), capture));
+  TEST_ASSERT_EQUAL(64, logs.doneCount());
+  TEST_ASSERT_EQUAL(65, logs.idx);
+  logs.logLimit = 0;
+  TEST_ASSERT_FALSE(logs.blocksChange(true));
+  for (uint8_t what : {proto::CMD_SYNC_TRACK, proto::CMD_SYNC_MARKS}) {
+    logs.what = what;
+    TEST_ASSERT_TRUE(logs.blocksChange(true));
+    logs.active = false;
+    TEST_ASSERT_FALSE(logs.blocksChange(true));
+    logs.active = true;
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(commands_are_strict);
@@ -246,6 +274,7 @@ int main() {
   RUN_TEST(cancellation_and_retry_replace_partial_page);
   RUN_TEST(mutation_result_is_retried_without_repeating_the_write);
   RUN_TEST(legacy_snapshot_never_certifies_an_incomplete_batch);
+  RUN_TEST(diagnostic_pages_allow_finish_and_respect_backpressure);
   return UNITY_END();
 }
 #endif
