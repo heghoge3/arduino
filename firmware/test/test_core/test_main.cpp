@@ -93,6 +93,13 @@ void test_status_vector() {
   TEST_ASSERT_EQUAL_UINT(proto::STATUS_ALT_SIZE, proto::encodeStatus(m, b, sizeof(b), true));
   TEST_ASSERT_EQUAL_HEX8(0x83, b[proto::STATUS_SIZE]);
   TEST_ASSERT_EQUAL_HEX8(0xff, b[proto::STATUS_SIZE + 1]);
+  m.forecast=3; m.avgMa10=1055; m.movingMa10=1300; m.restingMa10=900; m.bleMa10=0; m.sleptS=7200;
+  TEST_ASSERT_EQUAL_UINT(79, proto::encodeStatus(m,b,sizeof(b),true,true));
+  const uint8_t ext[]={0x83,0xff,3,0x1f,4,0x14,5,0x84,3,0,0,0x20,0x1c,0,0};
+  TEST_ASSERT_EQUAL_MEMORY(ext,b+64,sizeof(ext));
+  TEST_ASSERT_EQUAL_UINT(79, proto::encodeStatus(m,b,sizeof(b),false,true));
+  TEST_ASSERT_EQUAL_HEX8(0x80,b[65]);
+  TEST_ASSERT_EQUAL_UINT(0, proto::encodeStatus(m,b,78,true,true));
 }
 
 void test_altitude_point_keeps_legacy_fields_and_decodes_both_widths() {
@@ -729,32 +736,35 @@ void test_power_moving_and_camp() {
   TEST_ASSERT_EQUAL(logic::CAMP, q.state());
 }
 
-void test_discharge_average_uses_autonomous_current() {
+void test_load_mean_counts_radio_and_rejects_missing_time() {
   battery::DischargeAverage average;
-  average.observe(100.0f, 1000, false);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 30.0f, average.averageMa());
-
-  for (int i = 0; i < 1200; ++i) average.observe(15.0f, 1000, true);
-  const float baseline = average.averageMa();
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 15.7143f, baseline);
-
-  for (int i = 0; i < 3600; ++i) average.observe(95.0f, 1000, false);
-  average.observe(NAN, 1000, true);
-  average.observe(-15.0f, 1000, true);
-  average.observe(60.0f, 20000, true);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, baseline, average.averageMa());
+  for (int i=0;i<60;i++) average.observe(100,1000,false,false,4.05f,90);
+  float mah=0;
+  for (int i=0;i<12;i++) mah+=average.observe(160,5000,true,true,4.05f,90);
+  TEST_ASSERT_FLOAT_WITHIN(.001,160.0f/60,mah);
+  TEST_ASSERT_EQUAL(1300,average.profile().all.tenths());
+  TEST_ASSERT_EQUAL(1600,average.profile().bluetooth.tenths());
+  TEST_ASSERT_EQUAL(1000,average.profile().resting.tenths());
+  TEST_ASSERT_EQUAL(1600,average.profile().moving.tenths());
+  for (float current : {NAN,-20.f,0.f,3500.f}) {
+    TEST_ASSERT_EQUAL_FLOAT(0,average.observe(current,1000,true,true,4.05f,90));
+    TEST_ASSERT_TRUE(average.state()==battery::Forecast::Missing);
+  }
+  TEST_ASSERT_EQUAL_FLOAT(0,average.observe(200,1000,true,true,1.66f,0));
+  TEST_ASSERT_EQUAL_FLOAT(0,average.observe(200,20000,true,true,4.05f,90));
+  TEST_ASSERT_EQUAL_FLOAT(0,average.observe(200,0,true,true,4.05f,90));
+  TEST_ASSERT_EQUAL(1300,average.profile().all.tenths());
 }
 
 void test_discharge_average_weights_elapsed_time_and_smooths_spikes() {
   battery::DischargeAverage frequent, sparse;
-  for (int i = 0; i < 60; ++i) frequent.observe(20.0f, 1000, true);
-  for (int i = 0; i < 12; ++i) sparse.observe(20.0f, 5000, true);
-  TEST_ASSERT_FLOAT_WITHIN(0.01f, 25.0f, frequent.averageMa());
+  for (int i = 0; i < 60; ++i) frequent.observe(20.0f, 1000, true,false,4.05f,90);
+  for (int i = 0; i < 12; ++i) sparse.observe(20.0f, 5000, true,false,4.05f,90);
+  TEST_ASSERT_FLOAT_WITHIN(0.01f, 20.0f, frequent.averageMa());
   TEST_ASSERT_FLOAT_WITHIN(0.01f, frequent.averageMa(), sparse.averageMa());
-
-  for (int i = 0; i < 1800; ++i) frequent.observe(20.0f, 1000, true);
+  for (int i = 0; i < 1800; ++i) frequent.observe(20.0f, 1000, true,false,4.05f,90);
   const float baseline = frequent.averageMa();
-  frequent.observe(120.0f, 1000, true);
+  frequent.observe(120.0f, 1000, true,true,4.05f,90);
   TEST_ASSERT_TRUE(frequent.averageMa() > baseline);
   TEST_ASSERT_TRUE(frequent.averageMa() - baseline < 0.1f);
 }
@@ -1243,7 +1253,7 @@ int main(int, char**) {
   RUN_TEST(test_power_moving_and_camp);
   RUN_TEST(test_power_battery_hysteresis);
   RUN_TEST(test_low_power_gps_uses_scheduled_recording);
-  RUN_TEST(test_discharge_average_uses_autonomous_current);
+  RUN_TEST(test_load_mean_counts_radio_and_rejects_missing_time);
   RUN_TEST(test_discharge_average_weights_elapsed_time_and_smooths_spikes);
   RUN_TEST(test_gps_pulse);
   RUN_TEST(test_alerts);

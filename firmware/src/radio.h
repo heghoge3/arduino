@@ -31,9 +31,10 @@ void poll();
 // Команда от телефона (из очереди). false — команд нет
 bool popCommand(uint8_t* buf, size_t& len);
 
-void setLive(bool on, bool altitude = false, bool statusOnly = false);
+void setLive(bool on, bool altitude = false, bool statusOnly = false, bool power = false);
 bool wantsStatus();
 bool altitudePackets();
+bool powerPackets();
 void touch();           // телефон проявился — сбросить тайм-аут сеанса
 void disconnect();      // BYE
 void shutdown();        // перед глубоким сном

@@ -61,7 +61,7 @@ size_t utf8Limit(const char* s, size_t len, size_t maxBytes) {
   return n;
 }
 
-size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude) {
+size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude, bool power) {
   Writer w(out, cap);
   w.header(MSG_STATUS);
   w.u32(m.time); w.u8(m.mode); w.u8(m.flags); w.u8(m.fix);
@@ -78,7 +78,12 @@ size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude) {
   w.u32(m.steps); w.u16(m.heading10); w.u32(m.distM);
   w.u16(m.hoursLeft10); w.u16(m.seq);
   w.u8(m.alerts);
-  if (altitude) w.i16(m.relativeAltM);
+  if (altitude || power) w.i16(altitude ? m.relativeAltM : NA16);
+  if (power) {
+    w.u8(m.forecast);
+    w.u16(m.avgMa10); w.u16(m.movingMa10); w.u16(m.restingMa10); w.u16(m.bleMa10);
+    w.u32(m.sleptS);
+  }
   return w.done();
 }
 

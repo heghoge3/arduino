@@ -70,7 +70,8 @@ uint32_t g_motionCheckUntil = 0;
 uint32_t g_awakeUntil = 0;       // не спать до (окно после включения и т. п.)
 uint32_t g_lastAccelMs = 0, g_lastSecondMs = 0;
 uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0, g_lastResyncMs = 0;
-bool g_autonomousPowerSample = false;
+bool g_sampleWithRadio = false;
+bool g_firstPowerTick = true;
 uint32_t g_tick = 0;
 uint32_t g_altitudeAccelAt = 0;
 uint8_t g_altitudeQuietSamples = 0;
@@ -169,6 +170,26 @@ void initPersist() {
   P = Persist();
   P.magic = PERSIST_MAGIC;
   P.recording = false;
+}
+
+// Independent of the hike checkpoint. No battery voltage or guessed state
+// of charge is carried across a cold start. Failed writes never block OFF.
+void saveLoadProfile(bool shutdown = false) {
+  auto& avg = P.dischargeAverage;
+  if (!avg.needsSave(shutdown)) return;
+  const auto& state = avg.profile();
+  if (g_prefs.putBytes("load-v1", &state, sizeof(state)) != sizeof(state))
+    LOGW(M_PWR, "не удалось сохранить средний ток");
+  avg.checkpointAttempted();
+}
+
+void restoreLoadProfile() {
+  if (!g_prefs.isKey("load-v1")) return;
+  battery::LoadProfile state{};
+  if (g_prefs.getBytesLength("load-v1") != sizeof(state) ||
+      g_prefs.getBytes("load-v1", &state, sizeof(state)) != sizeof(state) ||
+      !P.dischargeAverage.restore(state))
+    LOGW(M_PWR, "история тока недоступна, собираю заново");
 }
 
 struct EnergyCheckpoint { uint32_t hike; float used; };
@@ -423,7 +444,7 @@ void updatePressureTrend() {
 
 void readEnvAndPower() {
   N.env = sensors::readEnv();
-  g_autonomousPowerSample = radio::state() == radio::State::OFF;
+  g_sampleWithRadio = radio::state() != radio::State::OFF;
   N.pwr = sensors::readPower(P.batteryLevel);
   if (!N.env.ok && sensors::presence().bme) dlog::counters().envFail++;
   if (!N.pwr.ok && sensors::presence().ina) dlog::counters().powerFail++;
@@ -458,14 +479,21 @@ proto::Status makeStatus() {
   m.battMv = N.pwr.reportedMv();
   m.battMa10 = s16(N.pwr.currentMa, 10);
   m.battPct = N.pwr.pct;
-  m.usedMah = (uint16_t)P.usedMah;
+  m.usedMah = (uint16_t)fminf(P.usedMah, 65535);
   m.steps = P.stepDet.count();
   const float heading = compassusb::heading();
   m.heading10 = isfinite(heading) ? uint16_t(lroundf(heading * 10) % 3600) : 65535;
   m.distM = (uint32_t)P.distM;
+  const auto& load = P.dischargeAverage.profile();
+  m.forecast = uint8_t(N.pwr.batteryKnown() ? P.dischargeAverage.state() : battery::Forecast::Missing);
+  m.avgMa10 = load.all.tenths();
+  m.movingMa10 = load.moving.tenths();
+  m.restingMa10 = load.resting.tenths();
+  m.bleMa10 = load.bluetooth.tenths();
+  m.sleptS = P.sleptS;
   const float left = N.pwr.batteryKnown() ?
       P.dischargeAverage.hoursLeft(N.pwr.pct, BATT_CAPACITY_MAH) : 0.0f;
-  m.hoursLeft10 = (uint16_t)fminf(left * 10, 65535);
+  m.hoursLeft10 = (uint16_t)lroundf(fminf(left * 10, 65535));
   m.seq = P.seq++;
   m.alerts = P.alerts.active();
   return m;
@@ -1268,7 +1296,8 @@ void handleCommand(const uint8_t* data, size_t len) {
       // OTA requires fresh STATUS and a responsive link even if a queued SESSION
       // was created before the update began.
       radio::setLive(ota::exclusive() || (c.flag & proto::SESSION_LIVE),
-                     c.flag & proto::SESSION_ALTITUDE, c.flag & proto::SESSION_STATUS_ONLY);
+                     c.flag & proto::SESSION_ALTITUDE, c.flag & proto::SESSION_STATUS_ONLY,
+                     c.flag & proto::SESSION_POWER);
       break;
     case proto::CMD_BYE:
       break;  // рвём после ACK
@@ -1524,6 +1553,13 @@ void watchState() {
 // Раз в секунду
 // ---------------------------------------------------------------------------
 
+void sendCurrentStatus() {
+  uint8_t b[proto::STATUS_POWER_SIZE];
+  const size_t len = proto::encodeStatus(makeStatus(), b, sizeof(b),
+      radio::altitudePackets() && P.altitudeEnabled, radio::powerPackets());
+  if (len) radio::sendStatus(b, len);
+}
+
 void publishReadings() {
   uint16_t beaconEvery = P.power.beaconIntervalS(S.beaconS);
   if (beaconEvery && radio::state() == radio::State::OFF && (int32_t)(N.now - P.nextBeaconAt) >= 0) {
@@ -1533,9 +1569,7 @@ void publishReadings() {
     radio::updateBeacon(makeBeacon());
   }
   if (radio::wantsStatus()) {
-    proto::Status st = makeStatus();
-    uint8_t b[proto::STATUS_ALT_SIZE];
-    radio::sendStatus(b, proto::encodeStatus(st, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled));
+    sendCurrentStatus();
     if (radio::live() && N.gpsOn && g_tick % 5 == 0) sendSats();
   }
 }
@@ -1552,14 +1586,17 @@ void secondTick(uint32_t elapsedMs) {
 
   // Датчики: в пути раз в 5 с, иначе каждое пробуждение
   bool moving = P.power.state() == logic::MOVING;
-  const bool readEnvironment = !moving || ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0;
+  const bool readEnvironment = !moving || g_sampleWithRadio != (radio::state() != radio::State::OFF) || ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0;
   if (readEnvironment) {
     g_lastEnvMs = ms;
     readEnvAndPower();
   }
-  if (radio::state() != radio::State::OFF) g_autonomousPowerSample = false;
-  P.dischargeAverage.observe(N.pwr.currentMa, elapsedMs, g_autonomousPowerSample && N.pwr.batteryKnown());
-  if (N.pwr.batteryKnown() && isfinite(N.pwr.currentMa)) P.usedMah += fmaxf(0,N.pwr.currentMa) / 3600.0f;
+  // setup() schedules an immediate first tick even after a short wake.
+  if (g_firstPowerTick && ms < elapsedMs) elapsedMs = ms;
+  g_firstPowerTick = false;
+  P.usedMah += P.dischargeAverage.observe(N.pwr.batteryKnown() ? N.pwr.currentMa : NAN,
+      elapsedMs, P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct);
+  saveLoadProfile();
 
   // Состояние питания и GPS
   logic::Power before = P.power.state();
@@ -1748,6 +1785,7 @@ void goToSleep(int32_t forceS = 0) {
 #endif
   (void)quietBeforeSleep;
   (void)motionArmed;
+  P.sleepStartS = clockx::uptimeS();
   memcpy(g_rtcBlob, &P, sizeof(P));
   esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON);  // держать подтяжки кнопок
   dlog::beforeSleep((uint32_t)sleepS);
@@ -1798,6 +1836,10 @@ void printHardware() {
       Serial.printf("ACCEL72 X=%.3f Y=%.3f Z=%.3f |a|=%.3f g\n", x, y, z, sqrtf(x*x+y*y+z*z));
   }
   compassusb::diagnostics();
+  const auto& load = P.dischargeAverage.profile();
+  Serial.printf("LOAD avg=%.1f moving=%.1f camp=%.1f BLE=%.1f sleep=%lus forecast=%u\n",
+      load.all.ma, load.moving.ma, load.resting.ma, load.bluetooth.ma,
+      (unsigned long)P.sleptS, unsigned(P.dischargeAverage.state()));
   Serial.printf("INA219 raw=%.3fV current=%.2fmA host=%d battery=%s\n",
       N.pwr.voltage, N.pwr.currentMa, HWCDC::isPlugged(),
       N.pwr.usbUncertain ? "USB_UNKNOWN" : (N.pwr.batteryKnown() ? "MEASURED" : "UNKNOWN"));
@@ -1966,6 +2008,7 @@ struct SliderSaveActions {
     return !g_sdError && !P.campN && storage::verifyClosedCheckpoint() && saveAltitudeCheckpoint();
   }
   bool saveSession(){
+    saveLoadProfile(true);
     hike::State saved;
     if(!poweroff::sessionForOff(H,saved) || !saveLifecycle(saved))return false;
     const uint32_t last=P.lastPointTime;
@@ -2185,10 +2228,13 @@ void setup() {
   N.now = clockx::now();
   if (cold) {
     initPersist(); P.bootCount=1; P.recording=false; applySettings();
+    restoreLoadProfile();
     logBoot(g_prefs);
     if (!rtcOk) LOGE(M_RTC, "DS3231: нет ответа I2C 0x68; проверь питание, SDA/SCL и общий GND");
     else if (!clockx::trusted()) LOGW(M_RTC, "часы не проверены: стояли или не ставились");
   } else {
+    const uint32_t delta = clockx::uptimeS() - P.sleepStartS;
+    if (delta <= 3610) P.sleptS += delta;
     dlog::Counters& c = dlog::counters();
     if (wake == ESP_SLEEP_WAKEUP_TIMER) c.wakeTimer++;
     else if (wake == ESP_SLEEP_WAKEUP_EXT1) c.wakeButton++;
@@ -2291,7 +2337,7 @@ void loop() {
 
   if(ota::exclusive() && ms-g_lastEnvMs>=1000){
     g_lastEnvMs=ms;N.now=clockx::now();readEnvAndPower();
-    if(radio::live()){auto status=makeStatus();uint8_t bytes[128];radio::sendStatus(bytes,proto::encodeStatus(status,bytes,sizeof(bytes),radio::altitudePackets()&&P.altitudeEnabled));}
+    if (radio::live()) sendCurrentStatus();
   }
   ota::poll(otaConditions(),hike::valid(H)&&powergate::available());
   const bool actionsBlocked=ota::exclusive() || keyTest;

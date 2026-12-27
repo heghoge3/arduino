@@ -101,8 +101,57 @@ void installed_capacity_sets_hours_and_rate() {
   TEST_ASSERT_EQUAL(5000,BATT_CAPACITY_MAH);
   TEST_ASSERT_EQUAL(180,BATT_RISE_STEP_S);
   battery::DischargeAverage avg;
-  TEST_ASSERT_FLOAT_WITHIN(0.001f,116.6667f,avg.hoursLeft(70,BATT_CAPACITY_MAH));
+  TEST_ASSERT_EQUAL_FLOAT(0,avg.hoursLeft(90,BATT_CAPACITY_MAH));
+  for (int i=0;i<59;++i) avg.observe(105.5f,1000,false,true,4.05f,90);
+  TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Learning);
+  TEST_ASSERT_EQUAL_FLOAT(0,avg.hoursLeft(90,BATT_CAPACITY_MAH));
+  avg.observe(105.5f,1000,false,true,4.05f,90);
+  TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Ready);
+  for (int i=0;i<7200;++i) avg.observe(105.5f,1000,false,true,4.05f,90);
+  TEST_ASSERT_FLOAT_WITHIN(.01f,42.654f,avg.hoursLeft(90,BATT_CAPACITY_MAH));
+  TEST_ASSERT_EQUAL(1055,avg.profile().bluetooth.tenths());
   TEST_ASSERT_EQUAL_FLOAT(0.0f,avg.hoursLeft(0,BATT_CAPACITY_MAH));
+}
+
+void charging_step_hides_time_but_keeps_load() {
+  battery::DischargeAverage avg;
+  for(int i=0;i<60;++i) avg.observe(100,1000,false,true,3.90f,70);
+  TEST_ASSERT_EQUAL_FLOAT(35,avg.hoursLeft(70,5000));
+  for(int i=0;i<240;++i) avg.observe(120,1000,false,true,4.104f,71);
+  TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Rising);
+  TEST_ASSERT_EQUAL_FLOAT(0,avg.hoursLeft(71,5000));
+  TEST_ASSERT_FLOAT_WITHIN(.01,116,avg.averageMa());
+  for(int i=0;i<119;++i) avg.observe(110,1000,false,false,3.90f,70);
+  TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Rising);
+  avg.observe(110,1000,false,false,3.90f,70);
+  TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Ready);
+}
+
+void profile_survives_power_cycle_without_seeding_a_voltage() {
+  static_assert(std::is_trivially_copyable<battery::DischargeAverage>::value,"RTC");
+  battery::DischargeAverage before, wake, cold;
+  for(int i=0;i<60;++i) before.observe(120,1000,true,true,3.90f,70);
+  TEST_ASSERT_TRUE(before.needsSave(false));
+  before.checkpointAttempted();
+  TEST_ASSERT_FALSE(before.needsSave(true));
+  memcpy(&wake,&before,sizeof(wake));
+  TEST_ASSERT_TRUE(wake.state()==battery::Forecast::Ready);
+  TEST_ASSERT_TRUE(cold.restore(before.profile()));
+  TEST_ASSERT_EQUAL_FLOAT(0,cold.hoursLeft(90,5000));
+  for(int i=0;i<60;++i) cold.observe(80,1000,false,false,4.05f,90);
+  TEST_ASSERT_EQUAL_FLOAT(45,cold.hoursLeft(90,5000));
+  TEST_ASSERT_EQUAL(1200,cold.profile().moving.tenths());
+  TEST_ASSERT_EQUAL(800,cold.profile().resting.tenths());
+  TEST_ASSERT_EQUAL(1200,cold.profile().bluetooth.tenths());
+  TEST_ASSERT_FALSE(cold.needsSave(false));
+  TEST_ASSERT_TRUE(cold.needsSave(true));
+  for(int i=0;i<840;++i) cold.observe(80,1000,false,false,4.05f,90);
+  TEST_ASSERT_TRUE(cold.needsSave(false));
+  auto bad=before.profile();
+  bad.all.ma=NAN;
+  TEST_ASSERT_FALSE(cold.restore(bad));
+  bad=before.profile(); bad.version=2;
+  TEST_ASSERT_FALSE(cold.restore(bad));
 }
 }
 
@@ -114,5 +163,7 @@ int main() {
   RUN_TEST(service_usb_and_missing_measurements_cannot_seed_a_level);
   RUN_TEST(sleeping_restores_estimate_but_cold_boot_starts_from_voltage);
   RUN_TEST(installed_capacity_sets_hours_and_rate);
+  RUN_TEST(charging_step_hides_time_but_keeps_load);
+  RUN_TEST(profile_survives_power_cycle_without_seeding_a_voltage);
   return UNITY_END();
 }

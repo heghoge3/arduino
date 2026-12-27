@@ -22,6 +22,7 @@ bool g_init = false;
 State g_state = State::OFF;
 bool g_live = false;
 bool g_statusOnly = false;
+bool g_powerPackets = false;
 bool g_altitudePackets = false;
 bool g_secured = false;
 bool g_pairing = false;
@@ -51,6 +52,7 @@ class ServerCB : public NimBLEServerCallbacks {
     g_state = State::CONNECTED;
     g_live = false;
     g_statusOnly = false;
+    g_powerPackets = false;
     g_altitudePackets = false;
     g_secured = desc->sec_state.encrypted && desc->sec_state.bonded;
     g_bondsAtConnect = NimBLEDevice::getNumBonds();
@@ -67,6 +69,7 @@ class ServerCB : public NimBLEServerCallbacks {
     g_conn = 0xFFFF;
     g_live = false;
     g_statusOnly = false;
+    g_powerPackets = false;
     g_altitudePackets = false;
     g_dropSecured = g_secured;
     g_secured = false;
@@ -246,7 +249,8 @@ bool popCommand(uint8_t* buf, size_t& len) {
   return true;
 }
 
-void setLive(bool on, bool altitude, bool statusOnly) {
+void setLive(bool on, bool altitude, bool statusOnly, bool power) {
+  g_powerPackets = power;
   g_live = on;
   g_statusOnly = statusOnly;
   g_altitudePackets = altitude;
@@ -256,6 +260,10 @@ void setLive(bool on, bool altitude, bool statusOnly) {
   else g_server->updateConnParams(g_conn, 320, 400, 4, 600);
 }
 
+bool powerPackets() {
+  return connected() && g_powerPackets && g_conn != 0xFFFF &&
+         g_server->getPeerMTU(g_conn) >= proto::STATUS_POWER_SIZE + 3;
+}
 bool altitudePackets() { return connected() && g_altitudePackets; }
 
 void touch() { g_lastRxMs = millis(); }
@@ -273,7 +281,7 @@ void shutdown() {
   // FreeRTOS может выполнять отложенные BLE-таймеры после отключения телефона.
   // Сам deep sleep выключает радио; после пробуждения setup запускается заново.
   g_state = State::OFF;
-  g_live = g_statusOnly = g_altitudePackets = g_secured = g_pairing = false;
+  g_live = g_statusOnly = g_powerPackets = g_altitudePackets = g_secured = g_pairing = false;
 }
 
 bool sendStatus(const uint8_t* data, size_t len) {

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <initializer_list>
 #include <stdint.h>
 
 namespace battery {
@@ -55,25 +56,87 @@ class Level {
   uint32_t lastS_ = 0, riseS_ = 0;
 };
 
-// Weighted estimate from awake measurements with the radio off. The nominal
-// current has one minute of weight until measurements take over.
+// Load-side shunt. Bluetooth overlaps either activity. Sleeping current is
+// unknown, never a zero sample. Each mean has its own measured time base.
+enum class Forecast : uint8_t { Missing = 0, Learning = 1, Rising = 2, Ready = 3 };
+
+struct LoadMean {
+  float ma = 0;
+  uint32_t ms = 0;
+  static constexpr uint32_t window = 1800000;
+  void add(float current, uint32_t dt) {
+    ms = ms + dt > window ? window : ms + dt;
+    ma += (current - ma) * (float(dt) / ms);
+  }
+  bool valid() const {
+    return ms == 0 ? ma == 0 : ms <= window && ma >= 1 && ma <= 3200;
+  }
+  uint16_t tenths() const { return ms >= 60000 ? uint16_t(lroundf(ma * 10)) : 0; }
+};
+
+struct LoadProfile {
+  uint32_t version = 1;
+  LoadMean all, moving, resting, bluetooth;
+};
+
 class DischargeAverage {
  public:
-  void observe(float milliamps, uint32_t elapsedMs, bool autonomous) {
-    if (!autonomous || !std::isfinite(milliamps) || milliamps < 1.0f ||
-        elapsedMs == 0 || elapsedMs > 5000) return;
-    observedMs_ = std::fmin(observedMs_ + elapsedMs, 30.0f * 60.0f * 1000.0f);
-    averageMa_ += (milliamps - averageMa_) * elapsedMs / observedMs_;
+  // Return only the charge delivered to the load in this measured interval.
+  float observe(float current, uint32_t dt, bool moving, bool ble,
+                float voltage, uint8_t percent) {
+    measured_ = false;
+    if (!std::isfinite(current) || current < 1 || current > 3200 ||
+        !dt || dt > 5000 || !(voltage >= 2 && voltage <= 4.5f) || percent > 100) return 0;
+    measured_ = true;
+    // No CHRG input on this board. Suppress the forecast during a voltage
+    // step / sustained rise without claiming to detect a charger.
+    if ((previousV_ > 0 && voltage - previousV_ >= 0.08f) || restPercent(voltage) >= percent + 5)
+      settleMs_ = 120000;
+    else
+      settleMs_ = settleMs_ > dt ? settleMs_ - dt : 0;
+    previousV_ = voltage;
+    profile_.all.add(current, dt);
+    (moving ? profile_.moving : profile_.resting).add(current, dt);
+    if (ble) profile_.bluetooth.add(current, dt);
+    if (freshMs_ < 60000) freshMs_ += dt;
+    if (dirtyMs_ < 900000) dirtyMs_ += dt;
+    return current * dt / 3600000.0f;
   }
 
-  float averageMa() const { return averageMa_; }
-  float hoursLeft(uint8_t percent, uint32_t capacityMah) const {
-    return capacityMah * percent / 100.0f / averageMa_;
+  Forecast state() const {
+    if (!measured_) return Forecast::Missing;
+    if (settleMs_) return Forecast::Rising;
+    if (freshMs_ < 60000) return Forecast::Learning;
+    return Forecast::Ready;
   }
+  float averageMa() const { return profile_.all.ma; }
+  float hoursLeft(uint8_t percent, uint32_t capacityMah) const {
+    if (state() != Forecast::Ready || percent > 100) return 0;
+    return capacityMah * (percent / 100.0f) / averageMa();
+  }
+  const LoadProfile& profile() const { return profile_; }
+  bool restore(const LoadProfile& p) {
+    if (p.version != 1 || p.all.ms < 60000 || !p.all.valid() ||
+        !p.moving.valid() || !p.resting.valid() || !p.bluetooth.valid()) return false;
+    *this = DischargeAverage();
+    profile_ = p;
+    // Relearn after hardware/settings changes. Never restore voltage, charge
+    // level or permission to display hours from a previous power cycle.
+    for (auto mean : {&profile_.all, &profile_.moving, &profile_.resting, &profile_.bluetooth})
+      if (mean->ms > 300000) mean->ms = 300000;
+    saved_ = true;
+    return true;
+  }
+  bool needsSave(bool shutdown) const {
+    return dirtyMs_ && profile_.all.ms >= 60000 && (shutdown || !saved_ || dirtyMs_ >= 900000);
+  }
+  void checkpointAttempted() { dirtyMs_ = 0; saved_ = true; }
 
  private:
-  float observedMs_ = 60.0f * 1000.0f;
-  float averageMa_ = 30.0f;
+  LoadProfile profile_;
+  float previousV_ = 0;
+  uint32_t freshMs_ = 0, settleMs_ = 0, dirtyMs_ = 0;
+  bool measured_ = false, saved_ = false;
 };
 
 }  // namespace battery

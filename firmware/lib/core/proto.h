@@ -120,6 +120,8 @@ constexpr uint8_t MAX_LOG_PAGE = 64;
 constexpr size_t STATUS_SIZE = 64;
 constexpr size_t POINT_SIZE = 51;
 constexpr size_t STATUS_ALT_SIZE = STATUS_SIZE + 2;
+constexpr size_t STATUS_POWER_SIZE = STATUS_ALT_SIZE + 13;
+constexpr uint8_t SESSION_POWER = 8;
 constexpr size_t POINT_ALT_SIZE = POINT_SIZE + 9;
 constexpr uint8_t SESSION_LIVE = 1, SESSION_ALTITUDE = 2, SESSION_STATUS_ONLY = 4;
 constexpr uint8_t ALT_MPU_QUIET = 1, ALT_STATIONARY = 2, ALT_GPS_CORRECTION = 4, ALT_GPS_USED = 8;
@@ -152,6 +154,9 @@ struct Status {
   uint16_t seq;
   uint8_t alerts;
   int16_t relativeAltM = NA16;
+  uint8_t forecast = 0;
+  uint16_t avgMa10 = 0, movingMa10 = 0, restingMa10 = 0, bleMa10 = 0;
+  uint32_t sleptS = 0;
 };
 
 struct Sat {
@@ -225,7 +230,7 @@ struct Beacon {
 };
 
 // Кодирование: возвращает длину пакета (0 — не влезло в буфер)
-size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude = false);
+size_t encodeStatus(const Status& m, uint8_t* out, size_t cap, bool altitude = false, bool power = false);
 size_t encodeSats(const Sat* sats, size_t n, uint8_t* out, size_t cap);
 size_t encodeInfo(const Info& m, uint8_t* out, size_t cap);
 size_t encodeMark(const Mark& m, uint8_t* out, size_t cap);

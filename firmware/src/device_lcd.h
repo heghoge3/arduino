@@ -352,7 +352,14 @@ inline void batteryPage(U8G2& d) {
     snprintf(b,sizeof(b),"%.0f мА",N.pwr.currentMa);
     d.drawUTF8(40,46,b);
   }
-  snprintf(b,sizeof(b),"~%.0f ч",P.dischargeAverage.hoursLeft(N.pwr.pct,BATT_CAPACITY_MAH));
+  switch (P.dischargeAverage.state()) {
+    case battery::Forecast::Ready:
+      snprintf(b,sizeof(b),"~%.0f ч",P.dischargeAverage.hoursLeft(N.pwr.pct,BATT_CAPACITY_MAH));
+      break;
+    case battery::Forecast::Learning: snprintf(b,sizeof(b),"Оценка"); break;
+    case battery::Forecast::Rising: snprintf(b,sizeof(b),"Рост В"); break;
+    default: snprintf(b,sizeof(b),"-- ч");
+  }
   right(d,46,b);
 }
 
