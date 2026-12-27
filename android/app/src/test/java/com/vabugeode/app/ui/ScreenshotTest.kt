@@ -16,6 +16,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -511,7 +512,11 @@ class ScreenshotTest {
         source.close()
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
-        val entry = compose.onNodeWithText("Походы и копии без прибора")
+        compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
+        compose.onNodeWithText("Разрешите поиск устройств").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Перейти к подключению").performClick()
+        compose.onNodeWithText("Разрешите поиск устройств").assertIsDisplayed()
+        val entry = compose.onNodeWithContentDescription("Походы и копии без прибора")
         entry.assertIsDisplayed()
         capture("first-archive-entry")
         entry.performClick()
@@ -559,7 +564,7 @@ class ScreenshotTest {
     }
 
     @Test
-    fun firstOpenRequestsScanPermissionsBeforePairing() {
+    fun firstOpenRequestsScanPermissionsOnlyAfterContinue() {
         val app = RuntimeEnvironment.getApplication()
         val permissions = arrayOf(
             Manifest.permission.BLUETOOTH_SCAN,
@@ -576,18 +581,25 @@ class ScreenshotTest {
 
         compose.onNodeWithTag("first-connection").assertIsDisplayed()
         compose.onNodeWithText("Главная").assertDoesNotExist()
-        val request = Shadows.shadowOf(compose.activity).lastRequestedPermission
-        org.junit.Assert.assertEquals(permissions.take(2).toSet(), request.requestedPermissions.toSet())
+        val activity = Shadows.shadowOf(compose.activity)
+        org.junit.Assert.assertNull(activity.lastRequestedPermission)
+        compose.onNodeWithContentDescription("Перейти к подключению").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(permissions.take(2).toSet(), activity.lastRequestedPermission.requestedPermissions.toSet())
     }
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
-    fun firstConnectionRotatesAndOnlyTheDemoActionStartsTheEmulator() {
+    fun firstConnectionHasOneActionAndWaitsForFreshData() {
         val app = RuntimeEnvironment.getApplication()
         GZIPInputStream(app.assets.open("polimer/model.plm")).use { model ->
             val header = ByteArray(4).also { DataInputStream(model).readFully(it) }
             org.junit.Assert.assertArrayEquals("PLM1".encodeToByteArray(), header)
         }
+        val lcd = android.graphics.BitmapFactory.decodeResource(app.resources, com.vabugeode.app.R.drawable.polimer_lcd)
+        org.junit.Assert.assertEquals(128, lcd.width)
+        org.junit.Assert.assertEquals(64 * 11, lcd.height)
+        lcd.recycle()
         app.getSharedPreferences("link", 0).edit().clear().commit()
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { App(vm) } }
@@ -599,8 +611,14 @@ class ScreenshotTest {
         compose.onNodeWithText("Погода", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
         compose.onNodeWithTag("power-switch").assertDoesNotExist()
-        compose.onNodeWithTag("enter-demo").assertIsDisplayed()
-        compose.onNodeWithText("Посмотреть демо").assertDoesNotExist()
+        compose.onNodeWithTag("enter-demo").assertDoesNotExist()
+        compose.onNodeWithText("Попробовать демо").assertDoesNotExist()
+        compose.onNodeWithText("Ищем по Bluetooth…").assertDoesNotExist()
+        compose.onNodeWithText("Как подключить").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Походы и копии без прибора").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Перейти к подключению").assertIsDisplayed()
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick)).assertCountEquals(1)
+        compose.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).assertCountEquals(1)
         compose.onNodeWithText("Проведите по модели, чтобы повернуть").assertDoesNotExist()
         capture("first-connection")
         val model = compose.onNodeWithTag("polimer-model")
@@ -621,7 +639,12 @@ class ScreenshotTest {
         model.performTouchInput { click(Offset(width * .48f, height * .64f)) }
         org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.GADGET, vm.link.source.value)
         compose.mainClock.autoAdvance = false
-        compose.onNodeWithTag("enter-demo").performClick()
+        // Exercise a real session lifecycle without a demo entry point in the UI.
+        compose.runOnIdle {
+            vm.link.selectedId.value = "test-device"
+            vm.repo.use(com.vabugeode.app.transport.VirtualTransport(vm.viewModelScope, vm.demo))
+            vm.repo.connect()
+        }
         compose.mainClock.advanceTimeBy(150)
         compose.onNodeWithTag("first-connection").assertIsDisplayed()
         compose.onNodeWithText("Главная").assertDoesNotExist()
@@ -636,7 +659,7 @@ class ScreenshotTest {
         compose.onNodeWithText("Главная").assertDoesNotExist()
         compose.mainClock.advanceTimeBy(3000)
         compose.onNodeWithText("Главная").assertIsSelected()
-        org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.EMULATOR, vm.link.source.value)
+        org.junit.Assert.assertEquals(com.vabugeode.app.data.Source.GADGET, vm.link.source.value)
     }
 
     @Test
@@ -646,17 +669,23 @@ class ScreenshotTest {
         val ready = androidx.compose.runtime.mutableStateOf(false)
         var finished = false
         compose.setContent {
-            VabuTheme { ConnectionIntro(false, ready.value, null, { finished = true }, {}, {}) {} }
+            VabuTheme { ConnectionIntro(false, ready.value, null, { finished = true }, {}) {} }
         }
         compose.mainClock.advanceTimeBy(3000)
         compose.onNodeWithTag("awakening").assertDoesNotExist()
+        capture("intro-start")
         repeat(6) { i ->
             compose.onNodeWithTag("guide-next").performClick()
             compose.mainClock.advanceTimeBy(600)
             compose.onNodeWithTag("guide-lcd").assertIsDisplayed()
             if (i == 1) capture("intro-buttons")
+            if (i == 2) capture("intro-phone")
+            if (i == 4) capture("intro-hold")
         }
         compose.onNodeWithText("Ждём подключения").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Повторить инструкцию").performClick()
+        compose.mainClock.advanceTimeBy(100)
+        compose.onNodeWithText("Откройте меню").assertIsDisplayed()
         fun setReady(value: Boolean) {
             compose.runOnUiThread {
                 ready.value = value
@@ -685,18 +714,37 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+    fun introKeepsLargeTextClearOfControls() {
+        RuntimeEnvironment.setFontScale(2f)
+        compose.setContent { VabuTheme { ConnectionIntro(false, false, null, {}, {}) {} } }
+        val arrowY = compose.onNodeWithTag("guide-next").fetchSemanticsNode().boundsInRoot.top
+        repeat(7) { i ->
+            val heading = compose.onNodeWithTag("intro-heading").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+            val action = compose.onNodeWithTag("guide-next").assertIsDisplayed()
+            val bounds = action.fetchSemanticsNode().boundsInRoot
+            org.junit.Assert.assertTrue(heading.bottom < bounds.top)
+            org.junit.Assert.assertEquals(arrowY, bounds.top, 1f)
+            action.assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
+            if (i == 0 || i == 5) capture("intro-large-$i")
+            if (i < 6) action.performClick()
+        }
+    }
+
+    @Test
     fun introHonorsReducedMotionAndShowsGuideOnDetection() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", false).commit()
         val ready = androidx.compose.runtime.mutableStateOf(false)
         var finishes = 0
         compose.setContent {
-            VabuTheme { ConnectionIntro(true, ready.value, null, { finishes++ }, {}, {}) {} }
+            VabuTheme { ConnectionIntro(true, ready.value, null, { finishes++ }, {}) {} }
         }
         compose.onNodeWithText("Откройте меню").assertIsDisplayed()
         compose.onNodeWithTag("guide-lcd").assertIsDisplayed()
-        compose.onNodeWithText("Назад").performClick()
-        compose.onNodeWithTag("enter-demo").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
+        compose.onNodeWithTag("enter-demo").assertDoesNotExist()
         compose.runOnIdle { ready.value = true }
         compose.waitForIdle()
         compose.onNodeWithTag("awakening").assertDoesNotExist()

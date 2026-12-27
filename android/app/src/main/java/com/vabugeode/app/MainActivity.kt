@@ -165,7 +165,12 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var gadgetRequest by rememberSaveable { mutableIntStateOf(0) }
     val localArchive = tab == Tab.HIKES && source == Source.GADGET && selectedId == null
     androidx.compose.runtime.SideEffect { vm.link.setLocalArchive(localArchive) }
-    val permissions = rememberAppPermissions { vm.link.restartScan(); vm.refreshWatch() }
+    // Keep the first view of the switch clear of the system permission dialog.
+    var pairingStarted by rememberSaveable { mutableStateOf(false) }
+    val permissions = rememberAppPermissions(requestInitial = selectedId != null || source != Source.GADGET || pairingStarted) {
+        vm.link.restartScan()
+        vm.refreshWatch()
+    }
 
     fun toast(text: String) {
         scope.launch {
@@ -215,9 +220,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     }
 
     var justPaired by remember { mutableStateOf(false) }
-    if ((intro || (source == Source.GADGET && selectedId == null)) &&
+    if (source == Source.GADGET && (intro || selectedId == null) &&
         !settings && !achievements && tab == Tab.HOME) {
-        FirstConnectionScreen(vm, permissions, onArchive = {
+        FirstConnectionScreen(vm, permissions, onStartPairing = { pairingStarted = true }, onArchive = {
             openHikeId = null
             tab = Tab.HIKES
         }) {
@@ -228,7 +233,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     }
 
     // Transport-keyed navigation state must not recreate the connection scene
-    // when the first selection changes from no source to a device or demo.
+    // when the first selection changes from no source to a device.
     val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
     val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
     val motion = finishMotion()

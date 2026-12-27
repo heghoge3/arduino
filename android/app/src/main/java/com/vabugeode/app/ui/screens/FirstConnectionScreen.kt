@@ -4,12 +4,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -21,7 +18,6 @@ import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.AppPermissions
 import com.vabugeode.app.ui.components.bluetoothOn
-import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.delay
 
 private fun FoundGadget.recent() = System.currentTimeMillis() - seenAtMs in 0..5000
@@ -31,6 +27,7 @@ private fun FoundGadget.readyForPairing() = recent() && beacon.flags and Proto.B
 internal fun FirstConnectionScreen(
     vm: AppViewModel,
     permissions: AppPermissions,
+    onStartPairing: () -> Unit,
     onArchive: () -> Unit,
     onFinished: () -> Unit,
 ) {
@@ -39,15 +36,13 @@ internal fun FirstConnectionScreen(
     val scanner by vm.link.scanner.collectAsStateWithLifecycle()
     val found by scanner.found.collectAsStateWithLifecycle()
     val error by scanner.error.collectAsStateWithLifecycle()
-    val source by vm.link.source.collectAsStateWithLifecycle()
     val selected by vm.link.selectedId.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
-    val demo = source == Source.EMULATOR
     val canScan = permissions.bluetooth && (Build.VERSION.SDK_INT >= 31 || permissions.location)
     val bluetooth = canScan && bluetoothOn(context)
-    val searching = !demo && selected == null && bluetooth && error == null
+    val searching = selected == null && bluetooth && error == null
     var manual by rememberSaveable { mutableStateOf(false) }
     // A cached beacon can outlive the pairing window by two minutes. Expire even a silent scanner.
     var nearby by remember(scanner) { mutableStateOf(emptyList<FoundGadget>()) }
@@ -63,7 +58,9 @@ internal fun FirstConnectionScreen(
     LaunchedEffect(scanner, candidate, searching, manual, lifecycle) {
         if (candidate == null || !searching || manual || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         delay(850) // Allow nearby devices to advertise before choosing automatically.
-        if (vm.link.selectedId.value != null || scanner.error.value != null || !bluetoothOn(context)) return@LaunchedEffect
+        if (vm.link.source.value != Source.GADGET || vm.link.scanner.value !== scanner ||
+            vm.link.selectedId.value != null || scanner.error.value != null || !bluetoothOn(context)
+        ) return@LaunchedEffect
         val current = scanner.found.value.values.filter { it.readyForPairing() }
         current.singleOrNull()?.takeIf { it.id == candidate }?.let(vm.link::choose)
     }
@@ -78,60 +75,47 @@ internal fun FirstConnectionScreen(
             slow = true
         }
     }
+    val problem = when {
+        !canScan -> "Разрешите поиск устройств"
+        !bluetooth -> "Включите Bluetooth"
+        !connected && error != null -> "Поиск прерван"
+        else -> null
+    }
     ConnectionIntro(
         detected = searching && nearby.isNotEmpty(),
         ready = connected && fresh && status != null && lifecycle == Lifecycle.State.RESUMED,
+        inProgress = selected != null || choosing,
         title = when {
-            demo -> "Подключаем демо…"
+            problem != null -> problem
+            choosing -> "Выберите ПОЛИМЕР"
+            slow -> "Нет свежих данных"
             connected -> "Получаем показания…"
             selected != null -> if (link == LinkState.DISCONNECTED) "Ищем прибор…" else "Подключаемся…"
-            choosing -> "Выберите ПОЛИМЕР"
             else -> null
         },
+        onStartPairing = onStartPairing,
         onFinished = onFinished,
-        onEmulate = {
-            if (!vm.demo.powered.value) vm.demo.reboot()
-            vm.link.setSource(Source.EMULATOR)
-        },
-        onArchive = onArchive,
+        onArchive = onArchive.takeIf { selected == null },
     ) {
         when {
-            demo -> IntroAction("Отмена") { vm.link.setSource(Source.GADGET) }
-            !canScan -> IntroAction("Разрешить поиск Bluetooth") {
+            !canScan -> IntroAction("Настройки") {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
                     Uri.fromParts("package", context.packageName, null)))
             }
-            !bluetooth -> IntroAction("Включить Bluetooth в настройках") {
+            !bluetooth -> IntroAction("Настройки") {
                 context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
-            selected != null -> {
-                Text(
-                    when {
-                        slow -> "Нет свежих данных. Проверьте, что на приборе открыто «Жду новый телефон»."
-                        connected -> "Ждём первые данные с прибора"
-                        else -> "Подтвердите запрос Android, если он появится"
-                    },
-                    color = Palette.TextDim, textAlign = TextAlign.Center,
-                )
-                if (slow) IntroAction("Повторить подключение") { vm.link.connectNow() }
-            }
-            error != null -> IntroAction("Повторить поиск Bluetooth") { vm.link.restartScan() }
+            problem != null -> IntroAction("Повторить поиск") { vm.link.restartScan() }
             choosing -> ready.sortedBy { it.id }.forEach { device ->
                 IntroAction("ПОЛИМЕР · ${device.id.takeLast(5)}") {
                     scanner.found.value[device.id]?.takeIf { it.readyForPairing() }?.let(vm.link::choose)
                 }
             }
-            else -> Text(if (nearby.isEmpty()) "Ищем по Bluetooth…" else "ПОЛИМЕР рядом",
-                color = Palette.Geo, textAlign = TextAlign.Center)
+            slow -> IntroAction("Повторить") { vm.link.connectNow() }
         }
-        if (!demo && selected != null) IntroAction("Отмена") {
+        if (selected != null) IntroAction("Отмена", secondary = true) {
             manual = true
             vm.link.forget()
         }
     }
-}
-
-@Composable
-private fun IntroAction(label: String, onClick: () -> Unit) {
-    TextButton(onClick = onClick) { Text(label, color = Palette.Geo, textAlign = TextAlign.Center) }
 }

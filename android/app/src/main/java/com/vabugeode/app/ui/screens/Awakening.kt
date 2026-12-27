@@ -1,8 +1,9 @@
 package com.vabugeode.app.ui.screens
 
 import android.graphics.Matrix
-import android.graphics.Paint
-import android.graphics.Typeface
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -11,9 +12,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -24,7 +29,11 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.imageResource
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.vabugeode.app.R
 import com.vabugeode.app.ui.components.Logo
 import com.vabugeode.app.ui.components.ModelFrame
 import com.vabugeode.app.ui.components.modelCamera
@@ -71,27 +80,42 @@ private class Projection {
 }
 
 @Composable
-internal fun PairingDisplay(frame: ModelFrame, fallback: Boolean, step: PairingStep) {
-    val projection = remember { Projection() }
-    val paint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-            textAlign = Paint.Align.CENTER
+internal fun PairingDisplay(frame: ModelFrame, fallback: Boolean, step: PairingStep, animate: Boolean) {
+    // One pass through the firmware menu or hold animation. No simulated
+    // measurements and no assumption that we know the physical menu position.
+    val progress = remember(step, animate) { Animatable(if (animate) 0f else 1f) }
+    LaunchedEffect(progress) {
+        if (!animate) return@LaunchedEffect
+        val duration = when (step) {
+            PairingStep.FIND -> 1800
+            PairingStep.HOLD -> 1500
+            else -> return@LaunchedEffect
         }
+        progress.animateTo(1f, tween(duration, easing = LinearEasing))
     }
+    val lcd = ImageBitmap.imageResource(R.drawable.polimer_lcd)
+    val light = Color(0xFFDBF5FF)
+    val tint = remember { ColorFilter.tint(light) }
+    val projection = remember { Projection() }
     Canvas(Modifier.fillMaxSize().testTag("guide-lcd")) {
         projection.update(this, frame, fallback)
         val mm = projection.mm
         if (projection.front > .25f) drawIntoCanvas {
             val canvas = it.nativeCanvas
             canvas.save()
-            canvas.concat(projection.plane(projection.lcd, mm / 4))
-            paint.textSize = minOf(21f, 279f / step.lcd.length)
-            paint.color = 0xFFE0F5FF.toInt()
-            canvas.drawText(step.lcd, 0f, -9f, paint)
-            paint.textSize = 21f
-            paint.color = 0xFFFFB46A.toInt()
-            canvas.drawText(step.key, 0f, 26f, paint)
+            // 44 x 22 mm active area inside the 49 x 25 mm lens.
+            canvas.concat(projection.plane(projection.lcd, mm * 44f / 128f))
+            canvas.translate(-64f, -32f)
+            val row = if (step == PairingStep.FIND) {
+                step.lcdRow + ((PairingStep.OPEN.lcdRow - step.lcdRow) * progress.value).roundToInt()
+            } else step.lcdRow
+            drawRect(Color(0x99315A70), Offset.Zero, Size(128f, 64f))
+            drawImage(lcd, srcOffset = IntOffset(0, 64 * row), srcSize = IntSize(128, 64),
+                dstSize = IntSize(128, 64), colorFilter = tint, filterQuality = FilterQuality.Low)
+            if (step == PairingStep.HOLD) {
+                // Same position and integer fill as panel::confirm in firmware 0.1.53.
+                drawRect(light, Offset(4f, 42f), Size((120 * progress.value).toInt().toFloat(), 3f))
+            }
             canvas.restore()
         }
         if (projection.left > .12f && step != PairingStep.WAIT) {
@@ -99,7 +123,13 @@ internal fun PairingDisplay(frame: ModelFrame, fallback: Boolean, step: PairingS
             val key = projection.point(-39.62f, if (upper) 35.65f else 15.9f, 3.7f)
             val radius = 11f * mm
             drawCircle(Brush.radialGradient(listOf(Amber.copy(alpha = .8f), Color.Transparent), key, radius), radius, key)
-            drawCircle(Amber, 6.7f * mm, key, style = Stroke(1.05f * mm))
+            val ring = 6.7f * mm
+            val stroke = Stroke(1.05f * mm)
+            if (step == PairingStep.HOLD && animate) {
+                drawCircle(Amber.copy(alpha = .28f), ring, key, style = stroke)
+                drawArc(Amber, -90f, 360f * progress.value, false, key - Offset(ring, ring),
+                    Size(ring * 2, ring * 2), style = stroke)
+            } else drawCircle(Amber, ring, key, style = stroke)
             drawCircle(Color(0xFFFFEAD0), 1.65f * mm, key)
         }
     }

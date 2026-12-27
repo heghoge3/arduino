@@ -66,7 +66,7 @@ internal fun AppPermissions.requests(sdk: Int): List<String> = buildList {
 }
 
 @Composable
-internal fun rememberAppPermissions(onGranted: () -> Unit): AppPermissions {
+internal fun rememberAppPermissions(requestInitial: Boolean, onGranted: () -> Unit): AppPermissions {
     val ctx = LocalContext.current
     var current by remember(ctx) { mutableStateOf(readPermissions(ctx)) }
     val restart by rememberUpdatedState(onGranted)
@@ -79,7 +79,8 @@ internal fun rememberAppPermissions(onGranted: () -> Unit): AppPermissions {
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
-    LaunchedEffect(ctx) {
+    LaunchedEffect(ctx, requestInitial) {
+        if (!requestInitial) return@LaunchedEffect
         val prefs = ctx.getSharedPreferences("app-permissions", Context.MODE_PRIVATE)
         if (prefs.getBoolean("initial-request", false)) return@LaunchedEffect
         prefs.edit().putBoolean("initial-request", true).apply()
