@@ -14,11 +14,16 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -60,6 +65,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -68,6 +74,7 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -613,7 +620,6 @@ internal fun ReviewSpeedScale(modifier: Modifier) {
 
 private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewTimeline(
     review: HikeReview, route: HikeReplay, progress: Float, selectedMs: Long,
@@ -643,46 +649,115 @@ private fun ReviewTimeline(
         }
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onToggle, modifier = Modifier.size(48.dp)) {
+    // Reserve a full date even on the first of the month so dragging across midnight
+    // never changes the mapping from finger position to time.
+    val style = MaterialTheme.typography.labelMedium
+    val measurer = rememberTextMeasurer()
+    val sample = if (crossesMidnight) "30 сент · 23:59" else "23:59"
+    val labelWidth = with(LocalDensity.current) { measurer.measure(sample, style).size.width.toDp() + 2.dp }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val separateTime = maxWidth < 48.dp + 120.dp + 10.dp + labelWidth
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ReviewPlayButton(playing, onToggle)
+                ReviewScrubber(progress, selectedLabel, stops, onChange, Modifier.weight(1f))
+                if (!separateTime) {
+                    Text(selectedLabel, Modifier.padding(start = 10.dp).width(labelWidth),
+                        style = style, color = Palette.Geo, textAlign = TextAlign.End)
+                }
+            }
+            if (separateTime) {
+                Text(selectedLabel, Modifier.padding(bottom = 6.dp), style = style, color = Palette.Geo)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReviewPlayButton(playing: Boolean, onToggle: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val depth by animateFloatAsState(
+        if (pressed) 1f else 0f, tween(if (pressed) 65 else 130), label = "play button depth",
+    )
+    IconButton(onClick = onToggle, modifier = Modifier.size(48.dp), interactionSource = interaction) {
+        Box(
+            Modifier.size(40.dp).drawWithCache {
+                val edge = 1.dp.toPx()
+                val radius = size.minDimension / 2
+                val lip = Brush.verticalGradient(listOf(Palette.Geo.copy(alpha = 0.72f), Palette.Outline, Palette.Geo.copy(alpha = 0.34f)))
+                val highlight = lerp(Palette.SurfaceHigh, Palette.Geo, 0.21f)
+                val raised = Brush.verticalGradient(listOf(highlight, Palette.SurfaceHigh))
+                val recessed = Brush.verticalGradient(listOf(Palette.Bg, highlight))
+                onDrawBehind {
+                    drawCircle(Palette.Bg)
+                    drawCircle(lip, radius - edge, style = Stroke(1.5f * edge))
+                    if (focused) drawCircle(Palette.Geo, radius - edge, style = Stroke(2 * edge))
+                    val face = center + Offset(0f, (depth - 0.5f) * edge)
+                    drawCircle(raised, radius - 3 * edge, face)
+                    drawCircle(recessed, radius - 3 * edge, face, alpha = depth)
+                }
+            },
+            contentAlignment = Alignment.Center,
+        ) {
             Icon(
                 if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
                 if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут",
+                modifier = Modifier.graphicsLayer { translationY = (depth - 0.5f) * 1.dp.toPx() },
                 tint = Palette.Geo,
             )
         }
-        Slider(
-            progress, onChange, Modifier.weight(1f).semantics {
-                contentDescription = "Время на треке"
-                stateDescription = selectedLabel
-            },
-            thumb = { Box(Modifier.size(16.dp).background(Palette.Geo, CircleShape)) },
-            track = { state ->
-                Canvas(Modifier.fillMaxWidth().height(12.dp)) {
-                    val y = size.height / 2
-                    val thickness = 4.dp.toPx()
-                    val left = thickness / 2
-                    val right = size.width - left
-                    if (right <= left) return@Canvas
-                    val progress = state.value
-                    drawLine(Palette.Outline, Offset(left, y), Offset(right, y), thickness, cap = StrokeCap.Round)
-                    if (progress > 0f) {
-                        drawLine(Palette.Geo, Offset(left, y), Offset(left + (right - left) * progress, y), thickness, cap = StrokeCap.Round)
-                    }
-                    for ((from, to) in stops) {
-                        if (from >= progress) continue
-                        val start = left + (right - left) * from
-                        val end = left + (right - left) * minOf(to, progress)
-                        drawLine(Palette.Warn, Offset(start, y), Offset(end, y), thickness)
-                    }
-                }
-            },
-        )
-        Text(
-            selectedLabel, Modifier.padding(start = 10.dp),
-            style = MaterialTheme.typography.labelMedium, color = Palette.Geo,
-        )
     }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun ReviewScrubber(
+    progress: Float, label: String, stops: List<Pair<Float, Float>>,
+    onChange: (Float) -> Unit, modifier: Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val dragging by interaction.collectIsDraggedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    Slider(
+        progress, onChange, modifier.heightIn(min = 48.dp).semantics {
+            contentDescription = "Время на треке"
+            stateDescription = label
+        },
+        interactionSource = interaction,
+        thumb = {
+            Canvas(Modifier.size(18.dp)) {
+                val active = dragging || pressed || focused
+                drawCircle(Palette.Bg)
+                drawCircle(if (active) Palette.Text else Palette.Geo, 8.dp.toPx(), style = Stroke(1.5.dp.toPx()))
+                drawCircle(if (active) Palette.Text else Palette.Geo, if (active) 7.dp.toPx() else 5.5.dp.toPx())
+            }
+        },
+        track = { state ->
+            val lip = remember { Brush.verticalGradient(listOf(Color.Black, Palette.Outline, Palette.Geo.copy(alpha = 0.46f))) }
+            Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+                if (size.width <= 0f) return@Canvas
+                val start = Offset(0f, center.y)
+                val end = Offset(size.width, center.y)
+                drawLine(lip, start, end, size.height, cap = StrokeCap.Round)
+                drawLine(Palette.Bg, start, end, 9.dp.toPx(), cap = StrokeCap.Round)
+                val thickness = 4.dp.toPx()
+                drawLine(Palette.Outline, start, end, thickness, cap = StrokeCap.Round)
+                val played = state.value
+                if (played > 0f) {
+                    drawLine(Palette.Geo, start, Offset(size.width * played, center.y), thickness, cap = StrokeCap.Round)
+                }
+                for ((from, to) in stops) {
+                    if (from >= played) continue
+                    val left = Offset(size.width * from, center.y)
+                    val right = Offset(size.width * minOf(to, played), center.y)
+                    drawLine(Palette.Warn, left, right, thickness)
+                }
+            }
+        },
+    )
 }
 
 @Composable

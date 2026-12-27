@@ -216,6 +216,27 @@ private fun layerOpacity(
 }
 
 @Composable
+internal fun powerSaving(active: Boolean = true): Boolean {
+    val context = LocalContext.current
+    val power = context.getSystemService(PowerManager::class.java)
+    var saving by remember(context) { mutableStateOf(power?.isPowerSaveMode == true) }
+    if (active) {
+        DisposableEffect(context) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    saving = power?.isPowerSaveMode == true
+                }
+            }
+            ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+            saving = power?.isPowerSaveMode == true
+            onDispose { context.unregisterReceiver(receiver) }
+        }
+    }
+    return saving
+}
+
+@Composable
 private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, preview: Boolean = false, humidity: Double = 0.0): Modifier {
     val light = if (Effect.LIGHT in effects) source.light else GlassLight.DAY
     val iceTarget = when {
@@ -232,23 +253,8 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
     if (effects.none { it != Effect.STATIC }) return Modifier
     val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
     var visible by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val power = context.getSystemService(PowerManager::class.java)
-    var saving by remember(context) { mutableStateOf(power?.isPowerSaveMode == true) }
     val active = visible && lifecycle == Lifecycle.State.RESUMED && Effect.STATIC !in effects
-    if (active) {
-        DisposableEffect(context) {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    saving = power?.isPowerSaveMode == true
-                }
-            }
-            ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED)
-            saving = power?.isPowerSaveMode == true
-            onDispose { context.unregisterReceiver(receiver) }
-        }
-    }
+    val saving = powerSaving(active)
     val motion = active && !saving && ValueAnimator.areAnimatorsEnabled()
     val tilt = rememberTilt(motion && Effect.TILT in effects)
     val instant = preview || saving || Effect.STATIC in effects || !ValueAnimator.areAnimatorsEnabled()

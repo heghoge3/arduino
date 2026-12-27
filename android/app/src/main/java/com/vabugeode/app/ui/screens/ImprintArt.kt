@@ -106,6 +106,29 @@ internal class ImprintRing(size: Int, colors: Int, private val index: Int, priva
     fun sweep(progress: Float) = ((progress - .25f - .345f * index / (count - 1)) / .325f).coerceIn(0f, 1f)
 }
 
+/** Compute the wave coefficients once off the UI thread. Each visible drawing
+ * has its own mutable radii even if two rows share the same cached contours. */
+internal class ImprintWaves(ring: ImprintRing) {
+    val inner = coefficients(ring.inner)
+    val shine = coefficients(ring.shine)
+    val outer = coefficients(ring.outer)
+
+    private fun coefficients(base: FloatArray): FloatArray {
+        val weights = FloatArray(base.size * 4)
+        for (i in base.indices) {
+            val r = base[i]
+            if (r !in .29f.. .88f) continue
+            val a = TURN * i / base.size
+            val w = sin(PI * (r - .29) / .59)
+            weights[4 * i] = (.022 * w * sin(3 * a + 9 * r)).toFloat()
+            weights[4 * i + 1] = (-.022 * w * cos(3 * a + 9 * r)).toFloat()
+            weights[4 * i + 2] = (.009 * w * sin(5 * a - 14 * r)).toFloat()
+            weights[4 * i + 3] = (.009 * w * cos(5 * a - 14 * r)).toFloat()
+        }
+        return weights
+    }
+}
+
 /** A continuous outline, independent of bitmap size and screen density. Sector
  * boundaries are exact samples so an absent interval never gets joined up. */
 internal class ImprintArt(val imprint: HikeImprint, val small: Boolean = false) {
@@ -187,6 +210,9 @@ internal class ImprintArt(val imprint: HikeImprint, val small: Boolean = false) 
             ring.light[colorCount] = ring.light[0]
         }
     }
+
+    // The ring geometry above must be smoothed before computing the waves.
+    val waves = rings.map(::ImprintWaves)
 
     // Normalise all components together. Maintain subpixel positions and every break.
     private fun normalizedTrail(print: HikeImprint): List<FloatArray> {

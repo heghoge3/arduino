@@ -39,11 +39,15 @@ internal data class HikeStop(val startMs: Long, val endMs: Long, val position: T
 
 internal data class Climb(val endMs: Long, val durationMs: Long, val gain: Double)
 
+internal data class Descent(val endMs: Long, val durationMs: Long, val drop: Double)
+
 internal data class AltitudeReview(
     val samples: List<Pair<Long, Double>>,
     val ascentM: Double?,
     val descentM: Double?,
     val longestClimb: Climb? = null,
+    val longestDescent: Descent? = null,
+    val breaks: Set<Long> = emptySet(),
 )
 
 internal data class ActivitySample(val startMs: Long, val endMs: Long, val meters: Double)
@@ -225,14 +229,23 @@ internal fun reviewAltitude(
     var anchorTime = 0L
     var extremeTime = 0L
     var longest: Climb? = null
+    var longestDescent: Descent? = null
+    val breaks = mutableSetOf<Long>()
     fun finishClimb() {
         val duration = extremeTime - anchorTime
         if (duration > (longest?.durationMs ?: 0L)) longest = Climb(extremeTime, duration, extreme - anchor)
         ascent += extreme - anchor
     }
+    fun finishDescent() {
+        val duration = extremeTime - anchorTime
+        if (duration > (longestDescent?.durationMs ?: 0L)) {
+            longestDescent = Descent(extremeTime, duration, anchor - extreme)
+        }
+        descent += anchor - extreme
+    }
     fun endSegment() {
         if (direction > 0) finishClimb()
-        if (direction < 0) descent += anchor - extreme
+        if (direction < 0) finishDescent()
         anchor = Double.NaN
         direction = 0
     }
@@ -243,7 +256,10 @@ internal fun reviewAltitude(
             point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)
         if (gap || !altitude.isFinite()) endSegment()
         if (!altitude.isFinite()) continue
-        if (includeSamples) samples += point.tsUtcMs to altitude
+        if (includeSamples) {
+            if (anchor.isNaN() && samples.isNotEmpty()) breaks += point.tsUtcMs
+            samples += point.tsUtcMs to altitude
+        }
         if (anchor.isNaN()) {
             anchorTime = point.tsUtcMs
             anchor = altitude
@@ -265,14 +281,15 @@ internal fun reviewAltitude(
             }
             direction > 0 && extreme - altitude >= 3.0 -> {
                 finishClimb()
+                anchorTime = extremeTime
                 anchor = extreme
                 extremeTime = point.tsUtcMs
                 extreme = altitude
                 direction = -1
             }
             direction < 0 && altitude - extreme >= 3.0 -> {
+                finishDescent()
                 anchorTime = extremeTime
-                descent += anchor - extreme
                 anchor = extreme
                 extremeTime = point.tsUtcMs
                 extreme = altitude
@@ -281,5 +298,5 @@ internal fun reviewAltitude(
         }
     }
     endSegment()
-    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared }, longest)
+    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared }, longest, longestDescent, breaks)
 }

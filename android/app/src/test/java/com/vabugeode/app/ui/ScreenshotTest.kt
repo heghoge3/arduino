@@ -1769,6 +1769,62 @@ class ScreenshotTest {
     fun finishedHikeOnHome() = finishedHikeScreenshot("home-finished-hike")
 
     @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
+    fun narrowReplayKeepsSliderStableAcrossMidnightAndMomentsReadable() {
+        val start = LocalDateTime.parse("2026-09-30T22:00").atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val track = com.vabugeode.app.data.HikeImprintTest().walk(1).mapIndexed { i, point ->
+            point.copy(tsUtcMs = start + i * 60_000L, pressureHpa = 1015.0 - i * .05)
+        }
+        val hike = com.vabugeode.app.data.HikeSummary(
+            "narrow", start / 1000, null, start, track.last().tsUtcMs, 9.7, -9.0, 5.0, 0, 0, track.size,
+        )
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.7f)
+            ) {
+                VabuTheme {
+                    Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                        Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                            com.vabugeode.app.ui.screens.HikeDetailsReview(
+                                hike, track to emptyList(), .75, true, {}, {}, {}, {},
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("hike-moments-toggle").fetchSemanticsNodes().isNotEmpty()
+        }
+        val slider = compose.onNodeWithContentDescription("Время на треке").performScrollTo().assertIsDisplayed()
+        val before = slider.fetchSemanticsNode().boundsInRoot
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.25f) }
+        val label = compose.onNodeWithText(" · 22:45", substring = true, useUnmergedTree = true).performScrollTo()
+        val bounds = slider.fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertEquals(before.width, bounds.width, 1f)
+        org.junit.Assert.assertTrue(label.fetchSemanticsNode().boundsInRoot.top >= bounds.bottom)
+        capture("review-narrow-timeline")
+        compose.onNodeWithTag("hike-moments-toggle").performScrollTo().performClick()
+        val pressure = compose.onNodeWithText("Минимум давления", useUnmergedTree = true).performScrollTo()
+        val value = compose.onNodeWithText("1006,0 гПа", useUnmergedTree = true).performScrollTo()
+        org.junit.Assert.assertTrue(value.fetchSemanticsNode().boundsInRoot.top >= pressure.fetchSemanticsNode().boundsInRoot.bottom)
+        capture("review-narrow-moments")
+    }
+
+    private fun imprintPixels(node: androidx.compose.ui.test.SemanticsNodeInteraction): Bitmap {
+        val r = node.assertIsDisplayed().fetchSemanticsNode().boundsInWindow
+        val view = compose.activity.window.decorView
+        val image = Bitmap.createBitmap(r.width.toInt(), r.height.toInt(), Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread {
+            val canvas = Canvas(image)
+            canvas.translate(-r.left, -r.top)
+            view.draw(canvas)
+        }
+        return image
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun archiveShowsDistinctImprintsAndSkipsTheIntroOnlyOnce() {
         RuntimeEnvironment.setFontScale(1f)
@@ -1815,6 +1871,26 @@ class ScreenshotTest {
                 compose.onAllNodesWithTag("archive-imprint-loading", useUnmergedTree = true).fetchSemanticsNodes().isEmpty()
         }
         capture("imprint-archive")
+        val stampNode = compose.onAllNodesWithTag("archive-imprint", useUnmergedTree = true)[0]
+        val still = imprintPixels(stampNode)
+        compose.mainClock.advanceTimeBy(1250)
+        org.junit.Assert.assertFalse("Visible archive stamp should move", still.sameAs(imprintPixels(stampNode)))
+        val power = org.robolectric.Shadows.shadowOf(app.getSystemService(android.os.PowerManager::class.java))
+        fun setSaving(saving: Boolean) {
+            power.setIsPowerSaveMode(saving)
+            app.sendBroadcast(android.content.Intent(android.os.PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+            settleHomeTransition()
+        }
+        try {
+            setSaving(true)
+            val frozen = imprintPixels(stampNode)
+            compose.mainClock.advanceTimeBy(1100)
+            org.junit.Assert.assertTrue("Power saver should freeze the rings", frozen.sameAs(imprintPixels(stampNode)))
+            setSaving(false)
+            org.junit.Assert.assertFalse("Waves should resume", frozen.sameAs(imprintPixels(stampNode)))
+        } finally {
+            setSaving(false)
+        }
         // LazyColumn only composes visible rows. Check every fixture, including rows below the fold.
         compose.mainClock.autoAdvance = true
         for (name in names.reversed()) {
@@ -1841,10 +1917,16 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(1600)
         compose.onNodeWithText("Пропустить").assertDoesNotExist()
         compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()
-        compose.onNodeWithContentDescription("Открыть отпечаток похода").assertIsDisplayed()
+        val detailStamp = compose.onNodeWithContentDescription("Открыть отпечаток похода")
+        val small = imprintPixels(detailStamp)
+        compose.mainClock.advanceTimeBy(1400)
+        org.junit.Assert.assertFalse("Small header stamp should move", small.sameAs(imprintPixels(detailStamp)))
         compose.onNodeWithContentDescription("Назад к походам").performClick()
         app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", false).commit()
         settleHomeTransition()
+        val quiet = imprintPixels(stampNode)
+        compose.mainClock.advanceTimeBy(1300)
+        org.junit.Assert.assertTrue("Disabled motion should stay still", quiet.sameAs(imprintPixels(stampNode)))
         compose.onNodeWithText(names[1]).performClick()
         settleHomeTransition()
         compose.onNodeWithTag("finish-eyes").assertDoesNotExist()
@@ -1895,6 +1977,8 @@ class ScreenshotTest {
                     src = if (missingGps) 0 else 1, steps = moved * 81L,
                     speedKmh = speed, hdop = if (missingGps) null else 1.2,
                     tempRaw = 1.5 + 3 * sin(minute * .023) + .6 * sin(minute * .66),
+                    humidity = 71 + 12 * sin(minute * .04),
+                    pressureHpa = 1013.5 - altitude * .12 + .8 * sin(minute * .035),
                     altitude = PointAltitude(altitude, null, null, 0, 3, null),
                     breakBefore = false, measurementGap = false, uncertain = minute == 20, spoof = false,
                     spoofLat = if (minute == 20) 59.0 else null,
@@ -1986,6 +2070,16 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(400)
         val chart = compose.onNodeWithContentDescription("График темпа по километрам").performScrollTo().assertIsDisplayed()
         capture("review-moments")
+        val toggle = compose.onNodeWithTag("hike-moments-toggle")
+        toggle.performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(320)
+        compose.onNodeWithText("Пик влажности").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Минимум давления").performScrollTo().assertIsDisplayed()
+        toggle.performScrollTo().assertIsDisplayed()
+        capture("review-all-moments")
+        toggle.performClick()
+        compose.mainClock.advanceTimeBy(320)
+        chart.performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("По часам").assertDoesNotExist()
         compose.onNodeWithText("Километр 1").assertDoesNotExist()
         capture("hike-review-kilometer-points")
@@ -2031,6 +2125,16 @@ class ScreenshotTest {
         compose.onNodeWithText("Эффекты", substring = true).assertDoesNotExist()
         compose.onNodeWithText("×300").assertDoesNotExist()
         capture("completed-review-route-card")
+        play.performClick()
+        compose.mainClock.advanceTimeBy(450)
+        val pause = compose.onNodeWithContentDescription("Пауза воспроизведения").assertIsDisplayed()
+        capture("review-player-running")
+        pause.performClick()
+        compose.mainClock.advanceTimeBy(200)
+        val pausedAt = slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current
+        org.junit.Assert.assertTrue(pausedAt > 0f && pausedAt < 1f)
+        compose.mainClock.advanceTimeBy(500)
+        org.junit.Assert.assertEquals(pausedAt, slider.fetchSemanticsNode().config[SemanticsProperties.ProgressBarRangeInfo].current, 0f)
         compose.onNodeWithText("Скорость, км/ч").performScrollTo().assertIsDisplayed()
         slider.performScrollTo().performSemanticsAction(SemanticsActions.SetProgress) { it(.14f) }
         compose.mainClock.advanceTimeBy(500)

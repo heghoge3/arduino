@@ -165,11 +165,12 @@ internal fun HikesScreen(
     if (open != null) {
         BackHandler { onOpenHike(null) }
         key(open.device, open.hike) {
-            HikeDetail(vm, open, contentPadding, deletions[open.id()]) { onOpenHike(null) }
+            HikeDetail(vm, open, contentPadding, deletions[open.id()], thumbnails.clock) { onOpenHike(null) }
         }
         return
     }
 
+    thumbnails.clock.Tick(scroll)
     val focus = LocalFocusManager.current
     fun closeSearch() {
         focus.clearFocus()
@@ -313,7 +314,7 @@ private fun HikeCard(
         when {
             print != null -> {
                 val art = rememberImprintArt(print, thumbnails)
-                if (art != null) ImprintPicture(art, modifier.testTag("archive-imprint"))
+                if (art != null) thumbnails.clock.Miniature(h.id(), art, modifier.testTag("archive-imprint"))
                 else Spacer(modifier.testTag("archive-imprint-loading"))
             }
             hasTrack -> RouteThumbnail(h, modifier)
@@ -479,7 +480,10 @@ private fun HikeMenuAction(label: String, remove: Boolean = false, onClick: () -
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, deletionSending: Boolean?, onClose: () -> Unit) {
+private fun HikeDetail(
+    vm: AppViewModel, h: HikeSummary, contentPadding: PaddingValues, deletionSending: Boolean?,
+    clock: ImprintClock, onClose: () -> Unit,
+) {
     val context = LocalContext.current.applicationContext
     val note = remember(h.device, h.hike) { if (h.demo) null else HikeNote(context, h) }
     val photo = remember(h.device, h.hike) { if (h.demo) null else JournalPhoto(context, h) }
@@ -510,6 +514,8 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
     val art = if (completed) print?.let { rememberImprintArt(it) } else null
     var inspect by rememberSaveable { mutableStateOf(false) }
     var target by remember { mutableStateOf(Offset.Unspecified) }
+    val scroll = key(completed) { rememberScrollState() }
+    clock.Tick(scroll, covered = inspect || menu || rename || delete || stage < FinishStage.TOTALS)
     if (inspect && art != null) ImprintSheet(art) { inspect = false }
     val headerButtonSize = 48.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 29.sp)
@@ -519,7 +525,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
         Modifier
             .fillMaxSize()
             .padding(contentPadding)
-            .verticalScroll(key(completed) { rememberScrollState() })
+            .verticalScroll(scroll)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
@@ -530,7 +536,7 @@ private fun HikeDetail(vm: AppViewModel, h: HikeSummary, contentPadding: Padding
                     Box(Modifier.size(52.dp).onGloballyPositioned {
                         target = it.positionInRoot() + Offset(it.size.width / 2f, it.size.height / 2f)
                     }) {
-                        if (stage >= FinishStage.TOTALS) ImprintPicture(art, Modifier.matchParentSize()
+                        if (stage >= FinishStage.TOTALS) clock.Miniature(h.id(), art, Modifier.matchParentSize()
                             .semantics { contentDescription = "Открыть отпечаток похода" }
                             .clip(CircleShape).clickable(interactionSource = null, indication = ripple(color = Palette.Geo),
                                 role = Role.Button, enabled = art != null) { inspect = true })
