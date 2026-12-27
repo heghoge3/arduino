@@ -789,6 +789,57 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun settingsOpenMapToolsWithoutChangingTargetOrRecording() {
+        val vm = startedMap()
+        val id = vm.repo.hikeStartMs.value
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        val input = compose.onNode(hasSetTextAction())
+        input.performTextReplacement("как поставить метку")
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Метки").assertIsDisplayed()
+        capture("settings-tool-marks")
+        compose.onNodeWithText("Метки").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Закрыть метки").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Назад").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("как поставить метку").assertIsDisplayed()
+        input.performTextReplacement("цели")
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Цели маршрута").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        capture("settings-tool-goals", withDialog = true)
+        compose.onNodeWithContentDescription("Закрыть точки").performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("цели").assertIsDisplayed()
+        org.junit.Assert.assertEquals(id, vm.repo.hikeStartMs.value)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        org.junit.Assert.assertTrue(vm.repo.marks.value.isEmpty())
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun settingsMapToolIsOnlyAnExplanationBeforeStart() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        compose.onNode(hasSetTextAction()).performTextReplacement("метки")
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Метки").assertHasNoClickAction()
+        compose.onNodeWithText("Доступно на карте",substring = true).performScrollTo().assertIsDisplayed()
+        capture("settings-tool-large")
+        org.junit.Assert.assertNull(vm.repo.hikeStartMs.value)
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun settingsCorrectionIsOptIn() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")

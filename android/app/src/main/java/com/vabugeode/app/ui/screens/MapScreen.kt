@@ -198,7 +198,9 @@ private data class GoalDraft(
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String) -> Unit) {
+internal fun MapScreen(
+    vm: AppViewModel, contentPadding: PaddingValues, initialTool: MapTool? = null, onAdded: (String) -> Unit,
+) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
     val marks by vm.repo.marks.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
@@ -212,8 +214,8 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     val selectedDevice = vm.repo.currentTransport
     val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
-    var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(false) }
-    var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(false) }
+    var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS && goals.key != null) }
+    var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.GOALS && goals.key != null) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
     var goalIcon by rememberSaveable { mutableStateOf(GoalIcon.CIRCLE) }
     var draft by remember(selectedDevice, start) { mutableStateOf<GoalDraft?>(null) }

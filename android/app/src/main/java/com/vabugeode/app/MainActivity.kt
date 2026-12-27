@@ -104,6 +104,7 @@ import com.vabugeode.app.ui.screens.MapScreen
 import com.vabugeode.app.ui.screens.HikesScreen
 import com.vabugeode.app.ui.screens.SettingsScreen
 import com.vabugeode.app.ui.screens.SettingsPage
+import com.vabugeode.app.ui.screens.MapTool
 import com.vabugeode.app.ui.screens.AchievementsScreen
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
@@ -142,7 +143,21 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var settingsPage by rememberSaveable(settings) { mutableStateOf<SettingsPage?>(null) }
     val settingsSearch = rememberSaveable(settings) { mutableStateOf("") }
     var fromDeparture by rememberSaveable(settings) { mutableStateOf(false) }
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val link by vm.repo.link.collectAsStateWithLifecycle()
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val source by vm.link.source.collectAsStateWithLifecycle()
+    val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
+    val hikeStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
+    // A map opened from search is a child of that search. Closing it keeps
+    // the original tab and query, without automatically starting a hike.
+    var mapTool by remember(settings, source, selectedId, hikeStart) { mutableStateOf<MapTool?>(null) }
     fun backFromSettings() {
+        if (mapTool != null) {
+            mapTool = null
+            return
+        }
         when {
             settingsPage == SettingsPage.GUIDE -> settingsPage = SettingsPage.WATCH
             fromDeparture -> {
@@ -156,13 +171,6 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     }
     var achievements by rememberSaveable {mutableStateOf(openAchievements>0)}
     LaunchedEffect(openAchievements){if(openAchievements>0)achievements=true}
-    val snackbar = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
-    val link by vm.repo.link.collectAsStateWithLifecycle()
-    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
-    val source by vm.link.source.collectAsStateWithLifecycle()
-    val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
-    val hikeStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     var metric by rememberSaveable(source, selectedId, hikeStart) { mutableStateOf(Metric.TEMP) }
     val tabs = rememberSaveableStateHolder()
     val history = rememberLazyListState()
@@ -368,7 +376,12 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Palette.Text)
                     }
                     val titleStyle = if (LocalDensity.current.fontScale > 1.3f) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
-                    HeaderLabel(if (settings) settingsPage?.title ?: "Настройки" else "Достижения", titleStyle, Palette.Text, Modifier.weight(1f))
+                    val label = when {
+                        !settings -> "Достижения"
+                        mapTool != null -> "Карта"
+                        else -> settingsPage?.title ?: "Настройки"
+                    }
+                    HeaderLabel(label, titleStyle, Palette.Text, Modifier.weight(1f))
                 } else {
                     val inDetail = tab == Tab.HIKES && openHikeId != null
                     if (inDetail) {
@@ -444,8 +457,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
             LocalImprintProgress provides { imprintProgress.value },
             LocalSkipFinish provides { stage = FinishStage.DONE; celebration = null },
         ) {
-            if (settings) {
-                SettingsScreen(vm, padding, settingsPage, settingsSearch) { next ->
+            if (settings && mapTool != null) {
+                MapScreen(vm, padding, initialTool = mapTool, onAdded = ::toast)
+            } else if (settings) {
+                SettingsScreen(vm, padding, settingsPage, settingsSearch, onMapTool = { mapTool = it }) { next ->
                     fromDeparture = settingsPage == SettingsPage.DEPARTURE && next != null
                     settingsPage = next
                 }

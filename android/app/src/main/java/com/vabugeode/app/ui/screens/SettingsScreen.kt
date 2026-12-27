@@ -65,6 +65,7 @@ import com.vabugeode.app.ui.theme.Palette
 internal fun SettingsScreen(
     vm: AppViewModel, contentPadding: PaddingValues, page: SettingsPage?,
     search: androidx.compose.runtime.MutableState<String> = rememberSaveable { mutableStateOf("") },
+    onMapTool: ((MapTool) -> Unit)? = null,
     open: (SettingsPage?) -> Unit,
 ) {
     val source by vm.link.source.collectAsStateWithLifecycle()
@@ -87,7 +88,7 @@ internal fun SettingsScreen(
             verticalArrangement = Arrangement.spacedBy(if (page == null) 8.dp else 12.dp),
         ) {
             when (page) {
-                null -> SettingsDirectory(vm, source, query, { query = it }, open)
+                null -> SettingsDirectory(vm, source, query, { query = it }, open, onMapTool)
                 SettingsPage.CONNECTION -> LinkPanel(vm)
                 SettingsPage.FIRMWARE -> OtaPanel(vm)
                 SettingsPage.WATCH -> WatchPanel(vm) { open(SettingsPage.GUIDE) }
