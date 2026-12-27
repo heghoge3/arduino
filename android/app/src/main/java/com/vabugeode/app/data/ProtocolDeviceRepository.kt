@@ -505,6 +505,7 @@ class ProtocolDeviceRepository(
     internal val markDelivery: StateFlow<MarkDelivery> = _markDelivery
     private var markJob: Job? = null
     private var markReply: CompletableDeferred<Int?>? = null
+    private var lastMarkBeforeWrite = 0
 
     init {
         attach(initialTransport)
@@ -1053,6 +1054,7 @@ class ProtocolDeviceRepository(
                     sendLock.withLock {
                         if (allowed()) {
                             target.sendOnce(bytes, ::allowed) {
+                                lastMarkBeforeWrite = markMap.lastEntry()?.key ?: 0
                                 submitted = true
                                 markReply = reply
                             }
@@ -1086,7 +1088,11 @@ class ProtocolDeviceRepository(
             }
             if (_markDelivery.value == MarkDelivery.ACCEPTED) {
                 delay(1_500L)
-                _markDelivery.compareAndSet(MarkDelivery.ACCEPTED, MarkDelivery.IDLE)
+                val missing = expected == markDestination && (markMap.lastEntry()?.key ?: 0) <= lastMarkBeforeWrite
+                val next = if (missing) MarkDelivery.AWAITING_ROW else MarkDelivery.IDLE
+                if (_markDelivery.compareAndSet(MarkDelivery.ACCEPTED, next) && missing) {
+                    _notices.tryEmit(requireNotNull(next.message))
+                }
             }
         }
         return true
@@ -1431,6 +1437,7 @@ class ProtocolDeviceRepository(
                 }
                 val mark = msg.toMark()
                 if (markMap.put(msg.id, mark) != mark) dirtyMarks = true
+                if (msg.id > lastMarkBeforeWrite) _markDelivery.compareAndSet(MarkDelivery.AWAITING_ROW, MarkDelivery.IDLE)
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingMarks += MarkRow(transport.key, h, msg.id, p.data) } }
             }
             is PointMsg -> {

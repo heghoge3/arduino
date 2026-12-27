@@ -116,7 +116,7 @@ class MarksScreenTest {
         submit.assertIsEnabled().performClick()
         compose.runOnIdle { receipt.value = MarkDelivery.BUSY }
         compose.onNodeWithText(exact).assertExists()
-        compose.onNodeWithText("Устройство отклонило", substring = true).assertExists()
+        compose.onNodeWithText("Сохранение не подтверждено", substring = true).assertExists()
         assertEquals("Лагерь · " + exact, sent.single().second)
         assertFalse(closed)
         assertNull(notice)

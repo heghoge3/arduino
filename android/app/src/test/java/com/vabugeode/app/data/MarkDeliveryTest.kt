@@ -171,4 +171,19 @@ class MarkDeliveryTest {
         advanceTimeBy(30_000)
         assertEquals(1, device.writes.size)
     }
+
+    @Test fun acceptedWithoutARowWarnsWithoutWritingAgainThenClearsOnSync() = runTest {
+        val device = Device()
+        val repo = ready(device)
+        device.packet(MarkMsg(1, 1000, 0, 55.0, 37.0, "")); runCurrent()
+        repo.addMark(MarkType.MARK, ""); runCurrent()
+        device.packet(AckMsg(Proto.CMD_MARK, Proto.ACK_OK)); runCurrent()
+        advanceTimeBy(1501)
+        assertEquals(MarkDelivery.AWAITING_ROW, repo.markDelivery.value)
+        device.packet(MarkMsg(1, 1000, 0, 55.0, 37.0, "")); runCurrent()
+        assertEquals(MarkDelivery.AWAITING_ROW, repo.markDelivery.value)
+        device.packet(MarkMsg(2, 1010, 0, 55.1, 37.1, "")); runCurrent()
+        assertEquals(MarkDelivery.IDLE, repo.markDelivery.value)
+        assertEquals(1, device.writes.size)
+    }
 }
