@@ -477,9 +477,10 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
     case Page::Track: case Page::Target: case Page::Return: case Page::MarkRoute: {
       const auto& track=navigationTrack();
       navlcd::draw(d,m.page,track,freshGps(),m.zoom,m.recent.current());
-      if (m.page==Page::MarkRoute && m.recent.nextId()) {
-        char caption[24];
-        snprintf(caption,sizeof(caption),"К метке #%u",unsigned(m.recent.nextId()));
+      const auto* next=m.recent.next();
+      if (m.page==Page::MarkRoute && next) {
+        char caption[32];
+        navlcd::landmarkTitle(caption,*next,true);
         footer(d,"Меню",caption);
         return;
       }

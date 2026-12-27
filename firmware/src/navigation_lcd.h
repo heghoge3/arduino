@@ -214,6 +214,22 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
   }
 }
 
+// The arrow leaves 80 pixels for a title. The two footer keys share 90.
+// Use fixed labels only, never the unbounded text from a mark.
+inline void landmarkTitle(char (&out)[32],const marks::Destination& mark,bool key) {
+  using marks::Landmark;
+  const char* label=nullptr;
+  switch (mark.kind) {
+    case Landmark::Water: label=key ? "Вода" : "ВОДА"; break;
+    case Landmark::Camp: label=key ? "Лагерь" : "ЛАГЕРЬ"; break;
+    case Landmark::Fork: label=key ? "Разв." : "РАЗВИЛКА"; break;
+    case Landmark::View: label=key ? "Вид" : "ВИД"; break;
+    case Landmark::Risk: label=key ? "Риск" : "РИСК"; break;
+    default: label=key ? "К метке" : "К МЕТКЕ";
+  }
+  snprintf(out,sizeof(out),"%s #%u",label,unsigned(mark.id));
+}
+
 inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom,
                  const marks::Destination& waypoint) {
   if (page==Page::Target && navigationTargetPrepared()) {
@@ -235,7 +251,7 @@ inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom,
   if (page==Page::Track) map(d,track,current,navigationTarget(),heading,reason,zoom);
   else if (page==Page::MarkRoute) {
     char title[32];
-    snprintf(title,sizeof(title),"К МЕТКЕ #%u",unsigned(waypoint.id));
+    landmarkTitle(title,waypoint,false);
     guide(d,false,current,&waypoint.position,heading,reason,title);
   } else {
     const bool back=page==Page::Return;

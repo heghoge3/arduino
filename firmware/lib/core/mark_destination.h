@@ -41,7 +41,10 @@ struct Recent {
   static constexpr uint8_t capacity = 3;
   Destination entries[capacity]{};
   const Destination& current() const { return entries[cursor]; }
-  uint16_t nextId() const { return cursor+1 < capacity ? entries[cursor+1].id : 0; }
+  const Destination* next() const {
+    return cursor+1 < capacity && entries[cursor+1].id ? &entries[cursor+1] : nullptr;
+  }
+  uint16_t nextId() const { return next() ? next()->id : 0; }
   bool advance() {
     if (!nextId()) return false;
     ++cursor;
