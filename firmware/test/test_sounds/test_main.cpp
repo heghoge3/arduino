@@ -48,11 +48,14 @@ void selected_variants_and_late_tick() {
   Player p;
   p.request(Id::Pause,0,0);
   TEST_ASSERT_EQUAL(2093,p.hz());
+  p.update(47);
   p.update(105);
   TEST_ASSERT_EQUAL(1568,p.hz());
   TEST_ASSERT_EQUAL(54,p.remaining(105));
   p.request(Id::Resume,0,159);
   TEST_ASSERT_EQUAL(1568,p.hz());
+  p.update(159+42);
+  TEST_ASSERT_EQUAL(0,p.hz());
   p.update(159+78);
   TEST_ASSERT_EQUAL(2093,p.hz());
   p.request(Id::Critical,0,300);
@@ -60,8 +63,26 @@ void selected_variants_and_late_tick() {
     p.update(300+448*i);
     TEST_ASSERT_EQUAL(2700,p.hz());
     TEST_ASSERT_EQUAL(302,p.remaining(300+448*i));
+    p.update(300+448*i+302);
   }
   p.update(2000);
+  TEST_ASSERT_FALSE(p.busy());
+}
+
+void missed_short_gap_does_not_merge_tones() {
+  Player p;
+  p.request(Id::Open,0,0);
+  p.update(49); // 23 ms late, beyond the original 26..39 ms silence
+  TEST_ASSERT_EQUAL(0,p.hz());
+  TEST_ASSERT_EQUAL(13,p.remaining(49));
+  p.update(62);
+  TEST_ASSERT_EQUAL(2637,p.hz());
+  p.update(95);
+  TEST_ASSERT_EQUAL(2637,p.hz());
+  p.update(96);
+  TEST_ASSERT_FALSE(p.busy());
+  p.request(Id::Open,0,200);
+  p.update(500); // an entirely expired event must not restart
   TEST_ASSERT_FALSE(p.busy());
 }
 
@@ -196,6 +217,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(every_tone_gap_and_end_across_rollover);
   RUN_TEST(selected_variants_and_late_tick);
+  RUN_TEST(missed_short_gap_does_not_merge_tones);
   RUN_TEST(modes_keep_lights_and_find);
   RUN_TEST(critical_over_low_sd_first_no_button_queue);
   RUN_TEST(menu_confirm_only_after_commit);

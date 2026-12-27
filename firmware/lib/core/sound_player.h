@@ -32,7 +32,7 @@ inline uint32_t color(Id id, uint8_t step) {
   }
 }
 
-// Deadlines follow the original start, even if a task wakes late or millis wraps.
+// Absolute deadlines tolerate millis wrap and compensate for normal task jitter.
 class Player {
  public:
   Id active() const { return id_; }
@@ -64,22 +64,35 @@ class Player {
   }
 
   void update(uint32_t now) {
-    while (busy() && !remaining(now)) {
-      const Tone& t=pattern_.steps[index_];
-      if (on_ && t.offMs) {
-        on_=false;
-        end_+=t.offMs;
-      } else if (++index_<pattern_.count) {
-        on_=true;
-        end_+=pattern_.steps[index_].onMs;
-      } else if (pendingFind_) {
+    if (!busy() || remaining(now)) return;
+    if (int32_t(now-finish_)>=0) {
+      if (pendingFind_) {
         pendingFind_=false;
         start(Id::Find,now);
       } else stop();
+      return;
+    }
+
+    // Output one edge at a time. If a late wake would swallow most of
+    // the next gap or tone, give it its full length instead of merging notes.
+    if (on_) {
+      on_=false;
+      schedule(now,pattern_.steps[index_].offMs);
+    } else {
+      on_=true;
+      schedule(now,pattern_.steps[++index_].onMs);
     }
   }
 
  private:
+  void schedule(uint32_t now,uint16_t duration) {
+    const uint32_t late=now-end_;
+    if (late>duration/2u) {
+      end_=now;
+      finish_+=late;
+    }
+    end_+=duration;
+  }
   bool audible() const { return options::audible(mode_,alarm(id_),id_==Id::Find); }
   void start(Id id, uint32_t now) {
     static constexpr Tone mark[]={{BUZZER_TONE_HZ,80,0}}, clap[]={{BUZZER_TONE_HZ,400,0}};
@@ -88,10 +101,13 @@ class Player {
     index_=0;
     on_=true;
     end_=now+pattern_.steps[0].onMs;
+    finish_=now;
+    for (unsigned i=0;i<pattern_.count;++i)
+      finish_+=pattern_.steps[i].onMs+pattern_.steps[i].offMs;
   }
   Pattern pattern_{};
   Id id_=Id::None;
-  uint32_t end_=0;
+  uint32_t end_=0,finish_=0;
   uint8_t mode_=0,index_=0;
   bool on_=false,pendingFind_=false;
 };
