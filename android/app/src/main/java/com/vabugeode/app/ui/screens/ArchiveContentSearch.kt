@@ -3,8 +3,9 @@ package com.vabugeode.app.ui.screens
 import android.util.LruCache
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.platform.LocalContext
 import com.vabugeode.app.data.HikeSummary
@@ -71,18 +72,17 @@ internal fun archiveMatches(rows: List<HikeSummary>, query: String): ArchiveMatc
             override fun sizeOf(key: ArchiveTextKey, value: List<String>) = 1 + value.sumOf { it.length + 16 }
         }
     }
-    return key(query) {
-        val hits by produceState<ArchiveMatches?>(null, rows, context) {
-            delay(150)
-            value = withContext(Dispatchers.IO) {
-                searchArchiveContent(rows, query, note = { HikeNote(context, it).read() }) { row ->
-                    val id = row.textKey()
-                    cache.get(id) ?: StoreDb.get(context).dao().loadMarks(row.device, row.hike)
-                        .flatMap { listOf(it.type.title, it.text) }
-                        .also { cache.put(id, it) }
-                }
+    var hits by remember(query, rows, context) { mutableStateOf<ArchiveMatches?>(null) }
+    LaunchedEffect(query, rows, context) {
+        delay(150)
+        hits = withContext(Dispatchers.IO) {
+            searchArchiveContent(rows, query, note = { HikeNote(context, it).read() }) { row ->
+                val id = row.textKey()
+                cache.get(id) ?: StoreDb.get(context).dao().loadMarks(row.device, row.hike)
+                    .flatMap { listOf(it.type.title, it.text) }
+                    .also { cache.put(id, it) }
             }
         }
-        hits
     }
+    return hits
 }
