@@ -33,10 +33,11 @@ class TargetDeliveryTest {
         val writes = mutableListOf<Cmd.Target>()
         var beforeWrite: (() -> Unit)? = null
         var onceCalls = 0
+        var failAfterWrite = false
         override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
             ++onceCalls
             beforeWrite?.invoke()
-            return super.sendOnce(data, allowed, submitted)
+            return super.sendOnce(data, allowed, submitted) && !failAfterWrite
         }
         override fun connect() { state.value = LinkState.CONNECTED }
         override fun disconnect() { state.value = LinkState.DISCONNECTED }
@@ -74,6 +75,19 @@ class TargetDeliveryTest {
         assertTrue(confirmed.await())
         assertEquals(1, device.writes.size)
         assertEquals(3.0 to 4.0, device.writes.single().position)
+    }
+
+    @Test fun receivedTargetAckWinsOverAFailedGattCompletionWithoutRetry() = runTest {
+        val device = Device()
+        val repo = ready(device)
+        device.failAfterWrite = true
+        val change = async { repo.setActiveTarget(active, 1.0 to 2.0) }
+        runCurrent()
+        device.packet(AckMsg(Proto.CMD_ACTIVE_TARGET, Proto.ACK_OK))
+        runCurrent()
+        assertTrue(change.await())
+        assertEquals(1, device.writes.size)
+        assertEquals(1, device.onceCalls)
     }
 
     @Test fun firmware61CanPrepareButCannotReceiveAnActiveDestination() = runTest {

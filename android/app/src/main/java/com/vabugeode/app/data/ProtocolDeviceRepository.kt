@@ -279,7 +279,9 @@ class ProtocolDeviceRepository(
                             target.send(bytes)
                         }
                     }
-                    if (!sent) return@withTimeoutOrNull null
+                    // A device ACK still counts if Android accepted our write but the
+                    // later GATT completion callback failed or was lost.
+                    if (!sent && !(cmd is Cmd.Target && attempted)) return@withTimeoutOrNull null
                     val detail = if (cmd is Cmd.Target) "Координаты скрыты" else bytes.toHex()
                     addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, detail))
                     reply.await()
