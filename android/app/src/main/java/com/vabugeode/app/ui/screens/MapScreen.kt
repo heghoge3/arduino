@@ -229,7 +229,7 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             HikeTargetForm(
                 latitude, longitude, !settingBusy && canTarget && targetMatches,
                 onCancel = { showTargetForm = false },
-                onMap = { showTargetForm = false; choosingTarget = true },
+                onMap = { (lat, lon) -> latitude = lat; longitude = lon; showTargetForm = false; choosingTarget = true },
                 onConfirm = { lat, lon -> saveTarget(lat to lon) },
                 onClearTarget = { saveTarget(null) },
             )

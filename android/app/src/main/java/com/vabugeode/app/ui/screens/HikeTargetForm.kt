@@ -6,6 +6,9 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.vabugeode.app.data.GOAL_NAME_LIMIT
 import androidx.compose.ui.text.input.KeyboardType
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
@@ -17,21 +20,31 @@ internal fun HikeTargetForm(
     initialLon: String,
     available: Boolean,
     onCancel: () -> Unit,
-    onMap: () -> Unit,
+    onMap: (Pair<String, String>) -> Unit,
     onConfirm: (Double, Double) -> Unit,
     onClearTarget: () -> Unit,
+    active: Boolean = false,
+    localName: String? = null,
+    onNameChange: (String) -> Unit = {},
+    saving: Boolean = false,
 ) {
     var latitude by rememberSaveable(initialLat) { mutableStateOf(initialLat) }
     var longitude by rememberSaveable(initialLon) { mutableStateOf(initialLon) }
-    fun coordinate(input: String, limit: Double) = input.trim().replace(',', '.').replace('−', '-')
-        .toDoubleOrNull()?.takeIf { it in -limit..limit }
-    val lat = coordinate(latitude, 90.0)
-    val lon = coordinate(longitude, 180.0)
+    val local = localName != null
+    val lat = coordinate(latitude, 90)
+    val lon = coordinate(longitude, 180)
+    fun update(input: String, north: Boolean) {
+        val pair = coordinatePair(input)
+        if (pair != null) {
+            latitude = pair.first.goalText()
+            longitude = pair.second.goalText()
+        } else if (north) latitude = input.take(128) else longitude = input.take(128)
+    }
     var confirmClear by remember(available) { mutableStateOf(false) }
     if (confirmClear && available) {
         AlertDialog(
             onDismissRequest = { confirmClear = false },
-            title = { Text("Убрать цель следующего похода?") },
+            title = { Text(if (active) "Убрать цель текущего похода?" else "Убрать цель следующего похода?") },
             text = { Text("Точки маршрута на телефоне сохранятся.") },
             confirmButton = {
                 TextButton(onClick = {
@@ -43,23 +56,53 @@ internal fun HikeTargetForm(
         )
     }
     Panel(accent = Palette.Geo) {
-        SectionLabel("Цель следующего похода")
-        Text(
-            "На приборе стрелка «Трек» покажет направление по прямой к этой цели.",
-            color = Palette.TextDim,
-        )
-        CoordinateField("Широта", latitude, 90, lat == null) { latitude = it }
-        CoordinateField("Долгота", longitude, 180, lon == null) { longitude = it }
-        TextButton(onClick=onMap) { Text("Выбрать на карте") }
-        TextButton(onClick = { confirmClear = true }, enabled = available) { Text("Убрать цель") }
-        Row {
-            TextButton(onClick=onCancel) { Text("Отмена") }
-            TextButton(enabled=available&&lat!=null&&lon!=null,onClick={onConfirm(lat!!,lon!!)}) { Text("Сохранить на устройстве") }
+        SectionLabel(when {
+            local -> "Точка маршрута"
+            active -> "Цель текущего похода"
+            else -> "Цель следующего похода"
+        })
+        Text(when {
+            local -> "Сохранится на телефоне. Стрелка прибора не изменится."
+            active -> "Стрелка «Трек» будет вести к этой точке до смены цели или конца похода."
+            else -> "На приборе стрелка «Трек» покажет направление по прямой к этой цели."
+        }, color = Palette.TextDim)
+        if (localName != null) {
+            OutlinedTextField(
+                value = localName, onValueChange = { if (it.length <= GOAL_NAME_LIMIT) onNameChange(it) },
+                label = { Text("Название (по желанию)") }, singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
         }
-        if (!available) Text(
-            "Подключите устройство и дождитесь подтверждения состояния перед стартом.",
-            color = Palette.TextDim,
-        )
+        CoordinateField("Широта", latitude, 90, lat == null) { update(it, true) }
+        CoordinateField("Долгота", longitude, 180, lon == null) { update(it, false) }
+        if (latitude.isBlank() && longitude.isBlank()) {
+            Text("Можно вставить в одно поле обе координаты, например 59.93, 30.31.",
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        }
+        OutlinedButton(onClick = { onMap(latitude to longitude) }, enabled = !saving,
+            modifier = Modifier.fillMaxWidth()) { Text("Выбрать на карте") }
+        Button(
+            enabled = available && !saving && lat != null && lon != null,
+            onClick = { if (lat != null && lon != null) onConfirm(lat, lon) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(when {
+                saving -> "Ждём подтверждение…"
+                local -> "Сохранить на телефоне"
+                else -> "Сохранить на устройстве"
+            })
+        }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            TextButton(onClick = onCancel, enabled = !saving) { Text("Отмена") }
+            if (!local) TextButton(onClick = { confirmClear = true }, enabled = available && !saving) {
+                Text("Убрать цель", color = Palette.Bad)
+            }
+        }
+        if (!available && !saving) Text(when {
+            local -> "Этот поход больше не активен."
+            active -> "Проверьте связь и заново откройте цель текущего похода."
+            else -> "Подключите устройство и дождитесь подтверждения состояния перед стартом."
+        }, color = Palette.TextDim)
     }
 }
 
@@ -72,7 +115,7 @@ private fun CoordinateField(label: String, value: String, limit: Int, invalid: B
         modifier = Modifier.fillMaxWidth(), isError = error,
         supportingText = if (error) ({ Text("$label от −$limit до $limit°") }) else null,
         trailingIcon = {
-            TextButton(onClick = {
+            TextButton(modifier = Modifier.semantics { contentDescription = "Изменить знак · $label" }, onClick = {
                 val input = value.trim().replace('−', '-')
                 onChange(if (input.startsWith("-")) input.drop(1) else "-" + input.removePrefix("+"))
             }) { Text("±") }
