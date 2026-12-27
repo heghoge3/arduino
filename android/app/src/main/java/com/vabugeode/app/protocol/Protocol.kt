@@ -606,9 +606,12 @@ object Codec {
                 InfoMsg(ma, mi, pa, chip, up, tot, free, gnss, hike, checks, gpsMode, pulse, beacon, offset, stride)
             }
             Proto.MSG_MARK -> {
-                val id = r.u16(); val t = r.u32(); val mt = r.u8(); val la = r.coord(); val lo = r.coord()
+                val id = r.u16(); val t = r.u32(); val mt = r.u8()
+                // For MARK, only the pair (0, 0) means no GPS. A single zero is valid.
+                val la = r.coordRaw(); val lo = r.coordRaw()
+                val located = la != 0.0 || lo != 0.0
                 val len = r.u8()
-                MarkMsg(id, t, mt, la, lo, r.string(len))
+                MarkMsg(id, t, mt, la.takeIf { located }, lo.takeIf { located }, r.string(len))
             }
             Proto.MSG_POINT -> {
                 val extended = data.size == Proto.POINT_ALT_SIZE
