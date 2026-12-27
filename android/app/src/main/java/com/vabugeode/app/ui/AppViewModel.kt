@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.delay
 import com.vabugeode.app.data.PhoneLocation
+import com.vabugeode.app.data.WeatherUpdates
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.store.GadgetRow
@@ -248,7 +249,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Прогноз погоды для места телефона: последний скачанный (в походе интернета может не быть) */
-    val weather = MutableStateFlow(com.vabugeode.app.data.Weather.cached(app))
+    internal val weatherUpdates = WeatherUpdates(app)
+    val weather = weatherUpdates.forecast
+    internal fun refreshWeather(manual: Boolean = false) {
+        viewModelScope.launch { weatherUpdates.refresh(manual) }
+    }
     internal val climate = MutableStateFlow<com.vabugeode.app.ui.screens.Climate?>(null)
     internal var lastClimate = com.vabugeode.app.ui.screens.Climate()
 
@@ -269,18 +274,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.debugLog = debugLog.value
         repo.pdrSettings = pdrSettings.value
         AppLog.i("APP", "запуск приложения ${com.vabugeode.app.BuildConfig.VERSION_NAME}")
-        // Прогноз: раз в 10 мин проверяем, не старше ли он получаса; обновляем, если есть интернет и позиция
-        viewModelScope.launch {
-            while (true) {
-                val age = System.currentTimeMillis() - (weather.value?.fetchedMs ?: 0)
-                if (age > 30 * 60_000) {
-                    PhoneLocation.last(app, maxAgeMs = 6 * 60 * 60_000)?.let { pos ->
-                        com.vabugeode.app.data.Weather.refresh(app, pos)?.let { weather.value = it }
-                    }
-                }
-                kotlinx.coroutines.delay(10 * 60_000)
-            }
-        }
         // Позиция телефона — гаджету для проверки подмены (сверка с телефоном)
         repo.phonePosition = { PhoneLocation.last(app, repo.blacklist.value, maxAgeMs = 30_000, maxAccuracyM = 1000f) }
         // Маячки, услышанные с открытым приложением, тоже запоминаем для «где гаджет»

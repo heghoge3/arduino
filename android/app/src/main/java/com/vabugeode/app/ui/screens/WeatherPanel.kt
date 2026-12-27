@@ -1,8 +1,14 @@
 package com.vabugeode.app.ui.screens
 
+import android.Manifest
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -10,150 +16,187 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Thunderstorm
 import androidx.compose.material.icons.filled.WaterDrop
 import androidx.compose.material.icons.filled.WbCloudy
 import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
-import com.vabugeode.app.ui.components.LocalAppPermissions
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.platform.testTag
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import com.vabugeode.app.data.PhoneLocation
 import com.vabugeode.app.data.Weather
+import com.vabugeode.app.data.WeatherUpdates
 import com.vabugeode.app.ui.AppViewModel
-import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
-import java.time.LocalDate
-import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
-/** Небольшое окошко погоды на Главной: сегодня и завтра для места телефона */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun WeatherPanel(vm: AppViewModel) {
-    val f by vm.weather.collectAsStateWithLifecycle()
-    val forecast = f
-    val zone = forecast?.zone ?: ZoneId.systemDefault()
+internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
+    val context = LocalContext.current
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val forecast by vm.weather.collectAsStateWithLifecycle()
+    val update by vm.weatherUpdates.state.collectAsStateWithLifecycle()
     var now by remember(forecast) { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(forecast) {
-        while (true) {
-            delay(60_000)
-            now = System.currentTimeMillis()
+    var allowed by remember { mutableStateOf(PhoneLocation.permitted(context)) }
+    var denied by rememberSaveable { mutableStateOf(false) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        allowed = granted
+        denied = !granted
+        if (granted) vm.refreshWeather(manual = true)
+    }
+    LaunchedEffect(vm, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var minutes = 0
+            while (true) {
+                now = System.currentTimeMillis()
+                allowed = PhoneLocation.permitted(context)
+                if (allowed) denied = false
+                if (allowed && minutes % 5 == 0) vm.refreshWeather()
+                delay(60_000L)
+                minutes++
+            }
         }
     }
-    val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
-    val days = remember(forecast, today) {
-        forecast?.days.orEmpty().mapNotNull { day ->
-            runCatching { LocalDate.parse(day.date) }.getOrNull()?.let { date -> date to day }
-        }.filter { (date, _) -> date == today || date == today.plusDays(1) }.sortedBy { it.first }
+    val busy = update == WeatherUpdates.State.UPDATING
+    val needsSettings = denied && !allowed
+    val refresh: () -> Unit = {
+        if (PhoneLocation.permitted(context)) vm.refreshWeather(manual = true)
+        else if (needsSettings) context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+            Uri.fromParts("package", context.packageName, null)))
+        else ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
     }
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
-        if (forecast == null || forecast.days.isEmpty()) {
-            val permission = LocalAppPermissions.current?.location == false
-            if (permission) {
-                val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {}
-                TextButton(onClick = {
-                    ask.launch(arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION))
-                }) { Text("Разрешить геолокацию для прогноза") }
-            } else {
-                Text("Для прогноза нужны интернет и геопозиция", Modifier.padding(vertical = 14.dp),
-                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+    val f = forecast
+    val today = f?.today(now)
+    val days = remember(f, today) {
+        if (today == null) emptyList() else f.upcoming(today)
+    }
+    val day = days.firstOrNull()?.takeIf { it.first == today }?.second
+    var expanded by rememberSaveable(detailsExpanded) { mutableStateOf(detailsExpanded) }
+    val reveal = remember { BringIntoViewRequester() }
+    var revealOnTap by remember { mutableStateOf(false) }
+    LaunchedEffect(revealOnTap) {
+        if (revealOnTap) {
+            withFrameNanos { }
+            reveal.bringIntoView()
+            revealOnTap = false
+        }
+    }
+    val hint = when {
+        busy -> null
+        needsSettings -> "Геолокация отключена"
+        update == WeatherUpdates.State.NO_LOCATION -> "Нет свежей позиции"
+        update == WeatherUpdates.State.FAILED -> "Не удалось обновить"
+        else -> null
+    }
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(reveal).clip(RoundedCornerShape(7.dp))
+        .readingPanelSurface().padding(start = 12.dp, end = 4.dp)) {
+        if (f == null && !allowed) {
+            TextButton(onClick = refresh) {
+                Text(if (needsSettings) "Открыть настройки геолокации" else "Разрешить геолокацию для прогноза")
             }
             return@Column
         }
-        val hasPlace = forecast.hasRecentLocation(now)
-        val day = days.firstOrNull()?.second
-        val title = when {
-            day == null -> "Прогноз устарел"
-            expanded -> "Прогноз"
-            !hasPlace -> "Прогноз для последнего места"
-            days.first().first != today -> "Завтра"
-            else -> Weather.describe(day.code).replaceFirstChar { it.uppercase() }
-        }
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 60.dp).testTag("home-forecast")
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            val header = Modifier.weight(1f).heightIn(min = 60.dp).testTag("home-forecast")
+            val action = if (f == null) header else header
+                .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
                 .clickable(role = Role.Button, onClickLabel = if (expanded) "Свернуть прогноз" else "Подробнее о погоде") {
                     expanded = !expanded
-                }.padding(vertical = 9.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically,
-        ) {
-            if (day != null) {
-                Icon(iconOf(day.code), null, Modifier.size(24.dp), tint = colorOf(day.code))
-            } else {
-                Icon(Icons.Default.Cloud, null, Modifier.size(24.dp), tint = Palette.TextDim)
-            }
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(title, Modifier.padding(end = 6.dp), color = if (day == null) Palette.Warn else Palette.Text,
-                        style = MaterialTheme.typography.titleMedium)
-                    if (day != null && !expanded) {
-                        Text(temperatureRange(day), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
-                    }
+                    revealOnTap = expanded
                 }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (!expanded) {
-                        val label = when {
-                            day == null -> forecast.fetchedMs.takeIf { it > 0 }?.let(Fmt::dayMonth)
-                            days.first().first == today -> "Сегодня"
-                            !hasPlace -> "Завтра"
-                            else -> null
+            Row(action.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Icon(iconOf(day?.code ?: -1), null, Modifier.size(22.dp), tint = day?.let { colorOf(it.code) } ?: Palette.TextDim)
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    val title = when {
+                        f == null -> if (busy) "Обновляем прогноз" else "Погода"
+                        day == null -> "Прогноз устарел"
+                        !f.hasRecentLocation(now) -> "Прогноз для последнего места"
+                        now - f.fetchedMs !in 0..3_600_000L -> "Сохранённый прогноз"
+                        expanded -> "Прогноз"
+                        else -> Weather.describe(day.code).replaceFirstChar { it.uppercase() }
+                    }
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(title, Modifier.padding(end = 5.dp), color = if (day == null && f != null) Palette.Warn else Palette.Text,
+                            style = MaterialTheme.typography.titleMedium)
+                        if (day != null && !expanded) {
+                            Text(temperatureRange(day), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
                         }
-                        if (label != null) Text("$label ·", color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
                     }
-                    Text(forecast.place ?: "Место прогноза не определено",
-                        color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+                    if (f != null) {
+                        Text(f.place ?: "Место прогноза не определено", color = Palette.TextDim,
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (hint != null) Text(hint, color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
                 }
+                if (f != null) Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    null, Modifier.size(18.dp), tint = Palette.Geo)
             }
-            Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                null, Modifier.size(18.dp), tint = Palette.Geo)
+            IconButton(onClick = refresh, enabled = !busy, modifier = Modifier.size(48.dp)) {
+                if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = Palette.Geo, strokeWidth = 2.dp)
+                else if (needsSettings) Icon(Icons.Filled.Settings, "Настройки геолокации", Modifier.size(19.dp), tint = Palette.Geo)
+                else Icon(Icons.Filled.Refresh, "Обновить прогноз", Modifier.size(19.dp), tint = Palette.Geo)
+            }
         }
-        if (expanded) {
-            val updated = if (forecast.fetchedMs > 0) Fmt.dateTime(forecast.fetchedMs) else "время неизвестно"
-            val origin = if (hasPlace) "По месту телефона" else "По последнему месту телефона"
-            Text("$origin · $updated", color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
-            forecast.recentObservation(now)?.let { current ->
-                Text("Для эффектов погоды · ${Weather.describe(current.code)}, ${Fmt.time(current.timeMs)}",
-                    color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+        if (expanded && f != null) {
+            Column(Modifier.padding(end = 8.dp)) {
+                if (days.isEmpty()) Text("Нет актуального прогноза", color = Palette.TextDim,
+                    style = MaterialTheme.typography.bodyMedium)
+                days.forEach { (date, value) ->
+                    HorizontalDivider(Modifier.padding(top = 6.dp), color = Palette.Geo.copy(alpha = .18f))
+                    ForecastRow(when (date) {
+                        today -> "Сегодня"
+                        today?.plusDays(1) -> "Завтра"
+                        else -> dayLabel.format(date).replaceFirstChar { it.uppercase() }
+                    }, value)
+                }
+                Spacer(Modifier.height(10.dp))
             }
-            if (day == null) {
-                Text("Нет прогноза на сегодня или завтра", Modifier.padding(top = 6.dp),
-                    color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
-            }
-            days.forEach { (date, value) ->
-                HorizontalDivider(Modifier.padding(top = 8.dp), color = Palette.Geo.copy(alpha = 0.18f))
-                ForecastRow(dayLabel.format(date), value)
-            }
-            Spacer(Modifier.height(10.dp))
         }
     }
 }
@@ -187,7 +230,7 @@ private fun ForecastRow(label: String, day: Weather.Day) {
         Modifier.fillMaxWidth().padding(top = 2.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text("Осадки ${day.precipProb}%", Modifier.padding(end = 6.dp), style = style,
+        Text(if (day.precipProb in 0..100) "Осадки ${day.precipProb}%" else "Осадки —", Modifier.padding(end = 6.dp), style = style,
             color = if (color == Palette.Humidity) color else Palette.TextDim)
         val wind = day.windMaxMs.takeIf { it.isFinite() && it >= 0.0 }
         Text(
@@ -197,9 +240,9 @@ private fun ForecastRow(label: String, day: Weather.Day) {
     }
 }
 
-private val dayLabel = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
+private val dayLabel = DateTimeFormatter.ofPattern("EEEE", Locale.forLanguageTag("ru"))
 
-private fun temp(v: Double) = if (v.isNaN()) "—" else v.roundToInt().let { if (it > 0) "+$it" else "$it" }
+private fun temp(v: Double) = if (!v.isFinite()) "—" else v.roundToInt().let { if (it > 0) "+$it" else "$it" }
 
 private fun iconOf(code: Int): ImageVector = when (code) {
     0, 1 -> Icons.Filled.WbSunny

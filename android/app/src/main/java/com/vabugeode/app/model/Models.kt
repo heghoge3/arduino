@@ -97,7 +97,7 @@ data class EnvState(
 )
 
 /** Результат самопроверки одного узла (ТЗ, раздел 13). */
-enum class CheckLevel { OK, WARN, ERROR }
+enum class CheckLevel { OK, WARN, ERROR, DEFERRED }
 
 data class SelfCheck(
     val name: String,

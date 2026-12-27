@@ -29,10 +29,10 @@ object Fmt {
             "Время неизвестно"
         power.hoursLeft >= 24 -> power.hoursLeft.roundToInt().let { hours ->
             val rest = if (hours % 24 == 0) "" else " ${hours % 24} ч"
-            "≈${hours / 24} д$rest до разряда"
+            "≈ ${hours / 24} д$rest"
         }
-        power.hoursLeft < 1 -> "≈${num(power.hoursLeft * 60, 0)} мин до разряда"
-        else -> "≈${num(power.hoursLeft, 0)} ч до разряда"
+        power.hoursLeft < 1 -> "≈ ${num(power.hoursLeft * 60, 0)} мин"
+        else -> "≈ ${num(power.hoursLeft, 0)} ч"
     }
 
     private val zone: ZoneId get() = ZoneId.systemDefault()

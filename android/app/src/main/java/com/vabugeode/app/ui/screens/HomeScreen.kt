@@ -106,8 +106,8 @@ internal fun HomeScreen(
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(scroll)
             .padding(contentPadding)
+            .verticalScroll(scroll)
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(spacing),
     ) {
@@ -158,15 +158,16 @@ internal fun HomeScreen(
         }
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
             stopped = stopped, quiet = critical || !live, onOpenChart = charts)
-        DeviceReadings(st, live, paused, lifecycle?.phase, charts)
-        WeatherPanel(vm)
+        DeviceReadings(st, live, paused, lifecycle?.phase)
         val totals = remember(track, from, end) {
             from?.let { reviewAltitude(track, it, end, includeSamples = false) }
         }
         val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
             cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
         val average = activity?.takeIf { it.movingMs > 0 }?.speedKmh
-        SensorReadouts(st, startPressure, live, totals, average, cadence, charts)
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        SensorReadouts(st, startPressure, live, totals, average, cadence, charts, expanded) { expanded = !expanded }
+        WeatherPanel(vm, expanded)
         if (activity != null && elapsed > 0) MotionSummary(activity, elapsed, live)
         Spacer(Modifier.height(4.dp))
     }
@@ -459,11 +460,11 @@ private fun paceDistance(meters: Double): String = when {
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DeviceRow(
-    label: String, tag: String, icon: ImageVector, tint: Color, expanded: Boolean, onToggle: () -> Unit,
+    tag: String, icon: ImageVector, tint: Color,
     primary: @Composable RowScope.() -> Unit, secondary: String?,
 ) {
     Row(
-        Modifier.fillMaxWidth().testTag(tag).disclosure(expanded, label, onToggle)
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(tag).semantics(mergeDescendants = true) {}
             .padding(horizontal = 3.dp, vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -483,16 +484,11 @@ private fun DeviceRow(
                     color = Palette.TextDim)
             }
         }
-        Chevron(expanded)
     }
 }
 
 @Composable
-private fun DeviceReadings(
-    st: DeviceStatus, live: Boolean, paused: Boolean, phase: Int?, onOpenChart: ((Metric) -> Unit)?,
-) {
-    var gpsOpen by rememberSaveable { mutableStateOf(false) }
-    var batteryOpen by rememberSaveable { mutableStateOf(false) }
+private fun DeviceReadings(st: DeviceStatus, live: Boolean, paused: Boolean, phase: Int?) {
     val g = st.gps
     val hasFix = g.fix == GpsFix.FIX_2D || g.fix == GpsFix.FIX_3D
     val accepted = live && !paused && hasFix && !g.spoof && !g.recovering &&
@@ -531,8 +527,7 @@ private fun DeviceReadings(
     val space = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale
     Column(Modifier.fillMaxWidth()) {
         DeviceRow(
-            label = "GPS", tag = "home-gps", icon = Icons.Filled.SatelliteAlt, tint = color,
-            expanded = gpsOpen, onToggle = { gpsOpen = !gpsOpen },
+            tag = "home-gps", icon = Icons.Filled.SatelliteAlt, tint = color,
             secondary = hdop?.let { "HDOP ${Fmt.num(it)}" } ?: reason,
             primary = {
                 Text("GPS: $title", Modifier.weight(1f, fill = false),
@@ -540,25 +535,11 @@ private fun DeviceReadings(
                 GpsSignalBars(snr)
             },
         )
-        if (gpsOpen) {
-            val note = when {
-                !live -> "Свежие данные GPS появятся после подключения."
-                paused -> "GPS выключен на время паузы."
-                off && phase == HikeStateMsg.ENDED -> "GPS выключен после завершения похода."
-                off && st.mode == PowerMode.CAMP -> "GPS выключен на время стоянки."
-                off -> "Приёмник отключён. Координаты не обновляются."
-                !accepted -> "Нет подтверждённой позиции GPS."
-                hdop == null -> "Нет данных о расположении спутников."
-                else -> "Чем ниже HDOP, тем лучше расположены спутники для расчёта позиции."
-            }
-            Text(note, Modifier.fillMaxWidth().readingPanelSurface().padding(12.dp),
-                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-        }
         HorizontalDivider(Modifier.padding(horizontal = 4.dp), color = Palette.Outline)
         DeviceRow(
-            label = "Заряд прибора", tag = "home-battery",
+            tag = "home-battery",
             icon = if (live && known && power.charging) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryStd,
-            tint = batteryColor, expanded = batteryOpen, onToggle = { batteryOpen = !batteryOpen },
+            tint = batteryColor,
             secondary = if (live && known) Fmt.batteryRunTime(power) else null,
             primary = {
                 val charge = when {
@@ -574,31 +555,6 @@ private fun DeviceReadings(
                 }
             },
         )
-        if (batteryOpen) {
-            Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp, vertical = 8.dp)) {
-                if (!live) Text("При последнем подключении", color = Palette.TextDim,
-                    style = MaterialTheme.typography.labelMedium)
-                val details = if (known) "Напряжение ${Fmt.num(power.voltage, 2)} В · Ток ${Fmt.num(power.currentMa, 0)} мА"
-                    else "Нет показаний от датчика питания."
-                Text(details, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-                if (live && known) power.load?.let { load ->
-                    load.averageMa?.let {
-                        Text("Средний ток ${Fmt.num(it)} мА", style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
-                    }
-                    val note = when (load.state) {
-                        ForecastState.LEARNING -> "Нужна минута замеров после включения."
-                        ForecastState.RISING -> "После стабилизации напряжения пересчитаем время."
-                        ForecastState.READY -> if (power.hoursLeft >= 24 && !power.charging)
-                            "При такой нагрузке хватит примерно на ${Fmt.num(power.hoursLeft, 0)} ч." else null
-                        else -> null
-                    }
-                    if (note != null) Text(note, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-                }
-                if (onOpenChart != null) {
-                    TextButton(onClick = { onOpenChart(Metric.BATTERY) }) { Text("График заряда →") }
-                }
-            }
-        }
     }
 }
 
@@ -660,6 +616,7 @@ private data class Reading(
 private fun SensorReadouts(
     status: DeviceStatus, startPressure: Double?, live: Boolean, totals: AltitudeReview?,
     average: Double?, cadence: Int?, onOpenChart: ((Metric) -> Unit)?,
+    expanded: Boolean, onToggle: () -> Unit,
 ) {
     val env = status.env
     val gps = status.gps
@@ -668,7 +625,6 @@ private fun SensorReadouts(
     val altitude = env.relativeAltitudeM ?: altitudeFromStart(env.pressureHpa, startPressure)
     val gpsAltitude = gps.altGps?.takeIf { it.isFinite() && !gps.spoof && !gps.recovering }
     val moving = status.mode == PowerMode.MOVING
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val readings = listOf(
         Reading("Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
             if (altitude.isFinite()) "От старта" else "Нет данных", gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" } ?: "GPS —", Metric.ALTITUDE),
@@ -698,7 +654,7 @@ private fun SensorReadouts(
         val unitStyle = MaterialTheme.typography.labelMedium
         Column {
             Row(Modifier.fillMaxWidth().testTag("home-sensors")
-                .disclosure(expanded, "Показатели") { expanded = !expanded }.padding(horizontal = 4.dp),
+                .disclosure(expanded, "Показатели", onToggle).padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text("Показатели", Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
                 if (width >= 200.dp) Text(if (expanded) "Свернуть" else "Детали", style = MaterialTheme.typography.labelLarge, color = Palette.Geo)

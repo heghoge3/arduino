@@ -33,6 +33,7 @@ import androidx.compose.ui.test.swipe
 import com.vabugeode.app.ui.screens.climates
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertCountEquals
+import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
@@ -247,9 +248,9 @@ class ScreenshotTest {
             .getSharedPreferences("weather", 0).edit()
             .putString(
                 "json",
-                """{"daily":{"time":["$today","${today.plusDays(1)}"],"weather_code":[3,61],""" +
-                    """"temperature_2m_max":[4.2,2.1],"temperature_2m_min":[-1.4,-3.0],""" +
-                    """"precipitation_probability_max":[10,70],"wind_speed_10m_max":[4.0,7.5]}}""",
+                """{"daily":{"time":["$today","${today.plusDays(1)}","${today.plusDays(2)}","${today.plusDays(3)}"],""" +
+                    """"weather_code":[3,61,2,0],"temperature_2m_max":[4.2,2.1,6.0,8.1],"temperature_2m_min":[-1.4,-3.0,1.0,3.0],""" +
+                    """"precipitation_probability_max":[10,70,25,0],"wind_speed_10m_max":[4.0,7.5,5.5,2.0]}}""",
             )
             .putLong("at", System.currentTimeMillis()).putLong("location_at", System.currentTimeMillis())
             .putString("place", "Санкт-Петербург").commit()
@@ -266,22 +267,33 @@ class ScreenshotTest {
         val vm = AppViewModel(app)
         compose.setContent { VabuTheme { WeatherPanel(vm) } }
         compose.onNodeWithText("Прогноз устарел").assertIsDisplayed().performClick()
-        compose.onNodeWithText("Нет прогноза на сегодня или завтра").assertIsDisplayed()
+        compose.onNodeWithText("Нет актуального прогноза").assertIsDisplayed()
         compose.onNodeWithText("Осадки 10%").assertDoesNotExist()
         capture("home-forecast-expired")
         compose.onNodeWithText("Сегодня", ignoreCase = true).assertDoesNotExist()
     }
 
     @Test
+    fun weatherRefreshAsksOnlyForApproximateLocationOnTap() {
+        val app = RuntimeEnvironment.getApplication()
+        Shadows.shadowOf(app).denyPermissions(Manifest.permission.ACCESS_COARSE_LOCATION, Manifest.permission.ACCESS_FINE_LOCATION)
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { WeatherPanel(vm) } }
+        val activity = Shadows.shadowOf(compose.activity)
+        org.junit.Assert.assertNull(activity.lastRequestedPermission)
+        compose.onNodeWithContentDescription("Обновить прогноз").performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(setOf(Manifest.permission.ACCESS_COARSE_LOCATION),
+            activity.lastRequestedPermission.requestedPermissions.toSet())
+    }
+
+    @Test
     @Config(qualifiers = "w320dp-h720dp-xhdpi")
-    fun narrowForecastKeepsBothDaysAndLongPlaceVisible() {
+    fun narrowForecastKeepsFourDaysAndLongPlaceVisible() {
         val vm = AppViewModel(RuntimeEnvironment.getApplication())
         val forecast = checkNotNull(vm.weather.value)
         val place = "Петропавловск-Камчатский"
-        vm.weather.value = forecast.copy(
-            place = place, fetchedMs = forecast.fetchedMs - 86_400_000L,
-            days = listOf(forecast.days.first().copy(code = 2), forecast.days.last()),
-        )
+        vm.weather.value = forecast.copy(place = place, fetchedMs = forecast.fetchedMs - 86_400_000L)
         compose.setContent { VabuTheme { WeatherPanel(vm) } }
         compose.onNodeWithText(place).assertIsDisplayed()
         compose.onNodeWithText("Дождь").assertDoesNotExist()
@@ -293,6 +305,12 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue(first.bottom <= second.top)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Ветер до 8 м/с").assertIsDisplayed()
+        compose.onNodeWithText("Осадки 0%").assertIsDisplayed()
+        compose.onNodeWithText("Сегодня").assertIsDisplayed()
+        compose.onNodeWithText("Завтра").assertIsDisplayed()
+        compose.onNodeWithText("По месту телефона", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Для эффектов погоды", substring = true).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Обновить прогноз").assertIsEnabled()
         capture("weather-long-place")
         compose.onNodeWithText(place).performTouchInput { click() }
         compose.onNodeWithText("Осадки 70%").assertDoesNotExist()
@@ -1227,13 +1245,11 @@ class ScreenshotTest {
         compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(
             percent = 90, currentMa = 110.0, voltage = 4.05, hoursLeft = 42.7, load = load)) }
         compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("≈1 д 19 ч до разряда").assertIsDisplayed()
-        compose.onNodeWithTag("home-battery").performClick()
-        compose.mainClock.advanceTimeBy(400)
-        compose.onNodeWithText("Средний ток 105,5 мА").assertIsDisplayed()
+        compose.onNodeWithText("≈ 1 д 19 ч").assertIsDisplayed()
+        compose.onNodeWithTag("home-battery").assertHasNoClickAction()
+        compose.onNodeWithText("до разряда", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Средний ток", substring = true).assertDoesNotExist()
         capture("home-power-load")
-        compose.onNodeWithTag("home-battery").performClick()
-        compose.mainClock.advanceTimeBy(400)
         compose.runOnIdle { vm.repo.status.value = status.copy(power = power.copy(charging = true)) }
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Заряжается").assertIsDisplayed()
@@ -1251,14 +1267,40 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w393dp-h873dp-xhdpi")
+    fun pausedHomeKeepsForecastUnderReadings() {
+        val vm = activeHome()
+        compose.onNodeWithText("Пауза").performClick()
+        compose.waitUntil(5_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(16)
+            vm.repo.status.value?.recording == false
+        }
+        settleHomeTransition()
+        compose.onNodeWithText("Запись на паузе").assertIsDisplayed()
+        compose.onNodeWithText("Акселерометр MPU6050 не отвечает", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Продолжить").assertIsDisplayed()
+        compose.onNodeWithText("Санкт-Петербург").assertIsDisplayed()
+        capture("home-paused-forecast")
+        compose.onNodeWithTag("home-sensors").performClick()
+        compose.mainClock.advanceTimeBy(350)
+        compose.onNodeWithText("Осадки 0%").assertExists()
+        compose.onNodeWithTag("home-sensors").performClick()
+        compose.mainClock.advanceTimeBy(350)
+        compose.onNodeWithText("Осадки 0%").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xhdpi")
     fun homeOpensSensorChartAndKeepsContext() {
         // This checks the cursor against a fixed last sample across tab changes.
         // At the normal demo speed a new sample can arrive during navigation.
         val vm = activeHome()
         compose.runOnIdle { vm.demo.speed.value = 0 }
+        capture("home-weather-compact")
         compose.onNodeWithTag("home-forecast").performClick()
-        compose.mainClock.advanceTimeBy(350)
+        compose.mainClock.advanceTimeBy(650)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
+        compose.onNodeWithText("Осадки 0%").assertIsDisplayed()
         compose.onNodeWithText("ДАВЛЕНИЕ").assertIsDisplayed()
         compose.onNodeWithText("ДАВЛЕНИЕ").performClick()
         settleHomeTransition()
@@ -1267,6 +1309,7 @@ class ScreenshotTest {
         compose.onNodeWithText("Давление").assertIsDisplayed()
         compose.onNodeWithText("Главная").performClick()
         settleHomeTransition()
+        compose.onNodeWithText("Осадки 0%").assertIsDisplayed()
         capture("home-expanded-forecast")
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Графики").performClick()
@@ -1430,16 +1473,11 @@ class ScreenshotTest {
         compose.onNodeWithText("HDOP ", substring = true).assertIsDisplayed()
         compose.onNodeWithText(Fmt.batteryRunTime(current.power)).assertIsDisplayed()
         compose.onNodeWithTag("home-motion-summary").assertIsDisplayed()
-        compose.onNodeWithTag("home-gps").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Чем ниже HDOP", substring = true).assertIsDisplayed()
+        compose.onNodeWithTag("home-gps").assertHasNoClickAction()
+        compose.onNodeWithTag("home-battery").assertHasNoClickAction()
+        compose.onNodeWithText("Чем ниже HDOP", substring = true).assertDoesNotExist()
         compose.onNodeWithText("График заряда →").assertDoesNotExist()
-        compose.onNodeWithTag("home-battery").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("График заряда →").assertIsDisplayed()
-        capture("home-device-open")
-        compose.onNodeWithTag("home-gps").performClick()
-        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("до разряда", substring = true).assertDoesNotExist()
         captureFinishSheet("home-finish-sheet")
         val healthy = checkNotNull(vm.repo.status.value)
         compose.runOnIdle { vm.repo.status.value = healthy.copy(gps = healthy.gps.copy(uncertain = true)) }
@@ -1469,8 +1507,7 @@ class ScreenshotTest {
         compose.onNodeWithText("Заряд 12 % →").assertIsDisplayed()
         compose.onNodeWithContentDescription("Предупреждение устройства").assertExists()
         compose.onNodeWithText("Заряд: 12 %").assertIsDisplayed()
-        compose.onNodeWithTag("home-battery").performClick()
-        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("home-battery").assertHasNoClickAction()
         capture("home-gadget-warning")
         compose.runOnIdle { vm.repo.status.value = healthy }
         compose.mainClock.advanceTimeBy(250)
@@ -1481,6 +1518,7 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("шаг/мин", substring = true).assertExists()
         compose.onNodeWithText("Точка росы ", substring = true).assertExists()
+        compose.onNodeWithText("Осадки 0%").assertExists()
         compose.onNodeWithText("Средняя ", substring = true).assertExists()
         compose.mainClock.autoAdvance = true
         compose.onRoot().performTouchInput { swipeUp(startY = height * .78f, endY = height * .42f) }
@@ -2105,11 +2143,8 @@ class ScreenshotTest {
         shot(name)
         compose.onNodeWithText("Поход завершён").assertIsDisplayed()
         compose.onNodeWithText("GPS: выключен").assertIsDisplayed()
-        compose.onNodeWithTag("home-gps").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("GPS выключен после завершения похода.").assertIsDisplayed()
-        compose.onNodeWithTag("home-gps").performClick()
-        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("home-gps").assertHasNoClickAction()
+        compose.onNodeWithText("GPS выключен после завершения похода.").assertDoesNotExist()
         compose.onNodeWithText(Fmt.dateTime(demo.stateMessage().endedAt * 1000)).assertIsDisplayed()
         compose.onNodeWithText("Начать поход").assertIsEnabled().assertIsDisplayed().performClick()
         compose.waitUntil(5000) {
