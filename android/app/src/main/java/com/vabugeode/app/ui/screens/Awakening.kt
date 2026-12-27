@@ -51,7 +51,7 @@ private class Projection {
     var mm = 0f
         private set
     val front get() = rotation[10]
-    val left get() = -rotation[2]
+    val right get() = rotation[2]
     val lcd get() = point(0f, 25.75f, 19.5f)
 
     fun update(scope: DrawScope, frame: ModelFrame, fallback: Boolean) {
@@ -118,9 +118,9 @@ internal fun PairingDisplay(frame: ModelFrame, fallback: Boolean, step: PairingS
             }
             canvas.restore()
         }
-        if (projection.left > .12f && step != PairingStep.WAIT) {
+        if (projection.right > .12f && step != PairingStep.WAIT) {
             val upper = step == PairingStep.MENU || step == PairingStep.OPEN
-            val key = projection.point(-39.62f, if (upper) 35.65f else 15.9f, 3.7f)
+            val key = projection.point(39.62f, if (upper) 35.65f else 15.9f, 3.7f)
             val radius = 11f * mm
             drawCircle(Brush.radialGradient(listOf(Amber.copy(alpha = .8f), Color.Transparent), key, radius), radius, key)
             val ring = 6.7f * mm

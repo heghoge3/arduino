@@ -65,6 +65,38 @@ def plate_mesh(plate, number):
     return np.asarray(vertices, float), np.asarray(triangles, np.int64)
 
 
+def right_hand_base(triangles):
+    """Split only the B8b base, below the side openings and above the switch.
+
+    Work on the presentation triangles after decimation. At this cross-section
+    both sides match within 0.003 mm. Never use these triangles for slicing.
+    """
+    cut = -22.355 / 74.
+    result = []
+    for tri in triangles.reshape(-1, 3, 6).astype(np.float64):
+        if np.max(tri[:, 1]) < cut:
+            result.append(tri)
+            continue
+        if np.min(tri[:, 1]) > cut:
+            result.append(tri[[0, 2, 1]] * [-1, 1, 1, -1, 1, 1])
+            continue
+        for upper in (False, True):
+            polygon = []
+            for a, b in zip(tri, tri[[1, 2, 0]]):
+                if (a[1] > cut) == upper:
+                    polygon.append(a)
+                if (a[1] > cut) != (b[1] > cut):
+                    v = a + (b - a) * ((cut - a[1]) / (b[1] - a[1]))
+                    v[1] = cut
+                    polygon.append(v)
+            for i in range(2, len(polygon)):
+                face = np.array([polygon[0], polygon[i-1], polygon[i]])
+                if upper:
+                    face = face[[0, 2, 1]] * [-1, 1, 1, -1, 1, 1]
+                result.append(face)
+    return np.asarray(result, dtype="<f4").reshape(-1, 6)
+
+
 def build(plate, clip):
     batches = [[] for _ in MATERIALS]
 
@@ -77,7 +109,7 @@ def build(plate, clip):
         part(material, cq.Workplane(obj=cylinder).edges("%Circle").fillet(bevel).val(), 550)
 
     base, faces = plate_mesh(plate, 1)
-    batches[SHELL].append(simplify(base, faces, 32500))
+    batches[SHELL].append(right_hand_base(simplify(base, faces, 32500)))
     lid, faces = plate_mesh(plate, 2)
     # J1 is printed face down. Align the four lid screws at X=±23.5, Y=-2.6±53.5.
     lid = lid * [-1, 1, -1] + [0, -2.6, 17.7]
@@ -123,6 +155,14 @@ def build(plate, clip):
     box(INK, (37.01, 38.38, .95), (.18, 6.5, .82), .37, "X")
     disc(LED, (36.5, 38.38, 9.15), (1, 0, 0), 1.68, 1.04, .4)
     disc(DARK, (35.4, 15.88, .95), (1, 0, 0), 1.87, .7, .19)
+    # Move complete side assemblies, including the tongue inside USB-C.
+    # Leave LCD, case lettering, switch, ventilation baffle and K1 untouched.
+    for parts in batches:
+        for i, mesh in enumerate(parts):
+            if np.min(np.abs(mesh[:, 0])) * 74 > 32 and np.min(mesh[:, 1]) > 0:
+                mirrored = mesh.reshape(-1, 3, 6)[:, [0, 2, 1]].reshape(-1, 6).copy()
+                mirrored[:, (0, 3)] *= -1
+                parts[i] = mirrored
     return batches
 
 

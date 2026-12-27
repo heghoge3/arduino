@@ -150,7 +150,7 @@ void main() {
         // Recessed lettering under the display.
         if (abs(mm.y+22.1)<3.3 && abs(mm.x)<24.0 && mm.z<21.48) lighting *= .08;
     }
-    if (mm.x < -36.5 && mm.y > 5.0) {
+    if (mm.x > 36.5 && mm.y > 5.0) {
         vec2 cap = vec2(abs(mm.y-25.775)-9.875,mm.z-3.7);
         float dist = length(cap);
         lighting *= mix(.15,1.0,smoothstep(8.9,11.4,dist)*plastic + (1.0-plastic));
@@ -197,9 +197,9 @@ void main() {
         color = mix(color, shadow, inside*(1.-exp(-2.55*depth)));
     }
     // Both arrows are recessed by 0.5 mm. The upper one follows the R8.8 corner.
-    if (mm.x < -35. && abs(mm.z-3.7)<2.4 && (abs(mm.y-3.49)<2.1 || abs(mm.y-48.06)<2.1)) {
+    if (mm.x > 35. && abs(mm.z-3.7)<2.4 && (abs(mm.y-3.49)<2.1 || abs(mm.y-48.06)<2.1)) {
         float dy = max(0., mm.y-45.6);
-        float depth = mm.x+28.2+sqrt(8.8*8.8-dy*dy);
+        float depth = -mm.x+28.2+sqrt(8.8*8.8-dy*dy);
         color = mix(color, vec3(.05,.038,.03)+.06*color, smoothstep(.08,.34,depth));
     }
     gl_FragColor = vec4(color,1.0);

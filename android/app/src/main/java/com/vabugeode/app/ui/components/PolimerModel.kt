@@ -58,7 +58,7 @@ internal fun PolimerModel(
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val initial = if (buttons) PolimerOrbit(42f, -5f) else PolimerOrbit(0f, -60f)
+    val initial = if (buttons) PolimerOrbit(-42f, -5f) else PolimerOrbit(0f, -60f)
     val power = remember { Animatable(0f) }
     val powered = buttons || boot > 0f
     LaunchedEffect(powered, animateScene) {
