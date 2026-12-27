@@ -834,25 +834,38 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   }
 }
 
-void addMark(uint8_t type, const char* text, uint8_t textLen) {
-  if (H.phase!=hike::ACTIVE || measurementsPaused()) return;
+marks::Result addMark(uint8_t type, const char* text, uint8_t textLen) {
+  if (H.phase != hike::ACTIVE || !P.recording || !H.id || P.hikeStart != H.id)
+    return {marks::Status::Refused, 0, false};
   proto::Mark m{};
-  ensureStorage();
-  m.id = storage::nextMarkId();
   m.time = N.now;
   m.type = type;
-  if (N.src==1 && N.fix && !N.spoof && P.haveGood) {
-    m.lat7 = c7(P.goodLat);
-    m.lon7 = c7(P.goodLon);
-  }
-  m.textLen = (uint8_t)proto::utf8Limit(text, textLen, proto::MAX_TEXT);
+  const auto& fix = gps::parser().fix();
+  const bool located = marks::setPosition(m, N,
+    P.haveGood && gps::fixFresh() && fix.valid && fix.lat == N.lat && fix.lon == N.lon);
+  m.textLen = uint8_t(proto::utf8Limit(text, textLen, proto::MAX_TEXT));
   memcpy(m.text, text, m.textLen);
-  m.text[m.textLen] = 0;
-  if (!storage::appendMark(m)) g_sdError = true;
-  LOGI(M_UI, "метка #%u тип %u%s%s", m.id, type, m.textLen ? ": " : "", m.text);
-  // Метки — и в живом, и в тихом сеансе
+  ensureStorage();
+  if (storage::hikeStart() != H.id) return {marks::Status::Refused, 0, false};
+  const auto status = storage::appendMark(m);
+  const marks::Result result{status, m.id, located};
+  if (!result.stored()) {
+    if (status == marks::Status::Failed || status == marks::Status::Volatile) {
+      g_sdError = true;
+      dlog::counters().sdFail++;
+      LOGE(M_SD, "запись метки на SD не подтверждена");
+    }
+    return result;
+  }
+  if (status == marks::Status::CsvWarning) {
+    dlog::counters().sdFail++;
+    LOGW(M_SD, "метка #%u на SD, ошибка CSV", m.id);
+  }
+  LOGI(M_UI, "метка #%u тип %u", m.id, type);
+  // Only announce a mark after its binary SD record has been read back.
   uint8_t b[96];
   sendPacketEvent(b, proto::encodeMark(m, b, sizeof(b)));
+  return result;
 }
 
 void restoreSavedPoint(const proto::Point& p) {
@@ -1273,14 +1286,12 @@ void handleCommand(const uint8_t* data, size_t len) {
       res=setMeasurementRecording(c.flag);
       break;
     case proto::CMD_MARK:
-      if (H.phase!=hike::ACTIVE || measurementsPaused()) { res=proto::ACK_BUSY; break; }
-      addMark(c.markType, c.text, c.textLen);
-      ui::play(ui::Sound::Mark);
+      if (addMark(c.markType, c.text, c.textLen).stored()) ui::play(ui::Sound::Mark);
+      else res = proto::ACK_BUSY;
       break;
     case proto::CMD_CLAP:
-      if (H.phase!=hike::ACTIVE || measurementsPaused()) { res=proto::ACK_BUSY; break; }
-      ui::play(ui::Sound::Clap);
-      addMark(5, "", 0);
+      if (addMark(5, "", 0).stored()) ui::play(ui::Sound::Clap);
+      else res = proto::ACK_BUSY;
       break;
     case proto::CMD_FIND:
       ui::play(ui::Sound::Find);

@@ -4,6 +4,8 @@
 #include <SD.h>
 #include <SPI.h>
 #include <math.h>
+#include <errno.h>
+#include <sys/stat.h>
 #include <string.h>
 
 #include "pins.h"
@@ -15,7 +17,7 @@ namespace storage {
 
 namespace {
 
-constexpr size_t MARK_REC = 80;           // запись метки в .bin: [длина][пакет MARK ≤ 78]
+constexpr size_t MARK_REC = marks::RECORD;           // запись метки в .bin: [длина][пакет MARK ≤ 78]
 constexpr uint32_t RAM_POINTS = 8000;     // ~400 КБ PSRAM: больше суток при записи раз в 10 с
 constexpr uint32_t RAM_MARKS = 200;
 
@@ -28,10 +30,9 @@ char g_trackCsv[40], g_trackBin[40], g_markCsv[40], g_markBin[40];
 uint8_t* g_ramPoints = nullptr;
 uint32_t g_ramPointCount = 0;   // всего записано (кольцо по модулю RAM_POINTS)
 uint8_t* g_ramMarks = nullptr;
-uint32_t g_ramMarkCount = 0;
-uint16_t g_markId = 0;
+marks::Journal g_marks;
 
-uint32_t g_sdPointCount = 0, g_sdMarkCount = 0;
+uint32_t g_sdPointCount = 0;
 
 
 void fileNames(uint32_t t) {
@@ -107,6 +108,8 @@ bool readFreeMb(uint32_t& mb) {
 void openHike(uint32_t hikeStart) {
   g_hike = hikeStart;
   g_altitudeTrack = false;
+  g_ramPointCount = g_sdPointCount = 0;
+  g_marks = marks::Journal{};
   if (!hikeStart) return;
   if (g_sd) {
     char path[40];
@@ -114,10 +117,6 @@ void openHike(uint32_t hikeStart) {
     g_altitudeTrack = SD.exists(path);
   }
   fileNames(hikeStart);
-  g_ramPointCount = 0;
-  g_ramMarkCount = 0;
-  g_sdPointCount = g_sdMarkCount = 0;
-  g_markId = 0;
   if (g_sd) {
     const String header = String("ts_utc,lat,lon,alt_gps,sats,hdop,speed,course,spoof,spoof_reason,temp_raw,temp_corr,hum,press,"
                                  "alt_baro,batt_v,batt_ma,steps,heading,src,mark_id") +
@@ -126,9 +125,25 @@ void openHike(uint32_t hikeStart) {
     ensureHeader(g_markCsv, "ts_utc,id,type,text,lat,lon");
     // Продолжаем поход после сна/перезагрузки: сколько уже записано
     g_sdPointCount = fileRecords(g_trackBin, pointWidth());
-    g_sdMarkCount = fileRecords(g_markBin, MARK_REC);
-    proto::Mark last;
-    if (g_sdMarkCount && readMark(g_sdMarkCount - 1, last)) g_markId = last.id;
+    File f = SD.open(g_markBin, FILE_READ);
+    if (!f) {
+      // Legacy hikes could have no marks file until the first mark.
+      // Like archive indexing, distinguish ENOENT from a real VFS failure.
+      char path[48];
+      snprintf(path, sizeof(path), "/sd%s", g_markBin);
+      struct stat info{};
+      g_marks.open(0, 0, stat(path, &info) != 0 && errno == ENOENT);
+    } else {
+      const size_t bytes = f.size();
+      const uint32_t count = bytes / MARK_REC;
+      uint8_t rec[MARK_REC];
+      proto::Mark last{};
+      const bool readable = bytes % MARK_REC == 0 && count <= UINT16_MAX &&
+        (!count || (f.seek(bytes - MARK_REC) && f.read(rec, MARK_REC) == MARK_REC &&
+          rec[0] < MARK_REC && proto::decodeMark(rec + 1, rec[0], last)));
+      f.close();
+      g_marks.open(count, last.id, readable);
+    }
   }
 }
 
@@ -152,6 +167,7 @@ bool prepareHike(uint32_t id) {
     f.close();
   }
   openHike(id);
+  if (!g_marks.ready) return false;
   for (const char* path : {g_trackCsv,g_trackBin,g_markCsv,g_markBin}) {
     File f=SD.open(path,FILE_APPEND);
     if (!f) return false;
@@ -163,6 +179,7 @@ bool prepareHike(uint32_t id) {
 bool verifyClosedCheckpoint() {
   if(!g_sd)return false;
   if(!g_hike)return true;
+  if(!g_marks.ready || g_marks.fault)return false;
   auto verify=[](const char* path,uint32_t count,size_t width,const uint8_t* latest) {
     if(!SD.exists(path))return count==0;
     File f=SD.open(path,FILE_READ);
@@ -174,10 +191,10 @@ bool verifyClosedCheckpoint() {
   };
   const uint8_t* point=g_ramPoints&&g_ramPointCount
     ?g_ramPoints+((g_ramPointCount-1)%RAM_POINTS)*proto::POINT_ALT_SIZE:nullptr;
-  const uint8_t* mark=g_ramMarks&&g_ramMarkCount
-    ?g_ramMarks+((g_ramMarkCount-1)%RAM_MARKS)*MARK_REC:nullptr;
+  const uint8_t* mark=g_ramMarks&&g_marks.cached
+    ?g_ramMarks+((g_marks.total-1)%RAM_MARKS)*MARK_REC:nullptr;
   return verify(g_trackBin,g_sdPointCount,pointWidth(),point) &&
-    verify(g_markBin,g_sdMarkCount,MARK_REC,mark) && SD.exists(g_trackCsv) && SD.exists(g_markCsv);
+    verify(g_markBin,g_marks.disk,MARK_REC,mark) && SD.exists(g_trackCsv) && SD.exists(g_markCsv);
 }
 
 bool readCompletion(uint32_t id,void* data,size_t size) {
@@ -296,67 +313,69 @@ void forEachPoint(void (*visit)(const proto::Point&)) {
   }
 }
 
-bool appendMark(const proto::Mark& m) {
-  uint8_t rec[MARK_REC] = {0};
-  size_t len = proto::encodeMark(m, rec + 1, sizeof(rec) - 1);
-  rec[0] = static_cast<uint8_t>(len);
-  if (g_ramMarks) memcpy(g_ramMarks + (g_ramMarkCount % RAM_MARKS) * MARK_REC, rec, MARK_REC);
-  g_ramMarkCount++;
-  if (m.id > g_markId) g_markId = m.id;
-  if (!g_sd) return false;
+marks::Status appendMark(proto::Mark& m) {
+  if (!g_hike || !g_marks.ready) return marks::Status::Failed;
+  m.id = g_marks.next();
+  if (!m.id) return marks::Status::Limit;
+  uint8_t rec[MARK_REC] = {};
+  rec[0] = uint8_t(proto::encodeMark(m, rec + 1, MARK_REC - 1));
+  if (!rec[0]) return marks::Status::Refused;
+  if (g_ramMarks) memcpy(g_ramMarks + (g_marks.total % RAM_MARKS) * MARK_REC, rec, MARK_REC);
+  const bool verified = g_sd && !g_marks.fault &&
+    marks::appendRecord([](bool write) { return SD.open(g_markBin, write ? FILE_APPEND : FILE_READ); },
+                        g_marks.disk, rec);
+  const auto status = g_marks.commit(verified, g_ramMarks != nullptr);
+  if (status != marks::Status::Stored) return status;
 
-  File b = SD.open(g_markBin, FILE_APPEND);
-  if (!b) { g_sd = false; return false; }
-  bool ok = b.write(rec, MARK_REC) == MARK_REC;
-  b.close();
-  if (ok) g_sdMarkCount++;
-
-  char ts[24], line[160];
+  // Binary MARK is authoritative. A failed human-readable copy must not
+  // invite retries that duplicate the already verified binary record.
+  char ts[24], line[marks::CSV_CAP];
   isoTime(m.time, ts, sizeof(ts));
-  // Текст в кавычках, кавычки внутри удваиваем (CSV)
-  char text[2 * proto::MAX_TEXT + 1];
-  size_t j = 0;
-  for (size_t i = 0; i < m.textLen && j < sizeof(text) - 2; i++) {
-    if (m.text[i] == '"') text[j++] = '"';
-    text[j++] = m.text[i];
-  }
-  text[j] = 0;
-  snprintf(line, sizeof(line), "%s,%u,%u,\"%s\",%.7f,%.7f", ts, m.id, m.type, text, m.lat7 / 1e7, m.lon7 / 1e7);
+  const size_t len = marks::csvLine(m, ts, line, sizeof(line));
   File c = SD.open(g_markCsv, FILE_APPEND);
-  if (!c) { g_sd = false; return false; }
-  c.println(line);
+  if (!c) return marks::Status::CsvWarning;
+  const bool copied = len && c.size() && c.write(reinterpret_cast<const uint8_t*>(line), len) == len;
+  c.flush();
   c.close();
-  return ok;
+  return copied ? status : marks::Status::CsvWarning;
 }
 
-uint32_t markCount() { return g_sd ? g_sdMarkCount : g_ramMarkCount; }
+uint32_t markCount() { return g_marks.total; }
 
 bool readMark(uint32_t i, proto::Mark& out) {
+  if (i >= g_marks.total) return false;
   uint8_t rec[MARK_REC];
-  if (g_sd) {
+  bool read = false;
+  if (g_sd && i < g_marks.disk) {
     File b = SD.open(g_markBin, FILE_READ);
-    if (!b) return false;
-    bool ok = b.seek(i * MARK_REC) && b.read(rec, MARK_REC) == MARK_REC;
+    read = b && b.seek(i * MARK_REC) && b.read(rec, MARK_REC) == MARK_REC;
     b.close();
-    if (!ok) return false;
-  } else {
-    if (!g_ramMarks || i >= g_ramMarkCount || g_ramMarkCount - i > RAM_MARKS) return false;
+  }
+  if (!read) {
+    if (!g_ramMarks || i < g_marks.firstInRam(RAM_MARKS)) return false;
     memcpy(rec, g_ramMarks + (i % RAM_MARKS) * MARK_REC, MARK_REC);
   }
-  return rec[0] <= MARK_REC - 1 && proto::decodeMark(rec + 1, rec[0], out);
+  return rec[0] < MARK_REC && proto::decodeMark(rec + 1, rec[0], out);
 }
 
 uint32_t firstMarkSince(uint32_t utc) {
-  uint32_t n = markCount();
+  const uint32_t n = markCount();
+  const uint32_t first = g_marks.firstInRam(RAM_MARKS);
+  // A fallback sync may still deliver the RAM tail. Its snapshot is always
+  // marked incomplete by verifyClosedCheckpoint / the SD fault latch.
+  const uint32_t start = !g_sd || first > g_marks.disk ? first : 0;
   proto::Mark m;
-  for (uint32_t i = 0; i < n; i++) {
-    if (!readMark(i, m)) return UINT32_MAX;
+  for (uint32_t i = start; i < n; ++i) {
+    if (!readMark(i, m)) {
+      if (first >= n || first <= i) return UINT32_MAX;
+      g_marks.fault = true;
+      i = first - 1;
+      continue;
+    }
     if (m.time >= utc) return i;
   }
   return n;
 }
-
-uint16_t nextMarkId() { return ++g_markId; }
 
 namespace {
 bool shiftPoint(uint8_t* pkt, size_t width, int32_t d) {
@@ -398,13 +417,13 @@ void shiftTimes(uint32_t fromPoint, uint32_t fromMark, int32_t d) {
       shiftPoint(g_ramPoints + (i % RAM_POINTS) * proto::POINT_ALT_SIZE, proto::POINT_ALT_SIZE, d);
   }
   if (g_ramMarks) {
-    uint32_t lo = g_ramMarkCount > RAM_MARKS ? g_ramMarkCount - RAM_MARKS : 0;
-    for (uint32_t i = fromMark > lo ? fromMark : lo; i < g_ramMarkCount; i++)
+    uint32_t lo = g_marks.firstInRam(RAM_MARKS);
+    for (uint32_t i = fromMark > lo ? fromMark : lo; i < g_marks.total; i++)
       shiftMark(g_ramMarks + (i % RAM_MARKS) * MARK_REC, MARK_REC, d);
   }
   if (!g_sd) return;
   shiftFile(g_trackBin, pointWidth(), fromPoint, g_sdPointCount, shiftPoint, d);
-  shiftFile(g_markBin, MARK_REC, fromMark, g_sdMarkCount, shiftMark, d);
+  shiftFile(g_markBin, MARK_REC, fromMark, g_marks.disk, shiftMark, d);
 }
 
 void renameHike(uint32_t newStart) {
