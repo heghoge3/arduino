@@ -9,6 +9,8 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.Help
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -32,8 +34,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.BuildConfig
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.ui.AppViewModel
-import com.vabugeode.app.ui.components.IconBadge
-import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.components.ConsoleKey
+import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.linkDisplay
@@ -135,6 +137,12 @@ internal fun SettingsDirectory(
     OutlinedTextField(
         value = query, onValueChange = { onQuery(it.take(80)) },
         modifier = Modifier.fillMaxWidth(), singleLine = true,
+        shape = RoundedCornerShape(7.dp),
+        colors = OutlinedTextFieldDefaults.colors(
+            unfocusedContainerColor = Palette.Surface,
+            unfocusedBorderColor = Palette.Outline,
+            focusedBorderColor = Palette.Geo,
+        ),
         placeholder = { Text("Поиск настроек") },
         leadingIcon = { Icon(Icons.Filled.Search, null) },
         trailingIcon = if (query.isEmpty()) null else ({
@@ -160,17 +168,21 @@ internal fun SettingsDirectory(
                     }
                 }
             }
-        } else SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            Source.entries.forEachIndexed { index, option ->
-                SegmentedButton(
-                    selected = source == option, enabled = canSwitch,
-                    colors = SegmentedButtonDefaults.colors(
-                        activeContainerColor = Palette.Geo.copy(alpha = 0.18f),
-                        activeContentColor = Palette.Geo, inactiveContentColor = Palette.Text,
-                    ),
-                    onClick = { if (option != source) vm.link.setSource(option) },
-                    shape = SegmentedButtonDefaults.itemShape(index, Source.entries.size),
-                ) { Text(option.title) }
+        } else Row(
+            Modifier.fillMaxWidth().selectableGroup().clip(RoundedCornerShape(7.dp)).readingPanelSurface(),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Source.entries.forEach { option ->
+                val selected = source == option
+                val tint = if (selected && canSwitch) Palette.Geo else Palette.TextDim
+                ConsoleKey(Palette.Geo, { if (!selected) vm.link.setSource(option) },
+                    Modifier.weight(1f), selected = selected, enabled = canSwitch) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        Icon(if (option == Source.EMULATOR) Icons.AutoMirrored.Filled.DirectionsWalk else Icons.Filled.Memory,
+                            null, Modifier.size(18.dp), tint = tint)
+                        Text(option.title, style = MaterialTheme.typography.labelLarge, color = tint)
+                    }
+                }
             }
         }
         if (source == Source.EMULATOR) {
@@ -197,10 +209,10 @@ internal fun SettingsDirectory(
             else -> "Приложение"
         }
     }.forEach { (group, items) ->
-        SectionLabel(group, Modifier.semantics { heading() })
-        Panel(fill = Palette.Surface, padding = PaddingValues(horizontal = 12.dp)) {
+        SectionLabel(group, Modifier.padding(top = 3.dp).semantics { heading() })
+        Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
             items.forEachIndexed { index, page ->
-                if (index != 0) HorizontalDivider(color = Palette.Outline)
+                if (index != 0) HorizontalDivider(Modifier.padding(start = 32.dp), color = Palette.Outline)
                 val hint = when (page) {
                     SettingsPage.CONNECTION -> if (device == null) page.hint else connection.title
                     SettingsPage.WATCH -> when {
@@ -222,18 +234,25 @@ internal fun SettingsDirectory(
                     SettingsPage.BACKUPS -> files.copies
                     else -> page.hint
                 }
+                val accent = when (page) {
+                    SettingsPage.CONNECTION -> connection.lamp
+                    SettingsPage.WATCH -> if (watch.enabled && device != null && watch.problem != null) Palette.Warn else null
+                    SettingsPage.FIRMWARE -> if (ota.canUpdate || ota.busy) Palette.Geo else null
+                    SettingsPage.DEPARTURE -> departure?.issues?.maxByOrNull { it.critical }?.color
+                    else -> null
+                }
                 Row(
                     Modifier.fillMaxWidth().quietClick { focus.clearFocus(); open(page) }
-                        .heightIn(min = 64.dp).padding(vertical = 10.dp),
+                        .heightIn(min = 55.dp).padding(vertical = 7.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    IconBadge(page.icon, if (page == SettingsPage.CONNECTION) connection.lamp ?: Palette.Geo else Palette.Geo)
-                    Column(Modifier.weight(1f)) {
+                    Icon(page.icon, null, Modifier.size(20.dp), tint = accent ?: Palette.Geo)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
                         Text(page.title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                        Text(hint, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                        Text(hint, style = MaterialTheme.typography.labelMedium, color = accent ?: Palette.TextDim)
                     }
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.TextDim)
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
                 }
             }
         }

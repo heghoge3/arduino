@@ -85,7 +85,7 @@ internal fun SettingsScreen(
             Modifier.fillMaxSize().padding(contentPadding)
                 .verticalScroll(if (page == null) directoryScroll else rememberScrollState())
                 .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(if (page == null) 8.dp else 12.dp),
         ) {
             when (page) {
                 null -> SettingsDirectory(vm, source, query, { query = it }, open)

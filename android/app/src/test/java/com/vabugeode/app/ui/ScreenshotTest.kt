@@ -852,6 +852,7 @@ class ScreenshotTest {
         val state = com.vabugeode.app.ui.screens.Departure(
             "11 %", "SD доступна", "3D · спутников 9", "Запись не идёт",
             listOf(GadgetIssue("battery-low", "Низкий заряд", "Осталось 11 %. Подготовьте внешний аккумулятор.")),
+            percent = 11,
         )
         val files = com.vabugeode.app.ui.screens.PhoneFiles("На телефоне · схема", "Автокопии вкл. · 27 дек.")
         compose.setContent {

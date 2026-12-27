@@ -1,12 +1,20 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.BluetoothDisabled
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
+import com.vabugeode.app.ui.components.BigValue
+import com.vabugeode.app.ui.components.Meter
+import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -20,14 +28,13 @@ import com.vabugeode.app.data.navigationFix
 import com.vabugeode.app.model.*
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.GadgetIssue
-import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.gadgetIssues
 import com.vabugeode.app.ui.theme.Palette
 
 internal data class Departure(
     val power: String, val sd: String, val gps: String, val recording: String,
-    val issues: List<GadgetIssue>,
+    val issues: List<GadgetIssue>, val percent: Int? = null, val charging: Boolean = false,
 ) {
     val summary get() = issues.firstOrNull { it.critical }?.title ?: issues.firstOrNull()?.title
         ?: "$power · $sd"
@@ -62,7 +69,8 @@ internal fun departure(
         status.gps.fix == GpsFix.SEARCHING -> "Поиск спутников"
         else -> "Нет проверенной позиции"
     }
-    return Departure(power, sd, gps, if (status.recording) "Идёт запись" else "Запись не идёт", issues)
+    return Departure(power, sd, gps, if (status.recording) "Идёт запись" else "Запись не идёт", issues,
+        battery.percent.takeIf { battery.batteryKnown && it in 0..100 }, battery.charging)
 }
 
 @Composable
@@ -87,48 +95,77 @@ internal fun DeparturePanel(state: Departure?, phone: PhoneFiles, source: Source
     val demo = source == Source.EMULATOR
     SectionLabel(if (demo) "Эмулятор · учебные данные" else "Прибор")
     if (state == null) {
-        Panel {
-            Text("Нет свежих показаний", Modifier.padding(bottom = 6.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+        Column(Modifier.fillMaxWidth().readingPanelSurface().padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (!demo) Icon(Icons.Filled.BluetoothDisabled, null, Modifier.size(20.dp), tint = Palette.TextDim)
+                Text("Нет свежих показаний", style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+            }
             Text(if (demo) "Дождитесь данных эмулятора." else "Проверьте подключение и дождитесь ответа прибора.",
-                color = Palette.TextDim)
-            if (!demo) DepartureAction(SettingsPage.CONNECTION, open)
+                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+            if (!demo) CompactHikeButton(SettingsPage.CONNECTION.title, SettingsPage.CONNECTION.icon,
+                Palette.Geo, true, false, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { open(SettingsPage.CONNECTION) }
         }
     } else {
-        Panel(fill = Palette.Surface) {
-            DepartureRow("Аккумулятор", state.power)
+        Column(Modifier.fillMaxWidth().readingPanelSurface().padding(14.dp)) {
+            val tint = state.issues.firstOrNull { it.key.startsWith("battery-") }?.color ?: Palette.Battery
+            if (state.percent != null) {
+                SectionLabel(if (state.charging) "Идёт зарядка" else "Аккумулятор")
+                BigValue(state.percent.toString(), "%", tint, 38.sp)
+                Meter(state.percent / 100f, tint)
+                Spacer(Modifier.height(10.dp))
+            } else DepartureRow("Аккумулятор", state.power)
             DepartureRow("Карта памяти", state.sd)
             DepartureRow("GPS", state.gps)
             DepartureRow("Поход", state.recording)
             for (issue in state.issues.sortedByDescending { it.critical }) {
-                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.Outline)
-                Text(issue.title, color = issue.color, style = MaterialTheme.typography.titleMedium)
-                Text(issue.guidance, color = Palette.Text)
+                HorizontalDivider(Modifier.padding(vertical = 10.dp), color = Palette.Outline)
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Icon(Icons.Filled.Warning, null, Modifier.size(20.dp), tint = issue.color)
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(issue.title, color = issue.color, style = MaterialTheme.typography.titleMedium)
+                        Text(issue.guidance, color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
             }
         }
     }
     SectionLabel("На телефоне")
-    Panel(fill = Palette.Surface) {
-        Text(phone.maps, color = Palette.Text)
-        Text("До выхода проверьте, что карта покрывает весь маршрут.", Modifier.padding(top = 5.dp), color = Palette.TextDim,
-            style = MaterialTheme.typography.bodyMedium)
-        DepartureAction(SettingsPage.MAPS, open)
-        HorizontalDivider(Modifier.padding(vertical = 12.dp), color = Palette.Outline)
-        Text(phone.copies, color = Palette.Text)
-        DepartureAction(SettingsPage.BACKUPS, open)
+    Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 14.dp)) {
+        DepartureAction(SettingsPage.MAPS, phone.maps, open)
+        HorizontalDivider(color = Palette.Outline)
+        DepartureAction(SettingsPage.BACKUPS, phone.copies, open)
     }
+    Text("До выхода проверьте, что карта покрывает весь маршрут.", color = Palette.TextDim,
+        style = MaterialTheme.typography.bodyMedium)
 }
 
 @Composable
 private fun DepartureRow(label: String, value: String) {
-    Column(Modifier.padding(vertical = 5.dp).semantics(mergeDescendants = true) {}) {
-        Text(label, color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
-        Text(value, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+    val modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp).semantics(mergeDescendants = true) {}
+    if (LocalDensity.current.fontScale > 1.25f) {
+        Column(modifier) {
+            Text(label, color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+            Text(value, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+        }
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.SpaceBetween) {
+            Text(label, Modifier.weight(.42f), color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
+            Text(value, Modifier.weight(.58f), color = Palette.Text, style = MaterialTheme.typography.bodyMedium,
+                textAlign = androidx.compose.ui.text.style.TextAlign.End)
+        }
     }
 }
 
 @Composable
-private fun DepartureAction(page: SettingsPage, open: (SettingsPage) -> Unit) {
-    OutlinedButton(onClick = { open(page) }, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).heightIn(min = 48.dp)) {
-        Text(page.title)
+private fun DepartureAction(page: SettingsPage, value: String, open: (SettingsPage) -> Unit) {
+    Row(Modifier.fillMaxWidth().quietClick { open(page) }.heightIn(min = 64.dp).padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(page.icon, null, Modifier.size(20.dp), tint = Palette.Geo)
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(page.title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+            Text(value, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        }
+        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
     }
 }
