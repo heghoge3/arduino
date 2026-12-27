@@ -1,6 +1,7 @@
 package com.vabugeode.app.data
 
 import java.time.ZoneOffset
+import com.vabugeode.app.model.PositionSource
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,6 +40,23 @@ class WalkingStagesTest {
         assertEquals(0, report.rests)
         assertEquals(0L, report.stages.sumOf { it.shortStopsMs })
         assertTrue(report.stages.first().gapAfter)
+    }
+
+    @Test fun onlyDirectGpsAtStartOfARealRestOffersMap() {
+        val report = review(sample(0, 10, 800), sample(10, 25), sample(25, 35, 700),
+            sample(40, 50, 800)).walkingStages(5)!!
+        val start = 10 * 60_000L
+        fun locations(src: PositionSource, vararg points: ReplayPoint) =
+            report.restLocations(HikeReplay(listOf(ReplayLine(points.toList(), src)), emptyList()))
+        val gps = PositionSource.GPS
+        val origin = ReplayPoint(0, 50.0, 20.0)
+        val here = ReplayPoint(start, 50.01, 20.0)
+        assertEquals(setOf(start), locations(gps, origin, here, here.copy(tsMs = 35 * 60_000L)))
+        assertTrue(locations(gps, here, here.copy(tsMs = start + 1)).isEmpty())
+        assertTrue(locations(gps, origin, here.copy(tsMs = start - 1)).isEmpty())
+        assertTrue(locations(gps, origin, here.copy(lat = 0.0, lon = 0.0)).isEmpty())
+        assertTrue(locations(PositionSource.PDR, origin, here).isEmpty())
+        assertTrue(locations(PositionSource.NONE, origin, here).isEmpty())
     }
 
     @Test fun ignoresSummaryNoMotionAndInvalidIntervals() {

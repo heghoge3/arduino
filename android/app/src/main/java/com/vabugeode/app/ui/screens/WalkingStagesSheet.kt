@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -23,7 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
-internal fun WalkingStagesButton(review: HikeReview) {
+internal fun WalkingStagesButton(review: HikeReview, route: HikeReplay?, onMap: ((Long) -> Unit)?) {
     val available = remember(review) {
         review.paceSummarySamples.isEmpty() && review.paceStops.any {
             it.endMs - it.startMs >= 5 * 60_000L && it.meters > 0 && it.meters < review.activity.meters
@@ -37,21 +38,26 @@ internal fun WalkingStagesButton(review: HikeReview) {
         Text("Между привалами", Modifier.weight(1f), color = Palette.Geo, style = MaterialTheme.typography.labelLarge)
         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.Geo)
     }
-    if (show) WalkingStagesSheet(review) { show = false }
+    if (show) WalkingStagesSheet(review, route, onMap) { show = false }
 }
 
 private const val ROWS = 4
-private data class StageResult(val report: WalkingStages?)
+private data class StageResult(val report: WalkingStages?, val locations: Set<Long>)
 
 @Composable
-private fun WalkingStagesSheet(review: HikeReview, close: () -> Unit) {
+private fun WalkingStagesSheet(
+    review: HikeReview, route: HikeReplay?, onMap: ((Long) -> Unit)?, close: () -> Unit,
+) {
     var threshold by rememberSaveable(review.startMs) { mutableIntStateOf(15) }
     var page by rememberSaveable(review.startMs, threshold) { mutableIntStateOf(0) }
     // A new threshold invalidates old numbers immediately, even on a long hike.
     val limit = threshold
-    val result = key(review, limit) {
+    val result = key(review, limit, route) {
         produceState<StageResult?>(null) {
-            value = StageResult(withContext(Dispatchers.Default) { review.walkingStages(limit) })
+            value = withContext(Dispatchers.Default) {
+                val stages = review.walkingStages(limit)
+                StageResult(stages, stages?.restLocations(route).orEmpty())
+            }
         }.value
     }
     HikeConfirmationSheet(onDismiss = close) {
@@ -104,7 +110,12 @@ private fun WalkingStagesSheet(review: HikeReview, close: () -> Unit) {
         Column(Modifier.fillMaxWidth().readingPanelSurface()) {
             for (index in first until minOf(first + ROWS, report.stages.size)) {
                 if (index != first) HorizontalDivider(color = Palette.Outline)
-                StageLine(index + 1, report.stages[index], longest.metres, multiday)
+                val stage = report.stages[index]
+                val open = if (onMap != null && stage.endMs in result.locations) ({
+                    close()
+                    onMap(stage.endMs)
+                }) else null
+                StageLine(index + 1, stage, longest.metres, multiday, open)
             }
         }
         Text("Привалы разделяют переходы. Короткие остановки входят в переход. Время без замеров разрывает его и не считается отдыхом.",
@@ -113,7 +124,9 @@ private fun WalkingStagesSheet(review: HikeReview, close: () -> Unit) {
 }
 
 @Composable
-private fun StageLine(number: Int, stage: WalkingStage, longest: Double, multiday: Boolean) {
+private fun StageLine(
+    number: Int, stage: WalkingStage, longest: Double, multiday: Boolean, open: (() -> Unit)?,
+) {
     val length = if (stage.metres < 999.5) "${stage.metres.roundToInt()} м" else "${Fmt.num(stage.metres / 1000.0, 2)} км"
     fun whenAt(ms: Long) = if (multiday) "${Fmt.dayMonth(ms)} ${Fmt.time(ms)}" else Fmt.time(ms)
     val interval = "${whenAt(stage.startMs)} – ${whenAt(stage.endMs)}"
@@ -130,7 +143,15 @@ private fun StageLine(number: Int, stage: WalkingStage, longest: Double, multida
         if (stage.shortStopsMs > 0) Text("Остановки · ${Fmt.activityDuration(stage.shortStopsMs)}",
             color = Palette.TextDim, style = MaterialTheme.typography.labelLarge)
         val rest = stage.restAfterMs
-        if (rest != null || stage.gapAfter) Text(if (rest == null) "Дальше разрыв записи" else "Привал · ${Fmt.activityDuration(rest)}",
-            color = Palette.Warn, style = MaterialTheme.typography.labelLarge)
+        if (stage.gapAfter) Text("Дальше разрыв записи", color = Palette.Warn, style = MaterialTheme.typography.labelLarge)
+        if (rest != null) {
+            val link = if (open != null) Modifier.quietClick("Показать привал после перехода $number на карте", onClick = open)
+                .heightIn(min = 48.dp) else Modifier
+            Row(Modifier.fillMaxWidth().then(link), verticalAlignment = Alignment.CenterVertically) {
+                Text("Привал · ${Fmt.activityDuration(rest)}", Modifier.weight(1f), color = Palette.Warn,
+                    style = MaterialTheme.typography.labelLarge)
+                if (open != null) Icon(Icons.Outlined.Place, "Привал на карте", tint = Palette.Geo, modifier = Modifier.size(19.dp))
+            }
+        }
     }
 }
