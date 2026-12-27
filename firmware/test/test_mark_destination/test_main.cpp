@@ -120,8 +120,48 @@ void broken_record_stops_history_but_keeps_verified_newer_locations() {
   TEST_ASSERT_EQUAL(0,batch.nextId());
 }
 
+void preset_recognition_is_exact_and_never_scans_past_text_length() {
+  using marks::Landmark;
+  proto::Mark m{};
+  m.type=6;
+  auto check=[&](const char* label,Landmark expected) {
+    m.textLen=strlen(label);
+    memcpy(m.text,label,m.textLen);
+    TEST_ASSERT_TRUE(marks::landmark(m)==expected);
+  };
+  check("Вода · Родник",Landmark::Water);
+  check("Лагерь",Landmark::Camp);
+  check("Развилка · Дорога",Landmark::Fork);
+  check("Вид",Landmark::View);
+  check("Риск",Landmark::Risk);
+  check("Видно с горы",Landmark::Other);
+  check("Вода · ",Landmark::Other);
+  check("Далеко · Вода",Landmark::Other);
+  m.type=0;
+  check("Вода",Landmark::Other);
+  m.type=6;
+  m.textLen=255;
+  TEST_ASSERT_TRUE(marks::landmark(m)==Landmark::Other);
+}
+
+void frozen_landmarks_keep_categories_when_sd_buffer_changes() {
+  auto batch=marks::recentDestinations(2,[](uint32_t i,proto::Mark& m) {
+    m.id=i+1;
+    m.lat7=123;
+    m.type=6;
+    m.textLen=strlen(i ? "Вода" : "Лагерь");
+    memcpy(m.text,i ? "Вода" : "Лагерь",m.textLen);
+    return true;
+  });
+  TEST_ASSERT_TRUE(batch.current().kind==marks::Landmark::Water);
+  TEST_ASSERT_TRUE(batch.advance());
+  TEST_ASSERT_TRUE(batch.current().kind==marks::Landmark::Camp);
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(preset_recognition_is_exact_and_never_scans_past_text_length);
+  RUN_TEST(frozen_landmarks_keep_categories_when_sd_buffer_changes);
   RUN_TEST(recent_route_is_bounded_and_frozen_through_three_stops);
   RUN_TEST(broken_record_stops_history_but_keeps_verified_newer_locations);
   RUN_TEST(search_skips_unlocated_marks_and_accepts_prime_meridian);

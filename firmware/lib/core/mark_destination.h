@@ -1,13 +1,36 @@
 #pragma once
 
 #include "hike_navigation.h"
+#include <string.h>
 
 namespace marks {
+
+enum class Landmark : uint8_t { Other, Water, Camp, Fork, View, Risk };
+
+// Android sends the preset as TEXT, with an optional " · " separator.
+// Do not infer a category from arbitrary substrings or render personal notes.
+inline Landmark landmark(const proto::Mark& mark) {
+  if (mark.type != 6 || mark.textLen > proto::MAX_TEXT) return Landmark::Other;
+  const auto matches=[&](const char* label) {
+    const size_t n=strlen(label);
+    const char separator[]=" · ";
+    return mark.textLen >= n && !memcmp(mark.text,label,n) &&
+        (mark.textLen==n || (mark.textLen>n+sizeof(separator)-1 &&
+         !memcmp(mark.text+n,separator,sizeof(separator)-1)));
+  };
+  if (matches("Вода")) return Landmark::Water;
+  if (matches("Лагерь")) return Landmark::Camp;
+  if (matches("Развилка")) return Landmark::Fork;
+  if (matches("Вид")) return Landmark::View;
+  if (matches("Риск")) return Landmark::Risk;
+  return Landmark::Other;
+}
 
 // UI-only snapshot, never persisted as a target or restored from a bookmark.
 struct Destination {
   uint16_t id = 0;
   navigation::Coordinate position{};
+  Landmark kind = Landmark::Other;
 };
 
 constexpr uint32_t SEARCH_LIMIT = 32;
@@ -48,6 +71,7 @@ Recent recentDestinations(uint32_t count, Read read) {
     auto& point = result.entries[found++];
     point.id = mark.id;
     point.position = pos;
+    point.kind = landmark(mark);
     if (found == Recent::capacity) break;
   }
   return result;
