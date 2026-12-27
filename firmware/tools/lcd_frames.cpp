@@ -1,0 +1,135 @@
+// Host-only visual regression fixture. Draw with the actual V2 widgets,
+// fonts and 128x64 ST7567 framebuffer. No phone, SD, USB or hardware I/O.
+#include <array>
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <vector>
+#include "device_lcd.h"
+
+Persist P;
+Settings S{};
+Snapshot N{};
+hike::State H{};
+static bool prepared=false, withCompass=false;
+static navigation::Track track;
+static const navigation::Coordinate goal{500100000,200200000};
+
+namespace clockx { bool trusted() { return true; } }
+namespace gps { bool fixFresh() { return N.fix; } }
+namespace compassusb {
+compasspage::View pageView(bool) {
+  compasspage::View view;
+  view.state=withCompass ? compasspage::State::Bearing : compasspage::State::Missing;
+  return view;
+}
+float navigationHeading() { return withCompass ? 10.f : NAN; }
+}
+namespace radio {
+bool connected() { return false; }
+bool secured() { return false; }
+bool pairingOpen() { return false; }
+bool windowOpen() { return false; }
+bool live() { return false; }
+}
+uint8_t buildChecks(proto::Check*) { return 0; }
+const navigation::Track& navigationTrack() { return track; }
+const navigation::Coordinate* navigationTarget() { return prepared ? nullptr : &goal; }
+const navigation::Coordinate* navigationTargetPreview() { return &goal; }
+bool navigationTargetPrepared() { return prepared; }
+
+using Frame = std::array<uint8_t, 128*64/8>;
+
+int main() {
+  using hike::Page;
+  using marks::Status;
+  U8G2 display;
+  u8g2_Setup_st7567_jlx12864_f(display.getU8g2(),U8G2_R0,u8x8_dummy_cb,u8x8_dummy_cb);
+  assert(display.getDisplayWidth()==128 && display.getDisplayHeight()==64);
+  std::vector<Frame> frames;
+  auto capture=[&]() {
+    Frame frame;
+    memcpy(frame.data(),display.getBufferPtr(),frame.size());
+    unsigned ink=0;
+    for (auto byte : frame) ink+=__builtin_popcount(byte);
+    assert(ink>150 && ink<5000);
+    for (const auto& earlier : frames) assert(frame!=earlier);
+    frames.push_back(frame);
+    display.clearBuffer();
+  };
+
+  display.clearBuffer();
+  hike::Menu menu;
+  H.phase=hike::ACTIVE;
+  H.id=100;
+  P.recording=menu.recording=true;
+  N.now=1798459200;
+  S.tzMin=180;
+  auto draw=[&](Page page) {
+    menu.page=page;
+    panel::draw(display,menu,900);
+    capture();
+  };
+  auto result=[&](Status status,uint16_t id,bool located) {
+    panel::markResult(display,{status,id,located});
+    capture();
+  };
+
+  menu.selected=1;
+  draw(Page::List);
+  draw(Page::Mark);
+  result(Status::Stored,42,true);
+  result(Status::Stored,43,false);
+  result(Status::CsvWarning,65535,true);
+  result(Status::Volatile,44,false);
+  result(Status::Failed,0,false);
+  result(Status::Limit,0,false);
+  result(Status::Refused,0,false);
+
+  prepared=true;
+  H.phase=hike::IDLE;
+  H.id=0;
+  P.recording=false;
+  draw(Page::Target);
+  prepared=false;
+  H.phase=hike::ACTIVE;
+  H.id=100;
+  P.recording=true;
+  N.gpsOn=true;
+  draw(Page::Target);
+  N.fix=N.haveLat=P.haveGood=true;
+  N.src=1;
+  N.lat=50;
+  N.lon=20;
+  draw(Page::Target);
+
+  proto::Point point{};
+  point.src=1;
+  point.lat7=500020000;
+  point.lon7=199980000;
+  track.append(point);
+  withCompass=true;
+  draw(Page::Target);
+  menu.waypoint.id=42;
+  menu.waypoint.position={499990000,200010000};
+  draw(Page::Return);
+  draw(Page::MarkRoute);
+
+  // Grayscale PGM with nearest-neighbour scaling. Grab bits in the same page
+  // order as the LCD driver. All sample screens use synthetic coordinates.
+  constexpr int cols=3, rows=5, width=128, height=64, gap=6, scale=3;
+  assert(frames.size()==cols*rows);
+  constexpr int sheetWidth=cols*(width+gap)+gap, sheetHeight=rows*(height+gap)+gap;
+  printf("P5\n%d %d\n255\n",sheetWidth*scale,sheetHeight*scale);
+  for (int y=0;y<sheetHeight*scale;++y) {
+    for (int x=0;x<sheetWidth*scale;++x) {
+      const int col=x/scale/(width+gap), row=y/scale/(height+gap);
+      const int dx=x/scale%(width+gap)-gap, dy=y/scale%(height+gap)-gap;
+      if (dx<0 || dy<0) { putchar(208); continue; }
+      const auto& frame=frames.at(row*cols+col);
+      const bool lit=frame[width*(dy/8)+dx]&(1u<<(dy%8));
+      putchar(lit ? 0 : 255);
+    }
+  }
+  return ferror(stdout) ? 1 : 0;
+}
