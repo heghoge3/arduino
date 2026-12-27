@@ -200,7 +200,7 @@ void trialStop(motionprobe::Result why) {
 void trialStep() { probe.tick(mpuBus,millis()); }
 bool trialPrepareSleep(uint64_t nowUs) {
   uint8_t status;
-  if (!probe.sleeping() || !probe.status(mpuBus,status) || (status&motionprobe::Mot)) return false;
+  if (!probe.sleeping() || !probe.status(mpuBus,status,motionprobe::Step::BeforeSleep) || (status&motionprobe::Mot)) return false;
   probe.sleepAt=nowUs;
   return true;
 }

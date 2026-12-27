@@ -1,4 +1,5 @@
 #pragma once
+#include <stdio.h>
 #include "lcd_widgets.h"
 #include "motion_probe.h"
 
@@ -14,7 +15,7 @@ inline const char* reason(Result r) {
     case Result::Busy: return "Прибор занят";
     case Result::Sensor: return "Нет датчика 0x72";
     case Result::Map: return "Другие настройки";
-    case Result::Io: return "Регистры не совпали";
+    case Result::Io: return "Сбой проверки";
     case Result::Restore: return "Выключите питание";
     case Result::Cancel: return "Тест отменён";
     case Result::Unstable: return "Нет покоя";
@@ -31,7 +32,67 @@ inline const char* reason(Result r) {
     default: return "";
   }
 }
+inline const char* operation(const Detail& f) {
+  switch(f.step) {
+    case Step::Axes: return "Ускорение";
+    case Step::Id: return "Датчик";
+    case Step::Save: return "До записи";
+    case Step::Set: return "Запись";
+    case Step::Verify: return "Сверка";
+    case Step::BeforeSleep: return "Перед сном";
+    case Step::Wake: return "После сна";
+    case Step::Restore: return "Возврат";
+    default:
+      switch(f.phase) {
+        case Stage::Tilt: return "Наклон";
+        case Stage::Replace: return "На столе";
+        case Stage::Countdown: return "До сна";
+        default: return "Покой";
+      }
+  }
+}
+
+inline const char* problem(Fault code) {
+  switch (code) {
+    case Fault::Probe: return "Нет ответа I2C";
+    case Fault::Read: return "Сбой чтения I2C";
+    case Fault::Write: return "Сбой записи I2C";
+    case Fault::Different: return "Значение отличается";
+    case Fault::InvalidAxes: return "Неверные данные XYZ";
+    case Fault::Map: return "Другие настройки";
+    default: return "Сбой проверки";
+  }
+}
+
+inline void details(U8G2& d,const Detail& f) {
+  const bool restore=f.step==Step::Restore;
+  char buf[64];
+  small(d);
+  d.drawUTF8(0,8,operation(f));
+  snprintf(buf,sizeof(buf),f.fault==Fault::Probe ? "Адрес 0x%02X" : "Регистр 0x%02X",unsigned(f.reg));
+  right(d,8,buf);
+  d.drawHLine(0,11,128);
+  normal(d);
+  center(d,26,restore ? "Выключите питание" : problem(f.fault));
+  small(d);
+  if (f.hasExpected && f.hasActual)
+    snprintf(buf,sizeof(buf),"Ждали 0x%02X  Ответ 0x%02X",unsigned(f.expected),unsigned(f.actual));
+  else if (f.fault==Fault::Write)
+    snprintf(buf,sizeof(buf),"Значение 0x%02X",unsigned(f.expected));
+  else if (f.hasExpected)
+    snprintf(buf,sizeof(buf),"Ждали 0x%02X  Нет данных",unsigned(f.expected));
+  else if (f.hasActual)
+    snprintf(buf,sizeof(buf),"Прочитано 0x%02X",unsigned(f.actual));
+  else snprintf(buf,sizeof(buf),"%s",f.fault==Fault::InvalidAxes ? "Проверьте датчик" : "Нет данных");
+  center(d,42,buf);
+  footer(d,"Меню",restore ? "" : "Держи 1,5 с");
+}
+
 inline void draw(U8G2& d,const Trial& t) {
+  if (t.stage==Stage::Done) {
+    const auto& f=t.result==Result::Restore ? t.restoreFailure : t.failure;
+    if (f.fault!=Fault::None) { details(d,f); return; }
+  }
   small(d);
   d.drawUTF8(0,8,"ТЕСТ ДВИЖЕНИЯ");
   right(d,8,t.stage==Stage::Done ? "ИТОГ" : "0x72");

@@ -1956,11 +1956,25 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
 // ---------------------------------------------------------------------------
 // Exclusive idle-only trial. Keep debounced cancellation and hardware OFF
 // working, but do not interleave unrelated I2C probes, BLE jobs or commands.
+void logMotionFailure(const motionprobe::Detail& f) {
+  using motionprobe::Fault;
+  if (f.fault==Fault::None) return;
+  const char* kind=f.fault==Fault::Read ? "read" : f.fault==Fault::Write ? "write" :
+      f.fault==Fault::Probe ? "address" : f.fault==Fault::Different ? "value" :
+      f.fault==Fault::InvalidAxes ? "axes" : "map";
+  char want[5]="--", got[5]="--";
+  if (f.hasExpected) snprintf(want,sizeof(want),"0x%02X",unsigned(f.expected));
+  if (f.hasActual) snprintf(got,sizeof(got),"0x%02X",unsigned(f.actual));
+  LOGW(M_PWR,"MOT72 %u/%u %s %s=0x%02X want=%s got=%s",unsigned(f.phase),unsigned(f.step),
+       kind,f.fault==Fault::Probe ? "addr" : "reg",unsigned(f.reg),want,got);
+}
 void logMotionTest() {
   const auto& t=sensors::trial();
   LOGI(M_PWR,"MOT72 result=%u tilt=0x%02x gpio=%u wake=0x%02x pin=%u dirty=%u",
        unsigned(t.result),unsigned(t.tiltStatus),unsigned(t.signal),unsigned(t.wakeStatus),
        unsigned(t.wakePin),unsigned(t.dirty));
+  logMotionFailure(t.failure);
+  logMotionFailure(t.restoreFailure);
 }
 void serviceMotionTest(uint32_t now) {
   using namespace motionprobe;

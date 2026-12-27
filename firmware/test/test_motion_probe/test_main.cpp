@@ -15,8 +15,8 @@ constexpr mpu::Axes Flat={0,0,16384}, Side={16384,0,0};
 struct Device {
   uint8_t regs[128]={};
   mpu::Axes xyz=Flat;
-  bool pin=false, axesOk=true;
-  unsigned ids=0, writes=0;
+  bool pin=false, axesOk=true, ack=true, idOk=true;
+  unsigned ids=0, writes=0, statusReads=0;
   int wrongIdAt=-1, nackAt=-1, ignoredAt=-1, unreadable=-1;
   uint8_t order[24]={};
   Device() {
@@ -25,16 +25,16 @@ struct Device {
     regs[0x20]=11;
   }
   void wait() {}
-  bool probe(uint8_t address) { return address==0x69; }
+  bool probe(uint8_t address) { return ack && address==0x69; }
   bool read(uint8_t address,uint8_t r,bool,uint8_t& out) {
-    if (address!=0x69 || r!=0x75) return false;
+    if (!idOk || address!=0x69 || r!=0x75) return false;
     out=int(++ids)==wrongIdAt ? 0x70 : regs[r];
     return true;
   }
   bool reg(uint8_t r,uint8_t& out) {
     if (r==unreadable || r>=sizeof(regs)) return false;
     out=regs[r];
-    if (r==Status) event(false,false);
+    if (r==Status) { ++statusReads; event(false,false); }
     return true;
   }
   bool set(uint8_t r,uint8_t value) {
@@ -85,12 +85,107 @@ struct Fixture {
   }
 };
 
+void detail(const Detail& d,Stage phase,Step step,Fault fault,uint8_t reg,
+            int expected=-1,int actual=-1) {
+  TEST_ASSERT_EQUAL(phase,d.phase);
+  TEST_ASSERT_EQUAL(step,d.step);
+  TEST_ASSERT_EQUAL(fault,d.fault);
+  TEST_ASSERT_EQUAL_UINT8(reg,d.reg);
+  TEST_ASSERT_EQUAL(expected>=0,d.hasExpected);
+  TEST_ASSERT_EQUAL(actual>=0,d.hasActual);
+  if (expected>=0) TEST_ASSERT_EQUAL_UINT8(expected,d.expected);
+  if (actual>=0) TEST_ASSERT_EQUAL_UINT8(actual,d.actual);
+}
+
+void distinguish_bus_failure_from_invalid_xyz_before_arming() {
+  for (bool readOk : {false,true}) {
+    Fixture f;
+    f.bus.axesOk=readOk;
+    f.bus.xyz={0,0,0};
+    f.advance();
+    f.restored(Result::Io);
+    detail(f.t.failure,Stage::Place,Step::Axes,readOk ? Fault::InvalidAxes : Fault::Read,0x3b);
+    TEST_ASSERT_EQUAL_UINT(0,f.bus.writes);
+  }
+}
+
+void distinguish_missing_address_from_unreadable_identity() {
+  for (bool ack : {false,true}) {
+    Fixture f;
+    f.bus.ack=ack;
+    f.bus.idOk=false;
+    f.until(Stage::Done);
+    f.restored(Result::Sensor);
+    if (ack) detail(f.t.failure,Stage::Place,Step::Id,Fault::Read,0x75,0x72);
+    else detail(f.t.failure,Stage::Place,Step::Id,Fault::Probe,0x69);
+    TEST_ASSERT_EQUAL_UINT(0,f.bus.writes);
+  }
+}
+
+void saving_settings_reports_first_unreadable_register() {
+  for (uint8_t reg : {0x6b,0x6c,0x1c,0x1f,0x20,0x37,0x38}) {
+    Fixture f;
+    f.bus.unreadable=reg;
+    f.until(Stage::Done);
+    f.restored(Result::Io);
+    detail(f.t.failure,Stage::Place,Step::Save,Fault::Read,reg);
+    TEST_ASSERT_EQUAL_UINT(0,f.bus.writes);
+  }
+}
+
+void quiet_check_retains_first_mismatch_even_if_cleanup_fails() {
+  Fixture f;
+  f.until(Stage::Quiet);
+  f.bus.regs[0x37]=0xff;
+  f.bus.ignoredAt=int(f.bus.writes)+1; // INT_ENABLE stays set despite a successful ACK.
+  f.advance();
+  TEST_ASSERT_EQUAL(Result::Restore,f.t.result);
+  detail(f.t.failure,Stage::Quiet,Step::Check,Fault::Different,0x37,0x20,0xff);
+  detail(f.t.restoreFailure,Stage::Quiet,Step::Restore,Fault::Different,0x38,0,Mot);
+  TEST_ASSERT_EQUAL_UINT8(0x10,f.t.dirty);
+  f.t.finish(f.bus,Result::Cancel);
+  f.restored(Result::Cancel);
+  f.t.begin(f.now,16384);
+  detail(f.t.failure,Stage::Idle,Step::None,Fault::None,0);
+  detail(f.t.restoreFailure,Stage::Idle,Step::None,Fault::None,0);
+}
+
+void distinguish_last_status_check_from_wake_read_failure() {
+  Fixture before;
+  before.sleep();
+  before.bus.unreadable=Status;
+  uint8_t status=0;
+  TEST_ASSERT_FALSE(before.t.status(before.bus,status,Step::BeforeSleep));
+  before.t.finish(before.bus,Result::Setup);
+  before.restored(Result::Setup);
+  detail(before.t.failure,Stage::Sleep,Step::BeforeSleep,Fault::Read,Status);
+  Fixture wake;
+  wake.sleep();
+  wake.bus.unreadable=Status;
+  wake.t.wake(wake.bus,Wake::External,wake.t.sleepAt+3000000);
+  wake.restored(Result::Io);
+  detail(wake.t.failure,Stage::Sleep,Step::Wake,Fault::Read,Status);
+}
+
+void clean_trial_keeps_no_fault_and_reads_wake_latch_once() {
+  Fixture f;
+  f.sleep();
+  const unsigned prior=f.bus.statusReads;
+  f.bus.event();
+  f.t.wake(f.bus,Wake::External,f.t.sleepAt+3000000);
+  f.restored(Result::Pass);
+  TEST_ASSERT_EQUAL_UINT(prior+1,f.bus.statusReads);
+  detail(f.t.failure,Stage::Idle,Step::None,Fault::None,0);
+  detail(f.t.restoreFailure,Stage::Idle,Step::None,Fault::None,0);
+}
+
 void requires_three_matching_reads_before_any_write() {
   for (int index : {1,2,3}) {
     Fixture f;
     f.bus.wrongIdAt=index;
     f.until(Stage::Done);
     TEST_ASSERT_EQUAL(Result::Sensor,f.t.result);
+    detail(f.t.failure,Stage::Place,Step::Id,Fault::Different,0x75,0x72,0x70);
     TEST_ASSERT_EQUAL_UINT(0,f.bus.writes);
   }
 }
@@ -101,6 +196,7 @@ void refuses_conflicting_or_unsupported_configuration() {
     f.bus.regs[r]=0x80;
     f.until(Stage::Done);
     TEST_ASSERT_EQUAL(Result::Map,f.t.result);
+    detail(f.t.failure,Stage::Place,Step::Save,Fault::Map,r,(r==0x37 || r==0x38) ? 0 : -1,0x80);
     TEST_ASSERT_EQUAL_UINT(0,f.bus.writes);
   }
   Fixture f;
@@ -111,15 +207,18 @@ void refuses_conflicting_or_unsupported_configuration() {
 }
 
 void write_failure_or_ignored_write_restores_every_touched_register() {
+  const uint8_t wanted[]={4,20,5,0x20,Mot},original[]={0,7,11,0,0};
   for (int i=1;i<=Count;++i) {
     Fixture fail;
     fail.bus.nackAt=i;
     fail.until(Stage::Done);
     fail.restored(Result::Io);
+    detail(fail.t.failure,Stage::Place,Step::Set,Fault::Write,Registers[i-1],wanted[i-1]);
     Fixture ignore;
     ignore.bus.ignoredAt=i;
     ignore.until(Stage::Done);
     ignore.restored(Result::Io);
+    detail(ignore.t.failure,Stage::Place,Step::Verify,Fault::Different,Registers[i-1],wanted[i-1],original[i-1]);
   }
 }
 
@@ -357,6 +456,12 @@ void cancel_during_any_armed_stage_restores_configuration() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(distinguish_bus_failure_from_invalid_xyz_before_arming);
+  RUN_TEST(distinguish_missing_address_from_unreadable_identity);
+  RUN_TEST(saving_settings_reports_first_unreadable_register);
+  RUN_TEST(quiet_check_retains_first_mismatch_even_if_cleanup_fails);
+  RUN_TEST(distinguish_last_status_check_from_wake_read_failure);
+  RUN_TEST(clean_trial_keeps_no_fault_and_reads_wake_latch_once);
   RUN_TEST(requires_three_matching_reads_before_any_write);
   RUN_TEST(refuses_conflicting_or_unsupported_configuration);
   RUN_TEST(write_failure_or_ignored_write_restores_every_touched_register);
