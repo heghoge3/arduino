@@ -81,7 +81,9 @@ RTC_DATA_ATTR campsleep::Stats g_campStats{};
 RTC_DATA_ATTR bool g_parkingRadio = false;
 RTC_DATA_ATTR uint64_t g_parkSampleUs = 0;
 RTC_DATA_ATTR uint32_t g_maxParkGapMs = 0, g_reserveCheckS = 0;
+RTC_DATA_ATTR campsleep::Parked g_parkedMotion{};
 campsleep::Motion g_campMotion;
+campsleep::Cadence g_cadence;
 bool g_lightFailed = false;
 bool keyTest = false;
 bool g_sampleWithRadio = false;
@@ -304,6 +306,8 @@ void onClockJump(int32_t d) {
 }
 
 void newHike(uint32_t start) {
+  g_campMotion.reset();
+  g_cadence.sampled();
   // Без проверенных часов каждое включение стартует с одного времени (сборки) — номер повторил бы
   // прошлый поход, и на SD точки дописались бы в его файлы. Номер нового всегда больше прошлого
   uint32_t prev = g_prefs.getULong("hike", 0);
@@ -390,7 +394,7 @@ void observeAltitudeMotion(float ax, float ay, float az, uint32_t ms) {
     g_altitudeQuietSamples = 0;
   } else if (P.altitudeQuietSleep) {
     g_altitudeQuietSamples = 50;
-  } else if (!g_altitudeAccelSeen || ms - g_altitudeAccelAt > 250) {
+  } else if (!g_altitudeAccelSeen || ms - g_altitudeAccelAt > campsleep::altitudeFreshMs(g_cadence.planned)) {
     g_altitudeQuietSamples = 0;
   } else if (g_altitudeQuietSamples < 50) {
     ++g_altitudeQuietSamples;
@@ -404,7 +408,7 @@ void observeAltitudeMotion(float ax, float ay, float az, uint32_t ms) {
 }
 
 bool altitudeMpuQuiet(uint32_t ms) {
-  return g_altitudeAccelSeen && g_altitudeQuietSamples >= 50 && ms - g_altitudeAccelAt <= 250;
+  return g_altitudeAccelSeen && g_altitudeQuietSamples >= 50 && ms - g_altitudeAccelAt <= campsleep::altitudeFreshMs(g_cadence.planned);
 }
 
 void updateAltitude(uint32_t ms) {
@@ -871,6 +875,8 @@ void restoreSavedPoint(const proto::Point& p) {
 }
 
 void resumeRecording(bool routeEnabled) {
+  g_campMotion.reset();
+  g_cadence.sampled();
   P.altitudeFilter.resetTiming();
   g_altitudeGpsTime=0;
   P.recording=routeEnabled;
@@ -1535,6 +1541,8 @@ void heartbeat() {
        (unsigned long)c.maxLoopMs);
   LOGI(M_PWR, "CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums", (unsigned long)g_campStats.lightS,
        (unsigned long)g_campStats.naps, (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
+  LOGI(M_PWR, "CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu", (unsigned long)g_campStats.shortPolls,
+       (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls);
   LOGI(M_SYS, "WAKE timer=%lu btn=%lu motion=%lu ble=%lu reject=%lu", (unsigned long)c.wakeTimer,
        (unsigned long)c.wakeButton, (unsigned long)c.wakeMotion, (unsigned long)c.bleConnects,
        (unsigned long)c.bleRejects);
@@ -1809,7 +1817,7 @@ campsleep::Action sleepAction(uint32_t ms) {
   const bool low = P.power.low() || P.power.critical();
   const bool safe = POWER_SLIDER && !POWER_SLIDER_BENCH && !g_lightFailed && !sdFault() &&
       !HWCDC::isPlugged() && !backlight::on() && N.pwr.batteryKnown() && N.pwr.voltage>=3.0f;
-  const bool quiet = g_campMotion.quiet(ms) && !P.stepDet.recentPeak(ms);
+  const bool quiet = g_campMotion.quiet(ms,g_cadence.period) && !P.stepDet.recentPeak(ms);
   return campsleep::choose({resting, true, recording, low, sensors::presence().mpu,
       sensors::accel72().needsPolling(recording,low), safe, quiet, radio::started(),
       quiet && radio::settledForSleep(ms)});
@@ -1819,7 +1827,7 @@ campsleep::Action sleepAction(uint32_t ms) {
 // Keep GPIO7 asserted and the LCD gate high. The normal UI/slider code releases
 // the holds when needed. No boot, no step-filter reset, no SD or sensor teardown.
 bool napAtCamp() {
-  if (!campsleep::napUs(millis(),g_lastAccelMs,g_lastSecondMs)) return false;
+  if (!campsleep::napUs(millis(),g_lastAccelMs,g_lastSecondMs,g_cadence.period)) return false;
   if (radio::started() || esp_bt_controller_get_status()!=ESP_BT_CONTROLLER_STATUS_IDLE) {
     ++g_campStats.failures;
     g_lightFailed=true;
@@ -1831,7 +1839,7 @@ bool napAtCamp() {
       esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON)==ESP_OK;
   for (auto pin : inputs) ready = ready && gpio_wakeup_enable(pin,GPIO_INTR_LOW_LEVEL)==ESP_OK;
   bool gpio = ready && esp_sleep_enable_gpio_wakeup()==ESP_OK;
-  const uint32_t us=campsleep::napUs(millis(),g_lastAccelMs,g_lastSecondMs);
+  const uint32_t us=campsleep::napUs(millis(),g_lastAccelMs,g_lastSecondMs,g_cadence.period);
   bool timer = gpio && us && esp_sleep_enable_timer_wakeup(us)==ESP_OK;
   const bool attempt = timer && inputsReleased();
   int64_t start=esp_timer_get_time();
@@ -1862,6 +1870,7 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if(!powergate::retainForSleep()){
     LOGE(M_PWR,"HOLD не удержан: сон отменён");return;
   }
+  const uint32_t serviceStart=millis();
   N.now = clockx::now();
   if (P.campN && N.now - P.lastFlushAt >= SD_FLUSH_S) flushCamp();
   // Будим на ближайшее: запись (если идёт) или маячок (если не невидимка); иначе через час
@@ -1879,6 +1888,9 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if (dlog::pending() >= logbuf::RING_N * 3 / 4) flushLog();
   // A one-off short deep sleep after the last BLE window avoids destroying a
   // live NimBLE host and reinitializing its controller in the same boot.
+  // A slow flush can make the last sample stale. Recheck at 25 Hz
+  // before trying again, keeping prior rest only if the axes still match.
+  if (parkRadio && !sdFault()) g_campMotion.serviced(millis()-serviceStart);
   if (parkRadio && (sdFault() || !inputsReleased() || !g_campMotion.quiet(millis()) ||
                    !radio::settledForSleep(millis()))) return;
   const auto timer = esp_sleep_enable_timer_wakeup(parkRadio ? campsleep::RadioSleepUs : (uint64_t)sleepS * 1000000ULL);
@@ -1902,8 +1914,10 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
     LOGW(M_PWR,"sleep wake setup failed");
     return;
   }
-  if (parkRadio)
+  if (parkRadio) {
+    g_parkedMotion=g_campMotion.park();
     g_parkSampleUs=esp_rtc_get_time_us()-uint64_t(millis()-g_lastAccelMs)*1000;
+  }
   const bool quietBeforeSleep = !measurementsPaused() && altitudeMpuQuiet(millis());
   // Never run normal prepareSleep during a diagnostic: it powers down 0x72.
   const bool motionArmed = !probe && !parkRadio && !measurementsPaused() && sensors::prepareSleep();
@@ -2064,6 +2078,8 @@ void printHardware() {
   Serial.printf("CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums\n",
       (unsigned long)g_campStats.lightS, (unsigned long)g_campStats.naps,
       (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
+  Serial.printf("CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu\n", (unsigned long)g_campStats.shortPolls,
+      (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls);
   Serial.printf("INA219 raw=%.3fV current=%.2fmA host=%d battery=%s\n",
       N.pwr.voltage, N.pwr.currentMa, HWCDC::isPlugged(),
       N.pwr.usbUncertain ? "USB_UNKNOWN" : (N.pwr.batteryKnown() ? "MEASURED" : "UNKNOWN"));
@@ -2432,6 +2448,7 @@ void setup() {
   memcpy(&P, g_rtcBlob, sizeof(P));
   if (P.magic != PERSIST_MAGIC) { initPersist(); cold=true; }
   if(cold){g_fixAnnounced=false;g_gpsDiagnostic=false;g_gpsDiagnosticCount=0;}
+  if (cold || !g_parkingRadio || wake!=ESP_SLEEP_WAKEUP_TIMER) g_parkSampleUs=0;
   if (!cold && g_parkingRadio) P.stepDet.afterQuietCamp();
   else P.stepDet.resume();
   P.bootCount++;
@@ -2615,28 +2632,39 @@ void loop() {
   static bool wasCalibrating = false;
   const bool calibrating = compassusb::calibrating();
   if (wasCalibrating != calibrating) {
+    g_campMotion.reset();
+    g_cadence.sampled();
     P.stepDet.resume();
     g_altitudeAccelSeen = false;
     g_altitudeQuietSamples = 0;
     P.altitudeQuietSleep = false;
     wasCalibrating = calibrating;
   }
-  // Акселерометр 25 Гц — шаги
+  // Only an eligible quiet light sleep can stretch the usual 25 Hz poll.
+  // Expire the idle history on a pause, even if a new hike follows quickly.
+  if (measurementsPaused() || H.phase!=hike::ACTIVE || !P.recording) {
+    g_campMotion.reset();
+    g_cadence.sampled();
+    g_parkSampleUs=0;
+  }
   ms=millis();
-  if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= campsleep::SampleMs) {
+  if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= g_cadence.period) {
     g_lastAccelMs = ms;
     float ax,ay,az;
     if (sensors::readAccel(ax,ay,az)) {
       if (g_parkSampleUs) {
         const uint64_t nowUs=esp_rtc_get_time_us();
         if (nowUs>g_parkSampleUs) {
-          const uint32_t gap=uint32_t((nowUs-g_parkSampleUs)/1000);
+          const uint64_t elapsed=(nowUs-g_parkSampleUs)/1000;
+          const uint32_t gap=elapsed>UINT32_MAX ? UINT32_MAX : uint32_t(elapsed);
+          if (sensors::accel72().ready()) g_campMotion.resume(g_parkedMotion,gap);
           if (gap>g_maxParkGapMs) g_maxParkGapMs=gap;
         }
         g_parkSampleUs=0;
       }
       const bool step=H.phase==hike::ACTIVE && P.stepDet.feed(ax,ay,az,ms);
-      g_campMotion.sample(ms,ax,ay,az,step);
+      g_campStats.sampled(g_cadence.period);
+      g_campMotion.sample(ms,ax,ay,az,step || P.stepDet.recentPeak(ms),g_cadence.planned);
       if (P.altitudeEnabled && H.phase == hike::ACTIVE) observeAltitudeMotion(ax, ay, az, ms);
       // Диагностика реальной ходьбы: амплитуда и число отсчётов, доступные в журнале телефона.
       static float lo = 100, hi = 0;
@@ -2654,11 +2682,13 @@ void loop() {
     }
     else {
       g_campMotion.reset();
+      g_parkSampleUs=0;
       g_altitudeAccelSeen = false;
       g_altitudeQuietSamples = 0;
       P.altitudeQuietSleep = false;
       if (sensors::presence().mpu) dlog::counters().accelFail++;
     }
+    g_cadence.sampled();
   }
 
   if(!ota::exclusive() && !measurementsPaused())gps::poll();
@@ -2666,7 +2696,13 @@ void loop() {
   const uint32_t elapsedMs = ms - g_lastSecondMs;
   if (elapsedMs >= 1000) {
     g_lastSecondMs = ms;
-    if(!ota::exclusive())secondTick(elapsedMs);
+    if (!ota::exclusive()) {
+      const uint32_t started=millis();
+      secondTick(elapsedMs);
+      if (H.phase==hike::ACTIVE && P.recording && P.power.state()==logic::CAMP &&
+          !sdFault() && sensors::accel72().ready())
+        g_campMotion.serviced(millis()-started);
+    }
   }
 
   uint8_t cmd[247];
@@ -2686,12 +2722,14 @@ void loop() {
   console();
 
   const auto sleep = sleepAction(millis());
+  g_cadence.select(sleep,g_campMotion);
   if (sleep == campsleep::Action::Light) {
     if (!sensors::campAveraging(true)) {
       ++g_campStats.failures;
       g_lightFailed=true;
       LOGW(M_PWR,"INA219 camp averaging failed");
     } else if (napAtCamp()) return;
+    if (g_lightFailed) g_cadence.sampled();
   } else {
     if (!sensors::campAveraging(false) && !g_lightFailed) {
       ++g_campStats.failures;

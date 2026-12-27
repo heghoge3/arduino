@@ -27,40 +27,110 @@ inline Action choose(const Conditions& c) {
   return c.radioSettled ? Action::ParkRadio : Action::Awake;
 }
 
-// Keep the first candidate step and its confirmation in the same run. Also
-// stay awake for a change in orientation even if it doesn't produce steps.
+constexpr uint32_t ShortMs=100, RestMs=250, LongMs=500;
+constexpr uint32_t RestAfterMs=15*60*1000, LongAfterMs=60*60*1000;
+
+// Only this small snapshot crosses the planned radio restart. Absolute
+// millis(), deadlines and the step detector's confirmation window do not.
+struct Parked {
+  uint32_t stillMs;
+  float x,y,z;
+};
+
 class Motion {
  public:
-  void reset() { seen_ = false; }
-  void sample(uint32_t now, float x, float y, float z, bool step) {
-    const float dx=x-x_, dy=y-y_, dz=z-z_;
-    if (!seen_ || step || now-last_ > 200 || dx*dx+dy*dy+dz*dz > 0.06f*0.06f) {
-      since_=now;
-      x_=x; y_=y; z_=z;
-    }
-    last_=now;
-    seen_=true;
+  void reset() { seen_=resuming_=false; still_=local_=serviceMs_=0; }
+
+  Parked park() const { return {still_,x_,y_,z_}; }
+
+  // Recheck the old gravity vector on the first fresh sample. Always take
+  // a new three-second burst at 25 Hz before slowing down after a reset.
+  void resume(const Parked& old,uint32_t gapMs) {
+    reset();
+    if (!gapMs || gapMs>5000 || old.stillMs<QuietMs || old.stillMs>LongAfterMs) return;
+    resuming_=true;
+    still_=saturate(old.stillMs,gapMs,LongAfterMs);
+    x_=old.x; y_=old.y; z_=old.z;
   }
-  bool quiet(uint32_t now) const {
-    return seen_ && now-last_ < SampleMs && now-since_ >= QuietMs;
+
+  // Account only for the measured cost of a scheduled service tick
+  // (notably starting the beacon and flushing SD). This credit is good
+  // for one sample, never for a sensor failure or an unrelated long gap.
+  void serviced(uint32_t elapsedMs) { serviceMs_=saturate(serviceMs_,elapsedMs,5000); }
+
+  void sample(uint32_t now,float x,float y,float z,bool step,uint32_t period=SampleMs) {
+    const float dx=x-x_, dy=y-y_, dz=z-z_;
+    const uint32_t dt=now-last_;
+    // Keep the 160 ms scheduling tolerance of the old 40 ms / 200 ms
+    // policy. A planned 500 ms interval isn't a sensor outage.
+    const bool late=seen_ && dt>period+160;
+    const bool maintenance=late && dt<=5000 && serviceMs_<=dt &&
+        dt-serviceMs_<=period+160 && still_>=QuietMs;
+    serviceMs_=0;
+    if ((!seen_ && !resuming_) || step || (late && !maintenance) ||
+        dx*dx+dy*dy+dz*dz > 0.06f*0.06f) {
+      still_=local_=0;
+      x_=x; y_=y; z_=z;
+    } else if (seen_) {
+      // Even a planned interruption needs three seconds of fresh evidence.
+      local_=maintenance ? 0 : saturate(local_,dt,QuietMs);
+      still_=saturate(still_,dt,LongAfterMs);
+    }
+    resuming_=false;
+    seen_=true;
+    last_=now;
+  }
+
+  bool quiet(uint32_t now,uint32_t period=SampleMs) const {
+    return seen_ && now-last_<period && local_>=QuietMs;
+  }
+  uint32_t intervalMs() const {
+    if (!seen_ || local_<QuietMs) return SampleMs;
+    return still_>=LongAfterMs ? LongMs : still_>=RestAfterMs ? RestMs : ShortMs;
   }
  private:
-  bool seen_=false;
-  uint32_t since_=0, last_=0;
+  static uint32_t saturate(uint32_t value,uint32_t dt,uint32_t limit) {
+    return dt>=limit-value ? limit : value+dt;
+  }
+  bool seen_=false, resuming_=false;
+  uint32_t still_=0, local_=0, last_=0, serviceMs_=0;
   float x_=0, y_=0, z_=0;
 };
 
+// A button or a beacon can shorten the next wait partway through an
+// interval. Remember the original plan until that sample is actually read.
+struct Cadence {
+  uint32_t period=SampleMs, planned=SampleMs;
+  void select(Action action,const Motion& motion) {
+    period=action==Action::Light ? motion.intervalMs() : SampleMs;
+    if (period>planned) planned=period;
+  }
+  void sampled() { period=planned=SampleMs; }
+};
+
+// Altitude still needs fresh data. Extend its existing 250 ms tolerance
+// only for intentionally slower samples, never for a stalled normal loop.
+inline uint32_t altitudeFreshMs(uint32_t period) {
+  return period>=RestMs ? period+SampleMs : 250;
+}
+
 // Compute both deadlines again after I2C/SD work, using unsigned millis deltas.
-inline uint32_t napUs(uint32_t now, uint32_t sample, uint32_t tick) {
+inline uint32_t napUs(uint32_t now, uint32_t sample, uint32_t tick, uint32_t period=SampleMs) {
   const uint32_t accelAge=now-sample, tickAge=now-tick;
-  if (accelAge>=SampleMs || tickAge>=1000) return 0;
-  const uint32_t a=SampleMs-accelAge, b=1000-tickAge;
+  if (accelAge>=period || tickAge>=1000) return 0;
+  const uint32_t a=period-accelAge, b=1000-tickAge;
   const uint32_t ms=a<b ? a : b;
   return ms>=6 ? (ms-2)*1000 : 0;
 }
 
 struct Stats {
   uint32_t naps, remainderUs, lightS, parks, failures;
+  uint32_t shortPolls, restPolls, longPolls;
+  void sampled(uint32_t period) {
+    if (period==ShortMs) ++shortPolls;
+    else if (period==RestMs) ++restPolls;
+    else if (period==LongMs) ++longPolls;
+  }
   // Only successful light-sleep calls. An early GPIO wake counts its actual
   // duration, and time spent running after wake is never added to the request.
   uint32_t add(uint32_t requestUs, int64_t elapsedUs) {
