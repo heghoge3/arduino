@@ -15,7 +15,17 @@ internal enum class GoalIcon(val title: String, val glyph: String) {
     DIAMOND("Ромб", "◆"),
 }
 
-internal data class HikeGoal(val id: Int, val lat: Double, val lon: Double, val icon: GoalIcon, val reached: Boolean = false)
+internal const val GOAL_NAME_LIMIT = 48
+
+internal fun goalName(input: String): String {
+    val clean = input.trim().replace(Regex("\\s+"), " ")
+    return clean.take(GOAL_NAME_LIMIT).dropLastWhile { it.isHighSurrogate() }
+}
+
+internal data class HikeGoal(
+    val id: Int, val lat: Double, val lon: Double, val icon: GoalIcon,
+    val reached: Boolean = false, val name: String = "",
+)
 
 internal data class HikeGoalPlan(val key: HikeGoalKey? = null, val goals: List<HikeGoal> = emptyList()) {
     val activeId get() = goals.firstOrNull { !it.reached }?.id
@@ -37,12 +47,21 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         current.value = HikeGoalPlan(key, key?.let(::read).orEmpty())
     }
 
-    fun add(key: HikeGoalKey, lat: Double, lon: Double, icon: GoalIcon) {
+    fun add(key: HikeGoalKey, lat: Double, lon: Double, icon: GoalIcon, name: String = "") {
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return
         edit(key) { goals ->
             val id = (goals.maxOfOrNull { it.id } ?: 0) + 1
-            goals + HikeGoal(id, lat, lon, icon)
+            if (id <= 0) return@edit goals
+            goals + HikeGoal(id, lat, lon, icon, name = goalName(name))
         }
+    }
+
+    fun rename(key: HikeGoalKey, id: Int, name: String) =
+        edit(key) { goals -> goals.map { if (it.id == id) it.copy(name = goalName(name)) else it } }
+
+    fun navigateTo(key: HikeGoalKey, id: Int) = edit(key) { goals ->
+        val point = goals.firstOrNull { it.id == id } ?: return@edit goals
+        listOf(point.copy(reached = false)) + goals.filterNot { it.id == id }
     }
 
     fun changeIcon(key: HikeGoalKey, id: Int, icon: GoalIcon) =
@@ -96,6 +115,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             put("lon", goal.lon)
             put("icon", goal.icon.name)
             put("reached", goal.reached)
+            if (goal.name.isNotEmpty()) put("name", goal.name)
         })
         prefs.edit().putString(key.preferenceKey, json.toString()).apply()
         current.value = HikeGoalPlan(key, goals)
@@ -109,7 +129,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
                 for (i in 0 until rows.length()) {
                     val row = rows.getJSONObject(i)
                     add(HikeGoal(row.getInt("id"), row.getDouble("lat"), row.getDouble("lon"),
-                        GoalIcon.valueOf(row.getString("icon")), row.optBoolean("reached")))
+                        GoalIcon.valueOf(row.getString("icon")), row.optBoolean("reached"), goalName(row.optString("name"))))
                 }
             }
         }.getOrDefault(emptyList())

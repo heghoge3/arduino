@@ -94,4 +94,21 @@ class HikeGoalsTest {
         store.accept(first.copy(timeMs = 63001))
         assertNull(store.plan.value.activeId)
     }
+
+    @Test fun renameRevisitAndReadLegacyRowsWithoutChangingOtherHikes() {
+        prefs.edit().putString(key.preferenceKey, """[{"id":7,"lat":60,"lon":30,"icon":"CIRCLE","reached":true}]""").commit()
+        val store = HikeGoals(prefs)
+        store.select(key)
+        assertEquals("", store.plan.value.goals.single().name)
+        store.add(key, 1.0, 2.0, GoalIcon.DIAMOND, "Лагерь")
+        store.rename(key, 7, "   Старая   мельница  ")
+        store.rename(key.copy(hike = 2), 7, "Чужая")
+        assertEquals(8, store.plan.value.activeId)
+        store.navigateTo(key, 7)
+        val restored = HikeGoals(prefs)
+        restored.select(key)
+        assertEquals(7, restored.plan.value.activeId)
+        assertEquals(listOf("Старая мельница", "Лагерь"), restored.plan.value.goals.map { it.name })
+        assertEquals(47, goalName("я".repeat(47) + "🌲").length)
+    }
 }
