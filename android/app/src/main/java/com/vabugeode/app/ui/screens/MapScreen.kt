@@ -69,6 +69,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.ZoomOutMap
 import androidx.compose.material3.HorizontalDivider
@@ -544,25 +546,26 @@ private fun LiveMapReadings(
             }
             if (!compact && showDetails) Times()
             if (onGoals != null || onMarks != null || targetLabel != null) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     if (onMarks != null) {
-                        OutlinedButton(onClick = onMarks, shape = RoundedCornerShape(12.dp)) {
-                            Text(if (markCount == 0) "Метки" else "Метки · $markCount")
-                        }
+                        CompactHikeButton(if (markCount == 0) "Метки" else "Метки · $markCount",
+                            Icons.Filled.Place, Palette.Geo, true, true,
+                            Modifier.weight(1f).heightIn(min = 48.dp), onMarks)
                     }
                     if (onGoals != null) {
-                        OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(12.dp)) {
-                            Text(activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута")
-                        }
+                        CompactHikeButton(activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута",
+                            Icons.Filled.Flag, Palette.Geo, true, true,
+                            Modifier.weight(1.38f).heightIn(min = 48.dp), onGoals)
                     }
                     if (targetLabel != null) {
-                        OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(12.dp)) {
-                            Text(targetLabel)
-                        }
+                        CompactHikeButton(targetLabel, Icons.Filled.Flag, Palette.Geo, true, true,
+                            Modifier.weight(1f).heightIn(min = 48.dp), onTarget)
                     }
                 }
                 if (direction != null && onGoals != null) {
-                    Text("До цели · ${direction.description()}", style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+                    Text("До цели · ${direction.description()}", modifier = Modifier.padding(vertical = 5.dp),
+                        style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
                 }
             }
         }
