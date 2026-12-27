@@ -1,13 +1,39 @@
 package com.vabugeode.app.data
 
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import androidx.compose.ui.geometry.Offset
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.screens.ImprintArt
+import com.vabugeode.app.ui.screens.ImprintDrawing
 import org.junit.Assert.*
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
 import kotlin.math.*
 
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34])
 class HikeImprintTest {
+    private class Picture(art: ImprintArt, val side: Int = 400) {
+        private val drawing = ImprintDrawing(art, animate = true)
+        private val bitmap = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+        private val canvas = Canvas(bitmap)
+        var tip: Offset? = null
+        fun render(progress: Float = 1f, phase: Float? = null): IntArray {
+            bitmap.eraseColor(0)
+            val r = side / 2f
+            tip = drawing.draw(canvas, Offset(r, r), r, progress, phase)
+            return IntArray(side * side).also { bitmap.getPixels(it, 0, side, 0, 0, side, side) }
+        }
+    }
+
+    private fun ImprintArt.render() = Picture(this).render()
+
     private val start = 1_750_075_200_000L
     private val point = TrackPoint(
         start, 51.0, 0.0, null, 8, 1.0, 4.0, false, 0, null, null,
@@ -71,13 +97,13 @@ class HikeImprintTest {
         val a = print(track)
         val b = summarize("restored:sample", track.first().tsUtcMs / 1000, "Другое имя", track, emptyList(), 1.1).imprint!!
         assertEquals(a, b)
-        assertArrayEquals(ImprintArt(a).pixels, ImprintArt(b).pixels)
+        assertArrayEquals(ImprintArt(a).render(), ImprintArt(b).render())
         val cold = track.mapIndexed { i, p -> p.copy(tempRaw = if (i in 10..25) -20.0 else p.tempRaw) }
         val high = track.mapIndexed { i, p -> p.copy(relativeAltitudeM = if (i in 70..100) 290.0 else p.relativeAltitudeM) }
         val dusk = track.map { it.copy(tsUtcMs = it.tsUtcMs + 12 * 3_600_000) }
         val cadence = track.map { it.copy(steps = it.steps / 2) }
         for (different in listOf(cold, high, dusk, cadence)) {
-            assertFalse(ImprintArt(a).pixels.contentEquals(ImprintArt(print(different)).pixels))
+            assertFalse(ImprintArt(a).render().contentEquals(ImprintArt(print(different)).render()))
         }
     }
 
@@ -96,7 +122,7 @@ class HikeImprintTest {
         assertEquals((track.last().steps - track[80].steps + track[60].steps).toDouble(),
             result.sectors.sumOf { it.steps }, .0001)
         assertTrue(result.sectors.any { it.observedMs == 0L })
-        assertTrue(ImprintArt(result).pixels.any { it != 0 })
+        assertTrue(ImprintArt(result).render().any { it != 0 })
     }
 
     @Test fun distanceGrowsRingsWhileLightAndWeatherKeepTheSameRouteRecognizable() {
@@ -105,29 +131,28 @@ class HikeImprintTest {
         val evening = print(track.map { it.copy(tempRaw = it.tempRaw + 24, tsUtcMs = it.tsUtcMs + 13 * 3_600_000L) })
         assertEquals(morning.path, evening.path)
         assertEquals(morning.rings, evening.rings)
-        val a = ImprintArt(morning).pixels
-        val b = ImprintArt(evening).pixels
+        val a = ImprintArt(morning).render()
+        val b = ImprintArt(evening).render()
         assertTrue(a.indices.count { a[it] != b[it] } > a.size / 5)
         val lengths = listOf(.5, 1.0, 3.0, 5.0, 8.0, 12.0, 17.0, 24.0, 35.0, 50.0, 75.0, 110.0, 165.0)
         assertEquals((2..14).toList(), lengths.map { morning.copy(km = it).rings })
     }
 
     @Test fun pathComesFirstThenTheRingsGrowClockwise() {
-        val art = ImprintArt(print(walk(0)))
-        val frame = IntArray(art.pixels.size)
-        val center = art.side / 2
+        val picture = Picture(ImprintArt(print(walk(0))))
+        var frame = picture.render(.2f)
+        val center = picture.side / 2
         fun filled(dx: Int, dy: Int) = (center / 4..center).count { r ->
-            frame[(center + dy * r) * art.side + center + dx * r] != 0
+            frame[(center + dy * r) * picture.side + center + dx * r] != 0
         }
-        art.expose(.2f, frame)
-        assertTrue(art.trailTip(.2f) >= 0)
+        assertNotNull(picture.tip)
         assertTrue(frame.any { it != 0 })
         assertEquals(0, filled(1, 0) + filled(-1, 0))
-        art.expose(.43f, frame)
+        frame = picture.render(.43f)
         val firstRings = filled(1, 0)
         assertTrue(firstRings > 0)
         assertEquals(0, filled(-1, 0))
-        art.expose(.89f, frame)
+        frame = picture.render(.89f)
         assertTrue(filled(1, 0) > firstRings)
         assertTrue(filled(-1, 0) > 0)
     }
@@ -135,13 +160,46 @@ class HikeImprintTest {
     @Test fun finalFrameIsTheStaticPrintAtBothSizes() {
         for (k in 0..5) for (small in listOf(true, false)) {
             val art = ImprintArt(print(walk(k)), small)
-            val frame = IntArray(art.pixels.size)
-            art.expose(0f, frame)
-            assertTrue(frame.all { it == 0 })
-            art.expose(.6f, frame)
-            assertTrue(frame.count { it != 0 } in 1 until art.pixels.count { it != 0 })
-            art.expose(1f, frame)
-            assertArrayEquals(art.pixels, frame)
+            val size = if (small) 190 else 800
+            val picture = Picture(art, size)
+            val complete = Picture(art, size).render()
+            assertTrue(picture.render(0f).all { it == 0 })
+            assertTrue(picture.render(.6f).count { it != 0 } in 1 until complete.count { it != 0 })
+            assertArrayEquals(complete, picture.render())
         }
+    }
+
+    @Test fun separateGpsSegmentsStaySeparateAtFullSize() {
+        val path = listOf(
+            listOf(RoutePreviewPoint(-.5f, 0f), RoutePreviewPoint(-.1f, 0f)),
+            listOf(RoutePreviewPoint(.1f, 0f), RoutePreviewPoint(.5f, 0f)),
+        )
+        val frame = Picture(ImprintArt(print(walk(1)).copy(path = path)), 800).render()
+        fun red(x: Int) = frame[400 * 800 + x] shr 16 and 255
+        assertTrue(red(350) > 200 && red(450) > 200)
+        assertTrue((395..405).all { red(it) < 20 })
+    }
+
+    @Test fun largeTrailResolvesIndividualPixelsAndStaysStillWhileRingsMove() {
+        // A 45-degree stroke should advance one pixel per row.
+        val diagonal = listOf(RoutePreviewPoint(-.5f, -.5f), RoutePreviewPoint(.5f, .5f))
+        val picture = Picture(ImprintArt(print(walk(5)).copy(path = listOf(diagonal))), 1024)
+        val still = picture.render()
+        val a = picture.render(phase = .2f)
+        val b = picture.render(phase = .9f)
+        assertFalse(a.contentEquals(b))
+        assertArrayEquals(still, picture.render())
+        val edges = mutableSetOf<Int>()
+        for (row in 440..584) {
+            val start = row * picture.side + 435
+            val line = a.copyOfRange(start, start + 154)
+            assertArrayEquals(line, b.copyOfRange(start, start + 154))
+            val first = line.indexOfFirst { (it shr 16 and 255) > 120 }
+            if (first >= 0) edges.add(first)
+            // AA only touches the two borders of the stroke.
+            assertTrue(line.count { (it shr 16 and 255) in 20..210 } <= 4)
+        }
+        // A 197-pixel source allows fewer than 40 positions across this central area.
+        assertTrue("Independent edge positions: ${edges.size}", edges.size > 120)
     }
 }

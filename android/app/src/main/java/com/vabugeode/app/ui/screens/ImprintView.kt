@@ -1,8 +1,6 @@
 package com.vabugeode.app.ui.screens
 
-import android.graphics.Bitmap
 import android.util.LruCache
-import android.graphics.Paint
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -30,7 +28,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.graphics.withSave
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -67,58 +64,7 @@ internal fun rememberImprintArt(print: HikeImprint, cache: ImprintThumbnails? = 
     return art
 }
 
-private const val GRID = 28
 private const val TURN_RAD = 2 * PI
-
-/** Warp the contour band only. Both the actual trail and the time scale are fixed. */
-private class Waves {
-    private val vertices = FloatArray(2 * (GRID + 1) * (GRID + 1))
-
-    fun mesh(side: Float, phase: Float): FloatArray {
-        var i = 0
-        for (row in 0..GRID) for (col in 0..GRID) {
-            val x = col * 2.0 / GRID - 1
-            val y = row * 2.0 / GRID - 1
-            val r = sqrt(x * x + y * y)
-            val delta = if (r in .29.. .88) {
-                val angle = atan2(y, x)
-                val envelope = sin(PI * (r - .29) / .59)
-                envelope * (.022 * sin(3 * angle - phase * 3 + 9 * r) +
-                    .009 * sin(5 * angle + phase * 4 - 14 * r)) / r
-            } else 0.0
-            vertices[i++] = ((1 + x * (1 + delta)) * side / 2).toFloat()
-            vertices[i++] = ((1 + y * (1 + delta)) * side / 2).toFloat()
-        }
-        return vertices
-    }
-}
-
-private class ImprintFrame(val art: ImprintArt) {
-    private val bitmap = Bitmap.createBitmap(art.side, art.side, Bitmap.Config.ARGB_8888).apply {
-        density = Bitmap.DENSITY_NONE
-    }
-    private val paint = Paint(0)
-    private val pixels by lazy { IntArray(art.pixels.size) }
-    private val waves by lazy { Waves() }
-    private var last = -1f
-
-    fun draw(canvas: android.graphics.Canvas, diameter: Float, fraction: Float, phase: Float?) {
-        if (last != fraction) {
-            val buffer = if (fraction == 1f) art.pixels else pixels.also { art.expose(fraction, it) }
-            bitmap.setPixels(buffer, 0, art.side, 0, 0, art.side, art.side)
-            last = fraction
-        }
-        canvas.save()
-        canvas.translate(-diameter / 2, -diameter / 2)
-        if (phase == null) {
-            canvas.scale(diameter / art.side, diameter / art.side)
-            canvas.drawBitmap(bitmap, 0f, 0f, paint)
-        } else {
-            canvas.drawBitmapMesh(bitmap, GRID, GRID, waves.mesh(diameter, phase), 0, null, 0, paint)
-        }
-        canvas.restore()
-    }
-}
 
 // Short outings leave more negative space. Close inspection always keeps the centre legible.
 private fun HikeImprint.scale(detail: Boolean): Float {
@@ -138,7 +84,7 @@ internal fun ImprintPicture(
     if (art == null) return Spacer(modifier)
     val print = art.imprint
     val scale = print.scale(detail)
-    val frame = remember(art) { ImprintFrame(art) }
+    val drawing = remember(art, detail) { ImprintDrawing(art, animate = detail) }
     val phase = remember(art) { mutableFloatStateOf(0f) }
     // Only the foreground sheet (or the brief finish sequence) owns an animation clock.
     LaunchedEffect(art, moving) {
@@ -176,15 +122,10 @@ internal fun ImprintPicture(
                 drawCircle(Palette.Geo, if (detail) 2.5.dp.toPx() else 1.5.dp.toPx(), center + Offset(0f, -radius * .94f), alpha = dial)
             }
         }
-        val canvas = drawContext.canvas
-        canvas.withSave {
-            canvas.translate(center.x, center.y)
-            frame.draw(canvas.nativeCanvas, diameter, fraction, if (moving || angle != 0f) angle else null)
-        }
-        val tip = art.trailTip(fraction)
-        if (tip >= 0) {
-            val point = center + Offset((tip % art.side - art.side / 2).toFloat(),
-                (tip / art.side - art.side / 2).toFloat()) * (diameter / art.side)
+        val tip = drawing.draw(drawContext.canvas.nativeCanvas, center, radius, fraction,
+            if (moving || angle != 0f) angle else null)
+        if (tip != null) {
+            val point = center + tip
             val glow = 14.dp.toPx()
             drawCircle(Brush.radialGradient(listOf(Palette.Geo, Color.Transparent), point, glow), glow, point)
             drawCircle(Color.White, 2.8.dp.toPx(), point)
