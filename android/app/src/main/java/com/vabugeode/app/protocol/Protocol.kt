@@ -586,7 +586,14 @@ object Codec {
                         fun mean() = r.u16().takeIf { it in 10..32000 }?.div(10.0)
                         BatteryLoad(state, mean(), mean(), mean(), mean(), r.u32())
                     } else null,
-                ).let { if(it.src==4) it.copy(lat=it.lat?:0.0,lon=it.lon?:0.0) else it }
+                ).let {
+                    val source = it.src and 0x0f
+                    // Each axis can be zero. A missing pair is still missing, except
+                    // for an explicit manual anchor which permits the origin.
+                    if (source == 4 || (source in 1..2 && (it.lat != null || it.lon != null)))
+                        it.copy(lat = it.lat ?: 0.0, lon = it.lon ?: 0.0)
+                    else it
+                }
             }
             Proto.MSG_SATS -> {
                 val n = r.u8()
@@ -630,7 +637,11 @@ object Codec {
                     altitude = if (extended) PointAltitude(
                         r.i16OrNull(1.0), r.i16OrNull(10.0), r.i16OrNull(1.0), r.u8(), r.u8(), r.hdop(),
                     ) else null,
-                ).let { if(it.startAnchor) it.copy(lat=it.lat?:0.0,lon=it.lon?:0.0) else it }
+                ).let {
+                    if (it.startAnchor || (it.src in 1..2 && (it.lat != null || it.lon != null)))
+                        it.copy(lat = it.lat ?: 0.0, lon = it.lon ?: 0.0)
+                    else it
+                }
             }
             Proto.MSG_SYNC_DONE -> SyncDoneMsg(r.u8(), r.u32())
             Proto.MSG_HIKE_STATE -> HikeStateMsg(r.u8(),r.u8(),r.u32(),r.u32(),r.u32(),r.u32()).also {

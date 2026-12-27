@@ -36,6 +36,15 @@ class CodecTest {
         assertEquals(session, Codec.decodeCmd(Codec.encode(session)))
     }
 
+    @Test fun preserveGpsOnEquatorAndPrimeMeridianButNotMissingPairs() {
+        for (src in listOf(1, 2, 0x81)) {
+            listOf(status.copy(src = src, lat = 0.0), status.copy(src = src, lon = 0.0),
+                status.copy(src = src, lat = null, lon = null)).forEach {
+                assertEquals(it, Codec.decodeMsg(Codec.encode(it)))
+            }
+        }
+    }
+
     @Test
     fun statusRoundTrip() {
         val bytes = Codec.encode(status)
@@ -80,6 +89,10 @@ class CodecTest {
             pressureHpa = 1003.5, altBaro = 110.0, altGps = 12.0, battMv = 3900, battPct = 79,
             sats = 10, hdop = 0.7, steps = 16890, headingDeg = 85.0, speedKmh = 31.5,
         )
+        listOf(p.copy(src = 1, lat = 0.0), p.copy(lon = 0.0),
+            p.copy(lat = null, lon = null)).forEach {
+            assertEquals(it, Codec.decodeMsg(Codec.encode(it)))
+        }
         val b = Codec.encode(p)
         assertEquals(Proto.POINT_SIZE, b.size)
         assertEquals(p, Codec.decodeMsg(b))
