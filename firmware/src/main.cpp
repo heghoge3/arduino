@@ -1221,8 +1221,6 @@ void handleCommand(const uint8_t* data, size_t len) {
       P.spoof.setPhone(c.lat7 / 1e7, c.lon7 / 1e7, c.accuracyM, clockx::uptimeS());
       P.spoof.setPhoneEvidence(c.code==proto::CMD_PHONE_POS_V2?c.time:30000,c.code==proto::CMD_PHONE_POS_V2?c.flag:0);
       LOGI(M_SPOOF,"PHONE ageMs=%lu source=%u accuracy=%u",(unsigned long)(c.code==proto::CMD_PHONE_POS_V2?c.time:UINT32_MAX),c.code==proto::CMD_PHONE_POS_V2?c.flag:0,c.accuracyM);
-      LOGI(M_SPOOF, "телефон %.5f,%.5f +/- %u м (30 с суммарно)",
-           c.lat7 / 1e7, c.lon7 / 1e7, c.accuracyM);
 #ifdef FAKE_SENSORS
       if (gps::fakeAnchor(c.lat7 / 1e7, c.lon7 / 1e7)) {
         P.spoof.forgetLastGood();
@@ -1313,7 +1311,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       P.distance.breakGeometry();
       P.nextLogAt=N.now+P.power.logIntervalS();
       saveRecordCheckpoint();
-      LOGI(M_SYS,"старт задан пользователем %.5f,%.5f",N.lat,N.lon);
+      LOGI(M_SYS,"старт задан пользователем");
       break;
     case proto::CMD_PDR_SETTINGS:
       S.strideM = c.a / 100.0f; S.headingOffset = c.altDm / 10.0f; S.compassInverted = c.flag;
@@ -1597,10 +1595,9 @@ void watchState() {
     g_w.spoof = N.spoof;
     if (N.spoof) {
       char why[80];
-      const nmea::Fix& f = gps::parser().fix();
       g_w.spoofUp = up;
-      LOGW(M_SPOOF, "подмена 0x%02X: %s; GPS %.5f,%.5f", N.spoofMask, spoofText(N.spoofMask, why, sizeof(why)), f.lat,
-           f.lon);
+      LOGW(M_SPOOF, "подмена 0x%02X, причина %s", N.spoofMask,
+           spoofText(N.spoofMask, why, sizeof(why)));
     } else {
       LOGI(M_SPOOF, "подмена кончилась через %lu с", (unsigned long)(up - g_w.spoofUp));
     }
