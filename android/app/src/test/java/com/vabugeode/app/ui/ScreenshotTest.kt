@@ -2983,6 +2983,20 @@ class ScreenshotTest {
     }
 
     @Test
+    fun hikeTargetFormLocksTheExactCoordinatesAwaitingConfirmation() {
+        compose.setContent { VabuTheme {
+            com.vabugeode.app.ui.screens.HikeTargetForm(
+                "60.1", "30.2", true, {}, {}, { _, _ -> }, {}, active = true, saving = true,
+            )
+        } }
+        compose.onNodeWithText("Широта").assertIsNotEnabled()
+        compose.onNodeWithText("Долгота").assertIsNotEnabled()
+        compose.onNodeWithContentDescription("Изменить знак · Широта").assertIsNotEnabled()
+        compose.onNodeWithText("Убрать цель").assertIsNotEnabled()
+        compose.onNodeWithText("Ждём подтверждение…").assertIsNotEnabled()
+    }
+
+    @Test
     fun hikeTargetFormValidatesCoordinates() {
         compose.mainClock.autoAdvance=true
         var result:Pair<Double,Double>?=null

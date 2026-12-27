@@ -31,6 +31,13 @@ class TargetDeliveryTest {
         override val state = MutableStateFlow(LinkState.DISCONNECTED)
         override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 16)
         val writes = mutableListOf<Cmd.Target>()
+        var beforeWrite: (() -> Unit)? = null
+        var onceCalls = 0
+        override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+            ++onceCalls
+            beforeWrite?.invoke()
+            return super.sendOnce(data, allowed, submitted)
+        }
         override fun connect() { state.value = LinkState.CONNECTED }
         override fun disconnect() { state.value = LinkState.DISCONNECTED }
         override suspend fun send(data: ByteArray): Boolean {
@@ -50,6 +57,23 @@ class TargetDeliveryTest {
         device.packet(info); device.packet(active); device.packet(status); runCurrent()
         assertTrue(repo.supportsActiveTarget())
         return repo
+    }
+
+    @Test fun changingHikeInTheGattQueueDiscardsTheOldCommandBeforeSubmission() = runTest {
+        val device = Device()
+        val repo = ready(device)
+        device.beforeWrite = { repo.lifecycle.value = active.copy(revision = 2) }
+        assertFalse(repo.setActiveTarget(active, 1.0 to 2.0))
+        assertEquals(1, device.onceCalls)
+        assertTrue(device.writes.isEmpty())
+        device.beforeWrite = null
+        val confirmed = async { repo.setActiveTarget(active.copy(revision = 2), 3.0 to 4.0) }
+        runCurrent()
+        device.packet(AckMsg(Proto.CMD_ACTIVE_TARGET, Proto.ACK_OK))
+        runCurrent()
+        assertTrue(confirmed.await())
+        assertEquals(1, device.writes.size)
+        assertEquals(3.0 to 4.0, device.writes.single().position)
     }
 
     @Test fun firmware61CanPrepareButCannotReceiveAnActiveDestination() = runTest {

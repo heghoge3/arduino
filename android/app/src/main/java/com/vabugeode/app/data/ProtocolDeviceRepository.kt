@@ -269,8 +269,15 @@ class ProtocolDeviceRepository(
                             target.state.value != LinkState.CONNECTED || !stillAllowed()
                         ) return@send false
                         settingReply = code to reply
-                        attempted = true
-                        target.send(bytes)
+                        if (cmd is Cmd.Target) {
+                            target.sendOnce(bytes, {
+                                target === transport && epoch == connectionEpoch && !ota.busy &&
+                                    target.state.value == LinkState.CONNECTED && stillAllowed()
+                            }) { attempted = true }
+                        } else {
+                            attempted = true
+                            target.send(bytes)
+                        }
                     }
                     if (!sent) return@withTimeoutOrNull null
                     val detail = if (cmd is Cmd.Target) "Координаты скрыты" else bytes.toHex()
@@ -1043,7 +1050,7 @@ class ProtocolDeviceRepository(
                 withTimeoutOrNull(8_000L) {
                     sendLock.withLock {
                         if (allowed()) {
-                            target.sendMark(bytes, ::allowed) {
+                            target.sendOnce(bytes, ::allowed) {
                                 submitted = true
                                 markReply = reply
                             }

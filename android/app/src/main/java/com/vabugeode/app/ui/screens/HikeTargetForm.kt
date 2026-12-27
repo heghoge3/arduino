@@ -73,8 +73,8 @@ internal fun HikeTargetForm(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        CoordinateField("Широта", latitude, 90, lat == null) { update(it, true) }
-        CoordinateField("Долгота", longitude, 180, lon == null) { update(it, false) }
+        CoordinateField("Широта", latitude, 90, lat == null, enabled = !saving) { update(it, true) }
+        CoordinateField("Долгота", longitude, 180, lon == null, enabled = !saving) { update(it, false) }
         if (latitude.isBlank() && longitude.isBlank()) {
             Text("Можно вставить в одно поле обе координаты, например 59.93, 30.31.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -107,15 +107,15 @@ internal fun HikeTargetForm(
 }
 
 @Composable
-private fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, onChange: (String) -> Unit) {
+private fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
     val error = invalid && value.isNotBlank()
     OutlinedTextField(
-        value, onChange, label = { Text(label) }, singleLine = true,
+        value, onChange, enabled = enabled, label = { Text(label) }, singleLine = true,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth(), isError = error,
         supportingText = if (error) ({ Text("$label от −$limit до $limit°") }) else null,
         trailingIcon = {
-            TextButton(modifier = Modifier.semantics { contentDescription = "Изменить знак · $label" }, onClick = {
+            TextButton(enabled = enabled, modifier = Modifier.semantics { contentDescription = "Изменить знак · $label" }, onClick = {
                 val input = value.trim().replace('−', '-')
                 onChange(if (input.startsWith("-")) input.drop(1) else "-" + input.removePrefix("+"))
             }) { Text("±") }

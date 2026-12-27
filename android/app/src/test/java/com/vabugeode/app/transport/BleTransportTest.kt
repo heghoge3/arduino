@@ -237,7 +237,7 @@ class BleTransportTest {
         val first = async { t.send(byteArrayOf(1)) }
         var allowed = true
         var submissions = 0
-        val queued = async { t.sendMark(byteArrayOf(2), { allowed }) { submissions++ } }
+        val queued = async { t.sendOnce(byteArrayOf(2), { allowed }) { submissions++ } }
         runCurrent()
         allowed = false
         cb.onCharacteristicWrite(g, command, 0)
@@ -245,7 +245,7 @@ class BleTransportTest {
         assertTrue(first.await())
         assertFalse(queued.await())
         assertEquals(0, submissions)
-        val mark = async { t.sendMark(byteArrayOf(3), { true }) { submissions++ } }
+        val mark = async { t.sendOnce(byteArrayOf(3), { true }) { submissions++ } }
         runCurrent()
         cb.onCharacteristicWrite(g, command, BluetoothGatt.GATT_FAILURE)
         advanceTimeBy(1_000)

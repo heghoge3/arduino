@@ -365,10 +365,10 @@ class BleTransport(
 
     override suspend fun send(data: ByteArray): Boolean = sendCommand(data, null)
 
-    override suspend fun sendMark(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+    override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
         val g = gatt ?: return false
         val c = cmdChar ?: return false
-        // Pairing waits and retries in sendCommand could create a second mark or mark the wrong place.
+        // Pairing waits and retries in sendCommand could repeat a command or act on a different hike.
         return write(g, c, data, submitted, allowed) == BluetoothGatt.GATT_SUCCESS
     }
 

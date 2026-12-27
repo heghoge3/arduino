@@ -93,7 +93,7 @@ class VirtualTransport(
     override suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
         sendCommand(data, submitted)
 
-    override suspend fun sendMark(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean =
+    override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean =
         sendCommand(data, submitted, allowed)
 
     private suspend fun sendCommand(
