@@ -19,7 +19,6 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -39,7 +38,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -62,7 +60,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -82,7 +79,6 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
@@ -117,6 +113,7 @@ import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Fonts
@@ -183,16 +180,6 @@ internal fun HikeDetailsReview(
     compare()
     PaceHistory(review, hike.km)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
-    if (data.second.isNotEmpty()) {
-        SectionLabel("Метки · ${data.second.size}")
-        Column {
-            data.second.forEach { mark ->
-                Box(Modifier.clickable(enabled = hasMap, onClickLabel = "На карте") { playback.open(mark.tsUtcMs) }) {
-                    MarkLine(mark, hike.startMs)
-                }
-            }
-        }
-    }
     journal()
 }
 
@@ -261,7 +248,7 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?,
             }
         }
         if (stage == FinishStage.IMPRINT) imprint()
-        if (intro) Box(Modifier.matchParentSize().clickable(onClick = skip)) {
+        if (intro) Box(Modifier.matchParentSize().quietClick(onClick = skip)) {
             Text("Пропустить", Modifier.align(Alignment.BottomEnd),
                 color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
         }
@@ -273,15 +260,6 @@ private fun reviewReading(vararg parts: Pair<String, String>) = buildAnnotatedSt
         if (index > 0) withStyle(SpanStyle(fontSize = 0.32.em)) { append(' ') }
         append(value)
         withStyle(SpanStyle(fontFamily = Fonts.Mono, fontSize = 0.30.em)) { append(" $unit") }
-    }
-}
-
-@Composable
-internal fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifier) {
-    Row(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.Outline)) {
-        if (activity.movingMs > 0) Box(Modifier.weight(activity.movingMs.toFloat()).height(8.dp).background(Palette.Geo))
-        if (activity.stoppedMs > 0) Box(Modifier.weight(activity.stoppedMs.toFloat()).height(8.dp).background(Palette.Warn))
-        if (unknown > 0) Spacer(Modifier.weight(unknown.toFloat()).height(8.dp))
     }
 }
 
@@ -347,8 +325,8 @@ internal fun PaceHistory(review: HikeReview, routeKm: Double? = null) {
             var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
             HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                    .clickable(role = Role.Button) { expanded = !expanded }
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)
+                    .quietClick { expanded = !expanded }
                     .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
                     .padding(horizontal = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,

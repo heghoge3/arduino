@@ -10,7 +10,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AddAPhoto
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -76,9 +75,8 @@ internal class JournalPhoto(context: Context, device: String, hike: Long) {
 }
 
 @Composable
-internal fun JournalPhotoButton(store: JournalPhoto) {
+internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (Uri?) -> Unit) {
     val context = LocalContext.current
-    var photo by remember(store) { mutableStateOf(store.read()) }
     var opened by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -86,7 +84,7 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
             opened = true
             if (store.replace(uri)) {
                 com.vabugeode.app.backup.HikeBackups.schedule(context)
-                photo = uri
+                onChanged(uri)
                 error = null
             } else error = "Не удалось сохранить доступ. Выберите фото из памяти телефона."
         }
@@ -99,12 +97,10 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
             error = "На телефоне нет приложения для выбора файлов."
         }
     }
-    IconButton(onClick = { if (photo == null) choose() else opened = true }) {
-        if (photo == null) Icon(Icons.Filled.AddAPhoto, "Добавить фото", tint = Palette.Geo)
-        else Icon(Icons.Filled.Photo, "Фото похода", tint = Palette.Geo)
+    IconButton(onClick = { opened = true }) {
+        Icon(Icons.Filled.Photo, "Фото похода", tint = Palette.Geo)
     }
     if (!opened) return
-    val current = photo
     var detach by rememberSaveable { mutableStateOf(false) }
     var replaceLast by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
@@ -124,7 +120,7 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
                         cancel()
                         store.replace(null)
                         com.vabugeode.app.backup.HikeBackups.schedule(context)
-                        photo = null
+                        onChanged(null)
                         close()
                     }
                 }) { Text(if (replaceLast) "Выбрать другое" else "Убрать", color = Palette.BadText) }
@@ -136,7 +132,7 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
     // Смена фото сразу убирает прежнее превью, ещё до запуска загрузки новой миниатюры.
     var preview by remember(current) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(current) {
-        if (current != null && Build.VERSION.SDK_INT >= 29) {
+        if (Build.VERSION.SDK_INT >= 29) {
             preview = withContext(Dispatchers.IO) {
                 try {
                     context.contentResolver.loadThumbnail(current, Size(768, 768), null)
@@ -155,26 +151,24 @@ internal fun JournalPhotoButton(store: JournalPhoto) {
                     Image(it.asImageBitmap(), "Снимок", Modifier.fillMaxWidth().height(160.dp))
                 }
                 error?.let { Text(it, color = Palette.Warn) }
-                if (current != null) {
-                    TextButton(onClick = {
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW).apply {
-                                setDataAndType(current, "image/*")
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            })
-                        } catch (_: RuntimeException) {
-                            error = "Фото недоступно или нет приложения для просмотра."
-                        }
-                    }) { Text(if (store.isImported(current)) "Открыть фото" else "Открыть оригинал") }
-                    TextButton(onClick = { detach = true }) { Text("Убрать фото", color = Palette.BadText) }
-                }
+                TextButton(onClick = {
+                    try {
+                        context.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(current, "image/*")
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        })
+                    } catch (_: RuntimeException) {
+                        error = "Фото недоступно или нет приложения для просмотра."
+                    }
+                }) { Text(if (store.isImported(current)) "Открыть фото" else "Открыть оригинал") }
+                TextButton(onClick = { detach = true }) { Text("Убрать фото", color = Palette.BadText) }
             }
         },
         confirmButton = {
             TextButton(onClick = {
-                if (current != null && store.removalEffect(current) == PhotoRemoval.LAST_COPY) replaceLast = true
+                if (store.removalEffect(current) == PhotoRemoval.LAST_COPY) replaceLast = true
                 else choose()
-            }) { Text(if (current == null) "Выбрать" else "Заменить") }
+            }) { Text("Заменить") }
         },
         dismissButton = { TextButton(onClick = { close() }) { Text("Закрыть") } },
     )

@@ -6,13 +6,13 @@ import android.content.SharedPreferences
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,7 +37,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.TextUnit
 import com.vabugeode.app.ui.components.Logo
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -105,7 +104,7 @@ internal fun PocketSettings(vm: AppViewModel) {
 private fun PocketSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(checked, role = Role.Switch, onValueChange = change),
+            .quietToggle(checked, change),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -231,9 +230,7 @@ private fun EyeWindow(
             pose(Look.CLOSED, 110)
         }
     }
-    val touch = if (animate) Modifier.semantics { contentDescription = "Спутник" }.clickable(
-        role = Role.Button, onClickLabel = "Поздороваться со спутником",
-    ) {
+    val touch = if (animate) Modifier.semantics { contentDescription = "Спутник" }.quietClick("Поздороваться со спутником") {
         val now = SystemClock.elapsedRealtime()
         taps = if (now - lastTouch < 800) taps % 3 + 1 else 1
         lastTouch = now

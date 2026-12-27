@@ -64,7 +64,7 @@ internal fun pocketLogoSize(inDetail: Boolean = false): TextUnit {
     val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 350
     return with(LocalDensity.current) {
         when {
-            fontScale > 1.3f && (inDetail || narrow) -> 13.dp
+            narrow && inDetail || fontScale > 1.3f && (inDetail || narrow) -> 13.dp
             fontScale > 1.3f || inDetail || narrow -> 17.dp
             else -> 20.dp
         }.toSp()

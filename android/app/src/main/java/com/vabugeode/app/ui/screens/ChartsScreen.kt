@@ -61,6 +61,7 @@ import com.vabugeode.app.ui.components.ChartBand
 import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.dischargeSeries
 import com.vabugeode.app.ui.components.KeyValue
+import com.vabugeode.app.ui.components.PanelDisclosure
 import com.vabugeode.app.ui.components.LineChart
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.chartPointAt
@@ -92,7 +93,6 @@ enum class Metric(
 private data class ChartPrompt(
     val title: String, val hint: String,
     val action: Pair<String, () -> Unit>? = null,
-    val offerHistory: Boolean = true,
 )
 
 @Composable
@@ -109,13 +109,15 @@ fun ChartsScreen(
         val hike by vm.repo.lifecycle.collectAsStateWithLifecycle()
         val hikeKnown by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
         val firmwareKnown by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
+        val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+        val status by vm.repo.status.collectAsStateWithLifecycle()
         val message = when {
             hikeKnown && hike?.phase == HikeStateMsg.IDLE ->
                 ChartPrompt("Поход не начат", "Начните поход, чтобы увидеть графики.", "На главную" to onHome)
             hikeKnown && hike?.phase == HikeStateMsg.RECOVERY ->
                 ChartPrompt("Поход прерван", "Продолжите запись или завершите поход.", "На главную" to onHome)
             hikeKnown && hike?.phase == HikeStateMsg.ENDED ->
-                ChartPrompt("Поход завершён", "Посмотрите сохранённую запись.", "Открыть походы" to onHikes, offerHistory = false)
+                ChartPrompt("Поход завершён", "Посмотрите сохранённую запись.", "Открыть походы" to onHikes)
             hikeKnown && hike?.phase == HikeStateMsg.ERROR ->
                 ChartPrompt("Состояние похода неизвестно", "Проверьте диагностику прибора.", "К устройству" to onDevice)
             link == LinkState.CONNECTING -> ChartPrompt("Подключаем устройство", "Графики появятся после загрузки замеров.")
@@ -126,7 +128,10 @@ fun ChartsScreen(
                 ChartPrompt("Поход не начат", "Начните запись на устройстве.")
             start == null && !hikeKnown ->
                 ChartPrompt("Проверяем состояние похода", "Ожидаем ответ устройства.")
-            else -> ChartPrompt("Пока мало замеров", "График появится после первых двух замеров.")
+            fresh && hikeKnown && hike?.phase == HikeStateMsg.ACTIVE && status?.recording == false && vm.repo.supportsFullPause() ->
+                ChartPrompt("Запись на паузе", "Продолжите поход, чтобы получить новые замеры.", "На главную" to onHome)
+            track.isEmpty() -> ChartPrompt("Ждём первый замер", "Для графика нужны два замера.")
+            else -> ChartPrompt("Ждём второй замер", "Первый замер в ${Fmt.time(track.first().tsUtcMs)}")
         }
         Box(Modifier.fillMaxSize().padding(contentPadding).padding(16.dp), contentAlignment = Alignment.TopCenter) {
             Column(
@@ -136,11 +141,9 @@ fun ChartsScreen(
                 Text(message.title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
                 Text(message.hint, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
                 message.action?.let { (label, action) ->
-                    TextButton(onClick = action, modifier = Modifier.fillMaxWidth()) { Text(label, color = Palette.Geo) }
-                }
-                if (message.offerHistory) {
-                    HorizontalDivider(color = Palette.Outline)
-                    TextButton(onClick = onHikes, modifier = Modifier.fillMaxWidth()) { Text("Прошлые походы") }
+                    TextButton(onClick = action, modifier = Modifier.align(Alignment.CenterHorizontally)) {
+                        Text(label, color = Palette.Geo)
+                    }
                 }
             }
         }
@@ -248,9 +251,8 @@ private fun SunsetSummary(
         val restarts = remember(bands) { bands.filter { it.restart }.map { it.endMs }.sorted() }
         var expanded by rememberSaveable(start) { mutableStateOf(false) }
         if (sunsets.size > 1) {
-            TextButton(onClick = { expanded = !expanded }) {
-                Text(if (expanded) "Скрыть прошлые ночи" else "Все ночи · ${sunsets.size}", color = Palette.Geo)
-            }
+            PanelDisclosure(if (expanded) "Скрыть прошлые ночи" else "Все ночи · ${sunsets.size}",
+                expanded, { expanded = !expanded })
         }
         (if (expanded) sunsets else sunsets.takeLast(1)).forEach { ss ->
             val atSunset = chartPointAt(temperatures, ss.timeMs, restarts)?.second

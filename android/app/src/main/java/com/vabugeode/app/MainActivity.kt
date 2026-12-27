@@ -6,9 +6,8 @@ import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
 import com.vabugeode.app.ui.screens.LocalImprintProgress
 import com.vabugeode.app.ui.screens.LocalSkipFinish
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.currentStateAsState
 import com.vabugeode.app.ui.screens.autoReview
@@ -32,8 +31,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
@@ -92,6 +89,8 @@ import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.rememberGadgetIssues
 import com.vabugeode.app.ui.components.ConnectionIndicator
+import com.vabugeode.app.ui.components.HeaderLabel
+import com.vabugeode.app.ui.components.fittedLabel
 import com.vabugeode.app.ui.components.LocalAppPermissions
 import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.Logo
@@ -368,7 +367,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Palette.Text)
                     }
                     val titleStyle = if (LocalDensity.current.fontScale > 1.3f) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
-                    Text(if (settings) "Настройки" else "Достижения", style = titleStyle, color = Palette.Text)
+                    HeaderLabel(if (settings) "Настройки" else "Достижения", titleStyle, Palette.Text, Modifier.weight(1f))
                 } else {
                     val inDetail = tab == Tab.HIKES && openHikeId != null
                     if (inDetail) {
@@ -387,7 +386,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 val sourceLabel = when {
                     localArchive -> "Архив"
                     source == Source.EMULATOR -> "Демо"
-                    else -> "Прибор"
+                    else -> "Устройство"
                 }
                 val connection = when {
                     localArchive || tab == Tab.HOME || tab == Tab.DEVICE -> null
@@ -407,23 +406,15 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     series?.stage == TransferStage.LOG -> "Журнал · ${series.received}"
                     else -> null
                 }
-                if (phase != null) {
-                    Row(
-                        Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "Ход обмена с прибором") {
-                            settings = false
-                            achievements = false
-                            gadgetRequest++
-                            tab = Tab.DEVICE
-                        },
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
-                        ConnectionIndicator(sourceLabel, gadgetColor, status = phase)
-                    }
-                } else ConnectionIndicator(
-                    sourceLabel,
-                    gadgetColor, Modifier.weight(1f), status = connection,
+                val indicator = if (phase == null) Modifier else Modifier.height(48.dp).quietClick("Ход обмена с устройством") {
+                    settings = false
+                    achievements = false
+                    gadgetRequest++
+                    tab = Tab.DEVICE
+                }
+                ConnectionIndicator(
+                    sourceLabel, gadgetColor, Modifier.weight(1f).then(indicator),
+                    status = phase ?: connection, transferring = phase != null,
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
@@ -487,7 +478,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         HikesScreen(vm, padding, openHikeId, { id ->
                             if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
                             else openHikeId = id
-                        }, batch, history, localArchive) { achievements = true }
+                        }, batch, history, localArchive)
                     }
                     Tab.DEVICE -> deviceState.SaveableStateProvider("device") {
                         key(gadgetRequest) {
@@ -519,30 +510,28 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
             .navigationBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
-        Row(
-            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Tab.entries.forEach { t ->
-                val on = t == selected
-                val tint = if (on) Palette.Geo else Palette.TextDim
-                ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) 1.25f else 1f), selected = on) {
-                    Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            t.icon,
-                            contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
-                                if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
-                            } else null,
-                            tint = if (t == Tab.DEVICE && gadgetIssue != null) gadgetColor ?: tint else tint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        BoxWithConstraints {
-                            val style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
-                            val measurer = rememberTextMeasurer()
-                            val width = measurer.measure(t.title, style, maxLines = 1, softWrap = false).size.width
-                            val available = with(LocalDensity.current) { maxWidth.toPx() }
-                            val scale = ((available - 1f) / width).coerceIn(0.1f, 1f)
-                            Text(t.title, maxLines = 1, softWrap = false, style = style.copy(fontSize = style.fontSize * scale), color = tint)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
+            val gap = 4.dp
+            val deviceWeight = 1.25f
+            val otherTabs = Tab.entries.size - 1
+            val deviceWidth = (maxWidth - gap * otherTabs) * (deviceWeight / (otherTabs + deviceWeight))
+            val labelStyle = fittedLabel(Tab.DEVICE.title, MaterialTheme.typography.labelSmall,
+                with(LocalDensity.current) { (deviceWidth - 3.dp).roundToPx() })
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Tab.entries.forEach { t ->
+                    val on = t == selected
+                    val tint = if (on) Palette.Geo else Palette.TextDim
+                    ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
+                        Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                t.icon,
+                                contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
+                                    if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
+                                } else null,
+                                tint = if (t == Tab.DEVICE && gadgetIssue != null) gadgetColor ?: tint else tint,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(t.title, maxLines = 1, softWrap = false, style = labelStyle, color = tint)
                         }
                     }
                 }

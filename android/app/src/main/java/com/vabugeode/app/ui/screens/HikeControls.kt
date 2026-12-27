@@ -4,11 +4,15 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -27,10 +31,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -44,6 +47,7 @@ import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.components.BigValue
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SignalLamp
+import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.launch
 
@@ -103,9 +107,10 @@ internal fun HikeControls(
                 stats.syncing -> "Синхронизация"
                 else -> "Ожидание"
             },
-            subtitle = if (idle) issue?.title else state?.endedAt?.takeIf { it > 0 }?.let { Fmt.dateTime(it * 1000) },
+            subtitle = state?.endedAt?.takeIf { !idle && it > 0 }?.let { Fmt.dateTime(it * 1000) },
             lamp = issue?.color ?: Palette.Geo,
-            onOpenGadget = onOpenGadget?.takeIf { issue != null },
+            issue = issue,
+            onOpenGadget = onOpenGadget,
             starting = true,
             enabled = enabled,
             onAction = if (allowStart) ({ sendAction(HikeStateMsg.START) }) else null,
@@ -113,11 +118,6 @@ internal fun HikeControls(
     } else if (compactOnHome && (phase == HikeStateMsg.ACTIVE || legacyRecording)) {
         val online = fresh && link == LinkState.CONNECTED && (confirmed || legacyRecording)
         val issue = issues.firstOrNull().takeIf { online }
-        val battery = status?.power?.takeIf { it.batteryKnown }
-        val warning = when (issue?.key) {
-            "battery-low", "battery-critical" -> battery?.let { "Заряд ${it.percent} %" } ?: issue.title
-            else -> issue?.title
-        }
         // RECORD is acknowledged by the next status, unlike a lifecycle command.
         var request by rememberSaveable(repo.currentTransport.key, state?.hike) { mutableStateOf<Boolean?>(null) }
         var timedOut by remember { mutableStateOf(false) }
@@ -144,7 +144,7 @@ internal fun HikeControls(
                     recording -> "Идёт запись"
                     else -> "Запись не подтверждена"
                 },
-                subtitle = warning,
+                issue = issue,
                 lamp = issue?.color ?: when {
                     awaiting -> Palette.Warn
                     recording -> Palette.Good
@@ -153,7 +153,7 @@ internal fun HikeControls(
                 },
                 lampLit = issue != null || recording || (online && paused),
                 flickering = recording && !awaiting && issue == null,
-                onOpenGadget = onOpenGadget?.takeIf { issue != null },
+                onOpenGadget = onOpenGadget,
                 starting = false,
                 enabled = enabled && !awaiting,
                 paused = paused,
@@ -249,11 +249,11 @@ internal fun HikeControls(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun CompactHikeHeader(
     title: String,
-    subtitle: String?,
+    subtitle: String? = null,
+    issue: GadgetIssue? = null,
     lamp: Color,
     starting: Boolean,
     enabled: Boolean,
@@ -267,27 +267,35 @@ private fun CompactHikeHeader(
     BoxWithConstraints(Modifier.fillMaxWidth()) {
         val narrow = maxWidth < 308.dp
         val available = maxWidth / LocalDensity.current.fontScale
-        val stacked = available < 280.dp || (title.length > 16 && (available < 320.dp || onPause == null)) ||
-            (subtitle != null && (onOpenGadget != null || narrow))
+        val showIssue = issue != null && onOpenGadget != null
+        val stacked = available < 280.dp || (title.length > 16 && (available < 320.dp || onPause == null || showIssue)) ||
+            (subtitle != null && narrow) || (showIssue && available < if (paused) 360.dp else 300.dp)
         val actionSize = if (stacked) Modifier.fillMaxWidth() else Modifier.widthIn(max = maxWidth * .54f)
 
         @Composable
         fun Status(modifier: Modifier) {
-            val details = if (onOpenGadget != null) {
-                Modifier.heightIn(min = 48.dp).clickable(
-                    role = Role.Button, onClickLabel = "Открыть предупреждения устройства", onClick = onOpenGadget,
-                )
+            val interaction = remember { MutableInteractionSource() }
+            val pressed by interaction.collectIsPressedAsState()
+            val focused by interaction.collectIsFocusedAsState()
+            val details = if (issue != null && onOpenGadget != null) {
+                Modifier.heightIn(min = 48.dp).testTag("home-device-issue")
+                    .semantics { stateDescription = issue.title }
+                    .clickable(interaction, null, role = Role.Button,
+                        onClickLabel = "Открыть предупреждения устройства", onClick = onOpenGadget)
             } else Modifier
-            Row(modifier.then(details), horizontalArrangement = Arrangement.spacedBy(6.dp),
+            Row(modifier.then(details), horizontalArrangement = Arrangement.spacedBy(if (showIssue) 4.dp else 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 SignalLamp(lamp, lit = lampLit, flickering = flickering)
-                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Column(Modifier.weight(1f, fill = false), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(title, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
                     if (subtitle != null) {
-                        Text(if (onOpenGadget != null) "$subtitle →" else subtitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (onOpenGadget != null) lamp else Palette.TextDim)
+                        Text(subtitle, style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
                     }
+                }
+                if (showIssue) {
+                    Icon(Icons.AutoMirrored.Filled.ArrowForward, null, Modifier.size(18.dp).drawBehind {
+                        if (pressed || focused) drawCircle(lamp.copy(alpha = .24f), radius = 12.dp.toPx())
+                    }, tint = if (focused || pressed) Palette.Text else lamp)
                 }
             }
         }
@@ -300,8 +308,7 @@ private fun CompactHikeHeader(
                 val tint = if (enabled) Palette.Geo else Palette.TextDim
                 Row(
                     actionSize.heightIn(min = 48.dp)
-                        .controlSurface(enabled)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onAction)
+                        .controlSurface(enabled, onAction, start = true)
                         .padding(horizontal = if (narrow) 8.dp else 12.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
@@ -336,19 +343,27 @@ private fun CompactHikeHeader(
     }
 }
 
-private fun Modifier.controlSurface(enabled: Boolean) = drawBehind {
-    val inset = 5.dp.toPx()
-    val bounds = androidx.compose.ui.geometry.Size(size.width, size.height - 2 * inset)
-    val radius = androidx.compose.ui.geometry.CornerRadius(7.dp.toPx())
-    drawRoundRect(
-        Brush.verticalGradient(listOf(Color(0xFF142336), Color(0xFF0C1624))),
-        Offset(0f, inset), bounds, radius,
-    )
-    drawRoundRect(
-        if (enabled) Color(0xFF3D5973) else Palette.Outline,
-        Offset(0f, inset), bounds, radius,
-        style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()),
-    )
+@Composable
+private fun Modifier.controlSurface(enabled: Boolean, onClick: () -> Unit, start: Boolean = false): Modifier {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val shape = RoundedCornerShape(7.dp)
+    // Keep the 48 dp touch target while confining feedback to the smaller key.
+    val input = clickable(interaction, null, enabled = enabled, role = Role.Button, onClick = onClick)
+        .padding(vertical = 5.dp)
+    val surface = if (start) {
+        if (enabled) input.readingPanelSurface()
+        else input.background(Palette.Bg, shape).border(1.dp, Palette.Outline, shape)
+    } else {
+        input.background(Brush.verticalGradient(listOf(Color(0xFF142336), Color(0xFF0C1624))), shape)
+            .border(1.dp, if (enabled) Color(0xFF3D5973) else Palette.Outline, shape)
+    }
+    return when {
+        enabled && pressed -> surface.background(Palette.Geo.copy(alpha = .12f), shape).border(1.dp, Palette.Geo, shape)
+        enabled && focused -> surface.border(1.5.dp, Palette.Geo, shape)
+        else -> surface
+    }
 }
 
 private val RecordingStopTint = Color(0xFFFF998B)
@@ -364,11 +379,11 @@ private fun RecordingControls(paused: Boolean, enabled: Boolean, onPause: () -> 
             icon = if (paused) Icons.Filled.PlayArrow else Icons.Filled.Pause,
             color = Palette.Geo,
             enabled = enabled,
-            modifier = (if (wide) Modifier.weight(1f) else Modifier.widthIn(min = 88.dp)).controlSurface(enabled),
+            modifier = if (wide) Modifier.weight(1f) else Modifier.widthIn(min = 88.dp),
             onClick = onPause,
         )
         Box(
-            Modifier.size(48.dp).controlSurface(enabled).clickable(enabled = enabled, role = Role.Button, onClick = onFinish),
+            Modifier.size(48.dp).controlSurface(enabled, onFinish),
             contentAlignment = Alignment.Center,
         ) {
             Icon(Icons.Filled.Stop, "Завершить поход", Modifier.size(22.dp),
@@ -389,7 +404,7 @@ private fun RecordingAction(
     val tint = if (enabled) color else Palette.TextDim
     Row(
         modifier.heightIn(min = 48.dp)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .controlSurface(enabled, onClick)
             .padding(horizontal = 8.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
@@ -476,11 +491,11 @@ private fun FinishHikeSheet(
             fun Buttons(modifier: Modifier) {
                 RecordingAction(
                     text = "Вернуться", icon = Icons.Filled.Close, color = Palette.Geo,
-                    enabled = true, modifier = modifier.controlSurface(enabled = true), onClick = onDismiss,
+                    enabled = true, modifier = modifier, onClick = onDismiss,
                 )
                 RecordingAction(
                     text = "Завершить", icon = Icons.Filled.Stop, color = RecordingStopTint,
-                    enabled = enabled, modifier = modifier.controlSurface(enabled).testTag("finish-hike-confirm"),
+                    enabled = enabled, modifier = modifier.testTag("finish-hike-confirm"),
                     onClick = onConfirm,
                 )
             }

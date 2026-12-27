@@ -7,7 +7,7 @@ import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.ExperimentalFoundationApi
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -54,7 +54,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
@@ -144,7 +143,7 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
             val header = Modifier.weight(1f).heightIn(min = 60.dp).testTag("home-forecast")
             val action = if (f == null) header else header
                 .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
-                .clickable(role = Role.Button, onClickLabel = if (expanded) "Свернуть прогноз" else "Подробнее о погоде") {
+                .quietClick(onClickLabel = if (expanded) "Свернуть прогноз" else "Подробнее о погоде") {
                     expanded = !expanded
                     revealOnTap = expanded
                 }

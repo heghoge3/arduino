@@ -13,9 +13,9 @@ import android.hardware.SensorManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,7 +37,6 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
@@ -89,7 +88,7 @@ internal fun GlassSettings() {
     var expanded by rememberSaveable { mutableStateOf(false) }
     Panel {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Живое стекло", Modifier.weight(1f), color = Palette.Text)
@@ -112,7 +111,7 @@ internal fun GlassSettings() {
             Effect.entries.forEach { effect ->
                 val enabled = effect in effects
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(enabled, role = Role.Switch) {
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).quietToggle(enabled) {
                         context.getSharedPreferences("home-glass", Context.MODE_PRIVATE)
                             .edit().putBoolean(effect.name, it).apply()
                     },

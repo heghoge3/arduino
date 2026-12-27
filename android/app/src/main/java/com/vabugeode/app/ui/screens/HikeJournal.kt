@@ -1,7 +1,6 @@
 package com.vabugeode.app.ui.screens
 
 import android.content.Context
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,10 +12,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.theme.Palette
 
 /** The same identity as the local hike, independent of title, list order and the active device. */
@@ -36,12 +36,11 @@ internal class HikeNote(context: Context, device: String, hike: Long) {
 }
 
 @Composable
-internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
-    val context = androidx.compose.ui.platform.LocalContext.current
-    var saved by remember(store) { mutableStateOf(store.read()) }
+internal fun JournalNoteButton(store: HikeNote, saved: String, modifier: Modifier, onChanged: (String) -> Unit) {
+    val context = LocalContext.current
     var editing by rememberSaveable { mutableStateOf(false) }
     Row(
-        modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Открыть заметку") {
+        modifier.heightIn(min = 48.dp).quietClick("Открыть заметку") {
             editing = true
         }.padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -49,8 +48,7 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
     ) {
         Icon(Icons.Filled.EditNote, null, tint = Palette.Geo, modifier = Modifier.size(22.dp))
         Text(
-            saved.ifEmpty { "Добавить заметку" },
-            style = MaterialTheme.typography.bodyMedium, color = if (saved.isEmpty()) Palette.Geo else Palette.Text,
+            saved, style = MaterialTheme.typography.bodyMedium, color = Palette.Text,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
@@ -71,7 +69,7 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
                     if (remove) {
                         store.remove()
                         com.vabugeode.app.backup.HikeBackups.schedule(context)
-                        saved = ""
+                        onChanged("")
                     }
                     editing = false
                 }) { Text(if (remove) "Удалить" else "Не сохранять", color = Palette.Bad) }
@@ -82,18 +80,19 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
     }
     AlertDialog(
         onDismissRequest = cancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth(),
         title = { Text("Полевая заметка") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = draft, onValueChange = { if (it.length <= HikeNote.LIMIT) draft = it },
-                    minLines = 4, maxLines = 9, modifier = Modifier.fillMaxWidth(),
+                    maxLines = 9, modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
                     placeholder = { Text("Что запомнилось в пути?") },
-                    supportingText = { Text("На этом телефоне · ${draft.length}/${HikeNote.LIMIT}") },
                 )
-                if (saved.isNotEmpty()) {
-                    TextButton(onClick = { remove = true }) { Text("Удалить заметку", color = Palette.BadText) }
-                }
+                Text("На этом телефоне · ${draft.length}/${HikeNote.LIMIT}", Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                TextButton(onClick = { remove = true }) { Text("Удалить заметку", color = Palette.BadText) }
             }
         },
         confirmButton = {
@@ -102,7 +101,7 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
                 onClick = {
                     store.save(draft)
                     com.vabugeode.app.backup.HikeBackups.schedule(context)
-                    saved = draft
+                    onChanged(draft)
                     editing = false
                 },
             ) { Text("Сохранить") }

@@ -60,6 +60,7 @@ import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Meter
 import com.vabugeode.app.ui.components.Panel
+import com.vabugeode.app.ui.components.PanelDisclosure
 import com.vabugeode.app.data.Source
 import com.vabugeode.app.data.TransferStage
 import com.vabugeode.app.ui.components.PermissionWarning
@@ -217,9 +218,8 @@ private fun DeviceChecks(i: DeviceInfo) {
         }
         deferred.forEach { CheckRow(it) }
         if (normal.isNotEmpty()) {
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (expanded) "Свернуть датчики" else "Все датчики · ${i.checks.size}")
-            }
+            PanelDisclosure(if (expanded) "Свернуть датчики" else "Все датчики · ${i.checks.size}",
+                expanded, { expanded = !expanded })
             if (expanded) normal.forEach {
                 HorizontalDivider(color = Palette.Outline)
                 CheckRow(it)
@@ -373,9 +373,8 @@ private fun DeviceDiagnostics(
             KeyValue("Ошибок разбора", "${stats.errors}", if (stats.errors > 0) Palette.Bad else Palette.Text)
         }
         var expanded by rememberSaveable { mutableStateOf(false) }
-        TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-            Text(if (expanded) "Скрыть журнал обмена" else "Показать журнал обмена")
-        }
+        PanelDisclosure(if (expanded) "Скрыть журнал обмена" else "Показать журнал обмена",
+            expanded, { expanded = !expanded })
         if (expanded) ExchangeLog(vm)
     }
 }

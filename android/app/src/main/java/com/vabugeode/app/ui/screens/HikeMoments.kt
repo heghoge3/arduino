@@ -2,7 +2,6 @@ package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -12,7 +11,7 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -27,6 +26,8 @@ import com.vabugeode.app.data.*
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.components.PanelDisclosure
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
@@ -123,7 +124,7 @@ internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Lon
             }
             Row(
                 Modifier.fillMaxWidth().heightIn(min = 60.dp)
-                    .then(if (hasMap) Modifier.clickable(role = Role.Button, onClickLabel = "Показать на карте") { seek(m.time) } else Modifier)
+                    .then(if (hasMap) Modifier.quietClick("Показать на карте") { seek(m.time) } else Modifier)
                     .drawBehind {
                         val x = 17.dp.toPx()
                         val gap = 17.dp.toPx()
@@ -147,10 +148,12 @@ internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Lon
         }
         if (moments.size > 4) {
             HorizontalDivider(color = Palette.Outline)
-            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (expanded) "Свернуть" else "Все моменты (${moments.size})", color = Palette.Geo)
-                Icon(if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown, null, tint = Palette.Geo)
-            }
+            PanelDisclosure(
+                label = if (expanded) "Свернуть" else "Все моменты (${moments.size})",
+                expanded = expanded,
+                onToggle = { expanded = !expanded },
+                modifier = Modifier.testTag("hike-moments-toggle"),
+            )
         }
     }
 }

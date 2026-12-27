@@ -31,12 +31,10 @@ import com.vabugeode.app.data.correctedRoute
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
-import androidx.compose.ui.platform.LocalConfiguration
 import com.vabugeode.app.model.GpsFix
 import com.vabugeode.app.protocol.Proto
 import androidx.compose.foundation.background
@@ -44,6 +42,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -293,7 +292,10 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
     BackHandler(enabled = choosingTarget || choosingGoal) {
         if (choosingGoal) finishGoalPicking() else choosingTarget = false
     }
-    Box(Modifier.fillMaxSize().padding(contentPadding)) {
+    BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
+        // MapLibre actions occupy 48 dp each, with 10 dp gaps and 12 dp outer padding.
+        val actionSpace = if (currentPoint != null) 188.dp else 130.dp
+        val panelLimit = (maxHeight - actionSpace).coerceIn(maxHeight * 0.45f, maxHeight * 0.68f)
         TrackMap(
             emptyList(), emptyList(),
             Modifier.matchParentSize().testTag("map-viewport").semantics {
@@ -336,18 +338,15 @@ fun MapScreen(vm: AppViewModel, contentPadding: PaddingValues, onAdded: (String)
             startMs = start,
             finishedAtMs = lifecycle?.endedAt?.takeIf { it > 0 }?.times(1_000),
             speedKmh = speedKmh,
-            modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged { readoutHeight = it.height },
+            modifier = Modifier.align(Alignment.BottomCenter).heightIn(max = panelLimit)
+                .onSizeChanged { readoutHeight = it.height },
             live = live,
             marker = marker,
             unreliable = unreliable,
             camping = camping,
             link = link,
-            onGoals = {
-                if (choosingGoal) finishGoalPicking() else {
-                    choosingTarget = false
-                    showGoals = true
-                }
-            },
+            activeGoalId = goals.activeId.takeUnless { choosingGoal || choosingTarget },
+            onGoals = { showGoals = true },
             targetLabel = when {
                 choosingGoal -> "Точка на телефоне · отмена"
                 choosingTarget -> "Цель на приборе · отмена"
@@ -397,6 +396,7 @@ private fun LiveMapReadings(
     unreliable: Boolean,
     camping: Boolean,
     link: LinkState,
+    activeGoalId: Int?,
     onGoals: () -> Unit,
     targetLabel: String?,
     onTarget: () -> Unit,
@@ -418,20 +418,21 @@ private fun LiveMapReadings(
         else -> "Поиск GPS"
     }
     val statusText = when {
-        fixTime == null -> "$reason · позиции пока нет"
+        fixTime == null -> "$reason · позиции нет"
         located -> "$reason · ${Fmt.time(fixTime)}"
         !live || status == null || Fmt.dayMonth(fixTime) != Fmt.dayMonth(status.timeUtcMs) ->
             "$reason · точка ${Fmt.dateTime(fixTime)}"
         else -> "$reason · точка в ${Fmt.time(fixTime)}"
     }
-    val maxHeight = (LocalConfiguration.current.screenHeightDp * 0.56f).dp
+    val hasDetails = elapsedLabel != null || status != null
     Column(
-        modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 6.dp)
+        modifier.fillMaxWidth().padding(6.dp)
             .testTag("live-map-readings")
             // Keep gestures on the panel from reaching the map underneath.
             .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } }
-            .recessedDisplay().heightIn(max = maxHeight).verticalScroll(rememberScrollState())
-            .padding(horizontal = 12.dp, vertical = 6.dp),
+            .recessedDisplay()
+            .padding(start = 12.dp, end = 12.dp, top = 14.dp, bottom = 10.dp)
+            .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
@@ -439,9 +440,9 @@ private fun LiveMapReadings(
                 val x = size.width / 2
                 drawLine(Palette.Geo.copy(alpha = 0.22f), Offset(x, 6.dp.toPx()), Offset(x, size.height - 4.dp.toPx()))
             },
-            horizontalArrangement = Arrangement.spacedBy(16.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Column(Modifier.weight(1f)) {
+            Column(Modifier.weight(1f).testTag("map-distance")) {
                 SectionLabel("Пройдено")
                 HikeDisplayValue(distance?.let { Fmt.num(it) } ?: "—", "00,0", animate = false, compact = true, stale = !live, unit = if (distance != null) "км" else "")
             }
@@ -453,43 +454,53 @@ private fun LiveMapReadings(
         }
         HorizontalDivider(color = Palette.Outline)
         Row(
-            Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            Modifier.fillMaxWidth().heightIn(min = 48.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(
-                Modifier.weight(1f).heightIn(min = 48.dp)
-                    .clickable(onClickLabel = if (expanded) "Свернуть подробности" else "Показать подробности") { expanded = !expanded }
-                    .testTag("map-position"),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                SignalLamp(if (located) Palette.Good else Palette.Warn, lit = true, pulsing = link == LinkState.CONNECTING)
-                Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-                Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, null, tint = Palette.TextDim)
-            }
-            OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text("Точки")
+            SignalLamp(if (located) Palette.Good else Palette.Warn, lit = true, pulsing = link == LinkState.CONNECTING)
+            Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+            if (hasDetails) {
+                IconButton(onClick = { expanded = !expanded }, modifier = Modifier.testTag("map-position")) {
+                    Icon(
+                        if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        if (expanded) "Свернуть подробности" else "Показать подробности",
+                        tint = Palette.TextDim,
+                    )
+                }
             }
         }
-        if (expanded) {
+        if (expanded && hasDetails) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (elapsedLabel != null) {
                     Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
                 status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                RoutePinLegend(ReviewPin.START, "Старт")
-                RoutePinLegend(ReviewPin.LATEST, "Точка трека")
-                RoutePinLegend(ReviewPin.STOP, "Стоянка")
-                RoutePinLegend(ReviewPin.LAST_KNOWN, "Последняя позиция")
-                Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
-            }
         }
-        if (targetLabel != null) {
-            OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(4.dp), contentPadding = PaddingValues(horizontal = 10.dp)) {
-                Text(targetLabel)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            RoutePinLegend(ReviewPin.START, "Старт")
+            Text("┅ Участок без GPS", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+            RoutePinLegend(ReviewPin.LATEST, "Точка трека")
+            RoutePinLegend(ReviewPin.STOP, "Стоянка")
+            RoutePinLegend(ReviewPin.LAST_KNOWN, "Последняя позиция")
+        }
+        // Keep existing navigation manageable while the general waypoints entry is hidden.
+        if (activeGoalId != null || targetLabel != null) {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (activeGoalId != null) {
+                    OutlinedButton(onClick = onGoals, shape = RoundedCornerShape(12.dp)) {
+                        Text("Цель · точка $activeGoalId")
+                    }
+                }
+                if (targetLabel != null) {
+                    OutlinedButton(onClick = onTarget, shape = RoundedCornerShape(12.dp)) {
+                        Text(targetLabel)
+                    }
+                }
             }
         }
     }
