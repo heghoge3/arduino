@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""Check inverse patches with a temporary Git index. Never run revert or switch."""
+from functools import lru_cache
+import itertools
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[2]
+BASE = "8609163cc6598b06d1c9690d8672634775c1653b"
+# Chronological order. F05a only disambiguates a native test symbol.
+COMMITS = {
+    "F01": "8ae90a628878e7c2e83d9eed31f5e287d903243e",
+    "F02": "84e86e39cdc6293e63b71dc95ce24ca15b8b21b3",
+    "F03": "66f34633cea4ff6f20a215500ef9e41291414fbb",
+    "F04": "89fd15f4803a6d9b094119dbbe0de6787ef0c614",
+    "F05": "e1349bde0ca99d30dc712c054e67a7673d2d3912",
+    "F06": "6de52e381a2cae6c389394d3d58a6ceb364f2468",
+    "F05a": "9ad59663be15911377465e71605e3161c1dd2a60",
+    "F07": "faa0cc4e206c0ae0d9348d9730f1e051e0ffa231",
+    "F08": "02cff8443bc40849f8e40c9a691ad29f1a4f7de7",
+}
+REQUIRES = {
+    "F02": {"F01"},
+    "F05": {"F01", "F02", "F04"},
+    "F06": {"F01"},
+    "F05a": {"F05"},
+    "F08": {"F05"},
+}
+FEATURES = tuple(k for k in COMMITS if k != "F05a")
+
+
+def plan(requested):
+    remove = set(requested)
+    for name in COMMITS:
+        if remove.intersection(REQUIRES.get(name, ())):
+            remove.add(name)
+    return tuple(name for name in reversed(COMMITS) if name in remove)
+
+
+def git(*args, env=None, data=None):
+    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
+
+
+@lru_cache(maxsize=None)
+def inverse_source(name):
+    sha = COMMITS[name]
+    git("merge-base", "--is-ancestor", sha, "HEAD")
+    return git("show", "--format=", "--binary", "--no-ext-diff", sha)
+
+
+def check(names):
+    with tempfile.TemporaryDirectory(prefix="polimer-rollback-") as temp:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(temp) / "index"))
+        git("read-tree", "HEAD", env=env)
+        for name in names:
+            git("apply", "-R", "--cached", "--3way", "--quiet", "-",
+                env=env, data=inverse_source(name))
+        if len(names) == len(COMMITS):
+            # Keep the written report and this checker when reverting all code.
+            git("diff", "--cached", "--exit-code", BASE, "--", "firmware",
+                ":(exclude)firmware/tools/check_night_rollback.py", env=env)
+
+
+def main(args):
+    if args == ["--check-all"]:
+        plans = {plan(group) for n in range(1, len(FEATURES) + 1)
+                 for group in itertools.combinations(FEATURES, n)}
+        for names in sorted(plans):
+            check(names)
+        print(json.dumps({"inverse_patch_plans": len(plans), "firmware_back_to_base": True}))
+        return
+    if not args or any(key not in FEATURES for key in args):
+        sys.exit("Укажите F01–F08 через пробел или --check-all")
+    names = plan(args)
+    check(names)
+    print("Проверены обратные патчи", " ".join(names))
+    print("Файлы и текущая ветка не менялись. Команды для чистого рабочего дерева")
+    print("git switch -c rollback/" + "-".join(args).lower())
+    print("git revert --no-commit", *(COMMITS[name][:12] for name in names))
+    print('git commit -m "Откат ' + " ".join(names) + ' [skip ci]"')
+    print("cd firmware && pio test -e native && pio run -e s3")
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except subprocess.CalledProcessError:
+        sys.exit("Не удалось проверить патчи на HEAD. Сверьте историю ветки и сообщения Git.")
