@@ -50,6 +50,7 @@ class MarksScreenTest {
         blocker: String? = null,
         items: List<Mark> = marks,
         fontScale: Float = 1f,
+        stillCurrent: (String) -> Boolean = { it == gps },
     ) {
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
@@ -57,7 +58,7 @@ class MarksScreenTest {
                     MarksContent(
                         items, start, gps, blocker, receipt.value,
                         onAdded = { notice = it }, onClose = { closed = true },
-                        modifier = Modifier.fillMaxSize(), onUseAsGoal = { goal = it },
+                        modifier = Modifier.fillMaxSize(), onUseAsGoal = { goal = it }, stillCurrent = stillCurrent,
                     ) { type, label ->
                         sent += type to label
                         receipt.value = MarkDelivery.PENDING
@@ -217,6 +218,27 @@ class MarksScreenTest {
         compose.onNodeWithText("Мой черновик").assertExists()
         compose.onNodeWithText("Лагерь").assertIsSelected()
         assertTrue(sent.isEmpty())
+    }
+
+    @Test fun currentGpsCanBeCopiedWithoutPlacingAMarkOrOverwritingOnLoss() {
+        var fresh = true
+        show(stillCurrent = { fresh })
+        val button = compose.onNodeWithContentDescription("Скопировать текущие координаты")
+        button.assertIsDisplayed().performClick()
+        val clipboard = checkNotNull(compose.activity.getSystemService(ClipboardManager::class.java))
+        compose.runOnIdle {
+            val copied = checkNotNull(clipboard.primaryClip)
+            assertEquals("58.32677, 42.29192", copied.getItemAt(0).text)
+            assertTrue(copied.description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE) == true)
+            fresh = false
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("test", "unchanged"))
+        }
+        button.performClick()
+        compose.runOnIdle {
+            assertEquals("unchanged", checkNotNull(clipboard.primaryClip).getItemAt(0).text)
+        }
+        assertTrue(sent.isEmpty())
+        assertNull(goal)
     }
 
     @Test fun copyOnlyIncludesCoordinatesAndMasksTheSystemPreview() {

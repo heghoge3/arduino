@@ -111,6 +111,11 @@ fun MarksPanel(
         val blocker = if (destination.startMs == start) context.blocker else "Уточняем состояние похода"
         MarksContent(
             marks, start, context.gps, blocker, delivery, onAdded, onClose, modifier, onUseAsGoal,
+            stillCurrent = { visible ->
+                val latest = repo.markContext()
+                latest.destination == destination && latest.device == context.device &&
+                    latest.blocker == null && latest.gps == visible
+            },
         ) { type, text -> repo.submitMark(type, text, destination) }
     }
 }
@@ -149,6 +154,7 @@ internal fun MarksContent(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
+    stillCurrent: (String) -> Boolean,
     onSubmit: (MarkType, String) -> Boolean,
 ) {
     var preset by remember { mutableStateOf<MarkPreset?>(null) }
@@ -240,7 +246,7 @@ internal fun MarksContent(
                     val remaining = remainingBytes(label)
                     val valid = (preset != null || label.isNotEmpty()) && remaining != null && remaining >= 0
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PositionReadout(gps)
+                        PositionReadout(gps, stillCurrent)
                         Presets(preset, enabled = !delivery.blocked) { preset = it }
                         MarkInput(note, remaining, enabled = !delivery.blocked) { note = it }
                         val canSubmit = valid && !delivery.blocked
@@ -321,23 +327,36 @@ private fun MarkNotice(message: String, color: Color) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PositionReadout(gps: String?) {
-    FlowRow(
-        Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 15.dp, vertical = 14.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        val color = if (gps == null) Palette.Warn else Palette.Good
-        Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-            SignalLamp(color, lit = true)
-            Text(if (gps == null) "Нет надёжного GPS" else "GPS",
-                color = color, style = MaterialTheme.typography.labelLarge)
+private fun PositionReadout(gps: String?, stillCurrent: (String) -> Boolean) {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 8.dp, vertical = 5.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        FlowRow(
+            Modifier.weight(1f).padding(start = 5.dp, top = 7.dp, bottom = 7.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            val color = if (gps == null) Palette.Warn else Palette.Good
+            Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                SignalLamp(color, lit = true)
+                Text(if (gps == null) "Нет надёжного GPS" else "GPS",
+                    color = color, style = MaterialTheme.typography.labelLarge)
+            }
+            Text(gps ?: "Метка может остаться без координат.",
+                Modifier.align(Alignment.CenterVertically), textAlign = TextAlign.Center,
+                style = if (gps != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
+                color = if (gps != null) Palette.Text else Palette.TextDim)
         }
-        Text(gps ?: "Метка может остаться без координат.",
-            Modifier.align(Alignment.CenterVertically), textAlign = TextAlign.Center,
-            style = if (gps != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
-            color = if (gps != null) Palette.Text else Palette.TextDim)
+        if (gps != null) {
+            IconButton(onClick = {
+                if (stillCurrent(gps)) copyPrivateCoordinates(context, gps)
+                else Toast.makeText(context, "Позиция изменилась. Проверьте GPS.", Toast.LENGTH_SHORT).show()
+            }) {
+                Icon(Icons.Outlined.ContentCopy, "Скопировать текущие координаты",
+                    Modifier.size(18.dp), tint = Palette.Geo)
+            }
+        }
     }
 }
 
