@@ -110,8 +110,8 @@ int main() {
   track.append(point);
   withCompass=true;
   draw(Page::Target);
-  menu.waypoint.id=42;
-  menu.waypoint.position={499990000,200010000};
+  menu.recent.entries[0].id=42;
+  menu.recent.entries[0].position={499990000,200010000};
   draw(Page::Return);
   draw(Page::MarkRoute);
 

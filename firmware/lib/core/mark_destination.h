@@ -12,11 +12,28 @@ struct Destination {
 
 constexpr uint32_t SEARCH_LIMIT = 32;
 
+// One immutable batch per visit. Advancing happens entirely in RAM, even
+// if a subsequent MARK arrives over BLE or the SD card goes away.
+struct Recent {
+  static constexpr uint8_t capacity = 3;
+  Destination entries[capacity]{};
+  const Destination& current() const { return entries[cursor]; }
+  uint16_t nextId() const { return cursor+1 < capacity ? entries[cursor+1].id : 0; }
+  bool advance() {
+    if (!nextId()) return false;
+    ++cursor;
+    return true;
+  }
+ private:
+  uint8_t cursor = 0;
+};
+
 // Search only the most recent verified records. Do not silently jump over
 // corrupted history or treat the MARK (0,0) sentinel as a destination.
 template<class Read>
-Destination recentDestination(uint32_t count, Read read) {
-  Destination result{};
+Recent recentDestinations(uint32_t count, Read read) {
+  Recent result{};
+  uint8_t found = 0;
   if (count > UINT16_MAX) return result;
   uint32_t previous = uint32_t(UINT16_MAX) + 1;
   for (uint32_t n = 0; n < count && n < SEARCH_LIMIT; ++n) {
@@ -28,9 +45,8 @@ Destination recentDestination(uint32_t count, Read read) {
     if (!mark.lat7 && !mark.lon7) continue;
     const navigation::Coordinate pos{mark.lat7, mark.lon7};
     if (!pos.valid()) return result;
-    result.id = mark.id;
-    result.position = pos;
-    break;
+    result.entries[found++] = {mark.id, pos};
+    if (found == Recent::capacity) break;
   }
   return result;
 }

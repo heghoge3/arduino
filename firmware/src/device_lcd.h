@@ -453,7 +453,13 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
     case Page::Path: path(d); break;
     case Page::Track: case Page::Target: case Page::Return: case Page::MarkRoute: {
       const auto& track=navigationTrack();
-      navlcd::draw(d,m.page,track,freshGps(),m.zoom,m.waypoint);
+      navlcd::draw(d,m.page,track,freshGps(),m.zoom,m.recent.current());
+      if (m.page==Page::MarkRoute && m.recent.nextId()) {
+        char caption[24];
+        snprintf(caption,sizeof(caption),"К метке #%u",unsigned(m.recent.nextId()));
+        footer(d,"Меню",caption);
+        return;
+      }
       break;
     }
     case Page::Weather: weather(d); break;

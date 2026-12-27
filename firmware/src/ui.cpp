@@ -361,7 +361,7 @@ void draw(bool periodic) {
       if (g_menu.page==Page::Return && (!periodic || firstFrame)) {
         // Freeze the selected mark through the following page. A new BLE mark
         // must never redirect a person already following an earlier one.
-        g_menu.waypoint=H.phase==hike::ACTIVE ? storage::recentMark(H.id) : marks::Destination{};
+        g_menu.recent=H.phase==hike::ACTIVE ? storage::recentMarks(H.id) : marks::Recent{};
       }
     }
     panel::draw(oled,g_menu,g_controls.lowerHeldMs(g_progressAt));

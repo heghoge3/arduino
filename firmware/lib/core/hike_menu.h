@@ -21,7 +21,7 @@ class Menu {
   bool powerAvailable = false;
   bool recording = false;
   bool hasTarget = false;
-  marks::Destination waypoint{};
+  marks::Recent recent{};
   bool navigationPage() const {
     return page==Page::Track || page==Page::Target || page==Page::Return || page==Page::MarkRoute;
   }
@@ -29,7 +29,7 @@ class Menu {
   uint8_t selected = 0;
   uint8_t zoom = 1;
 
-  void home() { page = Page::Home; selected = 0; zoom=1; waypoint={}; }
+  void home() { page = Page::Home; selected = 0; zoom=1; recent={}; }
   bool list() const { return page == Page::List || page == Page::Hike || page == Page::Power; }
   bool confirming() const {
     return page == Page::Start || page == Page::Finish || page == Page::Resume ||
@@ -64,8 +64,8 @@ class Menu {
       case Page::Path: return Page::Track;
       case Page::Track: return hasTarget ? Page::Target : Page::Return;
       case Page::Target: return Page::Return;
-      case Page::Return: return waypoint.id ? Page::MarkRoute : Page::Path;
-      case Page::MarkRoute: return Page::Path;
+      case Page::Return: return recent.current().id ? Page::MarkRoute : Page::Path;
+      case Page::MarkRoute: return recent.nextId() ? Page::MarkRoute : Page::Path;
       case Page::Weather: return Page::Altitude;
       case Page::Altitude: return Page::Sunset;
       case Page::Sunset: return Page::Weather;
@@ -83,6 +83,7 @@ class Menu {
 
   void menu(Phase phase) {
     const Page group = section();
+    recent={};
     zoom=1;
     page = Page::List;
     selected = 0;
@@ -120,7 +121,10 @@ class Menu {
       else if (choice == Page::Pause) return Key::HIKE_PAUSE;
       else { page = choice; selected = 0; }
     } else if (key == Key::A_SHORT) menu(phase);
-    else if (key == Key::B_SHORT) page = next();
+    else if (key == Key::B_SHORT) {
+      if (page == Page::MarkRoute && recent.advance()) return Key::NONE;
+      page = next();
+    }
     return Key::NONE;
   }
 

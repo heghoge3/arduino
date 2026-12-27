@@ -10,29 +10,29 @@ void tearDown() {}
 
 void search_skips_unlocated_marks_and_accepts_prime_meridian() {
   unsigned reads = 0;
-  auto result = marks::recentDestination(99, [&](uint32_t i, proto::Mark& m) {
+  auto result = marks::recentDestinations(99, [&](uint32_t i, proto::Mark& m) {
     ++reads;
     m.id = i + 1;
-    if (i == 96) m.lat7 = 500000000;
+    if (i <= 96) m.lat7 = 500000000;
     return true;
   });
-  TEST_ASSERT_EQUAL(3, reads);
-  TEST_ASSERT_EQUAL(97, result.id);
-  TEST_ASSERT_EQUAL_INT32(500000000, result.position.lat7);
-  TEST_ASSERT_EQUAL_INT32(0, result.position.lon7);
+  TEST_ASSERT_EQUAL(5, reads);
+  TEST_ASSERT_EQUAL(97, result.current().id);
+  TEST_ASSERT_EQUAL_INT32(500000000, result.current().position.lat7);
+  TEST_ASSERT_EQUAL_INT32(0, result.current().position.lon7);
 }
 
 void no_unbounded_sd_walk_or_use_of_invalid_history() {
   unsigned reads = 0;
-  auto result = marks::recentDestination(UINT16_MAX, [&](uint32_t i, proto::Mark& m) {
+  auto result = marks::recentDestinations(UINT16_MAX, [&](uint32_t i, proto::Mark& m) {
     ++reads;
     m.id = i + 1;
     return true;
   });
   TEST_ASSERT_EQUAL(marks::SEARCH_LIMIT, reads);
-  TEST_ASSERT_EQUAL(0, result.id);
+  TEST_ASSERT_EQUAL(0, result.current().id);
   for (int bad = 0; bad <= 4; ++bad) {
-    result = marks::recentDestination(3, [&](uint32_t i, proto::Mark& m) {
+    result = marks::recentDestinations(3, [&](uint32_t i, proto::Mark& m) {
       m.id = i + 1;
       m.lon7 = -100000;
       if (i == 2) {
@@ -44,7 +44,7 @@ void no_unbounded_sd_walk_or_use_of_invalid_history() {
       } else if (bad == 4) m.id = 3;
       return true;
     });
-    TEST_ASSERT_EQUAL(0, result.id);
+    TEST_ASSERT_EQUAL(0, result.current().id);
   }
 }
 
@@ -58,8 +58,8 @@ void optional_read_only_mark_does_not_replace_the_target_or_return_page() {
   down();
   TEST_ASSERT_EQUAL(Page::Return, menu.page);
   TEST_ASSERT_EQUAL(Page::Path, menu.next());
-  menu.waypoint.id = 42;
-  menu.waypoint.position = {1000, 0};
+  menu.recent.entries[0].id = 42;
+  menu.recent.entries[0].position = {1000, 0};
   down();
   TEST_ASSERT_EQUAL(Page::MarkRoute, menu.page);
   TEST_ASSERT_TRUE(menu.navigationPage());
@@ -71,11 +71,59 @@ void optional_read_only_mark_does_not_replace_the_target_or_return_page() {
   down();
   TEST_ASSERT_EQUAL(Page::Path, menu.page);
   menu.home();
-  TEST_ASSERT_EQUAL(0, menu.waypoint.id);
+  TEST_ASSERT_EQUAL(0, menu.recent.entries[0].id);
+}
+
+void recent_route_is_bounded_and_frozen_through_three_stops() {
+  Menu menu;
+  uint32_t top=65535;
+  unsigned reads=0;
+  menu.recent=marks::recentDestinations(top,[&](uint32_t i,proto::Mark& m) {
+    ++reads;
+    m.id=i+1;
+    if (i%2==0) m.lon7=-123456789;
+    return true;
+  });
+  TEST_ASSERT_EQUAL(5,reads);
+  menu.page=Page::Return;
+  top=1; // unrelated later changes cannot switch the destination
+  for (unsigned i=0; i<3; ++i) {
+    TEST_ASSERT_EQUAL(Page::MarkRoute,menu.next());
+    TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_SHORT,hike::ACTIVE));
+    TEST_ASSERT_EQUAL(Page::MarkRoute,menu.page);
+    TEST_ASSERT_EQUAL(65535-i*2,menu.recent.current().id);
+    TEST_ASSERT_EQUAL(i==2 ? 0 : 65533-i*2,menu.recent.nextId());
+    TEST_ASSERT_EQUAL(5,reads);
+  }
+  TEST_ASSERT_EQUAL(Page::Path,menu.next());
+  TEST_ASSERT_EQUAL(Button::NONE,menu.input(Button::B_SHORT,hike::ACTIVE));
+  TEST_ASSERT_EQUAL(Page::Path,menu.page);
+  menu.home();
+  TEST_ASSERT_EQUAL(0,menu.recent.current().id);
+  TEST_ASSERT_EQUAL(0,menu.recent.nextId());
+}
+
+void broken_record_stops_history_but_keeps_verified_newer_locations() {
+  unsigned reads=0;
+  auto batch=marks::recentDestinations(9,[&](uint32_t i,proto::Mark& m) {
+    ++reads;
+    m.id=i+1;
+    m.lon7=1;
+    return i!=6;
+  });
+  TEST_ASSERT_EQUAL(3,reads);
+  TEST_ASSERT_EQUAL(9,batch.current().id);
+  TEST_ASSERT_EQUAL(8,batch.nextId());
+  TEST_ASSERT_TRUE(batch.advance());
+  TEST_ASSERT_FALSE(batch.advance());
+  TEST_ASSERT_EQUAL(8,batch.current().id);
+  TEST_ASSERT_EQUAL(0,batch.nextId());
 }
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(recent_route_is_bounded_and_frozen_through_three_stops);
+  RUN_TEST(broken_record_stops_history_but_keeps_verified_newer_locations);
   RUN_TEST(search_skips_unlocated_marks_and_accepts_prime_meridian);
   RUN_TEST(no_unbounded_sd_walk_or_use_of_invalid_history);
   RUN_TEST(optional_read_only_mark_does_not_replace_the_target_or_return_page);
