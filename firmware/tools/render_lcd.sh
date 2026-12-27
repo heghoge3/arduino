@@ -30,5 +30,5 @@ echo "$out/night-lcd.png"
 if [[ "$#" -gt 0 && "$1" == "--check" ]]; then
   convert "$reference" -depth 8 gray:- > expected.gray
   convert night-lcd.pgm -depth 8 gray:- | cmp - expected.gray
-  echo "All 15 simulated LCD frames match."
+  echo "All 21 simulated LCD frames match."
 fi

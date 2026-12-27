@@ -115,9 +115,27 @@ int main() {
   draw(Page::Return);
   draw(Page::MarkRoute);
 
+  // Three frozen waypoints, including a five-digit ID in the next-key hint.
+  menu.recent.entries[0]={65535, {499990000,200010000}};
+  menu.recent.entries[1]={65533, {500020000,199980000}};
+  menu.recent.entries[2]={65532, {500000001,200000001}};
+  draw(Page::MarkRoute);
+  assert(menu.recent.advance());
+  withCompass=false;
+  draw(Page::MarkRoute);
+  assert(menu.recent.advance());
+  draw(Page::MarkRoute);
+
+  N.lat=-59.93;
+  N.lon=-120.12345;
+  draw(Page::Coordinates);
+  draw(Page::DegreePosition);
+  N.spoof=true;
+  draw(Page::DegreePosition);
+
   // Grayscale PGM with nearest-neighbour scaling. Grab bits in the same page
   // order as the LCD driver. All sample screens use synthetic coordinates.
-  constexpr int cols=3, rows=5, width=128, height=64, gap=6, scale=3;
+  constexpr int cols=3, rows=7, width=128, height=64, gap=6, scale=3;
   assert(frames.size()==cols*rows);
   constexpr int sheetWidth=cols*(width+gap)+gap, sheetHeight=rows*(height+gap)+gap;
   printf("P5\n%d %d\n255\n",sheetWidth*scale,sheetHeight*scale);
