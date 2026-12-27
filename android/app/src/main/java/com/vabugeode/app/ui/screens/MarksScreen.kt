@@ -1,7 +1,6 @@
 package com.vabugeode.app.ui.screens
 
 import android.content.ClipData
-import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.os.Build
 import android.os.PersistableBundle
@@ -421,7 +420,8 @@ private fun CopyCoordinates(gps: String, id: Int) {
 internal fun copyPrivateCoordinates(context: android.content.Context, gps: String) {
     val clip = ClipData.newPlainText("Координаты", gps)
     clip.description.extras = PersistableBundle().apply {
-        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+        // The extra predates the public Android 13 constant. Set it on every supported API.
+        putBoolean("android.content.extra.IS_SENSITIVE", true)
     }
     val clipboard = context.getSystemService(ClipboardManager::class.java)
     val success = try {
