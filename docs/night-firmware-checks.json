@@ -3,7 +3,7 @@
   "base": "8609163",
   "firmware": "0.1.62",
   "native": {
-    "tests": 297,
+    "tests": 301,
     "errors": 0,
     "failures": 0
   },
@@ -11,42 +11,42 @@
   "profiles": [
     {
       "profile": "s3",
-      "bytes": 867072,
-      "ram": 39752,
-      "flash": 864069,
+      "bytes": 868224,
+      "ram": 39784,
+      "flash": 865213,
       "ota_limit": 1310720,
-      "ota_space": 443648
+      "ota_space": 442496
     },
     {
       "profile": "s3_ota_bootstrap",
-      "bytes": 867264,
-      "ram": 39752,
-      "flash": 864261,
+      "bytes": 868416,
+      "ram": 39784,
+      "flash": 865405,
       "ota_limit": 1310720,
-      "ota_space": 443456
+      "ota_space": 442304
     },
     {
       "profile": "s3_fake",
-      "bytes": 852000,
-      "ram": 39744,
-      "flash": 848997,
+      "bytes": 853072,
+      "ram": 39776,
+      "flash": 850069,
       "ota_limit": 1310720,
-      "ota_space": 458720
+      "ota_space": 457648
     },
     {
       "profile": "s3_slider_bench",
-      "bytes": 862544,
-      "ram": 39752,
-      "flash": 859533,
+      "bytes": 863696,
+      "ram": 39784,
+      "flash": 860689,
       "ota_limit": 1310720,
-      "ota_space": 448176
+      "ota_space": 447024
     }
   ],
   "power_checks": 12,
   "offline_usb_tests": 6,
-  "simulated_lcd_frames": 15,
+  "simulated_lcd_frames": 21,
   "rollbacks": {
-    "inverse_patch_plans": 55,
+    "inverse_patch_plans": 95,
     "firmware_back_to_base": true
   },
   "hardware": false,
