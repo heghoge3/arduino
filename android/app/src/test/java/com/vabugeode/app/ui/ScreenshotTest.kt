@@ -3081,7 +3081,7 @@ class ScreenshotTest {
                 onClearTarget = { result = null },
             )
         } }
-        compose.onNodeWithText("ЦЕЛЬ СЛЕДУЮЩЕГО ПОХОДА").assertIsDisplayed()
+        compose.onNodeWithText("Цель следующего похода").assertIsDisplayed()
         capture("hike-target-form")
         compose.onNodeWithText("Сохранить на устройстве").performClick()
         org.junit.Assert.assertEquals(60.1 to 30.2, result)
