@@ -725,7 +725,7 @@ class ScreenshotTest {
             val bounds = action.fetchSemanticsNode().boundsInRoot
             org.junit.Assert.assertTrue(heading.bottom < bounds.top)
             org.junit.Assert.assertEquals(arrowY, bounds.top, 1f)
-            action.assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
+            action.assertHeightIsEqualTo(54.dp).assertWidthIsEqualTo(54.dp)
             if (i == 0 || i == 5) capture("intro-large-$i")
             if (i < 6) action.performClick()
         }

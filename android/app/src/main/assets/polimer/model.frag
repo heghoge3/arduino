@@ -24,22 +24,36 @@ float hash(vec2 p) {
     return fract((q.x + q.y) * q.z);
 }
 
-float stars(vec2 p) {
-    vec2 cell = floor(p);
-    float seed = hash(cell);
-    vec2 offset = fract(p) - .2 - .6 * vec2(seed, hash(cell + 7.0));
-    return smoothstep(.83, 1.0, seed) * (1.0 - smoothstep(.0, .065, length(offset)));
+// The phase wraps at 2*pi. Integer harmonics let both waves drift without a cut.
+float glow(float offset, float width) {
+    float t = offset / width;
+    return exp2(-t*t);
 }
 
-// A few low-frequency contours, independent of the star layer. No map data.
-float contours(vec2 p) {
-    vec2 q = p + .071*sin(4.0*p.yx + vec2(.5,1.3)) + .019*sin(10.0*p + 5.0*p.yx);
-    float h = length((q-vec2(-.87,.45))*vec2(.77,1.0));
-    h = min(h, length((q-vec2(.96,-.74))*vec2(.77,1.0)));
-    float level = h*12.0;
-    float ink = abs(fract(level+.5)-.5);
-    float accent = 1.0-smoothstep(.0,.25,abs(fract(level*.2+.5)-.5));
-    return (1.0-smoothstep(.0,.041+.025*accent,ink))*(.48+.52*accent)*(1.0-smoothstep(.22,.96,h));
+vec3 backdrop() {
+    // Screen-space light stays behind the case as it turns.
+    vec2 uv = vSurface.xy * vec2(.5,-.5) + .5;
+    float drift = sin(2.*uPhase);
+    float swell = cos(3.*uPhase+1.2);
+    float x = uv.x + .09*drift + .34*(uv.y-.26);
+    float crest = .349 + .138*cos(4.37*x+.16) + .060*sin(6.31*x-.88+.85*swell);
+    float d = uv.y-crest;
+    float second = d+.062+.124*sin(4.4*x-.02+uPhase);
+    float tail = uv.y - .55 - .15*cos(3.8*x+.6) + .05*swell;
+    // Soft pools of blue-green light overlap translucent mint folds.
+    vec3 light = vec3(.0,.045,.066)*glow(uv.y-.42,.36);
+    light += vec3(.0,.107,.081)*glow(d,.197);
+    light += vec3(.01,.220,.107)*glow(d,mix(.119,.039,smoothstep(-.05,.037,d)));
+    light += vec3(.014,.115,.054)*glow(d-.019,.021);
+    light += vec3(.009,.15,.104)*glow(second,mix(.097,.028,smoothstep(-.06,.047,second)));
+    light += vec3(.0,.108,.10)*glow(tail,.158);
+    light += vec3(.003,.070,.054)*glow(tail-.025,.047);
+    float fade = smoothstep(.0,.15,uv.y)*(1.-smoothstep(.63,.985,uv.y));
+    float pulse = 1.+.24*sin(3.14159*uFound);
+    vec2 ground = (vSurface.xy*uExtent-vec2(-.055,uShadowY-.07))*vec2(1.85,10.);
+    float shadow = .66*exp2(-1.65*dot(ground,ground));
+    vec3 dark = vec3(6.,10.,18.)/255.;
+    return (dark + light*(fade*pulse*(.62+.38*uReveal)))*(1.-shadow*fade);
 }
 
 // B8b: the switch moves horizontally across the bottom edge.
@@ -55,67 +69,74 @@ vec3 switchGuide(vec3 color) {
 }
 
 void main() {
-    vec3 blue = vec3(.15,.66,1.0);
     if (uBackdrop) {
-        vec2 p = vSurface.xy * uExtent;
-        float fade = 1.0 - smoothstep(.75, 1.0, abs(vSurface.y));
-        float halo = exp(-2.9 * dot(p,p));
-        vec2 ground = (p - vec2(-.08, uShadowY-.08)) * vec2(1.7, 10.0);
-        float shadow = exp(-1.6 * dot(ground, ground));
-        vec3 dark = vec3(6.0, 10.0, 18.0) / 255.0;
-        vec3 light = halo * vec3(.054,.205,.32);
-        // A slow, seamless orbit gives the two layers different apparent depths.
-        vec2 drift = vec2(sin(uPhase), cos(uPhase));
-        vec2 q = p + .08 * drift;
-        float dust = stars(q * 22.0);
-        float bright = stars((p + .18 * drift.yx) * 11.0);
-        float band = q.y - .72*q.x + .19*sin(3.0*q.x + drift.x);
-        light += vec3(.035,.12,.19) * exp(-5.0*band*band) * (.58+.18*sin(8.0*q.x));
-        vec2 dusk = p-vec2(-.59,-.34);
-        light += vec3(.24,.09,.024) * exp(-4.1*dot(dusk,dusk));
-        light += vec3(.105,.205,.29) * contours(p + .018*drift) * smoothstep(.11,.7,uReveal);
-        light += vec3(.56,.78,1.0) * (.48*dust + .9*bright) * (1.0 + .85*sin(3.14159*uFound));
-        light += blue * .055 * exp(-.28*dot(ground,ground));
-        gl_FragColor = vec4((dark + light * fade) * (1.0 - .88*shadow*fade), 1.0);
+        gl_FragColor = vec4(backdrop(),1.);
+        return;
+    }
+    // A cool softbox lights the face. Mint and ice reflections follow the edges.
+    vec3 n = normalize(vNormal);
+    vec3 eye = vec3(.0,.0,1.);
+    vec3 mm = vSurface*74.;
+    vec3 mint = vec3(.43,1.,.78);
+    vec3 ice = vec3(.5,.80,1.);
+    float wave = .5+.5*sin(2.*uPhase+2.7*vPosition.x);
+    float stripe = vPosition.x - .38*vPosition.y - (uReveal-.5)*3.2;
+    if (uGlass) {
+        vec2 pane = (mm.xy-vec2(.0,25.75))/vec2(24.5,12.5);
+        float edge = 1.-smoothstep(.84,1.,max(abs(pane.x),abs(pane.y)));
+        float slope = pane.x+.23*pane.y;
+        float horizon = smoothstep(-.65,.71,pane.y+.28*pane.x);
+        vec3 sky = mix(mint,ice,smoothstep(-.7,.9,pane.x));
+        vec3 glass = vec3(.012,.022,.031) + sky*(.041+.113*horizon);
+        glass += mint*(.021+.073*horizon)*(1.-smoothstep(-.34,-.31,slope))*(.7+.22*pane.y+.12*wave);
+        glass += sky*(.085*exp(-18.*stripe*stripe) + .07*exp(-70.*abs(slope+.81))*horizon);
+        gl_FragColor = vec4(glass*(.55+.45*edge),1.);
         return;
     }
 
-    vec3 n = normalize(vNormal);
-    vec3 eye = vec3(0.0, 0.0, 1.0);
-    float sweep = (uReveal-.50)*3.2;
-    float stripe = vPosition.x - .38*vPosition.y - sweep;
-    if (uGlass) {
-        float angle = 1.0 - abs(n.z);
-        vec2 pane = (vSurface.xy*74.0-vec2(.0,25.75))/vec2(24.5,12.5);
-        float sky = .5+.5*dot(pane,vec2(-.25,.78));
-        float reflection = .085*exp(-18.0*stripe*stripe) + .11*angle*angle + .075*sky*sky;
-        float edge = 1.0-smoothstep(.88,1.0,max(abs(pane.x),abs(pane.y)));
-        gl_FragColor = vec4((vec3(.014,.032,.048) + vec3(.50,.80,1.0)*reflection)*(.56+.44*edge),1.0);
-        return;
-    }
-    vec3 key = normalize(vec3(.64, 1.16, 1.42) - .68*vPosition);
+    vec3 key = normalize(vec3(-.54,1.6,.76) - .95*vPosition);
     float metal = uFinish.y;
-    float plastic = step(.8, uColor.r);
+    float plastic = step(.8,uColor.r);
     float grain = hash(floor(vSurface.xy*530.0 + vSurface.z*193.0)) - .5;
-    vec3 mm = vSurface*74.0;
     // Keep fine variations in object space so the grain follows the case during a drag.
     float layers = sin(11.0*mm.z + .28*grain);
-    vec3 rgb = mix(uColor, vec3(.97,.371,.065)*(1.0+.018*layers), plastic);
-    float diffuse = .14 + 1.05*max(dot(n,key),0.0) + .17*max(n.z,0.0);
-    vec3 lighting = rgb * rgb * diffuse * (1.0 - .63 * metal);
-    float highlight = pow(max(dot(n,normalize(key+eye)),0.0),mix(155.0,40.0,uFinish.x));
-    lighting += highlight * mix(vec3(.23,.115,.045),vec3(.82,.92,1.0),metal);
-    lighting *= mix(.48,1.0,smoothstep(-.92,.1,vPosition.y));
+    vec3 rgb = mix(uColor,vec3(1.01,.374,.046)*(1.+.016*layers),plastic);
+    float x = vPosition.x, y = vPosition.y;
+    float exposure = 1.02*(.92+.23*y+.205*key.x*x);
+    vec3 edgeTint = mix(mint*mint,ice*ice,smoothstep(-.66,.66,x));
+    vec3 fill = vec3(.05)+vec3(.073,.079,.085)*max(n.z,0.);
+    fill += edgeTint*(.06+.075*max(n.z,0.));
+    fill += vec3(.46,.46,.48)*smoothstep(.52,.79,n.z)*smoothstep(18.,20.,mm.z);
+    vec3 diffuse = vec3(.92,1.,1.)*max(dot(n,key),.0)*exposure + fill;
+    vec3 lighting = rgb*rgb*diffuse*(1.-.5*metal);
+    float highlight = pow(max(dot(n,normalize(key+eye)),.0),mix(151.,38.,uFinish.x));
+    lighting += highlight*mix(vec3(.24,.149,.088),vec3(.8,.9,1.),metal);
     vec3 r = reflect(-eye,n);
-    float strip = pow(max(dot(n,normalize(vec3(-.92,.25,-.27))),0.0),28.0);
-    float rim = pow(max(dot(n,normalize(vec3(.93,.46,-.17))),0.0),7.0);
-    lighting += vec3(.19,.62,1.0)*strip + vec3(1.0,.66,.29)*rim;
-    lighting += vec3(.38,.63,.94) * metal * (.05+.62*exp(-22.0*pow(abs(r.y-.34),2.0)));
-    lighting += vec3(.21,.16,.115)*exp(-14.0*stripe*stripe)*max(n.z,.0);
-    // Long studio softboxes reflected along the moulded edges.
-    float softbox = exp(-28.0*abs(r.y-.67)) + .6*exp(-26.0*abs(r.x+.57));
-    lighting += vec3(.65,.53,.42)*softbox*(.2+.8*smoothstep(-.8,.4,vPosition.y));
-    lighting += vec3(.57,.18,.05)*smoothstep(.59,.87,vPosition.y);
+    float strip = pow(max(dot(n,normalize(vec3(-.97,.10,-.29))),.0),11.);
+    float rim = pow(max(dot(n,normalize(vec3(.91,.39,-.28))),.0),7.);
+    lighting += mint*mint*strip*(.73+.26*y+.18*wave) + ice*ice*rim*1.16;
+    lighting += vec3(.46,.90,.89)*metal*(.043+.61*exp(-22.*pow(abs(r.y-.34),2.)));
+    lighting += vec3(.16,.235,.19)*exp(-14.*stripe*stripe)*max(n.z,.0);
+    float softbox = exp(-40.*abs(r.y-.75))+.82*exp(-26.*abs(r.x+.53));
+    lighting += vec3(.92,1.,1.)*softbox*(.05+.48*smoothstep(-.8,.4,y));
+    if (plastic > .5 && mm.z > 20.) {
+        float top = max(.0,(mm.y-37.)/23.);
+        float edge = max(0.,min(38.-abs(mm.x),60.-abs(mm.y)));
+        float band = .61*y-.54*x-.44;
+        lighting += smoothstep(20.,21.35,mm.z)*(
+            vec3(.039,.069,.077)*top*top +
+            edgeTint*(.008+.145*exp(-.324*edge))*smoothstep(-.76,.2,y) +
+            vec3(.031,.034,.034)*exp(-6.*band*band));
+    }
+    // Warm bounce on the underside keeps the switch labels legible.
+    if (plastic > .5 && mm.y < -58.) {
+        float plate = smoothstep(58.,59.45,-mm.y);
+        float spot = exp(-.001*mm.x*mm.x-.0019*(mm.z-2.)*(mm.z-2.));
+        lighting += plate*(.068+.21*spot)*vec3(1.,.18,.009);
+        lighting *= 1.-.62*plate*exp(-.41*abs(mm.z-18.1));
+        lighting += plate*edgeTint*.29*exp(-.43*max(0.,38.-abs(mm.x)));
+    }
+    lighting *= mix(.725,1.,smoothstep(-.86,-.025,y));
     if (mm.z < -21.4 && mm.z > -21.7 && plastic > .5) {
         vec2 lever = max(abs(mm.xy-vec2(1.7,14.0))-vec2(8.5,25.0),.0);
         vec2 foot = max(abs(mm.xy-vec2(.0,44.0))-vec2(26.,5.8),.0);
