@@ -409,25 +409,30 @@ private fun CopyCoordinates(gps: String, id: Int) {
         Text(gps, Modifier.weight(1f, fill = false), style = MaterialTheme.typography.bodyMedium,
             color = Palette.TextDim)
         IconButton(onClick = {
-            val clip = ClipData.newPlainText("Координаты", gps)
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
-            }
-            val clipboard = context.getSystemService(ClipboardManager::class.java)
-            val success = try {
-                clipboard?.setPrimaryClip(clip)
-                clipboard != null
-            } catch (_: SecurityException) {
-                false
-            }
-            // Android 13+ provides its own redacted clipboard confirmation.
-            if (!success || Build.VERSION.SDK_INT < 33) {
-                val text = if (success) "Координаты скопированы" else "Не удалось скопировать координаты"
-                Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
-            }
+            copyPrivateCoordinates(context, gps)
         }) {
             Icon(Icons.Outlined.ContentCopy, "Скопировать координаты метки $id",
                 Modifier.size(18.dp), tint = Palette.Geo)
         }
+    }
+}
+
+
+internal fun copyPrivateCoordinates(context: android.content.Context, gps: String) {
+    val clip = ClipData.newPlainText("Координаты", gps)
+    clip.description.extras = PersistableBundle().apply {
+        putBoolean(ClipDescription.EXTRA_IS_SENSITIVE, true)
+    }
+    val clipboard = context.getSystemService(ClipboardManager::class.java)
+    val success = try {
+        clipboard?.setPrimaryClip(clip)
+        clipboard != null
+    } catch (_: SecurityException) {
+        false
+    }
+    // Android 13+ provides its own redacted clipboard confirmation.
+    if (!success || Build.VERSION.SDK_INT < 33) {
+        val text = if (success) "Координаты скопированы" else "Не удалось скопировать координаты"
+        Toast.makeText(context, text, Toast.LENGTH_SHORT).show()
     }
 }

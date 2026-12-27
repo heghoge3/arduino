@@ -16,10 +16,9 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.runtime.key
@@ -160,7 +159,7 @@ internal fun HikeGoalsSheet(
                     dismissButton = { TextButton(onClick = { editing = null }) { Text("Отмена") } },
                 )
             }
-            val clipboard = LocalClipboardManager.current
+            val context = LocalContext.current
             val activeId = plan.activeId
             val inlineArrows = LocalConfiguration.current.screenWidthDp >= 224 + 156 * LocalDensity.current.fontScale
             plan.goals.forEachIndexed { index, goal -> key(goal.id) {
@@ -215,7 +214,7 @@ internal fun HikeGoalsSheet(
                             }
                             DropdownMenuItem(text = { Text("Скопировать координаты") }, onClick = {
                                 more = false
-                                clipboard.setText(AnnotatedString("${goal.lat.goalText()}, ${goal.lon.goalText()}"))
+                                copyPrivateCoordinates(context, "${goal.lat.goalText()}, ${goal.lon.goalText()}")
                             })
                             DropdownMenuItem(text = { Text("Убрать точку $id", color = Palette.Bad) },
                                 onClick = { more = false; pendingRemoval = id })
