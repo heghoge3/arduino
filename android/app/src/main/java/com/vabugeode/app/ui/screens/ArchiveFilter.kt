@@ -4,15 +4,21 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.protocol.HikeStateMsg
+import com.vabugeode.app.ui.components.SignalLamp
+import com.vabugeode.app.ui.components.frameAction
+import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import java.time.Instant
 import java.time.LocalDate
@@ -40,17 +46,23 @@ internal enum class ArchiveFilter(val title: String) {
 internal fun ArchiveFilters(selected: ArchiveFilter, change: (ArchiveFilter) -> Unit) {
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
     ) {
         for (filter in ArchiveFilter.entries) {
-            FilterChip(
-                selected = filter == selected,
-                onClick = { change(if (selected == filter) ArchiveFilter.ALL else filter) },
-                label = { Text(filter.title) },
-                colors = FilterChipDefaults.filterChipColors(
-                    selectedContainerColor = Palette.Geo, selectedLabelColor = Palette.Bg, labelColor = Palette.TextDim,
-                ),
-            )
+            val active = filter == selected
+            Row(
+                Modifier.frameAction(Palette.Geo, selected = active) {
+                    change(if (active) ArchiveFilter.ALL else filter)
+                }.heightIn(min = 48.dp).widthIn(min = 64.dp).padding(vertical = 5.dp)
+                    .readingPanelSurface(if (active) Palette.Geo else Palette.Outline)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                SignalLamp(Palette.Geo, lit = active)
+                Text(filter.title, style = MaterialTheme.typography.labelLarge,
+                    color = if (active) Palette.Geo else Palette.TextDim)
+            }
         }
     }
 }

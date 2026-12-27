@@ -52,6 +52,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
@@ -78,7 +79,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -223,9 +223,8 @@ internal fun HikesScreen(
                             modifier = Modifier.size(48.dp).testTag("hike-search-toggle"),
                             colors = IconButtonDefaults.iconButtonColors(contentColor = Palette.Geo),
                         ) {
-                            Icon(Icons.Filled.Search, if (searchOpen) "Закрыть поиск" else "Поиск походов",
-                                Modifier.background(if (searchOpen) Palette.Geo.copy(alpha = .14f)
-                                    else Color.Transparent, CircleShape).padding(7.dp).size(22.dp))
+                            Icon(if (searchOpen) Icons.Filled.KeyboardArrowUp else Icons.Filled.Search,
+                                if (searchOpen) "Закрыть поиск" else "Поиск походов", Modifier.size(22.dp))
                         }
                     }
                 }
@@ -235,6 +234,14 @@ internal fun HikesScreen(
                         value = query, onValueChange = { query = it },
                         modifier = Modifier.fillMaxWidth().focusRequester(requester),
                         singleLine = true, shape = RoundedCornerShape(7.dp),
+                        textStyle = MaterialTheme.typography.bodyMedium,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = Palette.Geo.copy(alpha = .56f),
+                            unfocusedBorderColor = Palette.Outline,
+                            focusedContainerColor = Palette.Surface,
+                            unfocusedContainerColor = Palette.Surface,
+                        ),
+                        leadingIcon = { Icon(Icons.Filled.Search, null, Modifier.size(20.dp), tint = Palette.TextDim) },
                         placeholder = { Text("Название или дата", style = MaterialTheme.typography.bodyMedium) },
                         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                         keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
@@ -257,7 +264,7 @@ internal fun HikesScreen(
                             demo.isNotEmpty() -> "Походов · ${recorded.size} · демо · ${demo.size}"
                             else -> "Найдено походов · ${recorded.size}"
                         },
-                        modifier = Modifier.padding(start = 4.dp),
+                        modifier = Modifier.padding(start = 4.dp, top = 5.dp, bottom = 3.dp),
                         style = MaterialTheme.typography.labelMedium,
                         color = if (matches?.incomplete == true) Palette.Warn else Palette.TextDim,
                     )
@@ -280,7 +287,7 @@ internal fun HikesScreen(
             months.forEach { (month, hikes) ->
                 if (months.size > 1 && recorded.size >= 6) item("month-$month") { SectionLabel(month) }
                 items(hikes, key = { it.id() }) { hike ->
-                    HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, matches?.source(hike), onOpenHike)
+                    HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, searching, matches?.source(hike), onOpenHike)
                 }
             }
             if (demo.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
@@ -302,7 +309,7 @@ internal fun HikesScreen(
                 }
             }
             if (showDemo) items(demo, key = { it.id() }) { hike ->
-                HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, matches?.source(hike), onOpenHike)
+                HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, searching, matches?.source(hike), onOpenHike)
             }
         }
     }
@@ -311,16 +318,12 @@ internal fun HikesScreen(
 @Composable
 private fun HikeListEntry(
     vm: AppViewModel, hike: HikeSummary, sending: Boolean?, thumbnails: ImprintThumbnails,
-    match: String?, onOpen: (String) -> Unit,
+    searching: Boolean, match: String?, onOpen: (String) -> Unit,
 ) {
     Column {
         val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
         val current = vm.repo.currentTransport.key == hike.device && start == hike.hike * 1000
-        if (match != null) {
-            Text(match, Modifier.padding(start = 4.dp, bottom = 4.dp),
-                style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
-        }
-        HikeCard(hike, sending != null, current, thumbnails) { onOpen(hike.id()) }
+        HikeCard(hike, sending != null, current, thumbnails, searching, match) { onOpen(hike.id()) }
         if (sending == false) {
             TextButton(onClick = { vm.cancelDeletion(hike) }, modifier = Modifier.fillMaxWidth()) {
                 Text("Отменить удаление")
@@ -331,7 +334,8 @@ private fun HikeListEntry(
 
 @Composable
 private fun HikeCard(
-    h: HikeSummary, pending: Boolean, current: Boolean, thumbnails: ImprintThumbnails, onClick: () -> Unit,
+    h: HikeSummary, pending: Boolean, current: Boolean, thumbnails: ImprintThumbnails,
+    searching: Boolean, match: String?, onClick: () -> Unit,
 ) {
     val print = h.imprint?.takeIf { h.phase == HikeStateMsg.ENDED || h.phase == null && !current }
     val hasTrack = h.preview.isNotEmpty()
@@ -350,7 +354,9 @@ private fun HikeCard(
     val hours = elapsed / 3_600_000L
     val duration = if (hours >= 24) "${hours / 24} д ${hours % 24} ч" else Fmt.duration(elapsed)
     val distance = Fmt.num(h.km)
-    val large = LocalDensity.current.fontScale > 1.25f || LocalConfiguration.current.screenWidthDp < 350
+    val width = LocalConfiguration.current.screenWidthDp
+    val compact = searching && width in 320..349
+    val large = LocalDensity.current.fontScale > 1.25f || width < 350 && !compact
     val distanceSize = with(LocalDensity.current) {
         when {
             distance.length > 5 || large -> 32.dp
@@ -364,7 +370,7 @@ private fun HikeCard(
         h.demo -> 72.dp
         else -> 88.dp
     }
-    val leftWeight = if (h.demo && hasPreview) .85f else if (print != null) .90f else 1.13f
+    val leftWeight = if (compact && hasPreview) .64f else if (h.demo && hasPreview) .85f else if (print != null) .90f else 1.13f
     val frameAccent = if (h.demo) Palette.Outline else Palette.Geo
     Row(
         Modifier.fillMaxWidth().readingPanelSurface(frameAccent).clip(RoundedCornerShape(7.dp))
@@ -375,7 +381,7 @@ private fun HikeCard(
     ) {
         if (large) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                HikeCardHeading(h, h.startDate(), pending)
+                HikeCardHeading(h, h.startDate(), pending, match)
                 if (hasPreview) thumbnail(Modifier.fillMaxWidth().height(previewHeight))
                 else Text("Без трека", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
                 BigValue(distance, "км", Palette.Geo, size = distanceSize)
@@ -388,13 +394,13 @@ private fun HikeCard(
             thumbnail(Modifier.weight(leftWeight).height(previewHeight))
         } else {
             Column(Modifier.weight(leftWeight).padding(start = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                HikeCardHeading(h, date, pending)
+                HikeCardHeading(h, date, pending, match)
                 Text("Без трека", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint)
             }
         }
         VerticalDivider(Modifier.height(if (hasPreview) previewHeight else 46.dp), color = Palette.Outline)
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            if (hasPreview) HikeCardHeading(h, date, pending)
+            if (hasPreview) HikeCardHeading(h, date, pending, match)
             BigValue(distance, "км", Palette.Geo, size = distanceSize)
             Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Icon(Icons.Filled.Timer, null, tint = Palette.TextDim, modifier = Modifier.size(14.dp))
@@ -406,12 +412,18 @@ private fun HikeCard(
 }
 
 @Composable
-private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean) {
+private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean, match: String?) {
     Text(
         h.title(), style = if (h.demo) MaterialTheme.typography.labelLarge else MaterialTheme.typography.titleMedium,
         color = Palette.Text, maxLines = 2, overflow = TextOverflow.Ellipsis,
     )
     Text(date, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+    if (match != null) {
+        Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Search, null, Modifier.size(14.dp), tint = Palette.Geo)
+            Text(match, style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+        }
+    }
     if (pending) Text("Ожидает удаления", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
     if (h.localOnly) {
         Text(if (h.remoteDeleted) "Удалён с прибора · сохранён на телефоне" else "Из копии · только на телефоне", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)

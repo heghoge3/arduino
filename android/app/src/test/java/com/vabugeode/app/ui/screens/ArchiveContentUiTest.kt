@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.lifecycle.viewModelScope
@@ -35,6 +36,17 @@ import org.robolectric.annotation.GraphicsMode
 class ArchiveContentUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
+    private fun capture(name: String) {
+        compose.mainClock.advanceTimeBy(500)
+        val view = compose.activity.window.decorView
+        val bmp = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(bmp)) }
+        java.io.File("build/screenshots").mkdirs()
+        java.io.File("build/screenshots/$name.png").outputStream().use {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
     @Test fun queriesSavedNotesAndMarksAndTracksReplacedMark() {
         val app = RuntimeEnvironment.getApplication()
         val db = StoreDb.get(app)
@@ -43,7 +55,7 @@ class ArchiveContentUiTest {
         val first = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
         val second = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
         first.restart(15, LocalDate.of(2026, 8, 24), live = false)
-        second.restart(18, LocalDate.of(2026, 8, 25), live = false)
+        second.restart(85, LocalDate.of(2026, 8, 25), live = false)
         val start = second.hikeStartUtcSec
         fun replaceMark(text: String) = runBlocking(Dispatchers.IO) {
             val label = MarkMsg(1, start + 40, 6, null, null, text)
@@ -79,7 +91,8 @@ class ArchiveContentUiTest {
             awaitText("В метке")
             compose.onNodeWithText("В заметке").assertExists()
             compose.onNodeWithText("Родник за мостом").assertDoesNotExist()
-            compose.onNodeWithText("С метками").performClick()
+            capture("archive-search-ui")
+            compose.onNodeWithText("С метками").assertHeightIsAtLeast(48.dp).performClick()
             awaitText("Найдено походов · 1")
             compose.onNodeWithText("Дальний перевал").assertIsDisplayed()
             compose.onNodeWithText("Берег").assertDoesNotExist()
