@@ -1619,6 +1619,7 @@ class ProtocolDeviceRepository(
             lowBattery = has(Proto.F_LOW_BATT),
             alerts = alerts,
             timeSynced = has(Proto.F_TIME_SYNCED),
+            statusSequence = seq,
         )
     }
 

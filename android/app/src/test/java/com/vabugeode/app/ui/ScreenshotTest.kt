@@ -1108,6 +1108,7 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = false
         compose.mainClock.advanceTimeBy(500)
         val fix = recordingStatus.copy(
+            statusSequence = ((vm.repo.status.value?.statusSequence ?: 0) + 1) and 0xffff,
             timeUtcMs = checkNotNull(vm.repo.status.value).timeUtcMs + 10_000,
             lat = 60.1008, lon = 30.507, positionSource = com.vabugeode.app.model.PositionSource.GPS,
             gps = recordingStatus.gps.copy(fix = GpsFix.FIX_3D, speedKmh = 7.4, spoof = false, uncertain = false, spoofMask = 0),
@@ -1118,7 +1119,8 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(200)
         val speedReadout = hasAnyAncestor(hasTestTag("map-current-speed"))
         compose.onNode(speedReadout and androidx.compose.ui.test.hasText("7,4 км/ч")).assertIsDisplayed()
-        compose.runOnIdle { vm.repo.status.value = fix.copy(timeUtcMs = fix.timeUtcMs + 1_000) }
+        compose.runOnIdle { vm.repo.status.value = fix.copy(timeUtcMs = fix.timeUtcMs + 1_000,
+            lat = 60.10081, statusSequence = ((fix.statusSequence ?: 0) + 1) and 0xffff) }
         ShadowLooper.idleMainLooper()
         org.junit.Assert.assertEquals(1, vm.hikeGoals.plan.value.activeId)
         val savedTrack = vm.repo.track.value

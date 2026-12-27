@@ -126,6 +126,7 @@ data class DeviceStatus(
     val lowBattery: Boolean = false,
     val alerts: Int = 0,
     val timeSynced: Boolean? = null,
+    val statusSequence: Int? = null,
 )
 
 /** Одна строка лога трека (CSV на SD). */

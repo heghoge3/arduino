@@ -31,19 +31,19 @@ internal data class HikeGoalPlan(val key: HikeGoalKey? = null, val goals: List<H
     val activeId get() = goals.firstOrNull { !it.reached }?.id
 }
 
-internal data class GoalFix(val timeMs: Long, val lat: Double, val lon: Double)
+internal data class GoalFix(val timeMs: Long, val lat: Double, val lon: Double, val sequence: Int? = null)
 
 /** Local waypoints for a single recording. All edits and fixes arrive on the main thread. */
 internal class HikeGoals(private val prefs: SharedPreferences) {
     private val current = MutableStateFlow(HikeGoalPlan())
     val plan = current.asStateFlow()
     private var nearbyFix: GoalFix? = null
-    private var lastFixTime: Long? = null
+    private var lastFix: GoalFix? = null
 
     fun select(key: HikeGoalKey?) {
         if (key == current.value.key) return
         nearbyFix = null
-        lastFixTime = null
+        lastFix = null
         current.value = HikeGoalPlan(key, key?.let(::read).orEmpty())
     }
 
@@ -84,22 +84,38 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     fun accept(fix: GoalFix?) {
         val plan = current.value
         val key = plan.key ?: return
-        val target = plan.goals.firstOrNull { !it.reached } ?: return
         if (fix == null || !fix.valid) {
             nearbyFix = null
+            lastFix = null
             return
         }
-        if (fix.timeMs <= (lastFixTime ?: Long.MIN_VALUE)) return
-        lastFixTime = fix.timeMs
+        val target = plan.goals.firstOrNull { !it.reached } ?: return
+        val last = lastFix
+        if (last != null) {
+            val ordered = last.sequence != null && fix.sequence != null
+            if (ordered && ((fix.sequence - last.sequence) and 0xffff) !in 1..32767) return
+            if (fix.timeMs == last.timeMs) return
+            if (fix.timeMs < last.timeMs) {
+                if (!ordered) return
+                // A later radio packet can carry an earlier UTC after a clock correction.
+                // Never combine candidates across that discontinuity.
+                nearbyFix = null
+            }
+        }
+        lastFix = fix
         if (distanceM(fix.lat, fix.lon, target.lat, target.lon) > GOAL_RADIUS_M) {
             nearbyFix = null
             return
         }
         val previous = nearbyFix
-        nearbyFix = fix
-        if (previous != null && fix.timeMs - previous.timeMs in 1..30_000) {
-            edit(key) { goals -> goals.map { if (it.id == target.id) it.copy(reached = true) else it } }
+        if (previous == null || fix.timeMs - previous.timeMs > 30_000) {
+            nearbyFix = fix
+            return
         }
+        // STATUS is sent every second and may repeat the same GPS solution for three
+        // seconds. An unchanged position must outlive that window to count twice.
+        if (fix.lat == previous.lat && fix.lon == previous.lon && fix.timeMs - previous.timeMs < 4_000) return
+        edit(key) { goals -> goals.map { if (it.id == target.id) it.copy(reached = true) else it } }
     }
 
     private fun edit(key: HikeGoalKey, transform: (List<HikeGoal>) -> List<HikeGoal>) {

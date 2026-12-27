@@ -14,7 +14,7 @@ internal fun DeviceStatus.navigationFix(): GoalFix? {
         gps.fix != GpsFix.FIX_2D && gps.fix != GpsFix.FIX_3D ||
         gps.spoof || gps.recovering || alerts and Proto.AL_SPOOF != 0
     ) return null
-    return GoalFix(timeUtcMs, lat ?: return null, lon ?: return null).takeIf { it.valid }
+    return GoalFix(timeUtcMs, lat ?: return null, lon ?: return null, statusSequence).takeIf { it.valid }
 }
 
 internal val GoalFix.valid get() = timeMs > 0 && lat in -90.0..90.0 && lon in -180.0..180.0

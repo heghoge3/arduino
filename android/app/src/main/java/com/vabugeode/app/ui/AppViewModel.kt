@@ -132,8 +132,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val key = hike?.let { HikeGoalKey(repo.currentTransport.key, it) }
                 val sessionConfirmed = if (repo.supportsLifecycle()) stateFresh && state != null else true
+                // The device keeps its original hike ID even after correcting a bad RTC.
                 val fix = if (key != null && fresh && sessionConfirmed && link == LinkState.CONNECTED &&
-                    sample?.recording == true && sample.timeUtcMs >= start
+                    sample?.recording == true
                 ) sample.navigationFix() else null
                 key to fix
             }.collect { (key, fix) ->

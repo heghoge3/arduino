@@ -26,7 +26,7 @@ class HikeGoalsTest {
         store.changeIcon(key, 2, GoalIcon.DIAMOND)
         assertEquals(2, store.plan.value.activeId)
         store.accept(GoalFix(1_000, 60.2, 30.6))
-        store.accept(GoalFix(2_000, 60.2, 30.6))
+        store.accept(GoalFix(2_000, 60.20001, 30.6))
         assertEquals(1, store.plan.value.activeId)
 
         val restored = HikeGoals(prefs)
@@ -53,7 +53,7 @@ class HikeGoalsTest {
         store.accept(first.copy(timeMs = 1_000))
         store.accept(first)
         assertFalse(store.plan.value.goals.single().reached)
-        store.accept(first.copy(timeMs = 3_000))
+        store.accept(first.copy(timeMs = 3_000, lat = 60.10001))
         assertTrue(store.plan.value.goals.single().reached)
     }
 
@@ -72,12 +72,12 @@ class HikeGoalsTest {
         store.accept(first.copy(timeMs = 3_000, lat = 60.11))
         store.accept(first.copy(timeMs = 4_000))
         assertFalse(store.plan.value.goals.first().reached)
-        store.accept(first.copy(timeMs = 5_000))
+        store.accept(first.copy(timeMs = 5_000, lat = 60.10001))
         assertEquals(2, store.plan.value.activeId)
-        store.accept(first.copy(timeMs = 5_000))
+        store.accept(first.copy(timeMs = 5_000, lat = 60.10001))
         store.accept(first.copy(timeMs = 6_000))
         assertEquals(2, store.plan.value.activeId)
-        store.accept(first.copy(timeMs = 7_000))
+        store.accept(first.copy(timeMs = 7_000, lat = 60.10001))
         assertNull(store.plan.value.activeId)
     }
 
@@ -110,5 +110,27 @@ class HikeGoalsTest {
         assertEquals(7, restored.plan.value.activeId)
         assertEquals(listOf("Старая мельница", "Лагерь"), restored.plan.value.goals.map { it.name })
         assertEquals(47, goalName("я".repeat(47) + "🌲").length)
+    }
+
+    @Test fun oneRepeatedSolutionCannotConfirmArrivalBeforeItsGpsLifetimeExpires() {
+        val store = HikeGoals(prefs)
+        store.select(key)
+        store.add(key, 1.0, 2.0, GoalIcon.CIRCLE)
+        for (i in 1..4) store.accept(GoalFix(1000L * i, 1.0, 2.0, sequence = i))
+        assertEquals(1, store.plan.value.activeId)
+        store.accept(GoalFix(5000, 1.0, 2.0, sequence = 5))
+        assertNull(store.plan.value.activeId)
+    }
+
+    @Test fun correctClockAndSequenceWrapNeedTwoNewFixesNotAnOldPacket() {
+        val store = HikeGoals(prefs)
+        store.select(key.copy(hike = 2000))
+        store.add(key.copy(hike = 2000), 1.0, 2.0, GoalIcon.CIRCLE)
+        store.accept(GoalFix(2_000_000, 1.0, 2.0, sequence = 65534))
+        store.accept(GoalFix(1_000_000, 1.00001, 2.0, sequence = 65535))
+        store.accept(GoalFix(1_001_000, 1.0, 2.0, sequence = 65534))
+        assertEquals(1, store.plan.value.activeId)
+        store.accept(GoalFix(1_001_000, 1.0, 2.0, sequence = 0))
+        assertNull(store.plan.value.activeId)
     }
 }
