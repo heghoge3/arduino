@@ -9,6 +9,7 @@
 
 #include "proto.h"
 #include "hike_marks.h"
+#include "mark_destination.h"
 #include "hike_state.h"
 
 namespace storage {
@@ -66,6 +67,7 @@ void forEachPoint(void (*visit)(const proto::Point&));
 // Assigns an ID only within a known history. Volatile is available for sync, never ACK_OK.
 marks::Status appendMark(proto::Mark& m);
 uint32_t markCount();
+marks::Destination recentMark(uint32_t hike);
 bool readMark(uint32_t index, proto::Mark& out);
 uint32_t firstMarkSince(uint32_t utc);
 

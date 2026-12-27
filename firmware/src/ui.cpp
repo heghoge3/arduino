@@ -23,6 +23,7 @@
 #include "options_lcd.h"
 #include "motion_lcd.h"
 #include "sound_events.h"
+#include "storage.h"
 
 namespace ui {
 
@@ -357,6 +358,11 @@ void draw(bool periodic) {
     if (g_menu.navigationPage()) {
       g_compassDrawAt=g_progressAt;
       g_menu.hasTarget=navigationTargetPreview()!=nullptr;
+      if (g_menu.page==Page::Return && (!periodic || firstFrame)) {
+        // Freeze the selected mark through the following page. A new BLE mark
+        // must never redirect a person already following an earlier one.
+        g_menu.waypoint=H.phase==hike::ACTIVE ? storage::recentMark(H.id) : marks::Destination{};
+      }
     }
     panel::draw(oled,g_menu,g_controls.lowerHeldMs(g_progressAt));
   }

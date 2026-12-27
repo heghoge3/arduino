@@ -28,6 +28,7 @@ inline const char* label(Page p) {
     case Page::Track: return "Трек";
     case Page::Target: return "К цели";
     case Page::Return: return "К началу";
+    case Page::MarkRoute: return "К метке";
     case Page::Compass: return "Компас";
     case Page::Weather: return "Погода";
     case Page::Altitude: return "Высота";
@@ -450,9 +451,9 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
   switch (m.page) {
     case Page::Home: home(d); return;
     case Page::Path: path(d); break;
-    case Page::Track: case Page::Target: case Page::Return: {
+    case Page::Track: case Page::Target: case Page::Return: case Page::MarkRoute: {
       const auto& track=navigationTrack();
-      navlcd::draw(d,m.page,track,freshGps(),m.zoom);
+      navlcd::draw(d,m.page,track,freshGps(),m.zoom,m.waypoint);
       break;
     }
     case Page::Weather: weather(d); break;

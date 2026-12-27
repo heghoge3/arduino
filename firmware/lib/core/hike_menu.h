@@ -2,6 +2,7 @@
 
 #include "hike_state.h"
 #include "screen_input.h"
+#include "mark_destination.h"
 
 namespace hike {
 
@@ -10,7 +11,7 @@ namespace hike {
 enum class Page : uint8_t {
   Home, List, Hike, Path, Track, Target, Return, Compass, Weather, Altitude, Sunset,
   Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4, Settings,
-  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion, Mark, MarkResult
+  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion, Mark, MarkResult, MarkRoute
 };
 
 class Menu {
@@ -20,14 +21,15 @@ class Menu {
   bool powerAvailable = false;
   bool recording = false;
   bool hasTarget = false;
+  marks::Destination waypoint{};
   bool navigationPage() const {
-    return page==Page::Track || page==Page::Target || page==Page::Return;
+    return page==Page::Track || page==Page::Target || page==Page::Return || page==Page::MarkRoute;
   }
   bool usesCompass() const { return page==Page::Compass || navigationPage(); }
   uint8_t selected = 0;
   uint8_t zoom = 1;
 
-  void home() { page = Page::Home; selected = 0; zoom=1; }
+  void home() { page = Page::Home; selected = 0; zoom=1; waypoint={}; }
   bool list() const { return page == Page::List || page == Page::Hike || page == Page::Power; }
   bool confirming() const {
     return page == Page::Start || page == Page::Finish || page == Page::Resume ||
@@ -62,7 +64,8 @@ class Menu {
       case Page::Path: return Page::Track;
       case Page::Track: return hasTarget ? Page::Target : Page::Return;
       case Page::Target: return Page::Return;
-      case Page::Return: return Page::Path;
+      case Page::Return: return waypoint.id ? Page::MarkRoute : Page::Path;
+      case Page::MarkRoute: return Page::Path;
       case Page::Weather: return Page::Altitude;
       case Page::Altitude: return Page::Sunset;
       case Page::Sunset: return Page::Weather;
@@ -128,7 +131,7 @@ class Menu {
     switch (page) {
       case Page::Start: case Page::Resume: case Page::Finish: case Page::Failed: return Page::Hike;
       case Page::PowerKeep: case Page::PowerEnd: return Page::Power;
-      case Page::Track: case Page::Target: case Page::Return: return Page::Path;
+      case Page::Track: case Page::Target: case Page::Return: case Page::MarkRoute: return Page::Path;
       case Page::Altitude: case Page::Sunset: return Page::Weather;
       case Page::Coordinates: return Page::Gps;
       case Page::Pair: return Page::Phone;

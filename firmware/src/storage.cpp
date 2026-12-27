@@ -358,6 +358,24 @@ bool readMark(uint32_t i, proto::Mark& out) {
   return rec[0] < MARK_REC && proto::decodeMark(rec + 1, rec[0], out);
 }
 
+marks::Destination recentMark(uint32_t hike) {
+  if (!hike || hike != g_hike || !g_marks.ready || !g_marks.disk) return {};
+  // Open the file once per visit to the return page, never per GPS frame.
+  // Never navigate to an unconfirmed record from the RAM tail.
+  if (!g_sd) return marks::recentDestination(g_marks.disk, readMark);
+  File f = SD.open(g_markBin, FILE_READ);
+  marks::Destination result{};
+  if (f && f.size() == g_marks.disk * MARK_REC) {
+    result = marks::recentDestination(g_marks.disk, [&](uint32_t i, proto::Mark& mark) {
+      uint8_t rec[MARK_REC];
+      return f.seek(i * MARK_REC) && f.read(rec, MARK_REC) == MARK_REC &&
+          rec[0] < MARK_REC && proto::decodeMark(rec + 1, rec[0], mark);
+    });
+  }
+  f.close();
+  return result;
+}
+
 uint32_t firstMarkSince(uint32_t utc) {
   const uint32_t n = markCount();
   const uint32_t first = g_marks.firstInRam(RAM_MARKS);

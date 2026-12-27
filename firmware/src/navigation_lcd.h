@@ -15,7 +15,7 @@ namespace navlcd {
 using namespace navigation;
 using hike::Page;
 
-// All three pages share this reference. GPS supplies a position, never a course.
+// Navigation pages share this reference. GPS supplies a position, never a course.
 inline float bodyHeading(const char*& reason) {
   using compasspage::State;
   switch (compassusb::pageView(measurementsPaused()).state) {
@@ -157,8 +157,8 @@ inline void destination(U8G2& d,const char* title,const Coordinate& goal,const c
 }
 
 inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* goal,
-                  float heading,const char* reason) {
-  const char* title=back ? "К НАЧАЛУ" : "К ЦЕЛИ";
+                  float heading,const char* reason,const char* markTitle=nullptr) {
+  const char* title=markTitle ? markTitle : back ? "К НАЧАЛУ" : "К ЦЕЛИ";
   if (!current && goal && goal->valid()) {
     destination(d,title,*goal,reason ? reason : "Нужна свежая точка");
     return;
@@ -214,7 +214,8 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
   }
 }
 
-inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom) {
+inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom,
+                 const marks::Destination& waypoint) {
   if (page==Page::Target && navigationTargetPrepared()) {
     destination(d,"СЛЕДУЮЩАЯ ЦЕЛЬ",*navigationTargetPreview(),"До начала похода");
     return;
@@ -232,7 +233,11 @@ inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom) {
            N.spoof ? "Риск GPS" : N.recovering ? "Проверка GPS" : N.gpsOn ? "Нет GPS" : "GPS выкл.";
   }
   if (page==Page::Track) map(d,track,current,navigationTarget(),heading,reason,zoom);
-  else {
+  else if (page==Page::MarkRoute) {
+    char title[32];
+    snprintf(title,sizeof(title),"К МЕТКЕ #%u",unsigned(waypoint.id));
+    guide(d,false,current,&waypoint.position,heading,reason,title);
+  } else {
     const bool back=page==Page::Return;
     const auto* goal=back ? (track.size() ? &track.begin()->position : nullptr) : navigationTarget();
     guide(d,back,current,goal,heading,reason);
