@@ -1,0 +1,47 @@
+package com.vabugeode.app.data
+
+import kotlin.math.*
+
+internal enum class LegZone { BEFORE, ALONG, AFTER }
+
+internal data class LegPosition(
+    val zone: LegZone,
+    // Perpendicular distance to the great circle, positive to the right when facing the end.
+    val rightMetres: Double,
+    val fraction: Double,
+    val startMetres: Double,
+    val endMetres: Double,
+)
+
+private const val EARTH_RADIUS = 6_371_000.0
+
+// Work in the tangent plane of the first point. Components give an unrounded
+// course even when the longitude wraps, without subtracting two rounded bearings.
+private fun course(lat: Double, lon: Double, otherLat: Double, otherLon: Double): Double {
+    val a = Math.toRadians(lat)
+    val b = Math.toRadians(otherLat)
+    val d = Math.toRadians(otherLon - lon)
+    return atan2(sin(d) * cos(b), cos(a) * sin(b) - sin(a) * cos(b) * cos(d))
+}
+
+internal fun GoalLeg.positionOf(fix: GoalFix): LegPosition? {
+    if (!fix.valid || fix.lat == 0.0 && fix.lon == 0.0) return null
+    val length = directionBetween(from.lat, from.lon, to.lat, to.lon)?.metres ?: return null
+    // Overlapping arrival zones and routes on the far side of the globe make
+    // a "before/after" readout misleading. A pole has no local north.
+    val horizon = Math.PI / 2 * EARTH_RADIUS
+    if (length <= 2 * GOAL_RADIUS_M || length >= horizon || abs(from.lat) == 90.0 || abs(to.lat) == 90.0) return null
+    val start = distanceM(from.lat, from.lon, fix.lat, fix.lon)
+    val end = distanceM(to.lat, to.lon, fix.lat, fix.lon)
+    if (max(start, end) >= horizon) return null
+    val delta = course(from.lat, from.lon, fix.lat, fix.lon) - course(from.lat, from.lon, to.lat, to.lon)
+    val arc = start / EARTH_RADIUS
+    val offset = asin((sin(arc) * sin(delta)).coerceIn(-1.0, 1.0)) * EARTH_RADIUS
+    val along = atan2(sin(arc) * cos(delta), cos(arc)) * EARTH_RADIUS
+    val zone = when {
+        along < -GOAL_RADIUS_M -> LegZone.BEFORE
+        along > length + GOAL_RADIUS_M -> LegZone.AFTER
+        else -> LegZone.ALONG
+    }
+    return LegPosition(zone, offset, (along / length).coerceIn(0.0, 1.0), start, end)
+}
