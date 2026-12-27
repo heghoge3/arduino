@@ -4,10 +4,10 @@
 // Only for the explicitly requested, idle-board test. Matching the accel
 // data layout does not qualify an unknown chip for routine wake-on-motion.
 namespace motionprobe {
-enum class Stage : uint8_t { Idle, Place, Warm, Quiet, Tilt, Replace, Countdown, Sleep, Done, Ready, Drain };
+enum class Stage : uint8_t { Idle, Place, Warm, Quiet, Tilt, Replace, Countdown, Sleep, Done, Ready, Drain, TiltWarm };
 enum class Result : uint8_t {
   None, Hike, Phone, Power, Busy, Sensor, Map, Io, Restore, Cancel, Unstable,
-  IdleHigh, FalseAlarm, NoTilt, NoMotion, NoPin, Setup, Timer, Early, Unconfirmed, Pass
+  IdleHigh, FalseAlarm, NoTilt, NoMotion, NoPin, Setup, Timer, Early, Unconfirmed, Pass, Unsupported
 };
 enum class Wake : uint8_t { External, Timer, Other };
 enum class Step : uint8_t { None, Axes, Id, Save, Set, Verify, Check, BeforeSleep, Wake, Restore };
@@ -29,6 +29,15 @@ constexpr uint8_t Status=0x3a, Mot=0x40, DataReady=0x01;
 enum Index : uint8_t { Filter, Threshold, PinConfig, Enable };
 constexpr uint8_t Registers[]={0x1c,0x1f,0x37,0x38};
 constexpr uint8_t Count=sizeof(Registers);
+// MPU6050 hypothesis only. Four active HPF codes, then the unmodified
+// baseline (0). Never try reserved codes, HOLD or a new register on 0x72.
+constexpr uint8_t Thresholds[]={20,10,5,1};
+constexpr uint8_t Profiles=5*sizeof(Thresholds), NoProfile=255;
+constexpr uint32_t TrialTimeoutMs=120000;
+constexpr uint8_t thresholdOf(unsigned i) { return Thresholds[i%sizeof(Thresholds)]; }
+constexpr uint8_t filterOf(unsigned i) { return 4-i/sizeof(Thresholds); }
+constexpr uint32_t bitFor(unsigned i) { return i<Profiles ? uint32_t(1)<<i : 0; }
+static_assert(Profiles<=32,"profile bit mask overflow");
 
 // POD retained in RTC RAM for one diagnostic sleep and its result. No
 // address, pointer or writable register number is supplied by the user.
@@ -41,6 +50,9 @@ struct Trial {
   bool have20, readyUnsupported, readyReleased;
   bool readyConfirmed() const { return readyReleased && readySamples==3 && readyMatches>=2; }
   bool motion, signal;
+  uint8_t index, limit, selected, bestStatus;
+  uint32_t quietMask, skipped, tried, passed, motionMask, pinMask, staleMask;
+  bool noisy;
   uint8_t tiltStatus, wakeStatus;
   bool wakePin;
   uint32_t started, entered, last, stable, changed, edgeAt;
@@ -51,8 +63,10 @@ struct Trial {
   bool active() const { return stage!=Stage::Idle && stage!=Stage::Done; }
   bool sleeping() const { return stage==Stage::Sleep; }
 
-  void begin(uint32_t now,float counts) {
+  void begin(uint32_t now,float counts,uint8_t count=Profiles) {
     *this={};
+    selected=NoProfile;
+    limit=(count && count<=Profiles) ? count : Profiles;
     started=entered=now;
     last=now-40;
     scale=counts;
@@ -75,11 +89,23 @@ struct Trial {
     if (!b.reg(reg,actual)) return failed(step,Fault::Read,reg,expected);
     return actual==expected || failed(step,Fault::Different,reg,expected,actual);
   }
-  template<class Bus> bool writeChecked(Bus& b,unsigned i,uint8_t v,bool reverting=false) {
+  template<class Bus> bool writeChecked(Bus& b,unsigned i,uint8_t v,bool reverting=false,bool optional=false) {
     const Step step=reverting ? Step::Restore : Step::Set;
     if (i>=Count || !expect(b,reverting ? Step::Restore : Step::Id,mpu::IdentityRegister,0x72)) return false;
     dirty |= 1u<<i; // A failed ACK can still mean the chip accepted a write.
     if (!b.set(Registers[i],v)) return failed(step,Fault::Write,Registers[i],v);
+    // An unimplemented profile field can be skipped only with IRQs off.
+    // A changed range/self-test bit, bus error or restore mismatch is fatal.
+    if (optional && !reverting && (i==Filter || i==Threshold)) {
+      uint8_t actual;
+      if (!b.reg(Registers[i],actual)) return failed(Step::Verify,Fault::Read,Registers[i],v);
+      if (actual==v) return true;
+      if (i==Filter && ((actual^v)&0xf8)) return failed(Step::Verify,Fault::Different,Registers[i],v,actual);
+      skipped|=bitFor(index);
+      // Still in the setup phase. Preserve any failed rollback detail even
+      // when the final cleanup later succeeds.
+      return writeChecked(b,i,saved[i]);
+    }
     // The optional DATA_RDY bit can be absent. Only a verified, fully
     // disabled interrupt mask allows proceeding to the independent MOT test.
     if (!reverting && i==Enable && v==DataReady) {
@@ -155,14 +181,65 @@ struct Trial {
   template<class Bus> bool status(Bus& b,uint8_t& v,Step step=Step::Check,uint8_t mask=Mot) {
     // INT_STATUS clears the motion latch. Never read it again for the report.
     return expect(b,step,mpu::IdentityRegister,0x72) && expect(b,step,0x38,mask) &&
-           expect(b,step,0x37,0x20) && read(b,step,Status,v);
+           expect(b,step,0x37,0x20) &&
+           (mask!=Mot || (expect(b,step,0x1c,uint8_t(saved[Filter]|filterOf(index))) &&
+                          expect(b,step,0x1f,thresholdOf(index)))) &&
+           read(b,step,Status,v);
+  }
+
+  // Change a profile with IRQs off. Read and discard the old latch before
+  // enabling MOT. A later warm-up tick drains any start-up transients.
+  template<class Bus> bool configure(Bus& b,bool optional) {
+    uint8_t stale;
+    const uint8_t thr=thresholdOf(index);
+    if (stage!=Stage::Drain && !writeChecked(b,Enable,0)) return false;
+    if (!writeChecked(b,Filter,uint8_t(saved[Filter]|filterOf(index)),false,optional)) return false;
+    if (skipped & bitFor(index)) return true;
+    if ((saved[Threshold]!=thr || (dirty & (1u<<Threshold))) &&
+        !writeChecked(b,Threshold,thr,false,optional)) return false;
+    if (skipped & bitFor(index)) return true;
+    return read(b,Step::Check,Status,stale) && writeChecked(b,Enable,Mot);
+  }
+
+  // Two passes allow a single continuous rocking motion, without requiring
+  // a separate start or return to the table for each threshold.
+  template<class Bus> void advance(Bus& b,uint32_t now,bool moving,uint8_t next) {
+    for (index=next;index<limit;++index) {
+      if (moving && !(quietMask & bitFor(index))) continue;
+      if (!configure(b,limit>1)) { finish(b,Result::Io); return; }
+      if (skipped & bitFor(index)) continue;
+      stage=moving ? Stage::TiltWarm : Stage::Warm;
+      entered=now;
+      return;
+    }
+    if (!moving) {
+      if (!quietMask) {
+        finish(b,skipped==((uint32_t(1)<<limit)-1) ? Result::Unsupported : Result::FalseAlarm);
+        return;
+      }
+      advance(b,now,true,0);
+      return;
+    }
+    if (!passed) {
+      motion=motionMask!=0;
+      signal=pinMask!=0;
+      finish(b,!tried ? Result::Unsupported : staleMask ? Result::FalseAlarm :
+               motion ? Result::NoPin : Result::NoMotion);
+      return;
+    }
+    // Prefer the least sensitive threshold that worked. Keep the original
+    // HPF order on ties. Re-arm this exact pair, not the last tested pair.
+    index=selected;
+    if (limit>1 && !configure(b,false)) { finish(b,Result::Io); return; }
+    motion=signal=true; tiltStatus=bestStatus;
+    seen=false; stage=Stage::Replace; entered=now;
   }
 
   template<class Bus> void tick(Bus& b,uint32_t now) {
     if (!active() || sleeping() || now-last<40) return;
     last=now;
     const uint32_t age=now-entered;
-    if (now-started>=40000 || age>=12000) {
+    if (now-started>=TrialTimeoutMs || age>=12000) {
       finish(b,stage==Stage::Tilt ? Result::NoTilt : Result::Unstable);
       return;
     }
@@ -203,34 +280,51 @@ struct Trial {
         if (!status(b,flags,Step::Check,0)) { finish(b,Result::Io); return; }
         if (high || b.high()) { finish(b,Result::IdleHigh); return; }
         readyReleased=true;
-        if (!writeChecked(b,Filter,uint8_t(saved[Filter]|4)) ||
-            (saved[Threshold]!=20 && !writeChecked(b,Threshold,20)) ||
-            !writeChecked(b,Enable,Mot)) { finish(b,Result::Io); return; }
-        stage=Stage::Warm; entered=now;
+        original=anchor=a;
+        advance(b,now,false,0);
         break;
       }
       case Stage::Warm:
-        if (age<500) break;
+        if (age<400) break;
         if (!status(b,flags)) { finish(b,Result::Io); return; }
-        original=anchor=a; stage=Stage::Quiet; entered=now;
+        noisy=false; stage=Stage::Quiet; entered=now;
+        break;
+      case Stage::TiltWarm:
+        if (age<320) break;
+        if (!status(b,flags)) { finish(b,Result::Io); return; }
+        anchor=a;
+        motion=signal=tilted=edgeSeen=noisy=false;
+        tiltStatus=0;
+        stage=Stage::Tilt; entered=now;
         break;
       case Stage::Quiet:
       case Stage::Countdown: {
         const bool high=b.high(); // sample GPIO before INT_STATUS clears the latch
         if (!status(b,flags)) { finish(b,Result::Io); return; }
-        if (high || (flags&Mot) || delta2(a)>0.06f*0.06f) {
+        if (delta2(a)>0.06f*0.06f || (stage==Stage::Countdown && (high || (flags&Mot)))) {
           finish(b,Result::FalseAlarm); return;
         }
-        if (age >= (stage==Stage::Quiet ? 2000u : 3500u)) {
-          stage=stage==Stage::Quiet ? Stage::Tilt : Stage::Sleep;
-          entered=now;
+        if (stage==Stage::Countdown) {
+          if (age>=3500) { stage=Stage::Sleep; entered=now; }
+          break;
+        }
+        noisy|=high || (flags&Mot);
+        if (noisy && limit==1) { finish(b,Result::FalseAlarm); return; }
+        if (age>=720) {
+          if (!noisy) quietMask|=bitFor(index);
+          if (limit==1) { stage=Stage::TiltWarm; entered=now; }
+          else advance(b,now,false,index+1);
         }
         break;
       }
       case Stage::Tilt: {
         // Reject a stale latch left over from handling the device before
         // the prompt. Allow the interrupt to precede a deliberate tilt.
-        if (!tilted && edgeSeen && now-edgeAt>500) { finish(b,Result::FalseAlarm); return; }
+        if (!tilted && edgeSeen && now-edgeAt>500) {
+          if (limit==1) { finish(b,Result::FalseAlarm); return; }
+          noisy=true;
+          staleMask|=bitFor(index);
+        }
         if (!tilted && delta2(a)>=0.15f*0.15f) { tilted=true; changed=now; }
         const bool pin=b.high();
         if (!status(b,flags)) { finish(b,Result::Io); return; }
@@ -239,9 +333,17 @@ struct Trial {
           if (!motion || pin) { tiltStatus=flags; signal=pin; }
           motion=true;
         } else if (!motion && pin) signal=true;
-        if (!tilted || now-changed<200) break;
-        if (!motion || !signal) { finish(b,!motion ? Result::NoMotion : Result::NoPin); return; }
-        seen=false; stage=Stage::Replace; entered=now;
+        if (pin) pinMask|=bitFor(index);
+        if (!tilted || now-changed<1000) break;
+        tried|=bitFor(index);
+        if (motion) motionMask|=bitFor(index);
+        if (!noisy && motion && signal) {
+          passed|=bitFor(index);
+          if (selected==NoProfile || thresholdOf(index)>thresholdOf(selected)) {
+            selected=index; bestStatus=tiltStatus;
+          }
+        }
+        advance(b,now,true,index+1);
         break;
       }
       case Stage::Replace:
@@ -265,8 +367,33 @@ struct Trial {
     else if (!sleepAt || nowUs<=sleepAt || nowUs-sleepAt>(SleepSeconds+2)*1000000ULL)
       why=Result::Unconfirmed;
     else if (nowUs-sleepAt<1500000) why=Result::Early;
-    else if (motion && signal && wakePin && (wakeStatus&Mot)) why=Result::Pass;
+    else if (selected==index && (passed&bitFor(index)) &&
+             motion && signal && wakePin && (wakeStatus&Mot)) why=Result::Pass;
     finish(b,why);
+  }
+};
+
+// Keep the candidate in Trial (RTC RAM). Commit one self-contained NVS
+// value only after a real motion wake and a fully verified restoration.
+// This is diagnostic history, never an instruction to arm on a hike.
+struct History {
+  uint8_t confirmed=NoProfile;
+  static constexpr uint32_t encode(uint8_t i) {
+    return 0x72010000u | (uint32_t(filterOf(i))<<8) | thresholdOf(i);
+  }
+  template<class Store> void load(Store& s) {
+    const uint32_t code=s.getUInt("mot72-v1",0);
+    confirmed=NoProfile;
+    for (uint8_t i=0;i<Profiles;++i) if (code==encode(i)) confirmed=i;
+  }
+  template<class Store> bool remember(Store& s,const Trial& t) {
+    if (t.stage!=Stage::Done || t.result!=Result::Pass || t.dirty ||
+        t.selected>=Profiles || !(t.passed & bitFor(t.selected))) return false;
+    if (t.selected==confirmed) return true;
+    const uint32_t code=encode(t.selected);
+    if (s.putUInt("mot72-v1",code)!=sizeof(code) || s.getUInt("mot72-v1",0)!=code) return false;
+    confirmed=t.selected;
+    return true;
   }
 };
 } // namespace motionprobe

@@ -1970,6 +1970,11 @@ void logMotionFailure(const motionprobe::Detail& f) {
 }
 void logMotionTest() {
   const auto& t=sensors::trial();
+  LOGI(M_PWR,"MOT72 quiet=%05X skip=%05X tried=%05X pass=%05X",
+       unsigned(t.quietMask),unsigned(t.skipped),unsigned(t.tried),unsigned(t.passed));
+  LOGI(M_PWR,"MOT72 flags=%05X pins=%05X picked=%u saved=%u",
+       unsigned(t.motionMask),unsigned(t.pinMask),unsigned(t.selected),
+       unsigned(sensors::motionHistory().confirmed));
   if (t.have20)
     LOGI(M_PWR,"MOT72 init20=0x%02X drdy n=%u flag=%u pin=%u both=%u off=%u",
          unsigned(t.initial20),unsigned(t.readySamples),unsigned(t.readyFlags),
@@ -1995,7 +2000,7 @@ void serviceMotionTest(uint32_t now) {
   if (why==Result::None && now-t.started>600 && !radio::settledForSleep(millis())) why=Result::Phone;
   if (why!=Result::None) sensors::trialStop(why);
   else if (now-t.started>=400 && radio::settledForSleep(millis()) && !ui::anyHeld()) sensors::trialStep();
-  else if (now-t.started>=40000) sensors::trialStop(Result::Cancel);
+  else if (now-t.started>=TrialTimeoutMs) sensors::trialStop(Result::Cancel);
   if (t.sleeping()) {
     goToSleep(SleepSeconds);
     // Deep sleep returns via setup. Any direct return is a failed setup.
@@ -2454,6 +2459,11 @@ void setup() {
     sensors::trialWake(wake==ESP_SLEEP_WAKEUP_EXT0 ? Wake::External :
                        wake==ESP_SLEEP_WAKEUP_TIMER ? Wake::Timer : Wake::Other,wakeUs);
   }
+  auto& motionHistory=sensors::motionHistory();
+  motionHistory.load(g_prefs);
+  if (probeWake && sensors::trial().result==motionprobe::Result::Pass &&
+      !motionHistory.remember(g_prefs,sensors::trial()))
+    LOGW(M_PWR,"MOT72 profile save failed");
   bool rtcOk = clockx::begin(cold);
   N.now = clockx::now();
   if (cold) {

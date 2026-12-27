@@ -18,7 +18,7 @@ struct Device {
   bool pin=false, axesOk=true, ack=true, idOk=true;
   unsigned ids=0, writes=0, statusReads=0;
   int wrongIdAt=-1, nackAt=-1, ignoredAt=-1, unreadable=-1;
-  uint8_t order[24]={};
+  uint8_t order[512]={};
   Device() {
     regs[0x75]=0x72;
     regs[0x1f]=7;
@@ -53,7 +53,7 @@ struct Fixture {
   Device bus;
   Trial t{};
   uint32_t now;
-  explicit Fixture(uint32_t start=0) : now(start) { t.begin(now,16384); }
+  explicit Fixture(uint32_t start=0) : now(start) { t.begin(now,16384,1); }
   void advance() { now+=40; t.tick(bus,now); }
   void until(Stage stage) {
     for (int i=0;i<1100 && t.stage!=stage && t.active() && !t.sleeping();++i) advance();
@@ -72,12 +72,12 @@ struct Fixture {
     until(Stage::Sleep);
     t.sleepAt=12000000;
   }
-  void restored(Result expected,uint8_t original20=11) {
+  void restored(Result expected,uint8_t original20=11,uint8_t range=0) {
     TEST_ASSERT_EQUAL(Stage::Done,t.stage);
     TEST_ASSERT_EQUAL(expected,t.result);
     TEST_ASSERT_FALSE(t.active());
     TEST_ASSERT_EQUAL_UINT8(0,t.dirty);
-    TEST_ASSERT_EQUAL_UINT8(0,bus.regs[0x1c]);
+    TEST_ASSERT_EQUAL_UINT8(range,bus.regs[0x1c]);
     TEST_ASSERT_EQUAL_UINT8(7,bus.regs[0x1f]);
     TEST_ASSERT_EQUAL_UINT8(original20,bus.regs[0x20]);
     for (unsigned i=0;i<bus.writes;++i) TEST_ASSERT_NOT_EQUAL(0x20,bus.order[i]);
@@ -540,7 +540,7 @@ void explicit_menu_hold_required_for_motion_test() {
 }
 
 void cancel_during_any_armed_stage_restores_configuration() {
-  for (Stage phase : {Stage::Ready,Stage::Drain,Stage::Warm,Stage::Quiet,Stage::Tilt,Stage::Replace,Stage::Countdown,Stage::Sleep}) {
+  for (Stage phase : {Stage::Ready,Stage::Drain,Stage::Warm,Stage::Quiet,Stage::TiltWarm,Stage::Tilt,Stage::Replace,Stage::Countdown,Stage::Sleep}) {
     Fixture f;
     if (phase==Stage::Replace || phase==Stage::Countdown || phase==Stage::Sleep) f.tilt();
     if (phase==Stage::Countdown || phase==Stage::Sleep) {
@@ -551,6 +551,278 @@ void cancel_during_any_armed_stage_restores_configuration() {
     f.t.finish(f.bus,Result::Cancel);
     f.restored(Result::Cancel);
   }
+}
+
+constexpr uint32_t bit(unsigned i) { return 1u<<i; }
+constexpr uint32_t AllProfilesMask=bit(20)-1;
+
+// Drive a full user-initiated sweep. The model changes direction once per
+// setting: holding the previous orientation must not count as a new tilt.
+struct Sweep : Fixture {
+  uint32_t quietSeen=0,tiltSeen=0,flags=0,pins=0,noise=0;
+  uint8_t range;
+  int16_t gravity;
+  bool stale=false;
+  explicit Sweep(uint8_t fs=0,uint32_t start=0) :
+      Fixture(start),range(fs<<3),gravity(16384>>fs) {
+    bus.regs[0x1c]=range;
+    bus.regs[0x20]=0;  // actual initial byte on the owner's board
+    bus.xyz={0,0,gravity};
+    t.begin(now,gravity);
+  }
+  void checkProfile(unsigned i) {
+    const uint8_t thresholds[]={20,10,5,1};
+    TEST_ASSERT_TRUE(i<20);
+    TEST_ASSERT_EQUAL_UINT8(thresholds[i%4],bus.regs[0x1f]);
+    TEST_ASSERT_EQUAL_UINT8(range|(4-i/4),bus.regs[0x1c]);
+    TEST_ASSERT_EQUAL_UINT8(0x20,bus.regs[0x37]);
+    TEST_ASSERT_EQUAL_UINT8(Mot,bus.regs[0x38]);
+  }
+  void step() {
+    if (t.stage==Stage::Ready) {
+      bus.regs[Status]=DataReady;
+      bus.pin=true;
+    } else if (t.stage==Stage::Quiet || t.stage==Stage::Tilt) {
+      checkProfile(t.index);
+      const auto mask=bit(t.index);
+      if (t.stage==Stage::Quiet) {
+        quietSeen|=mask;
+        if (noise&mask) bus.event();
+      } else if (!(tiltSeen&mask)) {
+        tiltSeen|=mask;
+        bus.xyz=bus.xyz.x ? mpu::Axes{0,0,gravity} : mpu::Axes{gravity,0,0};
+        if ((flags|pins)&mask) bus.event(flags&mask,pins&mask);
+      }
+    } else if (t.stage==Stage::TiltWarm && stale) {
+      bus.event();  // stale latch while changing the detector settings
+    } else if (t.stage==Stage::Replace) {
+      bus.xyz={0,0,gravity};
+    }
+    advance();
+  }
+  void run(Stage target) {
+    for (int n=0;n<6000 && t.active() && !t.sleeping() && t.stage!=target;++n) step();
+    TEST_ASSERT_EQUAL(target,t.stage);
+  }
+  void wake(Wake cause=Wake::External,bool flag=true,bool pin=true) {
+    TEST_ASSERT_TRUE(t.sleeping());
+    checkProfile(t.selected);
+    Trial retained=t;
+    retained.sleepAt=1000000;
+    bus.event(flag,pin);
+    retained.wake(bus,cause,retained.sleepAt+(cause==Wake::Timer ? SleepSeconds : 3)*1000000ULL);
+    t=retained;
+  }
+  void done(Result result) { restored(result,0,range); }
+};
+
+void sweep_replays_owner_no_flag_case_on_all_settings() {
+  Sweep s;
+  s.run(Stage::Done);
+  s.done(Result::NoMotion);
+  TEST_ASSERT_TRUE(s.t.readyConfirmed());
+  TEST_ASSERT_EQUAL_UINT8(0,s.t.initial20);
+  TEST_ASSERT_EQUAL_HEX32(AllProfilesMask,s.quietSeen);
+  TEST_ASSERT_EQUAL_HEX32(AllProfilesMask,s.t.quietMask);
+  TEST_ASSERT_EQUAL_HEX32(AllProfilesMask,s.tiltSeen);
+  TEST_ASSERT_EQUAL_HEX32(0,s.t.passed);
+  TEST_ASSERT_EQUAL_UINT8(NoProfile,s.t.selected);
+}
+
+void sweep_finishes_after_early_hit_then_rearms_the_best_quiet_profile() {
+  Sweep s(0,0xfffff000u);
+  s.flags=s.pins=bit(1)|bit(8)|bit(12)|bit(19);
+  s.run(Stage::Sleep);
+  TEST_ASSERT_EQUAL_HEX32(AllProfilesMask,s.tiltSeen);
+  TEST_ASSERT_EQUAL_HEX32(s.flags,s.t.passed);
+  TEST_ASSERT_EQUAL_UINT8(8,s.t.selected); // 20 beats 10 and ties prefer the earlier filter
+  s.wake();
+  s.done(Result::Pass);
+  TEST_ASSERT_EQUAL_UINT8(8,s.t.selected);
+  TEST_ASSERT_EQUAL_HEX32(s.flags,s.t.passed);
+}
+
+void sweep_allows_each_profile_to_win_without_changing_accel_range() {
+  TEST_ASSERT_EQUAL_UINT8(20,Profiles);
+  for (unsigned i=0;i<Profiles;++i) {
+    Sweep s(i%4);
+    s.flags=s.pins=bit(i);
+    s.run(Stage::Sleep);
+    TEST_ASSERT_EQUAL_UINT8(i,s.t.selected);
+    TEST_ASSERT_EQUAL_HEX32(bit(i),s.t.passed);
+    s.wake();
+    s.done(Result::Pass);
+  }
+}
+
+void sweep_excludes_noisy_profiles_and_continues() {
+  Sweep s;
+  s.noise=bit(0)|bit(5)|bit(19);
+  s.flags=s.pins=s.noise|bit(7);
+  s.run(Stage::Sleep);
+  TEST_ASSERT_EQUAL_HEX32(AllProfilesMask&~s.noise,s.t.quietMask);
+  TEST_ASSERT_EQUAL_HEX32(s.t.quietMask,s.tiltSeen);
+  TEST_ASSERT_EQUAL_HEX32(bit(7),s.t.passed);
+  TEST_ASSERT_EQUAL_UINT8(7,s.t.selected);
+  s.wake();
+  s.done(Result::Pass);
+}
+
+void sweep_rejects_moving_during_the_quiet_scan() {
+  Sweep s;
+  s.run(Stage::Quiet);
+  s.bus.xyz=Side;
+  s.step();
+  s.done(Result::FalseAlarm);
+  TEST_ASSERT_EQUAL_HEX32(0,s.tiltSeen);
+}
+
+void sweep_cannot_combine_separate_profiles_or_a_stale_event() {
+  Sweep s;
+  s.flags=bit(0)|bit(19);
+  s.pins=bit(1)|bit(18);
+  s.stale=true;
+  s.run(Stage::Done);
+  s.done(Result::NoPin);
+  TEST_ASSERT_EQUAL_HEX32(AllProfilesMask,s.tiltSeen);
+  TEST_ASSERT_EQUAL_HEX32(0,s.t.passed);
+  TEST_ASSERT_EQUAL_UINT8(NoProfile,s.t.selected);
+}
+
+void sweep_needs_a_fresh_tilt_after_each_profile_change() {
+  Sweep s;
+  s.run(Stage::Tilt);
+  s.step();
+  s.run(Stage::TiltWarm);
+  s.run(Stage::Tilt);
+  s.until(Stage::Done);   // remain held on the same side
+  s.done(Result::NoTilt);
+  TEST_ASSERT_EQUAL_HEX32(0,s.t.passed);
+}
+
+void sweep_accepts_a_delayed_interrupt_for_the_current_motion() {
+  Sweep s;
+  s.run(Stage::Tilt);
+  s.step();
+  for (int i=0;i<18;++i) s.step(); // 720 ms after the first tilt
+  TEST_ASSERT_EQUAL(Stage::Tilt,s.t.stage);
+  TEST_ASSERT_EQUAL_UINT8(0,s.t.index);
+  s.bus.event();
+  s.run(Stage::Sleep);
+  TEST_ASSERT_EQUAL_HEX32(bit(0),s.t.passed);
+  s.wake();
+  s.done(Result::Pass);
+}
+
+void sweep_skips_unconfirmed_settings_but_stops_on_bus_failure() {
+  for (int at : {4,5}) {
+    Sweep s;
+    s.bus.ignoredAt=at;
+    s.flags=s.pins=bit(0)|bit(19);
+    s.run(Stage::Sleep);
+    TEST_ASSERT_TRUE(s.t.skipped&bit(0));
+    TEST_ASSERT_FALSE(s.tiltSeen&bit(0));
+    TEST_ASSERT_EQUAL_UINT8(19,s.t.selected);
+    s.wake();
+    s.done(Result::Pass);
+    Sweep failed;
+    failed.bus.nackAt=at;
+    failed.run(Stage::Done);
+    failed.done(Result::Io);
+    TEST_ASSERT_EQUAL(Fault::Write,failed.t.failure.fault);
+    TEST_ASSERT_EQUAL_UINT8(NoProfile,failed.t.selected);
+  }
+}
+
+void sweep_rejects_timer_button_or_unconfirmed_ext0_after_a_good_tilt() {
+  for (auto cause : {Wake::Timer,Wake::Other,Wake::External}) {
+    Sweep s;
+    s.flags=s.pins=bit(6);
+    s.run(Stage::Sleep);
+    s.wake(cause,cause!=Wake::External);
+    s.done(cause==Wake::Timer ? Result::Timer :
+           cause==Wake::Other ? Result::Cancel : Result::Unconfirmed);
+  }
+}
+
+void sweep_cancel_and_fault_after_a_hit_restore_the_original_registers() {
+  for (bool cancel : {true,false}) {
+    Sweep s;
+    s.flags=s.pins=bit(0);
+    s.run(Stage::Tilt);
+    s.step();
+    s.run(Stage::TiltWarm);
+    TEST_ASSERT_EQUAL_HEX32(bit(0),s.t.passed);
+    if (cancel) s.t.finish(s.bus,Result::Cancel);
+    else { s.bus.unreadable=Status; s.run(Stage::Done); }
+    s.done(cancel ? Result::Cancel : Result::Io);
+  }
+}
+
+struct SavedProfile {
+  uint32_t value=0;
+  unsigned writes=0;
+  bool fail=false,ignore=false;
+  uint32_t getUInt(const char*,uint32_t) const { return value; }
+  unsigned putUInt(const char*,uint32_t code) {
+    ++writes;
+    if (fail) return 0;
+    if (!ignore) value=code;
+    return sizeof(code);
+  }
+};
+
+void history_persists_the_verified_pair_once_and_survives_failed_attempts() {
+  SavedProfile store;
+  History history;
+  for (auto cause : {Wake::External,Wake::Timer}) {
+    Sweep s;
+    s.flags=s.pins=cause==Wake::External ? bit(9) : bit(1);
+    s.run(Stage::Sleep);
+    TEST_ASSERT_FALSE(history.remember(store,s.t));
+    s.wake(cause);
+    s.done(cause==Wake::External ? Result::Pass : Result::Timer);
+    TEST_ASSERT_EQUAL(cause==Wake::External,history.remember(store,s.t));
+    History reboot;
+    reboot.load(store);
+    TEST_ASSERT_EQUAL_UINT8(9,reboot.confirmed);
+    TEST_ASSERT_EQUAL_HEX32(0x7201020a,store.value); // filter 2, threshold 10
+    TEST_ASSERT_EQUAL(cause==Wake::External,reboot.remember(store,s.t));
+    TEST_ASSERT_EQUAL_UINT(1,store.writes);
+  }
+}
+
+void history_rejects_unknown_values_and_requires_verified_storage() {
+  SavedProfile store;
+  History history;
+  for (uint32_t invalid : {0u,0xffffffffu,0x72010514u,0x72010013u,0x72020001u}) {
+    store.value=invalid;
+    history.load(store);
+    TEST_ASSERT_EQUAL_UINT8(NoProfile,history.confirmed);
+  }
+  Sweep s;
+  s.flags=s.pins=bit(19);
+  s.run(Stage::Sleep);
+  s.wake();
+  s.done(Result::Pass);
+  Trial invalid=s.t;
+  invalid.dirty=1;
+  TEST_ASSERT_FALSE(history.remember(store,invalid));
+  invalid=s.t;
+  invalid.selected=NoProfile;
+  TEST_ASSERT_FALSE(history.remember(store,invalid));
+  invalid.selected=2;  // not among the successful settings
+  TEST_ASSERT_FALSE(history.remember(store,invalid));
+  TEST_ASSERT_EQUAL_UINT(0,store.writes);
+  store.fail=true;
+  TEST_ASSERT_FALSE(history.remember(store,s.t));
+  store.fail=false;
+  store.ignore=true;
+  TEST_ASSERT_FALSE(history.remember(store,s.t));
+  TEST_ASSERT_EQUAL_UINT8(NoProfile,history.confirmed);
+  store.ignore=false;
+  TEST_ASSERT_TRUE(history.remember(store,s.t));
+  TEST_ASSERT_EQUAL_UINT8(19,history.confirmed);
 }
 } // namespace
 
@@ -584,5 +856,18 @@ int main() {
   RUN_TEST(explicit_menu_hold_required_for_motion_test);
   RUN_TEST(holding_on_side_does_not_send_device_to_sleep);
   RUN_TEST(cancel_during_any_armed_stage_restores_configuration);
+  RUN_TEST(sweep_replays_owner_no_flag_case_on_all_settings);
+  RUN_TEST(sweep_finishes_after_early_hit_then_rearms_the_best_quiet_profile);
+  RUN_TEST(sweep_allows_each_profile_to_win_without_changing_accel_range);
+  RUN_TEST(sweep_excludes_noisy_profiles_and_continues);
+  RUN_TEST(sweep_rejects_moving_during_the_quiet_scan);
+  RUN_TEST(sweep_cannot_combine_separate_profiles_or_a_stale_event);
+  RUN_TEST(sweep_needs_a_fresh_tilt_after_each_profile_change);
+  RUN_TEST(sweep_accepts_a_delayed_interrupt_for_the_current_motion);
+  RUN_TEST(sweep_skips_unconfirmed_settings_but_stops_on_bus_failure);
+  RUN_TEST(sweep_rejects_timer_button_or_unconfirmed_ext0_after_a_good_tilt);
+  RUN_TEST(sweep_cancel_and_fault_after_a_hit_restore_the_original_registers);
+  RUN_TEST(history_persists_the_verified_pair_once_and_survives_failed_attempts);
+  RUN_TEST(history_rejects_unknown_values_and_requires_verified_storage);
   return UNITY_END();
 }

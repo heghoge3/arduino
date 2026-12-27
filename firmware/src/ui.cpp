@@ -338,7 +338,7 @@ void draw(bool periodic) {
   if (g_splashVisible) {
     panel::splash(oled,g_pendingSplash);
     g_pendingSplash[0]=0;
-  } else if (g_menu.page==Page::Motion) motionlcd::draw(oled,sensors::trial());
+  } else if (g_menu.page==Page::Motion) motionlcd::draw(oled,sensors::trial(),sensors::motionHistory());
   else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
   else if (g_menu.page==Page::Settings) {
     optionslcd::draw(oled,g_menu.selected,editor,S);

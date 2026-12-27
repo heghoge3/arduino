@@ -186,6 +186,10 @@ mpu::Identity probeMpuIdentity() {
 const mpu::Accel72& accel72() { return g_accel72; }
 
 const motionprobe::Trial& trial() { return probe; }
+motionprobe::History& motionHistory() {
+  static motionprobe::History history;
+  return history;
+}
 void trialStart() {
   if (probe.dirty) return; // Require a power cycle after an unverified restore.
   rtc_gpio_deinit(gpio_num_t(PIN_MPU_INT));

@@ -91,6 +91,7 @@ void displayTransfer(bool ok, bool software);
 bool softDisplay();
 // Manual, one-shot INT experiment. Never enables automatic motion wake.
 const motionprobe::Trial& trial();
+motionprobe::History& motionHistory();
 void trialStart();
 void trialStop(motionprobe::Result why);
 void trialStep();
