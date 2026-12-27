@@ -1,5 +1,11 @@
 # Актуальное состояние проекта
 
+### Android 0.10.73 (96) · автоматический сон на стоянке
+
+[Подписанный APK](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.73/polymer-0.10.73.apk)
+устанавливается поверх 0.10.72 и содержит [прошивку 0.1.60](ble-ota-v2.md#android-01073).
+Счётчики медленного опроса доступны в журнале по строке CAMP polls.
+
 ### Android 0.10.72 (95) · проверка пробуждения от движения
 
 [Подписанный APK](https://raw.githubusercontent.com/heghoge3/arduino/refs/heads/artifacts/android-v0.10.72/polymer-0.10.72.apk)
