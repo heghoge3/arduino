@@ -8,6 +8,8 @@ import kotlin.math.asin
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.floor
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tan
 
@@ -124,17 +126,29 @@ object SunCalc {
         return acos(cosHa)
     }
 
-    /** Азимут не нужен сейчас, но удобно для отладки: высота Солнца в момент времени, градусы. */
-    fun altitudeAt(timeUtc: ZonedDateTime, lat: Double, lon: Double): Double {
-        val date = timeUtc.toLocalDate()
-        val minutes = timeUtc.hour * 60 + timeUtc.minute + timeUtc.second / 60.0
-        val jd = julianDay(date) + minutes / 1440.0
-        val t = (jd - 2451545.0) / 36525.0
-        val decl = Math.toRadians(sunDeclination(t))
-        val trueSolarTime = minutes + equationOfTime(t) + 4.0 * lon
-        val ha = Math.toRadians(trueSolarTime / 4.0 - 180.0)
-        val latR = Math.toRadians(lat)
-        val cosZen = sin(latR) * sin(decl) + cos(latR) * cos(decl) * cos(ha)
-        return 90.0 - Math.toDegrees(atan2(kotlin.math.sqrt(1 - cosZen * cosZen), cosZen))
+    internal data class SolarPosition(val elevation: Double, val azimuth: Int?) {
+        // Very short shadows and shadows close to the horizon are unreliable to align.
+        val shadow: Int? get() = azimuth?.takeIf { elevation in 5.0..80.0 }?.let { (it + 180) % 360 }
     }
+
+    /** Geometric elevation and azimuth, clockwise from geographic north. */
+    internal fun positionAt(time: ZonedDateTime, lat: Double, lon: Double): SolarPosition? {
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return null
+        val utc = time.withZoneSameInstant(ZoneOffset.UTC)
+        val minutes = utc.toLocalTime().toSecondOfDay() / 60.0
+        val t = (julianDay(utc.toLocalDate()) + minutes / 1440.0 - 2451545.0) / 36525.0
+        val decl = Math.toRadians(sunDeclination(t))
+        val ha = Math.toRadians((minutes + equationOfTime(t)) / 4.0 + lon - 180.0)
+        val latR = Math.toRadians(lat)
+        val east = -cos(decl) * sin(ha)
+        val north = cos(latR) * sin(decl) - sin(latR) * cos(decl) * cos(ha)
+        val up = sin(latR) * sin(decl) + cos(latR) * cos(decl) * cos(ha)
+        val horizontal = hypot(east, north)
+        val azimuth = if (lat == 90.0 || lat == -90.0 || horizontal < 1e-9) null else
+            (Math.toDegrees(atan2(east, north)).roundToInt() + 360) % 360
+        return SolarPosition(Math.toDegrees(atan2(up, horizontal)), azimuth)
+    }
+
+    fun altitudeAt(timeUtc: ZonedDateTime, lat: Double, lon: Double): Double =
+        positionAt(timeUtc, lat, lon)?.elevation ?: Double.NaN
 }
