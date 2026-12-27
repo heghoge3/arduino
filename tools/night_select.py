@@ -1,0 +1,167 @@
+#!/usr/bin/env python3
+"""Check Android night changes in a temporary Git index and print a reversible recipe."""
+import argparse
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+BASE = "56593dd3f1497d1ae5c730fdc7da1d7d015a27b4"
+# Each dependency is a prerequisite of the named change.
+NEEDS = {
+    "A02": {"A01"},
+    "A03": {"A02", "G01"},
+    "G03": {"G01"},
+    "G04": {"G03"},
+    "G05": {"G01", "G02", "G03", "G04"},
+    "G06": {"G02", "M01"},
+    "G07": {"G04", "G06", "M01"},
+    "G08": {"G01", "G03"},
+    "G09": {"G07"},
+    "G11": {"G05", "G08"},
+    "M02": {"M01"},
+    "M02a": {"M02"},
+    "M03": {"M01"},
+    "M04": {"M03"},
+    "M06": {"M03", "G05"},
+    "M07": {"M01"},
+    "M08": {"M03", "M07", "G07"},
+    "M09": {"M04", "G05"},
+    "M10": {"M09"},
+    "H02": {"H01"},
+    "H06": {"H02"},
+}
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def git(*args, env=None, data=None):
+    cmd = ["git", "-C", str(ROOT), *args]
+    return subprocess.run(cmd, check=True, input=data, capture_output=True, env=env).stdout
+
+
+def word(*args, **kwargs):
+    return git(*args, **kwargs).decode().strip()
+
+
+def history(head):
+    git("merge-base", "--is-ancestor", BASE, head)
+    changes = {}
+    lines = word("log", "--reverse", "--format=%H %s", BASE + ".." + head).splitlines()
+    for line in lines:
+        sha, tag, title = line.split(" ", 2)
+        if tag in changes or len(git("rev-list", "--parents", "-1", sha).split()) != 2:
+            raise ValueError(f"В истории есть слияние или повторный код блока {tag}. Проверьте ветку.")
+        changes[tag] = sha, title
+    return changes
+
+
+def expand(tags, adding):
+    tags = set(tags)
+    while True:
+        before = tags.copy()
+        for block, needs in NEEDS.items():
+            if adding and block in tags:
+                tags.update(needs)
+            if not adding and needs & tags:
+                tags.add(block)
+        if before == tags:
+            return tags
+
+
+def simulate(first, commits, undo, all_files=False):
+    with tempfile.TemporaryDirectory() as folder:
+        env = dict(os.environ, GIT_INDEX_FILE=str(Path(folder) / "index"))
+        git("read-tree", first, env=env)
+        for tag, sha in commits:
+            patch = git("diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", sha + "^", sha, "--", *([] if all_files else ["android"]))
+            if not patch:
+                continue
+            try:
+                git("apply", "--cached", "--3way", *(["-R"] if undo else []), env=env, data=patch)
+            except subprocess.CalledProcessError as error:
+                raise ValueError(f"Конфликт в блоке {tag}. Проверьте зависимости.\n" +
+                                 error.stderr.decode(errors="replace")) from error
+        return word("write-tree", env=env)
+
+
+def check_each(head, changes):
+    """Exercise all individual add and drop plans without modifying the checkout."""
+    tags = set(changes)
+    for tag in tags:
+        missing = NEEDS.get(tag, set()) - tags
+        if missing:
+            raise ValueError(f"{tag} требует отсутствующие блоки {sorted(missing)}")
+    for tag in changes:
+        for adding in (True, False):
+            selected = expand({tag}, adding) & tags
+            keep = selected if adding else tags - selected
+            forward = [(code, sha) for code, (sha, _) in changes.items() if code in keep]
+            reverse = [(code, sha) for code, (sha, _) in reversed(list(changes.items())) if code not in keep]
+            a = simulate(BASE, forward, False)
+            b = simulate(head, reverse, True)
+            if word("rev-parse", a + ":android") != word("rev-parse", b + ":android"):
+                raise ValueError(f"Дерево Android для {tag} разное при прямом и обратном применении")
+    print("Сверены прямой и обратный пути", len(changes) * 2, "вариантов")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Проверка отката в отдельном индексе без изменения веток и файлов")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--list", action="store_true", help="показать коды блоков")
+    mode.add_argument("--check-each", action="store_true", help="сверить добавление и откат каждого блока")
+    mode.add_argument("--all", action="store_true", help="сверить полный откат с исходным деревом")
+    mode.add_argument("--drop", nargs="+", help="убрать блоки вместе с зависимыми изменениями")
+    mode.add_argument("--only", nargs="+", help="добавить только выбранные блоки и их зависимости")
+    parser.add_argument("--patch", action="store_true", help="напечатать только патч для git apply")
+    args = parser.parse_args()
+    if args.patch and (args.list or args.check_each):
+        parser.error("--patch требует --only, --drop или --all")
+    head = word("rev-parse", "HEAD")
+    changes = history(head)
+    if not args.all:
+        changes = {tag: value for tag, value in changes.items()
+                   if git("diff", "--name-only", value[0] + "^", value[0], "--", "android")}
+    if args.check_each:
+        check_each(head, changes)
+        return
+    if args.list:
+        for tag, (sha, title) in changes.items():
+            print(f"{tag:6} {sha[:9]} {title}")
+        return
+    selected = set(args.drop or args.only or changes)
+    if selected - changes.keys():
+        parser.error("Неизвестные коды " + ", ".join(sorted(selected - changes.keys())))
+    adding = bool(args.only)
+    affected = expand(selected, adding)
+    steps = [(tag, sha) for tag, (sha, _) in changes.items() if tag in affected]
+    if not adding:
+        steps.reverse()
+    if not steps:
+        parser.error("Нет изменений для проверки")
+    first = BASE if adding else head
+    tree = simulate(first, steps, not adding, args.all)
+    if args.all and tree != word("rev-parse", BASE + "^{tree}"):
+        raise ValueError("Исходное дерево не совпало")
+    if args.patch:
+        import sys
+        sys.stdout.buffer.write(git("diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", first, tree))
+        return
+    print("Проверены патчи", " ".join(tag for tag, _ in steps))
+    print("Дерево после применения", tree)
+    print("Сборку и тесты выбранной комбинации нужно проверять отдельно.")
+    print("Команды для отдельной пробной ветки")
+    if not args.all:
+        print("git worktree add -b review/polimer-choice ../polimer-choice " + first)
+        selection = ("--only " if adding else "--drop ") + " ".join(sorted(selected))
+        print("python3 tools/night_select.py " + selection + " --patch | git -C ../polimer-choice apply --index -")
+        print("git -C ../polimer-choice diff --cached --stat")
+    else:
+        print("Вместо последовательной отмены можно сразу открыть исходную версию")
+        print("git worktree add --detach ../polimer-before " + BASE)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, subprocess.CalledProcessError) as error:
+        raise SystemExit(str(error))
