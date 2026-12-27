@@ -1403,11 +1403,36 @@ void openButtonReconnectWindow() {
   radio::openWindow(makeBeacon(), false);
 }
 
+motionprobe::Result probeAllowed() {
+  using motionprobe::Result;
+  if ((H.phase!=hike::IDLE && H.phase!=hike::ENDED) || P.recording) return Result::Hike;
+  if (radio::connected() || radio::pairingOpen()) return Result::Phone;
+  const auto c=otaConditions();
+  if (!c.idle || !c.on || ota::exclusive() || keyTest || compassusb::active() ||
+      !POWER_SLIDER || POWER_SLIDER_BENCH || !powergate::available() || !powergate::sliderWakeMask() ||
+      P.campN || sdFault()) return Result::Busy;
+  if (HWCDC::isPlugged() || !c.powerKnown || c.percent<=20 || c.voltage<3.5f) return Result::Power;
+  if (!sensors::presence().mpu || !sensors::accel72().ready()) return Result::Sensor;
+  return Result::None;
+}
+
 void handleButton(ui::Button e) {
   if(powergate::sliderProfile() && (!powergate::switchOn() || g_sliderOff.busy()))return;
   e=ui::menuButton(e);
   if (e != ui::Button::NONE) LOGD(M_UI, "кнопка %u", (unsigned)e);
   switch (e) {
+    case ui::Button::MOTION_TEST: {
+      auto why=probeAllowed();
+      if (sensors::trial().dirty) break;
+      if (why==motionprobe::Result::None && !radio::pauseAdvertising()) why=motionprobe::Result::Phone;
+      if (why!=motionprobe::Result::None) sensors::trialStop(why);
+      else {
+        ui::stopSound();
+        sensors::trialStart();
+      }
+      ui::showMotionTest();
+      break;
+    }
     case ui::Button::POWER_FINISH:
     case ui::Button::POWER_OPEN: {
       if(!powergate::available() || powergate::sliderProfile())break;
@@ -1830,6 +1855,9 @@ bool napAtCamp() {
 
 // forceS > 0 — уснуть ровно на столько (консольная команда sleep, проверка сна на голой плате)
 void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
+  const bool probe=sensors::trial().sleeping();
+  if (probe && (parkRadio || !inputsReleased() || forceS!=motionprobe::SleepSeconds ||
+      !radio::settledForSleep(millis()) || probeAllowed()!=motionprobe::Result::None)) return;
   if(powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask()))return;
   if(!powergate::retainForSleep()){
     LOGE(M_PWR,"HOLD не удержан: сон отменён");return;
@@ -1877,7 +1905,23 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if (parkRadio)
     g_parkSampleUs=esp_rtc_get_time_us()-uint64_t(millis()-g_lastAccelMs)*1000;
   const bool quietBeforeSleep = !measurementsPaused() && altitudeMpuQuiet(millis());
-  const bool motionArmed = !parkRadio && !measurementsPaused() && sensors::prepareSleep();
+  // Never run normal prepareSleep during a diagnostic: it powers down 0x72.
+  const bool motionArmed = !probe && !parkRadio && !measurementsPaused() && sensors::prepareSleep();
+  if (probe) {
+    const auto pin=gpio_num_t(PIN_MPU_INT);
+    if (rtc_gpio_init(pin)!=ESP_OK || rtc_gpio_set_direction(pin,RTC_GPIO_MODE_INPUT_ONLY)!=ESP_OK ||
+        rtc_gpio_pullup_dis(pin)!=ESP_OK || rtc_gpio_pulldown_en(pin)!=ESP_OK ||
+        esp_sleep_enable_ext0_wakeup(pin,1)!=ESP_OK || rtc_gpio_get_level(pin)!=0 ||
+        !sensors::trialPrepareSleep(esp_rtc_get_time_us()) || rtc_gpio_get_level(pin)!=0 ||
+        !inputsReleased() || !radio::settledForSleep(millis())) {
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT0);
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
+      esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+      rtc_gpio_deinit(pin);
+      pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
+      return;
+    }
+  }
   P.altitudeQuietSleep = false;
   gps::power(false);
   radio::shutdown();
@@ -1910,6 +1954,44 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
 }
 
 // ---------------------------------------------------------------------------
+// Exclusive idle-only trial. Keep debounced cancellation and hardware OFF
+// working, but do not interleave unrelated I2C probes, BLE jobs or commands.
+void logMotionTest() {
+  const auto& t=sensors::trial();
+  LOGI(M_PWR,"MOT72 result=%u tilt=0x%02x gpio=%u wake=0x%02x pin=%u dirty=%u",
+       unsigned(t.result),unsigned(t.tiltStatus),unsigned(t.signal),unsigned(t.wakeStatus),
+       unsigned(t.wakePin),unsigned(t.dirty));
+}
+void serviceMotionTest(uint32_t now) {
+  using namespace motionprobe;
+  const auto& t=sensors::trial();
+  const Stage before=t.stage;
+  ui::poll(true);
+  radio::poll();
+  if (now-g_lastEnvMs>=1000) {
+    g_lastEnvMs=now;
+    N.pwr=sensors::readPower(P.batteryLevel);
+  }
+  Result why=probeAllowed();
+  if ((ui::buttonMask()&1) || !ui::motionTestVisible()) why=Result::Cancel;
+  if (why==Result::None && now-t.started>600 && !radio::settledForSleep(millis())) why=Result::Phone;
+  if (why!=Result::None) sensors::trialStop(why);
+  else if (now-t.started>=400 && radio::settledForSleep(millis()) && !ui::anyHeld()) sensors::trialStep();
+  else if (now-t.started>=40000) sensors::trialStop(Result::Cancel);
+  if (t.sleeping()) {
+    goToSleep(SleepSeconds);
+    // Deep sleep returns via setup. Any direct return is a failed setup.
+    sensors::trialStop(Result::Setup);
+  }
+  if (!t.active()) {
+    logMotionTest();
+    ui::showMotionTest();
+    g_lastSecondMs=millis()-1000;
+    if (powergate::switchOn()) openButtonReconnectWindow();
+  } else if (before!=t.stage) ui::draw();
+  delay(3);
+}
+
 // Консоль отладки (USB): help
 // ---------------------------------------------------------------------------
 
@@ -2332,9 +2414,11 @@ void setup() {
   P.bootCount++;
 
   // Start the LCD rail early. Loading settings counts towards the 500 ms POR.
-  // Timer, motion and OFF-switch wake leave it unpowered: no night-time flashes.
+  // Only the explicit diagnostic wakes the LCD on EXT0 or timeout.
   const uint64_t displayWakeMask = (1ULL<<PIN_BTN_A) | (1ULL<<PIN_BTN_B);
-  const bool displayWake = cold || (wake==ESP_SLEEP_WAKEUP_EXT1 &&
+  const bool probeWake = !cold && sensors::trial().sleeping();
+  const uint64_t wakeUs=probeWake ? esp_rtc_get_time_us() : 0;
+  const bool displayWake = cold || probeWake || (wake==ESP_SLEEP_WAKEUP_EXT1 &&
       (esp_sleep_get_ext1_wakeup_status() & displayWakeMask));
   if (displayWake && powergate::switchOn()) backlight::set(true);
   loadSettings();
@@ -2345,6 +2429,13 @@ void setup() {
   if (remaining) delay(remaining);
   Wire.begin(PIN_SDA,PIN_SCL,100000);
   Wire.setTimeOut(50);
+  // Read the latched event and restore the original configuration before
+  // accelerometer discovery. A button or fallback wake can never pass.
+  if (probeWake) {
+    using motionprobe::Wake;
+    sensors::trialWake(wake==ESP_SLEEP_WAKEUP_EXT0 ? Wake::External :
+                       wake==ESP_SLEEP_WAKEUP_TIMER ? Wake::Timer : Wake::Other,wakeUs);
+  }
   bool rtcOk = clockx::begin(cold);
   N.now = clockx::now();
   if (cold) {
@@ -2378,7 +2469,7 @@ void setup() {
     sensors::begin(cold);
   }
   if (cold || wake == ESP_SLEEP_WAKEUP_EXT0 || !sensors::presence().mpu) P.altitudeQuietSleep = false;
-  if (!bootPaused && wake == ESP_SLEEP_WAKEUP_EXT0) {
+  if (!probeWake && !bootPaused && wake == ESP_SLEEP_WAKEUP_EXT0) {
     sensors::clearMotion();
     g_motionCheckUntil = millis() + 30000;  // считаем шаги 30 с: вдруг пошли
   }
@@ -2388,7 +2479,7 @@ void setup() {
     uint64_t st = esp_sleep_get_ext1_wakeup_status();
     wakePin = (st & (1ULL << PIN_BTN_A)) ? PIN_BTN_A : ((st & (1ULL << PIN_BTN_B)) ? PIN_BTN_B : -1);
   }
-  ui::begin(cold, wakePin);
+  ui::begin(cold, wakePin, probeWake && powergate::switchOn());
 
   if (cold) {
     delay(300);
@@ -2441,12 +2532,17 @@ void setup() {
     g_awakeUntil = millis() + 3000;  // дать кнопке отработать
   }
   if (!cold && !bootPaused) readEnvAndPower();
+  if (probeWake && powergate::switchOn()) {
+    logMotionTest();
+    openButtonReconnectWindow();
+  }
   ota::begin();
   g_lastSecondMs = millis() - 1000;  // первый тик — сразу, не ждать секунду
 }
 
 void loop() {
   uint32_t ms = millis();
+  if (sensors::trial().active() && !powergate::switchOn()) sensors::trialStop(motionprobe::Result::Cancel);
   if(serviceSliderOff(ms))return;
   discardStaleTransfers();
   // Долгие итерации цикла: SD, BLE или датчик подвисли
@@ -2464,6 +2560,11 @@ void loop() {
   }
   ota::poll(otaConditions(),hike::valid(H)&&powergate::available());
   const bool actionsBlocked=ota::exclusive() || keyTest;
+  if (sensors::trial().active()) {
+    serviceMotionTest(ms);
+    prevLoop=millis();
+    return;
+  }
   const auto button=ui::poll(actionsBlocked);
   if (keyTest) {
     reportKeys();
@@ -2474,6 +2575,7 @@ void loop() {
   }
   if (ui::buttonPressed()) openButtonReconnectWindow();
   if(!actionsBlocked)handleButton(button);
+  if (sensors::trial().active()) return;
 
   if (ota::exclusive() || measurementsPaused()) compassusb::stop();
   else {

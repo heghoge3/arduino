@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "battery_forecast.h"
 #include "mpu_accel.h"
+#include "motion_probe.h"
 
 namespace sensors {
 
@@ -88,6 +89,14 @@ mpu::Identity probeMpuIdentity();
 const mpu::Accel72& accel72();
 void displayTransfer(bool ok, bool software);
 bool softDisplay();
+// Manual, one-shot INT experiment. Never enables automatic motion wake.
+const motionprobe::Trial& trial();
+void trialStart();
+void trialStop(motionprobe::Result why);
+void trialStep();
+bool trialPrepareSleep(uint64_t nowUs);
+void trialWake(motionprobe::Wake cause, uint64_t nowUs);
+
 bool displayNacksOnly(); // Both LCD address probes returned Wire status 2.
 uint8_t lastDisplayMask(); // Last powered probe, bit 0 = 0x3e, bit 1 = 0x3f.
 bool probeDisplay(); // Only probes while the LCD supply is logically ON.

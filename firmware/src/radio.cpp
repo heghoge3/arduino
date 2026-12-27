@@ -286,6 +286,15 @@ void disconnect() {
   g_server->disconnect(g_conn);
 }
 
+bool pauseAdvertising() {
+  if (connected() || g_pairing || g_disconnected || g_conn!=0xffff) return false;
+  if (!g_init || g_state==State::OFF) return true;
+  if (!stopAdv() || connected() || g_conn!=0xffff) return false;
+  g_state=State::OFF;
+  g_idleSince=millis();
+  return true;
+}
+
 void shutdown() {
   if (!g_init) return;
   stopAdv();

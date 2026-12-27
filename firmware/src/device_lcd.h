@@ -35,6 +35,7 @@ inline const char* label(Page p) {
     case Page::Battery: return "Питание";
     case Page::Phone: return "Телефон";
     case Page::Checks: return "Проверка";
+    case Page::Motion: return "Тест движения";
     case Page::Settings: return "Настройки";
     case Page::Start: return "Начать поход";
     case Page::Finish: return "Завершить поход";
@@ -106,7 +107,7 @@ inline void icon(U8G2& d, int x, int y, Page p) {
         d.drawBox(x+(j==1 ? 6 : 2),y+4*j,3,3);
       }
       break;
-    case Page::Checks:
+    case Page::Motion: case Page::Checks:
       d.drawLine(x,y+5,x+3,y+8); d.drawLine(x+3,y+8,x+10,y+1); break;
     case Page::List:
       d.drawHLine(x,y+5,10); d.drawLine(x,y+5,x+4,y+1); d.drawLine(x,y+5,x+4,y+9); break;

@@ -21,6 +21,7 @@
 #include "hike_menu.h"
 #include "screen_return.h"
 #include "options_lcd.h"
+#include "motion_lcd.h"
 #include "sound_events.h"
 
 namespace ui {
@@ -126,7 +127,7 @@ void resetMenu() {
 
 }  // namespace
 
-void begin(bool coldBoot, int wakePin) {
+void begin(bool coldBoot, int wakePin, bool motionResult) {
   pinMode(PIN_BTN_A, INPUT_PULLUP);
   pinMode(PIN_BTN_B, INPUT_PULLUP);
   beginSound();
@@ -139,6 +140,7 @@ void begin(bool coldBoot, int wakePin) {
   if (coldBoot) g_controls.show(millis());
   g_screenOn = g_controls.active();
   resetMenu();
+  if (motionResult) { showMotionTest(); return; }
   if (coldBoot) bookmark.clear();
   else if (g_screenOn && powergate::switchOn()) {
     // EXT1 wakes the CPU at button-down. Exclude startup and LCD settling
@@ -151,6 +153,7 @@ void begin(bool coldBoot, int wakePin) {
 }
 
 Button poll(bool actionsBlocked) {
+  if (motionTestVisible() && sensors::trial().active()) g_controls.show(millis());
   if (g_screenOn && g_displayOk && g_menu.page==Page::Compass && compassusb::pageCalibrating())
     g_controls.show(millis()); // bounded by the three-minute calibration timeout
   // BLE may change pause without a new hike revision. Drop the entire pending
@@ -268,6 +271,17 @@ void screenOn() {
   draw();
 }
 
+void showMotionTest() {
+  bookmark.clear();
+  g_menu.page=Page::Motion;
+  g_controls.waitForRelease();
+  g_controls.show(millis());
+  g_screenOn=true;
+  draw();
+}
+bool motionTestVisible() {
+  return g_screenOn && g_displayOk && !g_splashVisible && g_menu.page==Page::Motion;
+}
 bool screenActive() { return g_screenOn; }
 bool navigationVisible() {
   return g_screenOn && g_displayOk && !g_splashVisible && g_menu.navigationPage();
@@ -324,7 +338,8 @@ void draw(bool periodic) {
   if (g_splashVisible) {
     panel::splash(oled,g_pendingSplash);
     g_pendingSplash[0]=0;
-  } else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
+  } else if (g_menu.page==Page::Motion) motionlcd::draw(oled,sensors::trial());
+  else if (g_menu.page==Page::Compass) compasslcd::draw(oled,g_compassFrame);
   else if (g_menu.page==Page::Settings) {
     optionslcd::draw(oled,g_menu.selected,editor,S);
   } else {

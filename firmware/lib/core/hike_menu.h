@@ -10,7 +10,7 @@ namespace hike {
 enum class Page : uint8_t {
   Home, List, Hike, Path, Track, Target, Return, Compass, Weather, Altitude, Sunset,
   Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4, Settings,
-  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed
+  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion
 };
 
 class Menu {
@@ -64,6 +64,7 @@ class Menu {
       case Page::Gps: return Page::Coordinates;
       case Page::Coordinates: return Page::Gps;
       case Page::Phone: return Page::Pair;
+      case Page::Motion: return Page::Motion;
       case Page::Checks: return Page::Checks2;
       case Page::Checks2: return Page::Checks3;
       case Page::Checks3: return Page::Checks4;
@@ -97,6 +98,7 @@ class Menu {
       }
       return Key::NONE;
     }
+    if (page==Page::Motion && key==Key::B_LONG) return Key::MOTION_TEST;
     if (page==Page::Track && key==Key::B_LONG) {
       zoom=zoom==1 ? 2 : zoom==2 ? 4 : 1;
       return Key::NONE;
@@ -140,7 +142,7 @@ class Menu {
     return Key::NONE;
   }
 
-  const Page items_[10] = {Page::Hike, Page::Path, Page::Compass, Page::Weather, Page::Gps,
-                          Page::Battery, Page::Phone, Page::Checks, Page::Settings, Page::Home};
+  const Page items_[11] = {Page::Hike, Page::Path, Page::Compass, Page::Weather, Page::Gps,
+                          Page::Battery, Page::Phone, Page::Checks, Page::Settings, Page::Motion, Page::Home};
 };
 } // namespace hike

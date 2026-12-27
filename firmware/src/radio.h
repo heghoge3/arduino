@@ -39,6 +39,7 @@ bool altitudePackets();
 bool powerPackets();
 void touch();           // телефон проявился — сбросить тайм-аут сеанса
 void disconnect();      // BYE
+bool pauseAdvertising(); // manual INT test only, no connected client
 void shutdown();        // перед глубоким сном
 
 // Отправить пакет на характеристику Status / Event. false — нет связи

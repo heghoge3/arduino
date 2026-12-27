@@ -3,6 +3,7 @@
 #include <Adafruit_BME280.h>
 #include <Adafruit_INA219.h>
 #include <Arduino.h>
+#include <driver/rtc_io.h>
 #include <Wire.h>
 #include <Preferences.h>
 #include <math.h>
@@ -56,7 +57,16 @@ bool g_gyroRunning=false;
 // A short radio nap keeps this verified accelerometer running. detect()
 // probes identity again and checks the live registers before using it.
 RTC_DATA_ATTR mpu::Accel72 g_accel72;
+RTC_DATA_ATTR motionprobe::Trial probe{};
 struct MpuBus {
+  bool high() { return digitalRead(PIN_MPU_INT)==HIGH; }
+  bool set(uint8_t r,uint8_t value) {
+    if (r!=0x1c && r!=0x1f && r!=0x20 && r!=0x37 && r!=0x38) return false;
+    Wire.beginTransmission(ADDR_MPU);
+    Wire.write(r);
+    Wire.write(value);
+    return Wire.endTransmission()==0;
+  }
   void wait() { delay(10); }
   void waitMs(unsigned ms) { delay(ms); }
   bool probe(uint8_t addr) { return i2cProbe(addr); }
@@ -174,6 +184,31 @@ mpu::Identity probeMpuIdentity() {
 }
 
 const mpu::Accel72& accel72() { return g_accel72; }
+
+const motionprobe::Trial& trial() { return probe; }
+void trialStart() {
+  if (probe.dirty) return; // Require a power cycle after an unverified restore.
+  rtc_gpio_deinit(gpio_num_t(PIN_MPU_INT));
+  pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
+  probe.begin(millis(),g_accel72.scale());
+}
+void trialStop(motionprobe::Result why) {
+  if (!probe.active() && probe.dirty) return;
+  if (!probe.active()) probe={};
+  probe.finish(mpuBus,why);
+}
+void trialStep() { probe.tick(mpuBus,millis()); }
+bool trialPrepareSleep(uint64_t nowUs) {
+  uint8_t status;
+  if (!probe.sleeping() || !probe.status(mpuBus,status) || (status&motionprobe::Mot)) return false;
+  probe.sleepAt=nowUs;
+  return true;
+}
+void trialWake(motionprobe::Wake cause,uint64_t nowUs) {
+  rtc_gpio_deinit(gpio_num_t(PIN_MPU_INT));
+  pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
+  probe.wake(mpuBus,cause,nowUs);
+}
 
 bool displayNacksOnly() { return g_displayNacksOnly; }
 uint8_t lastDisplayMask() { return g_displayMask; }
