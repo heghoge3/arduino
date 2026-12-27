@@ -291,7 +291,7 @@ internal fun EmulatorPanel(vm: AppViewModel) {
         ) { Text(if (sdFailed) "Восстановить SD" else "Смоделировать ошибку SD") }
         OutlinedButton(
             onClick = { vm.demo.loseNextReply.value = !lost }, modifier = Modifier.fillMaxWidth(),
-        ) { Text(if (lost) "Потеря ответа включена — отменить" else "Потерять ответ следующей команды похода") }
+        ) { Text(if (lost) "Потеря ответа включена — отменить" else "Потерять ответ на метку или команду похода") }
         OutlinedButton(onClick = { vm.repo.disconnect() }, enabled = powered, modifier = Modifier.fillMaxWidth()) {
             Text("Разорвать связь с телефоном")
         }
