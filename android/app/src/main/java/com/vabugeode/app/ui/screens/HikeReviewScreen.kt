@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.foundation.clickable
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
@@ -107,6 +108,8 @@ import com.vabugeode.app.data.HikeActivity
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.data.KilometerReview
+import com.vabugeode.app.data.kilometerReview
 import com.vabugeode.app.data.METERS_PER_KILOMETER
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.hikeReplay
@@ -139,6 +142,7 @@ private data class HikeReviewContent(
     val sun: SunSchedule?,
     val measurements: HikeMeasurementData,
     val moments: List<HikeMoment>,
+    val kilometers: KilometerReview?,
 )
 
 @Composable
@@ -154,16 +158,19 @@ internal fun HikeDetailsReview(
 ) {
     val track = data?.first
     val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
-    val result by produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters, completed) {
-        value = withContext(Dispatchers.Default) {
-            track?.let {
-                val review = reviewHike(track, hike.startMs, end, strideMeters)
-                val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
-                    SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
+    val result by key(hike.device, hike.hike) {
+        produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters, completed) {
+            value = withContext(Dispatchers.Default) {
+                track?.let {
+                    val review = reviewHike(track, hike.startMs, end, strideMeters)
+                    val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
+                        SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
+                    }
+                    val measurements = hikeMeasurementData(track, review)
+                    HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
+                        if (completed) hikeMoments(review, measurements, sun, track) else emptyList(),
+                        if (completed) review.kilometerReview() else null)
                 }
-                val measurements = hikeMeasurementData(track, review)
-                HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
-                    if (completed) hikeMoments(review, measurements, sun, track) else emptyList())
             }
         }
     }
@@ -189,7 +196,8 @@ internal fun HikeDetailsReview(
     if (completed) ArchivedMarks(data.second, review.startMs, review.endMs, playback::open)
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
-    PaceHistory(review, hike.km)
+    val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }
+    PaceHistory(review, hike.km, kilometers)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
     journal()
 }
@@ -303,7 +311,7 @@ private fun ReviewLegend(text: String, color: Color) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PaceHistory(review: HikeReview, routeKm: Double? = null) {
+internal fun PaceHistory(review: HikeReview, routeKm: Double? = null, kilometers: KilometerReview? = null) {
     val count = review.kilometerCount
     val average = review.activity.paceSeconds?.let(Fmt::pace)
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
@@ -384,6 +392,7 @@ internal fun PaceHistory(review: HikeReview, routeKm: Double? = null) {
                 }
             }
         }
+        if (kilometers != null) KilometerPanel(review.startMs, kilometers)
         Spacer(Modifier.height(6.dp))
     }
 }
