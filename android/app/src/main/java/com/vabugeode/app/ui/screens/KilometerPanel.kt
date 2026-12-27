@@ -24,6 +24,7 @@ import com.vabugeode.app.data.KilometerSplit
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.PanelDisclosure
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
@@ -33,7 +34,7 @@ private const val PAGE_SIZE = 5
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun KilometerPanel(startMs: Long, report: KilometerReview) {
+internal fun KilometerPanel(startMs: Long, report: KilometerReview, onMap: ((Long) -> Unit)?) {
     var expanded by rememberSaveable(startMs) { mutableStateOf(false) }
     var medianMode by rememberSaveable(startMs) { mutableStateOf(false) }
     var page by rememberSaveable(startMs) { mutableIntStateOf(0) }
@@ -69,7 +70,7 @@ internal fun KilometerPanel(startMs: Long, report: KilometerReview) {
             val compact = maxWidth / LocalDensity.current.fontScale < 222.dp
             Column {
                 for (row in rows) {
-                    SplitLine(row, report, if (medianMode) median else null, compact)
+                    SplitLine(row, report, if (medianMode) median else null, compact, onMap)
                     HorizontalDivider(color = Palette.Outline)
                 }
             }
@@ -149,7 +150,9 @@ private fun RelationKey(text: String, active: Boolean, modifier: Modifier, onCli
 }
 
 @Composable
-private fun SplitLine(row: KilometerSplit, report: KilometerReview, median: Int?, compact: Boolean) {
+private fun SplitLine(
+    row: KilometerSplit, report: KilometerReview, median: Int?, compact: Boolean, onMap: ((Long) -> Unit)?,
+) {
     val seconds = row.seconds
     val best = seconds != null && seconds == report.fastest?.seconds
     val delta = if (median != null && seconds != null) seconds - median else row.previousDelta
@@ -158,7 +161,12 @@ private fun SplitLine(row: KilometerSplit, report: KilometerReview, median: Int?
         delta < 0 -> Palette.Good
         else -> Palette.Warn
     }
-    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+    val time = row.gpsTimeMs
+    val link = if (time != null && onMap != null) "Открыть на карте · км ${row.number}" else null
+    val target = if (time != null && onMap != null) {
+        Modifier.quietClick(link) { onMap(time) }.heightIn(min = 48.dp)
+    } else Modifier
+    Column(Modifier.fillMaxWidth().then(target).padding(vertical = 8.dp), verticalArrangement = Arrangement.Center) {
         if (row.breakBefore) Text("После разрыва", color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -177,6 +185,7 @@ private fun SplitLine(row: KilometerSplit, report: KilometerReview, median: Int?
                 if (!compact && report.median != null) {
                     DeltaReading(delta, color, Modifier.weight(1f))
                 }
+                if (link != null) Icon(Icons.Outlined.Place, link, Modifier.size(17.dp), tint = Palette.Geo)
             }
         }
         if (seconds != null && report.median != null && compact) {

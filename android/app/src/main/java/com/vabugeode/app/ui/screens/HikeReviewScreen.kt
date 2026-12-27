@@ -167,9 +167,10 @@ internal fun HikeDetailsReview(
                         SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
                     }
                     val measurements = hikeMeasurementData(track, review)
-                    HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
+                    val route = hikeReplay(track, review.stops, strideMeters)
+                    HikeReviewContent(review, route, sun, measurements,
                         if (completed) hikeMoments(review, measurements, sun, track) else emptyList(),
-                        if (completed) review.kilometerReview() else null)
+                        if (completed) review.kilometerReview(route) else null)
                 }
             }
         }
@@ -197,7 +198,7 @@ internal fun HikeDetailsReview(
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
     val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }
-    PaceHistory(review, hike.km, kilometers)
+    PaceHistory(review, hike.km, kilometers, if (hasMap && completed) playback::open else null)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
     journal()
 }
@@ -311,7 +312,10 @@ private fun ReviewLegend(text: String, color: Color) {
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PaceHistory(review: HikeReview, routeKm: Double? = null, kilometers: KilometerReview? = null) {
+internal fun PaceHistory(
+    review: HikeReview, routeKm: Double? = null, kilometers: KilometerReview? = null,
+    onMap: ((Long) -> Unit)? = null,
+) {
     val count = review.kilometerCount
     val average = review.activity.paceSeconds?.let(Fmt::pace)
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
@@ -392,7 +396,7 @@ internal fun PaceHistory(review: HikeReview, routeKm: Double? = null, kilometers
                 }
             }
         }
-        if (kilometers != null) KilometerPanel(review.startMs, kilometers)
+        if (kilometers != null) KilometerPanel(review.startMs, kilometers, onMap)
         Spacer(Modifier.height(6.dp))
     }
 }

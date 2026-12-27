@@ -1,5 +1,9 @@
 package com.vabugeode.app.data
 
+import com.vabugeode.app.model.PositionSource
+import kotlin.math.abs
+import kotlin.math.ceil
+
 /** All values in seconds per kilometre of movement, rounded as in the original pace graph. */
 internal data class KilometerSplit(
     val number: Int,
@@ -7,6 +11,7 @@ internal data class KilometerSplit(
     val interrupted: Boolean,
     val breakBefore: Boolean,
     val previousDelta: Int?,
+    val gpsTimeMs: Long?,
 )
 
 internal data class KilometerReview(
@@ -23,7 +28,7 @@ internal data class KilometerReview(
  * within a kilometre disqualifies that split. At a boundary it only interrupts the comparison
  * with the previous split. Recorded stops have a known duration and do neither.
  */
-internal fun HikeReview.kilometerReview(): KilometerReview? {
+internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerReview? {
     val meters = activity.meters
     // Older hourly summaries do not tell us how fast any individual kilometre was.
     if (paceSummarySamples.isNotEmpty() || !meters.isFinite() || meters < METERS_PER_KILOMETER) return null
@@ -43,13 +48,15 @@ internal fun HikeReview.kilometerReview(): KilometerReview? {
         end = sample.endMs
         distance += sample.meters
     }
+    val anchors = route?.let { recordedTimes(it, count) }
     val splits = buildList {
         var previous: Int? = null
         for (index in 0 until count) {
             val interrupted = index in interruptions
             val seconds = if (interrupted) null else kilometer(index).seconds
             val delta = if (index !in boundaries && previous != null && seconds != null) seconds - previous else null
-            add(KilometerSplit(index + 1, seconds, interrupted, index in boundaries, delta))
+            val time = if (seconds == null) null else anchors?.get(index + 1)
+            add(KilometerSplit(index + 1, seconds, interrupted, index in boundaries, delta, time))
             previous = seconds
         }
     }
@@ -64,3 +71,32 @@ internal fun HikeReview.kilometerReview(): KilometerReview? {
         if (times.size < 2) null else times.last() - times.first(), meters - count * METERS_PER_KILOMETER,
     )
 }
+
+// Pick the recorded fix nearest the middle of each split, never a calculated boundary.
+// ReplayLine.until() only renders a line after its first point, so skip that point too.
+private fun HikeReview.recordedTimes(route: HikeReplay, count: Int): Map<Int, Long> {
+    val fixes = route.lines.asSequence().filter { it.source == PositionSource.GPS }
+        .flatMap { it.points.asSequence().drop(1) }.filter {
+            it.lat in -90.0..90.0 && it.lon in -180.0..180.0 && (it.lat != 0.0 || it.lon != 0.0)
+        }.iterator()
+    val result = mutableMapOf<Int, Long>()
+    var fix = fixes.nextOrNull()
+    var distance = 0.0
+    var best = Double.POSITIVE_INFINITY
+    for (sample in activitySamples()) {
+        if (sample.meters <= 0.0) continue
+        distance += sample.meters
+        val number = ceil(distance / METERS_PER_KILOMETER).toInt()
+        if (number > count || fix == null) break
+        while (fix != null && fix.tsMs < sample.endMs) fix = fixes.nextOrNull()
+        if (fix?.tsMs != sample.endMs) continue
+        val offset = abs(distance - (number - .5) * METERS_PER_KILOMETER)
+        if (number !in result || offset < best) {
+            result[number] = sample.endMs
+            best = offset
+        }
+    }
+    return result
+}
+
+private fun Iterator<ReplayPoint>.nextOrNull(): ReplayPoint? = if (hasNext()) next() else null

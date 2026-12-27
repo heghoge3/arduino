@@ -1,5 +1,6 @@
 package com.vabugeode.app.data
 
+import com.vabugeode.app.model.PositionSource
 import java.time.ZoneOffset
 import org.junit.Assert.*
 import org.junit.Test
@@ -72,5 +73,24 @@ class KilometerReviewTest {
         assertEquals(601, result.median)
         assertEquals(1, result.fastest?.number)
         assertEquals(1, result.spread)
+    }
+
+    @Test fun mapJumpRequiresAnExactRecordedGpsTimeWithinAnUnbrokenKilometer() {
+        val hike = review(sample(0, 100, 100), sample(100, 480, 380), sample(480, 750, 270),
+            sample(750, 1000, 250), sample(1000, 1500, 500), sample(1800, 2300, 500),
+            sample(2300, 3000, 1000), sample(3000, 3200, 200))
+        fun line(source: PositionSource) = ReplayLine(listOf(0, 100, 480, 750, 1000, 1500, 2300, 3000, 3200).map {
+            ReplayPoint(it * 1000L, 48.0 + it / 100000.0, 56.0)
+        }, source)
+        fun anchors(line: ReplayLine) = checkNotNull(hike.kilometerReview(HikeReplay(listOf(line), emptyList())))
+            .splits.map { it.gpsTimeMs }
+        val gps = line(PositionSource.GPS)
+        assertEquals(listOf(480_000L, null, 3_000_000L), anchors(gps))
+        assertTrue(anchors(line(PositionSource.PDR)).all { it == null })
+        assertTrue(anchors(line(PositionSource.NONE)).all { it == null })
+        assertTrue(anchors(gps.copy(points = gps.points.map { it.copy(lat = Double.NaN) })).all { it == null })
+        assertTrue(anchors(gps.copy(points = gps.points.map { it.copy(tsMs = it.tsMs + 1) })).all { it == null })
+        assertTrue(anchors(gps.copy(points = gps.points.map { it.copy(lat = 0.0, lon = 0.0) })).all { it == null })
+        assertTrue(anchors(gps.copy(points = gps.points.takeLast(2))).all { it == null })
     }
 }

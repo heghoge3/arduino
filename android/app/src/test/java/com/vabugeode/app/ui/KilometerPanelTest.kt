@@ -15,6 +15,8 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.*
+import com.vabugeode.app.model.PositionSource
+import org.junit.Assert.assertEquals
 import com.vabugeode.app.ui.screens.PaceHistory
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
@@ -33,7 +35,10 @@ import org.robolectric.annotation.GraphicsMode
 class KilometerPanelTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
 
-    private fun show(fontScale: Float = 1f, completed: Boolean = true, interruptedOnly: Boolean = false) {
+    private fun show(
+        fontScale: Float = 1f, completed: Boolean = true, interruptedOnly: Boolean = false,
+        onMap: ((Long) -> Unit)? = null,
+    ) {
         var time = 0L
         val samples = buildList {
             fun leg(seconds: Int, meters: Int = 1000) {
@@ -60,12 +65,16 @@ class KilometerPanelTest {
         }
         val review = HikeReview(0L, time, samples, emptyList(), AltitudeReview(emptyList(), null, null),
             ZoneOffset.UTC, fromTrack = true)
-        val report = if (completed) review.kilometerReview() else null
+        val route = if (onMap == null) null else HikeReplay(listOf(ReplayLine(
+            (listOf(0L) + samples.map { it.endMs }).mapIndexed { i, t -> ReplayPoint(t, 48.0 + i * .005, 56.0) },
+            PositionSource.GPS,
+        )), emptyList())
+        val report = if (completed) review.kilometerReview(route) else null
         compose.setContent {
             CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, fontScale)) {
                 VabuTheme {
                     Column(Modifier.fillMaxSize().background(Palette.Bg).verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        PaceHistory(review, kilometers = report)
+                        PaceHistory(review, kilometers = report, onMap = onMap)
                     }
                 }
             }
@@ -146,5 +155,18 @@ class KilometerPanelTest {
         show(completed = false)
         compose.onNodeWithText("Разбор километров").assertDoesNotExist()
         compose.onNodeWithText("Все интервалы (8)").assertIsDisplayed()
+    }
+
+    @Test fun recordedGpsPointOpensAtSelectedTimeWhileGapRemainsUnavailable() {
+        var selected: Long? = null
+        show(onMap = { selected = it })
+        compose.onNodeWithText("Разбор километров").performClick()
+        compose.onNodeWithContentDescription("Открыть на карте · км 2").performScrollTo().performClick()
+        assertEquals(1_105_000L, selected)
+        compose.onNodeWithContentDescription("Следующие километры").performScrollTo()
+        shot("km-review-map")
+        compose.onNodeWithContentDescription("Следующие километры").performClick()
+        compose.onNodeWithContentDescription("Открыть на карте · км 6").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Открыть на карте · км 7").assertIsDisplayed()
     }
 }
