@@ -232,6 +232,23 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue(OfflineMap.available(ctx, OfflineMap.Kind.SATELLITE))
     }
 
+    @Test
+    fun compositionReplacementDoesNotStopAVisibleWindow() {
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        val mounted = androidx.compose.runtime.mutableStateOf(true)
+        compose.setContent { if (mounted.value) VabuTheme { App(vm) } }
+        compose.runOnIdle { mounted.value = false }
+        compose.waitForIdle()
+        org.junit.Assert.assertTrue(vm.repo.appVisible.value)
+        compose.runOnIdle { mounted.value = true }
+        compose.waitForIdle()
+        // A second registration must still produce exactly one background transition.
+        compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.CREATED)
+        org.junit.Assert.assertFalse(vm.repo.appVisible.value)
+        compose.activityRule.scenario.moveToState(androidx.lifecycle.Lifecycle.State.RESUMED)
+        org.junit.Assert.assertTrue(vm.repo.appVisible.value)
+    }
+
     @Before
     fun moscowTime() {
         TimeZone.setDefault(TimeZone.getTimeZone("Europe/Moscow"))
@@ -1390,7 +1407,7 @@ class ScreenshotTest {
         }
         settleHomeTransition()
         capture("device-indicators")
-        compose.onNodeWithText("На связи").assertExists()
+        compose.onNodeWithText("Подключено").assertExists()
         compose.onNodeWithText("Отключить").assertDoesNotExist()
         compose.onNodeWithText("Идёт").assertExists()
         compose.onNodeWithText("Готова").assertExists()

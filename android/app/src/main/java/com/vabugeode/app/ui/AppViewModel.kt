@@ -4,6 +4,9 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vabugeode.app.astro.SunSchedule
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
+import com.vabugeode.app.data.VisibleWindows
 import com.vabugeode.app.data.LinkManager
 import com.vabugeode.app.data.BlacklistSettings
 import com.vabugeode.app.data.GoalFix
@@ -410,9 +413,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun refreshWatch() = WatchService.sync(getApplication<Application>(), link.scanner.value)
 
-    fun background() {
-        link.setForeground(false)
-        WatchService.background()
+    private val windows = VisibleWindows { visible ->
+        link.setForeground(visible)
+        if (!visible) WatchService.background()
+    }
+
+    internal val windowObserver = object : DefaultLifecycleObserver {
+        override fun onStart(owner: LifecycleOwner) = windows.show(owner)
+        override fun onResume(owner: LifecycleOwner) {
+            windows.show(owner)
+            refreshWatch()
+            repo.refreshLive()
+        }
+        override fun onStop(owner: LifecycleOwner) = windows.hide(owner)
+        override fun onDestroy(owner: LifecycleOwner) = windows.hide(owner)
+    }
+
+    override fun onCleared() {
+        bleScanner?.stop()
+        (repo.currentTransport as? BleTransport)?.close()
+        super.onCleared()
     }
 
     fun setWatch(on: Boolean) {

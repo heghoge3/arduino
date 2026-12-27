@@ -46,6 +46,8 @@ import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.transport.VIRTUAL_DEVICE_NAME
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.LinkDisplay
+import com.vabugeode.app.ui.linkDisplay
 import com.vabugeode.app.ui.gadgetDisplayName
 import com.vabugeode.app.ui.components.BluetoothGate
 import com.vabugeode.app.ui.components.IconBadge
@@ -69,7 +71,9 @@ internal fun LinkPanel(vm: AppViewModel, showIndicators: Boolean = false) {
 @Composable
 private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
-    val stats by vm.repo.stats.collectAsStateWithLifecycle()
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val transfer by vm.repo.transfer.collectAsStateWithLifecycle()
+    val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val selectedName by vm.link.selectedName.collectAsStateWithLifecycle()
@@ -79,11 +83,8 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     val scanError by scanner.error.collectAsStateWithLifecycle()
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     val showSearch = selectedId == null || searchOpen
-    val color = when (link) {
-        LinkState.CONNECTED -> Palette.Good
-        LinkState.CONNECTING -> Palette.Warn
-        else -> Palette.TextDim
-    }
+    val display = linkDisplay(link, fresh, transfer != null || archive.active)
+    val color = display.lamp ?: Palette.TextDim
 
     Panel(accent = if (showIndicators) null else color, fill = if (showIndicators) Palette.Surface else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -97,20 +98,25 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
                     color = Palette.Text,
                 )
                 if (selectedId != null && !showIndicators) {
-                    val state = if (stats.syncing && link == LinkState.CONNECTED) "Синхронизация…" else link.title
-                    Text(state, style = MaterialTheme.typography.labelMedium, color = color)
+                    Text(display.title, style = MaterialTheme.typography.labelMedium, color = color)
                 }
             }
         }
         if (showIndicators) {
             val status by vm.repo.status.collectAsStateWithLifecycle()
-            val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
             Spacer(Modifier.height(12.dp))
             val phase by vm.repo.lifecycle.collectAsStateWithLifecycle()
             val phaseFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
             val paused = phaseFresh && phase?.phase == com.vabugeode.app.protocol.HikeStateMsg.ACTIVE &&
                 vm.repo.supportsFullPause() && status?.recording == false
-            DeviceIndicators(link, stats.syncing, status.takeIf { fresh && link == LinkState.CONNECTED }, paused)
+            DeviceIndicators(display, status.takeIf { fresh && link == LinkState.CONNECTED }, paused)
+            if (link == LinkState.CONNECTED && !fresh) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Ждём свежие показания прибора, чтобы проверить запись и карту SD.",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
+                )
+            }
         }
         if (selectedId != null && link == LinkState.DISCONNECTED) {
             Spacer(Modifier.height(6.dp))
@@ -174,14 +180,9 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
 private data class IndicatorState(val text: String, val color: Color, val lit: Boolean = true)
 
 @Composable
-private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceStatus?, paused: Boolean) {
+private fun DeviceIndicators(display: LinkDisplay, status: DeviceStatus?, paused: Boolean) {
     val unknown = IndicatorState("Нет данных", Palette.TextDim, lit = false)
-    val connection = when (link) {
-        LinkState.DISCONNECTED -> IndicatorState("Нет связи", Palette.TextDim, lit = false)
-        LinkState.CONNECTING -> IndicatorState("Подключение", Palette.Warn)
-        LinkState.CONNECTED -> if (syncing) IndicatorState("Синхронизация", Palette.Geo)
-            else IndicatorState("На связи", Palette.Geo)
-    }
+    val connection = IndicatorState(display.title, display.lamp ?: Palette.TextDim, lit = display.lamp != null)
     val recording = when {
         status == null -> unknown
         status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
@@ -203,7 +204,7 @@ private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceSt
             .padding(horizontal = 9.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Indicator("Связь", connection, pulsing = link == LinkState.CONNECTING, flashOnLight = true)
+        Indicator("Связь", connection, pulsing = display == LinkDisplay.CONNECTING, flashOnLight = true)
         HorizontalDivider(color = Palette.Outline)
         Indicator("Запись", recording, flashOnLight = true)
         HorizontalDivider(color = Palette.Outline)

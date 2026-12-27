@@ -140,8 +140,17 @@ class ProtocolDeviceRepository(
     } == true
 
     /** Обновление прошивки разрешено только с открытым приложением. */
-    var foreground = true
-        set(value){field=value;if(!value)ota.background()}
+    private val _appVisible = MutableStateFlow(true)
+    val appVisible: StateFlow<Boolean> = _appVisible
+    private var visibilityEpoch = 0L
+    var foreground: Boolean
+        get() = _appVisible.value
+        set(value) {
+            if (_appVisible.value == value) return
+            visibilityEpoch++
+            _appVisible.value = value
+            if (!value) ota.background()
+        }
     val ota = com.vabugeode.app.ota.OtaClient(scope,
         send={ bytes -> val target=transport;val epoch=connectionEpoch
             check(target !is com.vabugeode.app.transport.BleTransport || target.negotiatedMtu>=247){"Для OTA нужен BLE MTU 247. Переподключите прибор"}
@@ -150,12 +159,13 @@ class ProtocolDeviceRepository(
             transport.key != VIRTUAL_ID && link.value == LinkState.CONNECTED &&
                 transport.state.value == LinkState.CONNECTED
         },
-        ready={foreground && hasFreshStatus() && lifecycleFresh.value && !lifecyclePending.value &&
+        ready={foreground && _firmwareConfirmed.value && hasFreshStatus() && lifecycleFresh.value && !lifecyclePending.value &&
             lifecycle.value?.phase in listOf(HikeStateMsg.IDLE,HikeStateMsg.ENDED) &&
             !stats.value.syncing && archiveJob?.isActive != true && !hikeBusy.value && !settingBusy.value})
 
     /** Живой сеанс (STATUS раз в секунду) или тихий (только метки и тревоги) */
     private var liveWanted = true
+    private var nextRecoveryAt = 0L
     private var restoreJob: Job? = null
 
     // Последние сырые пакеты — для сохранения в базу
@@ -430,6 +440,7 @@ class ProtocolDeviceRepository(
             while (isActive) {
                 delay(1_000)
                 _statusFresh.value = hasFreshStatus()
+                if (!_statusFresh.value) refreshLive()
             }
         }
         // Самопроверка на устройстве идёт раз в минуту — INFO перезапрашиваем, чтобы не устаревал
@@ -535,21 +546,30 @@ class ProtocolDeviceRepository(
     fun setLive(on: Boolean) {
         if (liveWanted == on) return
         liveWanted = on
-        if (link.value == LinkState.CONNECTED) sendSession()
+        if (link.value != LinkState.CONNECTED) return
+        sendSession()
+        if (on && foreground && !hasFreshStatus()) {
+            nextRecoveryAt = elapsedMs() + RECOVERY_INTERVAL_MS
+            if (canRefreshLive()) send(Cmd.GetInfo, recovering = true)
+        }
     }
 
     /** Попрощаться: гаджет сразу вернётся к маячку и не будет ждать 60 с */
     fun bye() {
-        if (link.value != LinkState.CONNECTED) return
         val target = transport
         val epoch = connectionEpoch
+        val background = visibilityEpoch
+        fun stillInBackground() = !foreground && !liveWanted && visibilityEpoch == background &&
+            target === transport && epoch == connectionEpoch && target.state.value == LinkState.CONNECTED &&
+            link.value == LinkState.CONNECTED && !stats.value.syncing && !ota.busy
+        if (!stillInBackground()) return
         scope.launch {
             sendLock.withLock {
-                if (target !== transport || epoch != connectionEpoch) return@launch
+                if (!stillInBackground()) return@launch
                 target.send(Codec.encode(Cmd.Bye))
             }
             delay(300)
-            if (target === transport && epoch == connectionEpoch) target.disconnect()
+            if (stillInBackground()) target.disconnect()
         }
     }
 
@@ -717,6 +737,7 @@ class ProtocolDeviceRepository(
                         powerPackets = false
                         lifecycleFresh.value=false
                         statusReceivedAt = null
+                        nextRecoveryAt = elapsedMs() + STATUS_FRESH_MS
                         _statusFresh.value = false
                         _firmwareConfirmed.value = false
                     }
@@ -858,7 +879,7 @@ class ProtocolDeviceRepository(
         }
     }
 
-    private fun send(cmd: Cmd, requireFreshStatus: Boolean = false) {
+    private fun send(cmd: Cmd, requireFreshStatus: Boolean = false, recovering: Boolean = false) {
         if(ota.busy && cmd !is Cmd.Session && cmd !is Cmd.GetInfo)return
         if (requireFreshStatus && (!hasFreshStatus() || !recordControlsAllowed())) {
             _notices.tryEmit("Подключите устройство и дождитесь свежих показаний")
@@ -867,10 +888,13 @@ class ProtocolDeviceRepository(
         val target=transport
         val epoch=connectionEpoch
         val queuedAt=elapsedMs()
+        val visibility = visibilityEpoch
         scope.launch {
             var bytes = Codec.encode(cmd)
             if (sendLock.withLock {
                 if (target !== transport || epoch != connectionEpoch) return@launch
+                if (recovering && (visibility != visibilityEpoch || !canRefreshLive() ||
+                        elapsedMs() - queuedAt >= RECOVERY_INTERVAL_MS)) return@launch
                 // Re-evaluate the live/quiet choice after waiting behind other BLE writes.
                 if (cmd is Cmd.Session) bytes = Codec.encode(session())
                 if (cmd is Cmd.SyncLog && !canReadLog()) {
@@ -937,11 +961,19 @@ class ProtocolDeviceRepository(
 
     fun refreshInfo() = send(Cmd.GetInfo)
 
-    fun refreshReadings() {
-        if (link.value != LinkState.CONNECTED) return
-        liveWanted = true
-        sendSession()
-        send(Cmd.GetInfo)
+    private fun canRefreshLive() = foreground && liveWanted && !ota.busy &&
+        link.value == LinkState.CONNECTED && transport.state.value == LinkState.CONNECTED &&
+        !hasFreshStatus() && restoreJob?.isActive != true && archiveJob?.isActive != true &&
+        !hikeBusy.value && !settingBusy.value && (!stats.value.syncing || supportsLogPages())
+
+    /** Reassert the current session without restarting a transfer or inventing fresh readings. */
+    fun refreshLive() {
+        val now = elapsedMs()
+        if (now < nextRecoveryAt || !canRefreshLive()) return
+        nextRecoveryAt = now + RECOVERY_INTERVAL_MS
+        AppLog.d("LINK", "Нет свежего STATUS, повторяю запрос показаний")
+        send(session(), recovering = true)
+        if (!stats.value.syncing) send(Cmd.GetInfo, recovering = true)
     }
 
     private fun onConnected(epoch: Long = connectionEpoch) = scope.launch {
@@ -1297,7 +1329,7 @@ class ProtocolDeviceRepository(
     }
 
     private suspend fun onInfo(m: InfoMsg) {
-        if(!ota.busy && foreground)ota.check()
+        if(!ota.busy && foreground)ota.checkIfNeeded()
         val firstInfo = syncAfterInfo
         val current = transport
         val epoch = connectionEpoch
@@ -1357,7 +1389,9 @@ class ProtocolDeviceRepository(
         // ACK_ALERT подавил бы повторный сигнал самого прибора.
         val st = m.toStatus(lastSats)
         status.value = st
-        statusReceivedAt = elapsedMs()
+        val now = elapsedMs()
+        statusReceivedAt = now
+        nextRecoveryAt = now + STATUS_FRESH_MS
         _statusFresh.value = hasFreshStatus()
         lastInfo?.let { info.value = buildInfo(it, st) }
     }
@@ -1424,6 +1458,7 @@ class ProtocolDeviceRepository(
 
     companion object {
         const val STATUS_FRESH_MS = 5_000L
+        private const val RECOVERY_INTERVAL_MS = 10_000L
         private const val HISTORY_IDLE_TIMEOUT_MS = 30_000L
         private fun sysName(s: Int) = when (s) { 0 -> "GPS"; 1 -> "BDS"; 2 -> "GLO"; else -> "GAL" }
 

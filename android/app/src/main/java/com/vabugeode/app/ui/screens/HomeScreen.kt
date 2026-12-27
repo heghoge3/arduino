@@ -767,8 +767,8 @@ internal fun HomeConnectionStatus(
     ) {
         Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
             SignalLamp(
-                if (reconnecting) Palette.Warn else Palette.Geo,
-                lit = reconnecting,
+                Palette.Warn,
+                lit = reconnecting || link == LinkState.CONNECTED,
                 pulsing = reconnecting,
             )
         }

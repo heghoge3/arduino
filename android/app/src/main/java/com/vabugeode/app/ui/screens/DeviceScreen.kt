@@ -109,11 +109,13 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val source by vm.link.source.collectAsStateWithLifecycle()
         LinkPanel(vm, showIndicators = true)
-        TransferPanel(vm)
+        if (link == LinkState.CONNECTED) TransferPanel(vm)
         if (source == Source.GADGET) PermissionWarning()
         val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
-        val showResult = !archive.complete || (st?.sdOk == true && issues.none { it.key == "sd" })
-        if (link == LinkState.CONNECTED && (archive.active || archive.lowSpace > 0 || showResult && archive.message.isNotBlank())) {
+        val cardReady = st?.sdOk == true && issues.none { it.key == "sd" }
+        val showResult = !archive.complete || cardReady
+        val lowSpace = cardReady && archive.lowSpace > 0
+        if (link == LinkState.CONNECTED && (archive.active || lowSpace || showResult && archive.message.isNotBlank())) {
             Panel(fill = Palette.Surface) {
                 if (archive.active) SectionLabel("Синхронизация походов")
                 if (showResult && archive.message.isNotBlank() && (!archive.active || archive.message != "Синхронизация походов")) {
@@ -131,7 +133,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
                         color = Palette.Geo,
                     )
                 }
-                if (archive.lowSpace > 0) {
+                if (lowSpace) {
                     val critical = archive.lowSpace >= 2
                     Text(if (critical) "На карте меньше 100 МБ" else "На карте осталось не больше 200 МБ",
                         color = if (critical) Palette.Bad else Palette.Warn)
@@ -281,7 +283,9 @@ private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
         Panel {
             SectionLabel("Карта SD")
             Spacer(Modifier.height(10.dp))
-            if (st.sdOk == false) {
+            if (st.sdOk == null) {
+                Text("Состояние карты пока неизвестно", color = Palette.TextDim)
+            } else if (st.sdOk == false) {
                 Text("Карта недоступна", color = Palette.Bad)
             } else if (i.sdTotalMb > 0 && i.sdFreeMb in 0..i.sdTotalMb) {
                 Meter(1f - i.sdFreeMb.toFloat() / i.sdTotalMb, Palette.Humidity)

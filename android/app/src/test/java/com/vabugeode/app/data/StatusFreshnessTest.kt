@@ -100,4 +100,81 @@ class StatusFreshnessTest {
         gate.complete(Unit); runCurrent()
         assertTrue(g.controls().isEmpty())
     }
+
+    @Test fun staleSessionIsReassertedOnceAndOnlyStatusRestoresReadings() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect(); runCurrent()
+        g.packet("status"); runCurrent()
+        g.sent.clear()
+        advanceTimeBy(4_999); runCurrent()
+        assertTrue(g.sent.isEmpty())
+        advanceTimeBy(1); runCurrent()
+        repeat(5) { r.refreshLive() }
+        runCurrent()
+        assertFalse(r.statusFresh.value)
+        assertTrue(g.sent.filterIsInstance<Cmd.Session>().single().live)
+        assertEquals(1, g.sent.count { it == Cmd.GetInfo })
+        g.packet("point_spoof"); runCurrent()
+        assertFalse(r.statusFresh.value)
+        advanceTimeBy(10_000); runCurrent()
+        assertEquals(2, g.sent.count { it == Cmd.GetInfo })
+        g.packet("status"); runCurrent()
+        assertTrue(r.statusFresh.value)
+        r.refreshLive(); runCurrent()
+        assertEquals(2, g.sent.count { it == Cmd.GetInfo })
+    }
+
+    @Test fun recoveryWaitsForFirstPacketAndDoesNotLeakIntoBackground() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect(); runCurrent()
+        g.sent.clear()
+        advanceTimeBy(4_999); runCurrent()
+        assertTrue(g.sent.isEmpty())
+        val gate = CompletableDeferred<Unit>()
+        g.gate = gate
+        r.refreshInfo(); runCurrent()
+        advanceTimeBy(1); runCurrent()
+        r.foreground = false
+        gate.complete(Unit); runCurrent()
+        advanceTimeBy(11_000); runCurrent()
+        assertEquals(listOf(Cmd.GetInfo), g.sent)
+        r.foreground = true
+        r.refreshLive(); runCurrent()
+        assertTrue(g.sent.filterIsInstance<Cmd.Session>().single().live)
+        assertFalse(r.statusFresh.value)
+    }
+
+    @Test fun returningBeforeQueuedByeCancelsQuietAndDisconnect() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect(); runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        g.gate = gate
+        r.refreshInfo(); runCurrent()
+        r.foreground = false
+        r.setLive(false); r.bye(); runCurrent()
+        r.foreground = true
+        r.setLive(true)
+        gate.complete(Unit)
+        advanceTimeBy(500); runCurrent()
+        assertFalse(g.sent.contains(Cmd.Bye))
+        assertTrue(g.sent.filterIsInstance<Cmd.Session>().all { it.live })
+        assertEquals(LinkState.CONNECTED, g.state.value)
+    }
+
+    @Test fun returnDuringByeGracePeriodDoesNotCloseLiveGatt() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect(); runCurrent()
+        r.foreground = false
+        r.setLive(false); r.bye(); runCurrent()
+        assertTrue(g.sent.contains(Cmd.Bye))
+        advanceTimeBy(100)
+        r.foreground = true
+        r.setLive(true)
+        advanceTimeBy(500)
+        assertEquals(LinkState.CONNECTED, g.state.value)
+    }
 }

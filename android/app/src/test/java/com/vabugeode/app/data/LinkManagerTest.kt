@@ -291,4 +291,36 @@ class LinkManagerTest {
         advanceTimeBy(2 * LinkManager.RECONNECT_RETRY_MS)
         assertEquals(2, transport.connects)
     }
+
+    @Test fun lateStopAfterSecondStartKeepsLiveSessionBeyondByeDeadline() = runTest {
+        val rig = Rig(this, MemPrefs())
+        val windows = VisibleWindows(rig.link::setForeground)
+        val previous = Any()
+        val current = Any()
+        windows.show(previous)
+        advanceTimeBy(1_000)
+        windows.show(current)
+        windows.show(current) // RESUME for the same window
+        windows.hide(previous)
+        windows.hide(previous) // DESTROY after STOP
+        for (seconds in listOf(43, 83)) {
+            val before = rig.repo.stats.value.lastSeq ?: -1
+            advanceTimeBy(seconds * 1_000L)
+            assertTrue(rig.repo.appVisible.value)
+            assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+            assertTrue(rig.repo.statusFresh.value)
+            assertTrue(rig.repo.status.value?.sdOk == true)
+            assertTrue((rig.repo.stats.value.lastSeq ?: -1) > before)
+        }
+        windows.hide(current)
+        advanceTimeBy(LinkManager.QUIET_AFTER_MS + 7_000)
+        assertFalse(rig.repo.appVisible.value)
+        assertFalse(rig.repo.statusFresh.value)
+        windows.show(current)
+        advanceTimeBy(2_000)
+        assertTrue(rig.repo.statusFresh.value)
+        advanceTimeBy(LinkManager.BYE_AFTER_MS)
+        assertTrue(rig.repo.statusFresh.value)
+        assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+    }
 }

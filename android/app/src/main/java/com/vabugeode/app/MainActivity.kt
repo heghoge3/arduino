@@ -179,25 +179,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     LaunchedEffect(Unit) { vm.repo.notices.collect { toast(it) } }
     LaunchedEffect(Unit) { vm.achievementNotices.collect {toast(it)} }
 
-    // Приложение на экране — слушаем маячки и подключаемся; свернули — перестаём искать
+    // One observer per ViewModel, registered once per Android lifecycle. LifecycleRegistry
+    // removes it at DESTROY. Replacing a composition must never stop a visible window.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(lifecycle) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            when (e) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> vm.link.setForeground(true)
-                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> vm.refreshWatch()
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.background()
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(obs)
-        onDispose {
-            lifecycle.removeObserver(obs)
-            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-                vm.background()
-            }
-        }
-    }
+    LaunchedEffect(vm, lifecycle) { lifecycle.addObserver(vm.windowObserver) }
 
     // Первая загрузка может завершиться ещё на экране подключения.
     // Нет ключа — событие не приходило, false — ждём открытия, true — уже показали.
@@ -377,23 +362,25 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     source == Source.EMULATOR -> "Демо"
                     else -> "Прибор"
                 }
-                val connection = when {
-                    localArchive || tab == Tab.HOME || tab == Tab.DEVICE -> null
-                    link == LinkState.DISCONNECTED -> "Нет связи"
-                    link == LinkState.CONNECTING -> "Поиск…"
-                    !fresh -> "Нет данных"
-                    else -> null
-                }
                 val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
                 val transfer by vm.repo.transfer.collectAsStateWithLifecycle()
                 val series = transfer
                 val phase = when {
+                    localArchive || link != LinkState.CONNECTED -> null
                     series?.stage == TransferStage.TRACK -> "Трек · ${series.received}"
                     series?.stage == TransferStage.MARKS -> "Метки · ${series.received}"
                     progress.active && progress.total > 0 -> "Архив ${progress.completed}/${progress.total}"
                     progress.active -> "Архив"
                     series?.stage == TransferStage.LOG -> "Журнал · ${series.received}"
                     else -> null
+                }
+                val display = com.vabugeode.app.ui.linkDisplay(link, fresh, phase != null)
+                val lamp = if (localArchive) null else gadgetIssue?.color ?: display.lamp
+                val connection = when {
+                    localArchive || selectedId == null -> null
+                    link == LinkState.CONNECTED && fresh -> null
+                    tab == Tab.DEVICE && !settings && !achievements && link != LinkState.CONNECTED -> null
+                    else -> display.title
                 }
                 if (phase != null) {
                     Row(
@@ -407,11 +394,11 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
-                        ConnectionIndicator(sourceLabel, gadgetColor, status = phase)
+                        ConnectionIndicator(sourceLabel, lamp, status = phase)
                     }
                 } else ConnectionIndicator(
                     sourceLabel,
-                    gadgetColor, Modifier.weight(1f), status = connection,
+                    lamp, Modifier.weight(1f), status = connection,
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {

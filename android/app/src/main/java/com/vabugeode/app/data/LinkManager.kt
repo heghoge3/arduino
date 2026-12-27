@@ -5,6 +5,7 @@ import android.content.Context
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.transport.GadgetScanner
+import com.vabugeode.app.transport.GattRetry
 import com.vabugeode.app.transport.NoTransport
 import com.vabugeode.app.transport.Transport
 import com.vabugeode.app.transport.VIRTUAL_ID
@@ -121,6 +122,7 @@ class LinkManager(
      * Свернули: через 30 с — тихий сеанс, через 2 мин — BYE после выгрузки истории.
      */
     fun setForeground(on: Boolean) {
+        if (on == foreground && repo.foreground == on) return
         AppLog.d("APP", if (on) "приложение на экране" else "приложение свёрнуто")
         foreground = on
         repo.foreground = on
@@ -131,6 +133,17 @@ class LinkManager(
             if (!localArchive || selectedId.value != null) _scanner.value.start()
             maybeConnect()
             reconnectJob = scope.launch {
+                // После 133 не ждём следующего 8-секундного такта. Смена состояния
+                // отменяет паузу, сворачивание отменяет и таймер, и эту подписку.
+                launch {
+                    repo.link.collectLatest { state ->
+                        if (state != LinkState.DISCONNECTED) return@collectLatest
+                        val target = repo.currentTransport
+                        val wait = (target as? GattRetry)?.retryInMs() ?: return@collectLatest
+                        delay(wait)
+                        if (target === repo.currentTransport) maybeConnect()
+                    }
+                }
                 while (isActive) {
                     delay(RECONNECT_RETRY_MS)
                     if (selectedId.value != null && repo.link.value == LinkState.DISCONNECTED) {
@@ -142,16 +155,19 @@ class LinkManager(
         } else {
             _scanner.value.stop()
             backgroundJob = scope.launch {
-                kotlinx.coroutines.delay(QUIET_AFTER_MS)
+                delay(QUIET_AFTER_MS)
+                if (foreground || !isActive) return@launch
                 AppLog.d("LINK", "тихий сеанс (свёрнуто 30 с)")
                 repo.setLive(false)
-                kotlinx.coroutines.delay(BYE_AFTER_MS - QUIET_AFTER_MS)
+                delay(BYE_AFTER_MS - QUIET_AFTER_MS)
+                if (foreground || !isActive) return@launch
                 val target = repo.currentTransport
                 if (repo.stats.value.syncing) {
                     AppLog.i("LINK", "Отключение отложено до окончания выгрузки истории")
                     repo.stats.first { !it.syncing }
                 }
-                if (repo.currentTransport !== target || repo.link.value != LinkState.CONNECTED) return@launch
+                if (foreground || !isActive || repo.currentTransport !== target ||
+                    repo.link.value != LinkState.CONNECTED || target.state.value != LinkState.CONNECTED) return@launch
                 AppLog.d("LINK", "BYE (приложение свёрнуто)")
                 repo.bye()
             }
@@ -160,7 +176,11 @@ class LinkManager(
 
     private fun maybeConnect() {
         if (!foreground) return
-        if (selectedId.value == null || repo.link.value != LinkState.DISCONNECTED || _scanner.value.error.value != null) return
+        val target = repo.currentTransport
+        if (selectedId.value == null || repo.link.value != LinkState.DISCONNECTED ||
+            target.state.value != LinkState.DISCONNECTED || _scanner.value.error.value != null) return
+        // Маячки и плановые повторы соблюдают одну паузу для этого GATT.
+        if (((target as? GattRetry)?.retryInMs() ?: 0) > 0) return
         repo.connect()
     }
 
@@ -231,7 +251,7 @@ class LinkManager(
             return
         }
         if (!_scanner.value.scanning.value) _scanner.value.start()
-        repo.connect()
+        if (repo.currentTransport.state.value == LinkState.DISCONNECTED) repo.connect()
     }
 
     /** Перезапустить поиск (после выдачи разрешений или включения Bluetooth) */

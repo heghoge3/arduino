@@ -40,7 +40,10 @@ class BleTransport(
     private val scope: CoroutineScope,
     val address: String,
     override val deviceName: String,
-) : Transport {
+) : Transport, GattRetry {
+
+    private val retry = GattBackoff { android.os.SystemClock.elapsedRealtime() }
+    override fun retryInMs(): Long? = retry.retryInMs()
 
     override val key = address
     override val state = MutableStateFlow(LinkState.DISCONNECTED)
@@ -77,11 +80,13 @@ class BleTransport(
                 if (state.value == LinkState.CONNECTING && setupJob == null) {
                     setupJob = scope.launch { setup(g) }
                 }
-            } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
+            } else if (status == GATT_ERROR) {
+                recoverGatt(g)
+            } else if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) {
                 if (state.value == LinkState.CONNECTING && status != BluetoothGatt.GATT_SUCCESS) {
                     lastError.value = "Устройство не ответило (код $status)"
                 }
-                cleanup(g)
+                cleanup(g, disconnect = newState != BluetoothProfile.STATE_DISCONNECTED)
             }
         }
 
@@ -114,7 +119,9 @@ class BleTransport(
         }
     }
 
+    @Synchronized
     private fun onNotify(g: BluetoothGatt, uuid: UUID, value: ByteArray) {
+        if (g !== gatt) return
         val ch = when (uuid) {
             Proto.CHAR_STATUS -> Channel.STATUS
             Proto.CHAR_EVENT -> Channel.EVENT
@@ -145,7 +152,10 @@ class BleTransport(
         try {
             accepted = start()
             if (!accepted) return@withLock BluetoothGatt.GATT_FAILURE
-            withTimeoutOrNull(timeoutMs) { request.result.await() } ?: TIMEOUT
+            val status = withTimeoutOrNull(timeoutMs) { request.result.await() } ?: TIMEOUT
+            // После 133 не повторяем команду на повреждённом GATT.
+            if (status == GATT_ERROR) recoverGatt(g)
+            status
         } catch (_: SecurityException) {
             fail(g, NO_ACCESS)
             BluetoothGatt.GATT_FAILURE
@@ -196,6 +206,7 @@ class BleTransport(
             connectTimeoutJob?.cancel()
             connectTimeoutJob = null
             lastError.value = null
+            retry.reset()
             state.value = LinkState.CONNECTED
         }
     }
@@ -215,6 +226,21 @@ class BleTransport(
             }
         }
         return st == BluetoothGatt.GATT_SUCCESS
+    }
+
+    @Synchronized
+    private fun recoverGatt(g: BluetoothGatt) {
+        if (g !== gatt) return
+        val wait = retry.failed()
+        AppLog.w("GATT", "код 133, пауза перед повтором ${wait} мс")
+        lastError.value = "Сбой Bluetooth (код 133). Повторяем подключение…"
+        cleanup(g, disconnect = true)
+    }
+
+    /** При уничтожении ViewModel ждать callback в уже отменённом scope нельзя. */
+    @Synchronized
+    internal fun close() {
+        gatt?.let { cleanup(it, disconnect = true) }
     }
 
     @Synchronized
@@ -258,6 +284,8 @@ class BleTransport(
                 return
             }
             gatt = attempt
+            retry.started()
+            lastError.value = null
             state.value = LinkState.CONNECTING
             // На стоянке между маячками до 60 с.
             connectTimeoutJob = scope.launch {
@@ -360,6 +388,7 @@ class BleTransport(
     companion object {
         private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
         private const val TIMEOUT = -1
+        private const val GATT_ERROR = 133
         private const val NO_ACCESS = "Нет разрешения на подключение Bluetooth"
         // Нет шифрования/сопряжения (5, 15) и типичная ошибка Android при сопряжении (137)
         private val AUTH_ERRORS = setOf(5, 15, 137)

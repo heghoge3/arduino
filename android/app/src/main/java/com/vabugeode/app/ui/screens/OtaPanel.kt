@@ -9,7 +9,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.model.LinkState
-import com.vabugeode.app.ota.OtaClient
+import com.vabugeode.app.ota.OTA_WAITING
 import com.vabugeode.app.ota.OtaUi
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.ui.AppViewModel
@@ -17,10 +17,42 @@ import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SectionLabel
 import kotlinx.coroutines.delay
 
+internal enum class UpdateGate(val message: String) {
+    DISCONNECTED("Подключите прибор для проверки обновления"),
+    CONNECTING("Подключаемся к прибору…"),
+    BACKGROUND("Ожидаем возвращения в приложение"),
+    SYNC("Идёт синхронизация похода. Дождитесь её завершения"),
+    ARCHIVE("Идёт синхронизация архива. Дождитесь её завершения"),
+    STATUS("Подключено. Ожидаем свежие показания"),
+    INFO("Подключено. Ожидаем сведения о прошивке"),
+    HIKE("Подключено. Уточняем состояние похода"),
+    ACTIVE("Для обновления завершите и сохраните поход"),
+    BUSY("Прибор выполняет команду. Дождитесь её завершения"),
+    READY(""),
+}
+
+internal fun updateGate(
+    link: LinkState, visible: Boolean, fresh: Boolean, info: Boolean, hikeFresh: Boolean,
+    phase: Int?, pending: Boolean, syncing: Boolean, archive: Boolean, busy: Boolean,
+): UpdateGate = when {
+    link == LinkState.DISCONNECTED -> UpdateGate.DISCONNECTED
+    link == LinkState.CONNECTING -> UpdateGate.CONNECTING
+    !visible -> UpdateGate.BACKGROUND
+    syncing -> UpdateGate.SYNC
+    archive -> UpdateGate.ARCHIVE
+    busy -> UpdateGate.BUSY
+    !fresh -> UpdateGate.STATUS
+    !info -> UpdateGate.INFO
+    !hikeFresh || pending || phase == null -> UpdateGate.HIKE
+    phase != HikeStateMsg.IDLE && phase != HikeStateMsg.ENDED -> UpdateGate.ACTIVE
+    else -> UpdateGate.READY
+}
+
 @Composable
-internal fun FirmwareUpdates(vm: AppViewModel, canPrompt: Boolean) {
+private fun updateGate(vm: AppViewModel): UpdateGate {
     val repo = vm.repo
     val link by repo.link.collectAsStateWithLifecycle()
+    val visible by repo.appVisible.collectAsStateWithLifecycle()
     val fresh by repo.statusFresh.collectAsStateWithLifecycle()
     val info by repo.firmwareConfirmed.collectAsStateWithLifecycle()
     val hike by repo.lifecycle.collectAsStateWithLifecycle()
@@ -30,16 +62,21 @@ internal fun FirmwareUpdates(vm: AppViewModel, canPrompt: Boolean) {
     val archive by repo.archiveProgress.collectAsStateWithLifecycle()
     val hikeBusy by repo.hikeBusy.collectAsStateWithLifecycle()
     val settingBusy by repo.settingBusy.collectAsStateWithLifecycle()
-    val ready = link == LinkState.CONNECTED && fresh && info && hikeFresh && !pending &&
-        hike?.phase in listOf(HikeStateMsg.IDLE, HikeStateMsg.ENDED) &&
-        !stats.syncing && !archive.active && !hikeBusy && !settingBusy
+    return updateGate(link, visible, fresh, info, hikeFresh, hike?.phase, pending,
+        stats.syncing, archive.active, hikeBusy || settingBusy)
+}
+
+@Composable
+internal fun FirmwareUpdates(vm: AppViewModel, canPrompt: Boolean) {
+    val repo = vm.repo
+    val ready = updateGate(vm) == UpdateGate.READY
     // INFO can arrive before the first STATUS or before the archive finishes.
     // Ask again once the connection has settled. No periodic polling or background service.
     var settled by remember(ready, repo.currentTransport.key) { mutableStateOf(false) }
     LaunchedEffect(ready, repo.currentTransport.key) {
         if (ready) {
             delay(1500)
-            if (repo.foreground && !repo.ota.busy && !repo.ota.state.value.canUpdate) repo.ota.check()
+            if (repo.foreground) repo.ota.checkIfNeeded()
             settled = true
         }
     }
@@ -98,8 +135,12 @@ private fun UpdateConfirmation(state: OtaUi, onLater: () -> Unit, onUpdate: () -
 }
 
 @Composable
-private fun UpdateStatus(state: OtaUi) {
-    Text(state.text)
+private fun UpdateStatus(state: OtaUi, gate: UpdateGate = UpdateGate.READY) {
+    if (!state.busy && !state.awaitingBoot && gate != UpdateGate.READY) {
+        Text(gate.message)
+        // Keep specific errors and the result of a completed transfer visible.
+        if (state.text != OTA_WAITING && !state.canUpdate) Text(state.text)
+    } else Text(state.text)
     if (state.busy) {
         if (state.progress == 100) LinearProgressIndicator(Modifier.fillMaxWidth())
         else {
@@ -112,8 +153,9 @@ private fun UpdateStatus(state: OtaUi) {
 @Composable
 fun OtaPanel(vm: AppViewModel) {
     val state by vm.repo.ota.state.collectAsStateWithLifecycle()
-    val link by vm.repo.link.collectAsStateWithLifecycle()
-    var confirm by remember(state.caps?.deviceId, state.caps?.release, state.target, state.canUpdate) {
+    val gate = updateGate(vm)
+    val canUpdate = gate == UpdateGate.READY && state.canUpdate && !state.busy && !state.awaitingBoot
+    var confirm by remember(state.caps?.deviceId, state.caps?.release, state.target, canUpdate) {
         mutableStateOf(false)
     }
     if (confirm) UpdateConfirmation(state, onLater = { confirm = false }) {
@@ -123,12 +165,16 @@ fun OtaPanel(vm: AppViewModel) {
     Panel {
         SectionLabel("Прошивка прибора")
         Spacer(Modifier.height(8.dp))
-        UpdateStatus(state)
-        if (!state.busy && !state.canUpdate) state.caps?.let { Text("На приборе ${it.version}") }
+        UpdateStatus(state, gate)
+        if (!state.busy && !canUpdate) state.caps?.let { Text("На приборе ${it.version}") }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(enabled = !state.busy && link == LinkState.CONNECTED,
-                onClick = { vm.repo.ota.check() }) { Text("Проверить") }
-            if (state.canUpdate) Button(enabled = !state.busy, onClick = { confirm = true }) { Text("Обновить") }
+            if (gate == UpdateGate.STATUS && !state.busy && !state.awaitingBoot) {
+                OutlinedButton(onClick = { vm.repo.refreshLive() }) { Text("Запросить показания") }
+            } else {
+                OutlinedButton(enabled = !state.busy && gate == UpdateGate.READY,
+                    onClick = { vm.repo.ota.check() }) { Text("Проверить") }
+            }
+            if (canUpdate) Button(onClick = { confirm = true }) { Text("Обновить") }
         }
     }
 }

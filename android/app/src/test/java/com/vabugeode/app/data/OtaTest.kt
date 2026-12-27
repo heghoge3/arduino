@@ -1,6 +1,9 @@
 package com.vabugeode.app.data
 import com.vabugeode.app.protocol.*
 import com.vabugeode.app.ota.*
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.ui.screens.UpdateGate
+import com.vabugeode.app.ui.screens.updateGate
 import org.junit.Test
 import org.junit.Assert.*
 import kotlinx.coroutines.*
@@ -41,7 +44,7 @@ class OtaTest {
  private inner class Peer(val scope:TestScope){
   lateinit var client:OtaClient
   var connected=true;var eligible=true;var confirm=true;var dropDataAck=false;var backgroundAtData=false
-  var ready=true;var expireStatusAtData=false
+  var ready=true;var expireStatusAtData=false;var queryCount=0
   var deviceId=OtaWire.decode(vectors[3]).deviceId
   var release=0x11dL;var phase=4;var op=0L;var offset=0;var beginCount=0;var abortCount=0
   var currentHash=ByteArray(32){0x42};val writes=ByteArrayOutputStream();val journal=mutableMapOf<String,String?>()
@@ -57,6 +60,7 @@ class OtaTest {
   suspend fun send(packet:ByteArray):Boolean{
    val code=packet[1].toInt();val request=OtaWire.u32(packet,2)
    when(code){
+    OtaWire.QUERY->queryCount++
     OtaWire.BEGIN->{op=request;phase=1;offset=0;writes.reset();beginCount++}
     OtaWire.DATA->{val at=OtaWire.u32(packet,6).toInt();if(at==offset){writes.write(packet,14,packet.size-14);offset+=packet.size-14}
      if(expireStatusAtData)ready=false
@@ -70,6 +74,53 @@ class OtaTest {
    return true
   }
  }
+ @Test fun updateNeedsFreshStatusInfoAndIdleHikeInTheVisibleApp(){
+  fun gate(link:LinkState=LinkState.CONNECTED, visible:Boolean=true, fresh:Boolean=true,
+           info:Boolean=true, hikeFresh:Boolean=true, phase:Int?=HikeStateMsg.IDLE, pending:Boolean=false,
+           syncing:Boolean=false, archive:Boolean=false, busy:Boolean=false)=
+   updateGate(link,visible,fresh,info,hikeFresh,phase,pending,syncing,archive,busy)
+  assertEquals(UpdateGate.DISCONNECTED,gate(LinkState.DISCONNECTED))
+  assertEquals(UpdateGate.CONNECTING,gate(LinkState.CONNECTING))
+  assertEquals(UpdateGate.BACKGROUND,gate(visible=false))
+  assertEquals(UpdateGate.STATUS,gate(fresh=false))
+  assertEquals(UpdateGate.INFO,gate(info=false))
+  assertEquals(UpdateGate.HIKE,gate(hikeFresh=false))
+  assertEquals(UpdateGate.HIKE,gate(phase=null))
+  assertEquals(UpdateGate.HIKE,gate(pending=true))
+  assertEquals(UpdateGate.ACTIVE,gate(phase=HikeStateMsg.ACTIVE))
+  assertEquals(UpdateGate.BUSY,gate(busy=true))
+  assertEquals(UpdateGate.SYNC,gate(syncing=true,fresh=false))
+  assertEquals(UpdateGate.ARCHIVE,gate(archive=true))
+  assertEquals(UpdateGate.READY,gate())
+  assertEquals(UpdateGate.READY,gate(phase=HikeStateMsg.ENDED))
+ }
+
+ @Test fun repeatedInfoChecksOnlyOnceThenOnceWhenDataRecovers()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  peer.ready=false
+  repeat(5){client.checkIfNeeded();runCurrent()}
+  assertEquals(1,peer.queryCount)
+  assertFalse(client.state.value.canUpdate)
+  assertFalse(client.state.value.text.contains("Подключите"))
+  peer.ready=true
+  repeat(5){client.checkIfNeeded();runCurrent()}
+  assertEquals(2,peer.queryCount)
+  assertTrue(client.state.value.canUpdate)
+  client.check();runCurrent()
+  assertEquals(3,peer.queryCount)
+  peer.connected=false
+  client.connection(false)
+  assertFalse(client.state.value.canUpdate)
+  assertNull(client.state.value.caps)
+  peer.connected=true
+  client.connection(true)
+  repeat(5){client.checkIfNeeded();runCurrent()}
+  assertEquals(4,peer.queryCount)
+  assertTrue(client.state.value.canUpdate)
+  assertEquals(0,peer.beginCount)
+ }
+
  @Test fun offerRequiresAnOlderCompatibleDeviceAndNeverBeginsByItself()=runTest {
   val peer=Peer(this)
   val client=peer.newClient()

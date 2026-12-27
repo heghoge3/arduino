@@ -37,6 +37,7 @@
         android:theme="@style/Theme.Vabugeode">
         <activity
             android:name=".MainActivity"
+            android:launchMode="singleTask"
             android:exported="true"
             android:screenOrientation="portrait"
             android:windowSoftInputMode="adjustResize">
