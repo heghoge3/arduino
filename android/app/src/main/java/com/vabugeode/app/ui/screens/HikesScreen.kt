@@ -150,9 +150,11 @@ internal fun HikesScreen(
     var filter by rememberSaveable { mutableStateOf(ArchiveFilter.ALL) }
     val searching = query.isNotBlank() || filter != ArchiveFilter.ALL
     val zone = ZoneId.systemDefault()
-    val (recorded, demo) = remember(list, query, filter, zone) {
+    val filtered = remember(list, filter) { list.filter(filter::accepts) }
+    val matches = archiveMatches(filtered, if (openId == null) query else "")
+    val (recorded, demo) = remember(filtered, query, matches, zone) {
         val lookup = ArchiveQuery(query, zone)
-        list.filter { filter.accepts(it) && lookup.matches(it, it.title()) }.partition { !it.demo }
+        filtered.filter { lookup.matches(it, it.title()) || matches?.source(it) != null }.partition { !it.demo }
     }
     val showDemo = searching || (demoExpanded ?: recorded.isEmpty())
     val scope = rememberCoroutineScope()
@@ -243,6 +245,19 @@ internal fun HikesScreen(
                         focus.clearFocus()
                         filter = it
                     }
+                    Text(
+                        when {
+                            !searching -> "Заметки, метки и любой день пути (ДД.ММ)"
+                            matches == null -> "Поиск в заметках и метках…"
+                            matches.incomplete -> "Часть заметок или меток недоступна"
+                            recorded.isEmpty() && demo.isEmpty() -> "Походы не найдены"
+                            demo.isNotEmpty() -> "Походов · ${recorded.size} · демо · ${demo.size}"
+                            else -> "Найдено походов · ${recorded.size}"
+                        },
+                        modifier = Modifier.padding(start = 4.dp),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (matches?.incomplete == true) Palette.Warn else Palette.TextDim,
+                    )
                     LaunchedEffect(focusSearch) {
                         if (focusSearch) {
                             requester.requestFocus()
@@ -252,9 +267,8 @@ internal fun HikesScreen(
                 }
             }
             if (localArchive) item("local-backups") { BackupPanel(localArchive = true) }
-            if (recorded.isEmpty() && (!searching || demo.isEmpty())) item("empty") {
+            if (!searching && recorded.isEmpty()) item("empty") {
                 Text(when {
-                    searching -> "Походы не найдены"
                     localArchive -> "На телефоне пока нет походов. Выберите файл .polymer, чтобы восстановить их."
                     else -> "Сохранённых походов с прибора пока нет."
                 },
@@ -263,7 +277,7 @@ internal fun HikesScreen(
             months.forEach { (month, hikes) ->
                 if (months.size > 1 && recorded.size >= 6) item("month-$month") { SectionLabel(month) }
                 items(hikes, key = { it.id() }) { hike ->
-                    HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, onOpenHike)
+                    HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, matches?.source(hike), onOpenHike)
                 }
             }
             if (demo.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
@@ -285,7 +299,7 @@ internal fun HikesScreen(
                 }
             }
             if (showDemo) items(demo, key = { it.id() }) { hike ->
-                HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, onOpenHike)
+                HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, matches?.source(hike), onOpenHike)
             }
         }
     }
@@ -293,11 +307,16 @@ internal fun HikesScreen(
 
 @Composable
 private fun HikeListEntry(
-    vm: AppViewModel, hike: HikeSummary, sending: Boolean?, thumbnails: ImprintThumbnails, onOpen: (String) -> Unit,
+    vm: AppViewModel, hike: HikeSummary, sending: Boolean?, thumbnails: ImprintThumbnails,
+    match: String?, onOpen: (String) -> Unit,
 ) {
     Column {
         val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
         val current = vm.repo.currentTransport.key == hike.device && start == hike.hike * 1000
+        if (match != null) {
+            Text(match, Modifier.padding(start = 4.dp, bottom = 4.dp),
+                style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+        }
         HikeCard(hike, sending != null, current, thumbnails) { onOpen(hike.id()) }
         if (sending == false) {
             TextButton(onClick = { vm.cancelDeletion(hike) }, modifier = Modifier.fillMaxWidth()) {
