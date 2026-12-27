@@ -145,7 +145,7 @@ void critical_over_low_sd_first_no_button_queue() {
 Id press(hike::Menu& menu,Button key) {
   const auto before=menu;
   const Button command=menu.input(key,hike::IDLE);
-  return navigation(before,menu,key,command);
+  return polimer_sounds::navigation(before,menu,key,command);
 }
 
 void menu_confirm_only_after_commit() {
