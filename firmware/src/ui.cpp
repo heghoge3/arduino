@@ -147,7 +147,7 @@ void begin(bool coldBoot, int wakePin, bool motionResult) {
     // EXT1 wakes the CPU at button-down. Exclude startup and LCD settling
     // from the ten seconds. Timer/motion wake must not consume the bookmark.
     const uint64_t now=rtcMs(), bootMs=uint64_t(esp_timer_get_time())/1000;
-    bookmark.take(now>=bootMs ? now-bootMs : 0,g_menu,H,P.recording,navigationTarget()!=nullptr);
+    bookmark.take(now>=bootMs ? now-bootMs : 0,g_menu,H,P.recording,navigationTargetPreview()!=nullptr);
   }
   if (g_screenOn) draw();
   else displayPower.off();
@@ -176,7 +176,7 @@ Button poll(bool actionsBlocked) {
     if (g_screenOn) {
       resetMenu();
       const uint64_t at=rtcMs(),delayMs=g_controls.wakeDelay(now);
-      bookmark.take(at>=delayMs ? at-delayMs : 0,g_menu,H,P.recording,navigationTarget()!=nullptr);
+      bookmark.take(at>=delayMs ? at-delayMs : 0,g_menu,H,P.recording,navigationTargetPreview()!=nullptr);
       draw();
     } else {
       const bool remember=g_displayOk && !actionsBlocked && !g_splashVisible &&
@@ -356,7 +356,7 @@ void draw(bool periodic) {
     g_progressAt=millis();
     if (g_menu.navigationPage()) {
       g_compassDrawAt=g_progressAt;
-      g_menu.hasTarget=navigationTarget()!=nullptr;
+      g_menu.hasTarget=navigationTargetPreview()!=nullptr;
     }
     panel::draw(oled,g_menu,g_controls.lowerHeldMs(g_progressAt));
   }

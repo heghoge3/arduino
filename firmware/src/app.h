@@ -126,3 +126,5 @@ uint8_t buildChecks(proto::Check* out);
 const navigation::Track& navigationTrack();
 const navigation::Coordinate* navigationTarget();
 bool navigationTargetPrepared();
+// Pending destinations can be viewed before start, but never drawn on the previous track.
+const navigation::Coordinate* navigationTargetPreview();

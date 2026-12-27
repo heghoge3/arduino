@@ -70,6 +70,40 @@ void target_ble_distinguishes_zero_coordinates_from_clear() {
   TEST_ASSERT_EQUAL(proto::ACK_BAD_ARGS, proto::decodeCommand(bytes, sizeof(bytes) - 1, command));
 }
 
+void true_azimuth_does_not_depend_on_body_heading() {
+  using namespace navigation;
+  TrueBearing result{};
+  TEST_ASSERT_TRUE(trueBearing(direction({0,1799990000},{0,-1799990000}), result));
+  TEST_ASSERT_EQUAL(90, result.degrees);
+  TEST_ASSERT_EQUAL(2, result.octant);
+  for (unsigned i=0; i<8; ++i) {
+    TEST_ASSERT_TRUE(trueBearing({100,double(i*45)}, result));
+    TEST_ASSERT_EQUAL(i, result.octant);
+  }
+  TEST_ASSERT_TRUE(trueBearing({11,22.49},result));
+  TEST_ASSERT_EQUAL(0,result.octant);
+  TEST_ASSERT_TRUE(trueBearing({11,22.50},result));
+  TEST_ASSERT_EQUAL(1,result.octant);
+  TEST_ASSERT_TRUE(trueBearing({11,359.9},result));
+  TEST_ASSERT_EQUAL(0,result.degrees);
+  TEST_ASSERT_EQUAL(0,result.octant);
+  TEST_ASSERT_FALSE(trueBearing({10,32},result));
+  TEST_ASSERT_FALSE(trueBearing({NAN,32},result));
+  TEST_ASSERT_FALSE(trueBearing({400,NAN},result));
+}
+
+void no_false_arrow_at_poles_antipodes_or_invalid_coordinates() {
+  using namespace navigation;
+  auto antipode=direction({300000000,900000000},{-300000000,-900000000});
+  TEST_ASSERT_TRUE(isfinite(antipode.meters));
+  TEST_ASSERT_TRUE(isnan(antipode.degrees));
+  TEST_ASSERT_EQUAL(Turn::Unknown,guidance(antipode,0).turn);
+  TEST_ASSERT_TRUE(isnan(direction({900000000,0},{800000000,0}).degrees));
+  TEST_ASSERT_TRUE(isnan(direction({900000001,0},{800000000,0}).meters));
+  TEST_ASSERT_TRUE(isnan(direction({1,1},{1,1}).degrees));
+  TEST_ASSERT_EQUAL(Turn::Near,guidance(direction({1,1},{1,1}),0).turn);
+}
+
 void rotation_changes_relative_guidance_but_not_the_goal() {
   using namespace navigation;
   const Direction goal{266,44.4};
@@ -153,6 +187,8 @@ void declination_matches_published_wmm2025_vectors() {
 
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(true_azimuth_does_not_depend_on_body_heading);
+  RUN_TEST(no_false_arrow_at_poles_antipodes_or_invalid_coordinates);
   RUN_TEST(rotation_changes_relative_guidance_but_not_the_goal);
   RUN_TEST(compass_filter_crosses_north_expires_and_never_coasts);
   RUN_TEST(north_up_map_fits_a_local_goal_and_preserves_zoom_for_far_goals);

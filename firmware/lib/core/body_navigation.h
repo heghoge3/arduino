@@ -39,6 +39,19 @@ class BearingFilter {
   float average_=NAN,shown_=NAN;
 };
 
+struct TrueBearing {
+  unsigned degrees;
+  unsigned octant;  // 0 north, 1 northeast, ... 7 northwest
+};
+
+inline bool trueBearing(Direction direct, TrueBearing& out) {
+  if (!isfinite(direct.meters) || direct.meters <= 10 || !isfinite(direct.degrees) ||
+      direct.degrees < 0 || direct.degrees >= 360) return false;
+  out.degrees = unsigned(lround(direct.degrees)) % 360;
+  out.octant = ((out.degrees + 22) / 45) % 8;
+  return true;
+}
+
 enum class Turn : uint8_t { Unknown, Near, Straight, Right, Left, Around };
 struct Guidance {
   Turn turn=Turn::Unknown;

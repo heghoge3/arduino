@@ -2441,6 +2441,10 @@ const navigation::Coordinate* navigationTarget() {
 
 bool navigationTargetPrepared() { return targetPrepared(); }
 
+const navigation::Coordinate* navigationTargetPreview() {
+  return targetPrepared() ? &g_pendingTarget.position : navigationTarget();
+}
+
 
 void setup() {
   const uint64_t bootUs = esp_rtc_get_time_us() - uint64_t(esp_timer_get_time());

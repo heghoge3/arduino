@@ -246,7 +246,8 @@ inline void home(U8G2& d) {
   else if (freshGps()) {
     snprintf(b,sizeof(b),"GPS %u сп.",unsigned(N.satsUsed));
     right(d,43,b);
-  } else right(d,43,!N.gpsOn ? "GPS выкл." : N.recovering ? "Проверка" : "GPS поиск");
+  } else if (navigationTargetPrepared()) right(d,43,"Цель есть");
+  else right(d,43,!N.gpsOn ? "GPS выкл." : N.recovering ? "Проверка" : "GPS поиск");
   footer(d,"Меню","Компас");
 }
 
@@ -266,7 +267,12 @@ inline void big(U8G2& d, const char* value, const char* unit) {
 }
 
 inline void path(U8G2& d) {
-  head(d,"МОЙ ПУТЬ");
+  if (!H.id && navigationTargetPrepared()) {
+    navlcd::destination(d,"СЛЕДУЮЩАЯ ЦЕЛЬ",*navigationTargetPreview(),"До начала похода");
+    return;
+  }
+  head(d,"МОЙ ПУТЬ",navigationTargetPrepared() ? "Новая цель" :
+                    navigationTarget() ? "Цель есть" : nullptr);
   char b[40];
   if (!H.id || H.phase==hike::ERROR) {
     normal(d); center(d,34,"Нет данных похода"); return;

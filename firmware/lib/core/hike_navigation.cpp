@@ -17,11 +17,16 @@ double longitudeDelta(Coordinate from, Coordinate to) {
 }
 
 Direction direction(Coordinate from, Coordinate to) {
+  if (!from.valid() || !to.valid()) return {NAN, NAN};
   const double a = from.lat7 / 1e7 * RAD;
   const double b = to.lat7 / 1e7 * RAD;
   const double d = longitudeDelta(from, to) * RAD;
-  const double degrees = atan2(sin(d) * cos(b),
-      cos(a) * sin(b) - sin(a) * cos(b) * cos(d)) / RAD;
+  const double east = sin(d) * cos(b);
+  const double north = cos(a) * sin(b) - sin(a) * cos(b) * cos(d);
+  // A pole has no local north. Coincident and antipodal points have no
+  // unique initial bearing. Keep the distance without drawing a false arrow.
+  const double degrees = fabs(cos(a)) < 1e-14 || east * east + north * north < 1e-28
+      ? NAN : atan2(east, north) / RAD;
   return {spoof::distanceM(from.lat7 / 1e7, from.lon7 / 1e7, to.lat7 / 1e7, to.lon7 / 1e7),
           fmod(degrees + 360, 360)};
 }

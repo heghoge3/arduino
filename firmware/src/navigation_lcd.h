@@ -146,9 +146,23 @@ inline void map(U8G2& d,const Track& track,const Coordinate* current,
   }
 }
 
+inline void destination(U8G2& d,const char* title,const Coordinate& goal,const char* detail) {
+  lcd::normal(d); lcd::center(d,9,title); d.drawHLine(0,12,128);
+  char text[32];
+  snprintf(text,sizeof(text),"Шир. %+.7f",goal.lat7/1e7);
+  lcd::center(d,25,text);
+  snprintf(text,sizeof(text),"Дол. %+.7f",goal.lon7/1e7);
+  lcd::center(d,37,text);
+  lcd::small(d); lcd::center(d,47,detail);
+}
+
 inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* goal,
                   float heading,const char* reason) {
   const char* title=back ? "К НАЧАЛУ" : "К ЦЕЛИ";
+  if (!current && goal && goal->valid()) {
+    destination(d,title,*goal,reason ? reason : "Нужна свежая точка");
+    return;
+  }
   const Direction direct=current && goal ? direction(*current,*goal) : Direction{NAN,NAN};
   const Guidance cue=guidance(direct,heading);
   char distance[24]="";
@@ -161,10 +175,20 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
     lcd::normal(d); lcd::center(d,9,title); d.drawHLine(0,12,128);
     if (!goal) { lcd::center(d,33,back ? "Нет точек GPS" : "Цель снята"); return; }
     if (current && !isfinite(direct.meters)) { lcd::center(d,33,"Нет расстояния"); return; }
-    lcd::center(d,30,current ? distance : reason);
+    lcd::center(d,26,distance);
     lcd::small(d);
-    lcd::center(d,44,!current ? "Нужна свежая точка" :
-                 cue.turn==Turn::Near ? "Точка рядом" : reason ? reason : "Нет направления");
+    TrueBearing bearing{};
+    if (trueBearing(direct,bearing)) {
+      static const char* const octants[]={"С","СВ","В","ЮВ","Ю","ЮЗ","З","СЗ"};
+      char text[40];
+      snprintf(text,sizeof(text),"Ист. азимут %03u",bearing.degrees);
+      const int width=d.getUTF8Width(text);
+      const auto* side=octants[bearing.octant];
+      const int x=(128-width-8-d.getUTF8Width(side))/2;
+      d.drawUTF8(x,37,text); d.drawCircle(x+width+1,31,1);
+      d.drawUTF8(x+width+8,37,side);
+    }
+    lcd::center(d,47,cue.turn==Turn::Near ? "Точка рядом" : reason ? reason : "Нет направления");
     return;
   }
   d.drawCircle(23,24,22);
@@ -191,6 +215,10 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
 }
 
 inline void draw(U8G2& d,Page page,const Track& track,bool fresh,uint8_t zoom) {
+  if (page==Page::Target && navigationTargetPrepared()) {
+    destination(d,"СЛЕДУЮЩАЯ ЦЕЛЬ",*navigationTargetPreview(),"До начала похода");
+    return;
+  }
   const char* reason=nullptr;
   const Coordinate* current=nullptr;
   Coordinate point;
