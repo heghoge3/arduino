@@ -8,6 +8,7 @@ import org.json.JSONObject
 
 internal data class HikeGoalKey(val device: String, val hike: Long) {
     val preferenceKey get() = "$device/$hike"
+    val recoveryKey get() = "recovery/$preferenceKey"
 }
 
 internal enum class GoalIcon(val title: String, val glyph: String) {
@@ -27,7 +28,9 @@ internal data class HikeGoal(
     val reached: Boolean = false, val name: String = "",
 )
 
-internal data class HikeGoalPlan(val key: HikeGoalKey? = null, val goals: List<HikeGoal> = emptyList()) {
+internal data class HikeGoalPlan(
+    val key: HikeGoalKey? = null, val goals: List<HikeGoal> = emptyList(), val recovered: Boolean = false,
+) {
     val activeId get() = goals.firstOrNull { !it.reached }?.id
 }
 
@@ -44,7 +47,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         if (key == current.value.key) return
         nearbyFix = null
         lastFix = null
-        current.value = HikeGoalPlan(key, key?.let(::read).orEmpty())
+        current.value = key?.let(::read) ?: HikeGoalPlan()
     }
 
     fun add(key: HikeGoalKey, lat: Double, lon: Double, icon: GoalIcon, name: String = "") {
@@ -78,7 +81,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
 
     fun forget(key: HikeGoalKey) {
         if (current.value.key == key) select(null)
-        prefs.edit().remove(key.preferenceKey).apply()
+        prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey).apply()
     }
 
     fun accept(fix: GoalFix?) {
@@ -134,20 +137,35 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             if (goal.name.isNotEmpty()) put("name", goal.name)
         })
         prefs.edit().putString(key.preferenceKey, json.toString()).apply()
-        current.value = HikeGoalPlan(key, goals)
+        current.value = old.copy(goals = goals)
     }
 
-    private fun read(key: HikeGoalKey): List<HikeGoal> {
-        val json = prefs.getString(key.preferenceKey, null) ?: return emptyList()
-        return runCatching {
-            val rows = JSONArray(json)
-            buildList {
-                for (i in 0 until rows.length()) {
+    private fun read(key: HikeGoalKey): HikeGoalPlan {
+        val raw = prefs.getString(key.preferenceKey, null) ?: return HikeGoalPlan(key)
+        val rows = runCatching { JSONArray(raw) }.getOrNull()
+        val ids = mutableSetOf<Int>()
+        var recovered = rows == null
+        val goals = buildList {
+            if (rows == null) return@buildList
+            for (i in 0 until rows.length()) {
+                val point = runCatching {
                     val row = rows.getJSONObject(i)
-                    add(HikeGoal(row.getInt("id"), row.getDouble("lat"), row.getDouble("lon"),
-                        GoalIcon.valueOf(row.getString("icon")), row.optBoolean("reached"), goalName(row.optString("name"))))
-                }
+                    val id = row.getLong("id")
+                    val lat = row.getDouble("lat")
+                    val lon = row.getDouble("lon")
+                    require(id in 1L until Int.MAX_VALUE.toLong() && lat in -90.0..90.0 && lon in -180.0..180.0)
+                    val icon = GoalIcon.entries.firstOrNull { it.name == row.optString("icon") }
+                    if (icon == null) recovered = true
+                    HikeGoal(id.toInt(), lat, lon, icon ?: GoalIcon.CIRCLE, row.optBoolean("reached"),
+                        goalName(row.optString("name")))
+                }.getOrNull()
+                if (point != null && ids.add(point.id)) add(point) else recovered = true
             }
-        }.getOrDefault(emptyList())
+        }
+        // Keep the original payload, even when the next edit rewrites the readable rows.
+        if (recovered && !prefs.contains(key.recoveryKey)) {
+            prefs.edit().putString(key.recoveryKey, raw).apply()
+        }
+        return HikeGoalPlan(key, goals, recovered)
     }
 }

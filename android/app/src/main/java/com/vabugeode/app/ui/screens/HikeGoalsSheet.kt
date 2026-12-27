@@ -114,6 +114,10 @@ internal fun HikeGoalsSheet(
                 Text("Начните поход, чтобы отмечать точки на телефоне.", color = Palette.TextDim)
                 return@Column
             }
+            if (plan.recovered) {
+                Text("Часть данных точек не удалось прочитать. Проверьте маршрут. Исходная копия сохранена на телефоне.",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
+            }
             if (addedGoal != null && plan.goals.any { it.id == addedGoal }) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Точка $addedGoal сохранена на телефоне", Modifier.weight(1f), color = Palette.Good)

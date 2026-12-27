@@ -133,4 +133,32 @@ class HikeGoalsTest {
         store.accept(GoalFix(1_001_000, 1.0, 2.0, sequence = 0))
         assertNull(store.plan.value.activeId)
     }
+
+    @Test fun brokenRowsNeverWipeValidGoalsOrTheOriginalBytes() {
+        val raw = """[{"id":2,"lat":60,"lon":30,"icon":"DIAMOND"},null,
+            {"id":5,"lat":61,"lon":31,"icon":"FUTURE"},
+            {"id":7,"lat":120,"lon":25,"icon":"CIRCLE"},
+            {"id":2,"lat":50,"lon":25,"icon":"CIRCLE"}]"""
+        prefs.edit().putString(key.preferenceKey, raw).commit()
+        val store = HikeGoals(prefs)
+        store.select(key)
+        assertTrue(store.plan.value.recovered)
+        assertEquals(listOf(2, 5), store.plan.value.goals.map { it.id })
+        assertEquals(GoalIcon.CIRCLE, store.plan.value.goals.last().icon)
+        store.add(key, 1.0, 2.0, GoalIcon.CIRCLE)
+        assertEquals(raw, prefs.getString(key.recoveryKey, null))
+        assertEquals(listOf(2, 5, 6), store.plan.value.goals.map { it.id })
+        store.forget(key)
+        assertFalse(prefs.contains(key.recoveryKey))
+        assertFalse(prefs.contains(key.preferenceKey))
+    }
+
+    @Test fun preserveMalformedFileAcrossTheFirstNewEdit() {
+        prefs.edit().putString(key.preferenceKey, "broken").commit()
+        val store = HikeGoals(prefs)
+        store.select(key)
+        store.add(key, 1.0, 2.0, GoalIcon.CIRCLE)
+        assertEquals("broken", prefs.getString(key.recoveryKey, null))
+        assertEquals(1, store.plan.value.goals.size)
+    }
 }
