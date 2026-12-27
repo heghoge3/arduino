@@ -22,7 +22,74 @@ class HikeMomentsTest {
 
     private fun moments(track: List<TrackPoint>, end: Long = track.last().tsUtcMs): Map<MomentKind, HikeMoment> {
         val review = reviewHike(track, 0, end, 1.0)
-        return hikeMoments(review, hikeMeasurementData(track, review), null).associateBy { it.kind }
+        return hikeMoments(review, hikeMeasurementData(track, review), null, track).associateBy { it.kind }
+    }
+
+    @Test fun allRecordedStopsIncludingOnesWithoutGpsHaveOneRowAndOnlyOneCup() {
+        val track = (0..63).map { i -> point(i).copy(steps = (i / 13) * 10) }
+        val review = reviewHike(track, 0, 63 * minute, 1.0)
+        val rows = hikeMoments(review, hikeMeasurementData(track, review), null, track)
+        val full = visibleHikeMoments(rows, true)
+        val rests = full.filter { it.kind == MomentKind.CAMP || it.kind == MomentKind.REST }
+        assertEquals(listOf(0L, 13L, 26L, 39L, 52L).map { it * minute }, rests.map { it.time })
+        assertEquals(MomentKind.REST, rests.first().kind)
+        assertEquals(1, rests.count { it.kind == MomentKind.REST })
+        assertTrue(rests.none { it.hasPosition })
+        assertEquals("11 мин", rests.last().value)
+        val preview = visibleHikeMoments(rows, false)
+        assertEquals(6, preview.size)
+        for (events in listOf(preview, full)) {
+            assertEquals(MomentKind.START, events.first().kind)
+            assertEquals(review.startMs, events.first().time)
+            assertEquals(MomentKind.FINISH, events.last().kind)
+            assertEquals(review.endMs, events.last().time)
+        }
+    }
+
+    @Test fun shortPausesAndMissingTimeAreNotCamps() {
+        val track = (0..21).map { i ->
+            point(i).copy(steps = 100, measurementGap = i == 11)
+        }
+        val rows = moments(track)
+        assertFalse(MomentKind.CAMP in rows || MomentKind.REST in rows)
+        assertEquals(0L, rows.getValue(MomentKind.START).time)
+        assertEquals(21 * minute, rows.getValue(MomentKind.FINISH).time)
+    }
+
+    private fun gpsWalk(vararg north: Int) = north.mapIndexed { i, meters ->
+        point(i).copy(lat = 58.0 + meters / 111_195.0, lon = 31.0, src = PositionSource.GPS, sats = 8)
+    }
+
+    @Test fun straightLineDistanceAndReturnUseActualFixTimes() {
+        val track = gpsWalk(0, 215, 475, 622, 410, 145, 22, 6)
+        val rows = moments(track)
+        assertEquals("622 м", rows.getValue(MomentKind.FAR).value)
+        assertEquals(3 * minute, rows.getValue(MomentKind.FAR).time)
+        assertEquals(6 * minute, rows.getValue(MomentKind.RETURN).time)
+        assertFalse(MomentKind.RETURN in moments(track, end = 6 * minute))
+        assertFalse(MomentKind.FAR in moments(track, end = 3 * minute))
+    }
+
+    @Test fun lateStartIsolatedJumpAndAnUnconfirmedReturnNeverCreateLandmarks() {
+        val loop = gpsWalk(0, 180, 400, 650, 400, 150, 40, 20)
+        assertNull(hikeLandmarks(loop.drop(2), 0, 7 * minute))
+        assertNull(hikeLandmarks(gpsWalk(0, 120, 6000, 120, 0), 0, 4 * minute))
+        assertNull(hikeLandmarks(gpsWalk(0, 120, 370, 120, 0), 0, 4 * minute))
+        assertNull(hikeLandmarks(gpsWalk(0, 120, 160, 20, 0), 0, 4 * minute))
+        val last = loop.last()
+        for (bad in listOf(last.copy(spoof = true), last.copy(uncertain = true), last.copy(hdop = 50.0),
+            last.copy(src = PositionSource.PDR), last.copy(breakBefore = true), last.copy(measurementGap = true),
+            last.copy(sats = 0), last.copy(tsUtcMs = 14 * minute))) {
+            val rows = moments(loop.dropLast(1) + bad)
+            assertTrue(MomentKind.FAR in rows)
+            assertFalse(MomentKind.RETURN in rows)
+        }
+    }
+
+    @Test fun aSecondOutboundLegDoesNotEraseTheFirstReturn() {
+        val rows = moments(gpsWalk(0, 210, 405, 600, 300, 30, 20, 260, 510, 750))
+        assertEquals(5 * minute, rows.getValue(MomentKind.RETURN).time)
+        assertFalse(MomentKind.FAR in rows)
     }
 
     @Test fun extremesKeepMeasuredTimesAndUnitsAndExcludeLaterSamples() {
@@ -111,8 +178,9 @@ class HikeMomentsTest {
             row(39, MomentKind.HUMIDITY), row(119, MomentKind.PRESSURE),
         )
         val preview = visibleHikeMoments(rows, expanded = false)
-        assertEquals(listOf(MomentKind.REST, MomentKind.PRESSURE, MomentKind.PACE, MomentKind.DESCENT),
+        assertEquals(listOf(MomentKind.HUMIDITY, MomentKind.REST, MomentKind.PACE, MomentKind.DESCENT),
             preview.map { it.kind })
+        assertTrue(visibleHikeMoments(rows, true).any { it.kind == MomentKind.PRESSURE })
     }
 
     @Test fun repeatedSunEventsDoNotCrowdOutOtherKinds() {

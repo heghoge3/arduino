@@ -22,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.*
+import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
@@ -37,9 +38,14 @@ import kotlin.math.abs
 import kotlin.math.roundToLong
 
 internal enum class MomentKind(val color: Color) {
+    START(Palette.Good),
+    FINISH(Palette.Text),
+    FAR(Palette.Geo),
+    RETURN(Palette.Good),
     PACE(Palette.Good),
     WALK(Palette.Geo),
     REST(Palette.Warn),
+    CAMP(Palette.Warn),
     PEAK(Palette.Altitude),
     LOW(Palette.Altitude),
     COLD(Palette.Geo),
@@ -52,7 +58,11 @@ internal enum class MomentKind(val color: Color) {
     SUNSET(Palette.Temp),
 }
 
-internal data class HikeMoment(val time: Long, val label: String, val value: String, val kind: MomentKind)
+internal data class HikeMoment(
+    val time: Long, val label: String, val value: String, val kind: MomentKind, val hasPosition: Boolean = true,
+)
+
+private val MomentKind.boundary get() = this == MomentKind.START || this == MomentKind.FINISH
 
 internal fun HikeReview.timeAtDistance(distance: Double): Long? {
     var covered = 0.0
@@ -104,7 +114,18 @@ private fun extremes(
     return Extremes(a.takeIf { it.second == min }, b.takeIf { it.second == max })
 }
 
-internal fun hikeMoments(review: HikeReview, data: HikeMeasurementData, sun: SunSchedule?): List<HikeMoment> = buildList {
+internal fun hikeMoments(
+    review: HikeReview, data: HikeMeasurementData, sun: SunSchedule?, track: List<TrackPoint> = emptyList(),
+): List<HikeMoment> = buildList {
+    add(HikeMoment(review.startMs, "Старт", "", MomentKind.START))
+    hikeLandmarks(track, review.startMs, review.endMs)?.let { route ->
+        route.farthestMs?.let {
+            val distance = if (route.metersFromStart < 1000) "${Fmt.num(route.metersFromStart, 0)} м"
+                else "${Fmt.num(route.metersFromStart / 1000, 2)} км"
+            add(HikeMoment(it, "Дальше всего от старта", distance, MomentKind.FAR))
+        }
+        route.returnMs?.let { add(HikeMoment(it, "Снова у старта", "≤ 50 м", MomentKind.RETURN)) }
+    }
     val samples = review.activitySamples()
     var last = Long.MIN_VALUE
     var run = 0.0
@@ -125,8 +146,14 @@ internal fun hikeMoments(review: HikeReview, data: HikeMeasurementData, sun: Sun
         }
     }
     if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км", MomentKind.WALK))
-    review.stops.maxByOrNull { it.endMs - it.startMs }?.let {
-        add(HikeMoment(it.startMs, "Самый долгий привал", Fmt.duration(it.endMs - it.startMs).removeSuffix(" 00 мин"), MomentKind.REST))
+    val longestStop = review.stops.maxByOrNull { it.endMs - it.startMs }
+    for (stop in review.stops) {
+        val best = stop === longestStop
+        add(HikeMoment(
+            stop.startMs, if (best) "Самый долгий привал" else "Привал",
+            Fmt.duration(stop.endMs - stop.startMs).removeSuffix(" 00 мин"),
+            if (best) MomentKind.REST else MomentKind.CAMP, hasPosition = stop.position != null,
+        ))
     }
     val heights = extremes(review.altitude.samples, review.altitude.breaks, 0)
     heights?.high?.takeIf { it.second >= 3 }?.let {
@@ -165,13 +192,15 @@ internal fun hikeMoments(review: HikeReview, data: HikeMeasurementData, sun: Sun
             else -> Unit
         }
     }
+    add(HikeMoment(review.endMs, "Финиш", "", MomentKind.FINISH))
 }
 
-private enum class MomentTopic { MOVEMENT, REST, TERRAIN, WEATHER, SUN }
+private enum class MomentTopic { ROUTE, MOVEMENT, REST, TERRAIN, WEATHER, SUN }
 
 private val MomentKind.topic get() = when (this) {
+    MomentKind.START, MomentKind.FINISH, MomentKind.FAR, MomentKind.RETURN -> MomentTopic.ROUTE
     MomentKind.PACE, MomentKind.WALK -> MomentTopic.MOVEMENT
-    MomentKind.REST -> MomentTopic.REST
+    MomentKind.REST, MomentKind.CAMP -> MomentTopic.REST
     MomentKind.PEAK, MomentKind.LOW, MomentKind.ASCENT, MomentKind.DESCENT -> MomentTopic.TERRAIN
     MomentKind.COLD, MomentKind.WARM, MomentKind.HUMIDITY, MomentKind.PRESSURE -> MomentTopic.WEATHER
     MomentKind.SUNRISE, MomentKind.SUNSET -> MomentTopic.SUN
@@ -179,9 +208,23 @@ private val MomentKind.topic get() = when (this) {
 
 private const val MOMENT_LIMIT = 4
 
-internal fun visibleHikeMoments(moments: List<HikeMoment>, expanded: Boolean): List<HikeMoment> {
-    if (expanded || moments.size <= MOMENT_LIMIT) return moments.sortedBy { it.time }
-    val selected = mutableListOf(moments.firstOrNull { it.kind == MomentKind.REST } ?: moments.first())
+private val momentOrder = compareBy<HikeMoment> { it.time }.thenBy {
+    when (it.kind) {
+        MomentKind.START -> -1
+        MomentKind.FINISH -> 1
+        else -> 0
+    }
+}
+
+internal fun visibleHikeMoments(all: List<HikeMoment>, expanded: Boolean): List<HikeMoment> {
+    if (expanded) return all.sortedWith(momentOrder)
+    val (bounds, events) = all.partition { it.kind.boundary }
+    if (events.size <= MOMENT_LIMIT) return all.sortedWith(momentOrder)
+    val moments = events.filterNot { it.kind == MomentKind.PRESSURE }
+    // Keep both ends of the trip outside the four highlights.
+    val selected = listOf(MomentKind.REST, MomentKind.FAR, MomentKind.RETURN, MomentKind.CAMP)
+        .mapNotNullTo(mutableListOf()) { kind -> moments.firstOrNull { it.kind == kind } }
+    if (selected.isEmpty()) selected += moments.first()
     // Spread the preview across the walk. For example, a summit, the end of
     // an ascent and the lowest pressure can all be the very same instant.
     while (selected.size < MOMENT_LIMIT) {
@@ -198,7 +241,7 @@ internal fun visibleHikeMoments(moments: List<HikeMoment>, expanded: Boolean): L
         val next = moments.asSequence().filterNot { it in selected }.maxWithOrNull(priority) ?: break
         selected += next
     }
-    return selected.sortedBy { it.time }
+    return (bounds + selected).sortedWith(momentOrder)
 }
 
 @Composable
@@ -212,10 +255,13 @@ internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Lon
     fun day(m: HikeMoment) = Instant.ofEpochMilli(m.time).atZone(zone).toLocalDate()
     val severalDays = day(shown.first()) != day(shown.last())
     val stacked = LocalConfiguration.current.screenWidthDp < 350 || LocalDensity.current.fontScale > 1.25f
-    Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp, vertical = 6.dp)) {
+    val expandable = remember(moments) { moments.count { !it.kind.boundary } > MOMENT_LIMIT }
+    Column(Modifier.fillMaxWidth().testTag("hike-moments").readingPanelSurface().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Text("Моменты похода", Modifier.padding(vertical = 6.dp), style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
         shown.forEachIndexed { index, m ->
             val accent = m.kind.color
+            val boundary = m.kind.boundary
+            val interactive = hasMap && m.hasPosition
             val sun = m.kind == MomentKind.SUNSET || m.kind == MomentKind.SUNRISE
             val caption = when {
                 sun -> Fmt.dayMonth(m.time)
@@ -223,8 +269,8 @@ internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Lon
                 else -> Fmt.time(m.time)
             }
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 60.dp)
-                    .then(if (hasMap) Modifier.quietClick("Показать на карте") { seek(m.time) } else Modifier)
+                Modifier.fillMaxWidth().heightIn(min = if (boundary) 48.dp else 60.dp)
+                    .then(if (interactive) Modifier.quietClick("Показать на карте") { seek(m.time) } else Modifier)
                     .drawBehind {
                         val x = 17.dp.toPx()
                         val gap = 17.dp.toPx()
@@ -233,21 +279,28 @@ internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Lon
                     },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(Modifier.size(34.dp).background(accent.copy(alpha = .09f), CircleShape)
-                    .border(1.dp, accent.copy(alpha = .38f), CircleShape), contentAlignment = Alignment.Center) {
+                val frame = if (boundary) Modifier else Modifier.background(accent.copy(alpha = .09f), CircleShape)
+                    .border(1.dp, accent.copy(alpha = .38f), CircleShape)
+                Box(Modifier.size(34.dp).then(frame), contentAlignment = Alignment.Center) {
                     MomentIcon(m.kind, Modifier.size(19.dp))
                 }
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp, vertical = 6.dp)) {
-                    Text(m.label, color = Palette.Text, style = MaterialTheme.typography.bodyMedium)
-                    if (stacked) Text(m.value, color = accent, style = MaterialTheme.typography.titleSmall)
-                    Text(caption, color = Palette.TextDim, style = MaterialTheme.typography.labelSmall)
+                    Text(m.label, color = if (boundary) accent else Palette.Text, style = MaterialTheme.typography.bodyMedium)
+                    if (stacked && !boundary) Text(m.value, color = accent, style = MaterialTheme.typography.titleSmall)
+                    if (!boundary || stacked) {
+                        Text(if (m.kind == MomentKind.FAR) "$caption · по прямой" else caption,
+                            color = Palette.TextDim, style = MaterialTheme.typography.labelSmall)
+                    }
                 }
-                if (!stacked) Text(m.value, Modifier.widthIn(max = 112.dp), color = accent, textAlign = TextAlign.End,
-                    style = MaterialTheme.typography.titleSmall)
-                if (hasMap) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
+                if (!stacked) {
+                    if (boundary) Text(caption, color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+                    else Text(m.value, Modifier.widthIn(max = 112.dp), color = accent, textAlign = TextAlign.End,
+                        style = MaterialTheme.typography.titleSmall)
+                }
+                if (interactive) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
             }
         }
-        if (moments.size > MOMENT_LIMIT) {
+        if (expandable) {
             HorizontalDivider(color = Palette.Outline)
             PanelDisclosure(
                 label = if (expanded) "Свернуть" else "Все моменты (${moments.size})",

@@ -1769,6 +1769,80 @@ class ScreenshotTest {
     fun finishedHikeOnHome() = finishedHikeScreenshot("home-finished-hike")
 
     @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun loopHikeShowsBothStopsAndSeeksToBoundaryTimes() {
+        val start = LocalDateTime.parse("2026-07-14T10:00").atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val sample = com.vabugeode.app.data.HikeImprintTest().walk(0).first()
+        var walked = 0
+        val track = (0..121).map { minute ->
+            val moving = minute in 1..120 && minute !in 21..36 && minute !in 61..84
+            if (moving) walked++
+            val angle = 2 * Math.PI * walked / 80
+            sample.copy(
+                tsUtcMs = start + minute * 60_000L, steps = walked * 81,
+                lat = 60.1 + .006 * (1 - kotlin.math.cos(angle)) + .00048 * sin(5 * angle),
+                lon = 30.4 + .011 * sin(angle) + .002 * sin(3 * angle) + .0045 * (1 - kotlin.math.cos(angle)),
+                tempRaw = 16.5, tempCorr = 16.5,
+                speedKmh = if (moving) 4.3 else 0.0, relativeAltitudeM = 0.0,
+            )
+        }
+        val hike = com.vabugeode.app.data.summarize("sample", start / 1000, null, track, emptyList())
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp)) {
+                        com.vabugeode.app.ui.screens.HikeDetailsReview(
+                            hike, track to emptyList(), .75, true, {}, {}, {}, {},
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("hike-moments").fetchSemanticsNodes().isNotEmpty()
+        }
+        val inMoments = hasAnyAncestor(hasTestTag("hike-moments"))
+        fun moment(text: String) = compose.onNode(inMoments and androidx.compose.ui.test.hasText(text))
+        val slider = compose.onNodeWithContentDescription("Время на треке")
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.75f) }
+        compose.onNodeWithTag("hike-moments").performScrollTo()
+        fun checkMapReadings(fullscreen: Boolean) {
+            val panel = hasAnyAncestor(hasTestTag("review-map-readings"))
+            val onMap = if (fullscreen) panel and hasAnyAncestor(androidx.compose.ui.test.isDialog()) else panel
+            compose.onAllNodes(onMap and SemanticsMatcher.keyIsDefined(SemanticsProperties.Text)).assertCountEquals(3)
+            for (unit in listOf(" °C", " км/ч", " м")) {
+                compose.onNode(onMap and androidx.compose.ui.test.hasText(unit, substring = true)).assertIsDisplayed()
+            }
+            compose.onNode(onMap and androidx.compose.ui.test.hasText("%", substring = true)).assertDoesNotExist()
+        }
+        checkMapReadings(fullscreen = false)
+        moment("Старт").assertIsDisplayed()
+        moment("Привал").assertIsDisplayed()
+        moment("Самый долгий привал").assertIsDisplayed()
+        moment("Дальше всего от старта").assertIsDisplayed()
+        moment("Снова у старта").assertIsDisplayed()
+        moment("Финиш").assertIsDisplayed()
+        capture("loop-moments")
+        fun checkSeek(label: String, expected: String) {
+            moment(label).performScrollTo().performClick()
+            val full = compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and hasContentDescription("Время на треке"))
+            org.junit.Assert.assertEquals(expected, full.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+            if (label == "Привал") checkMapReadings(fullscreen = true)
+            compose.onNodeWithContentDescription("Закрыть карту").performClick()
+        }
+        checkSeek("Старт", "10:00")
+        checkSeek("Привал", "10:20")
+        checkSeek("Дальше всего от старта", "10:51")
+        checkSeek("Самый долгий привал", "11:00")
+        checkSeek("Снова у старта", "12:00")
+        checkSeek("Финиш", "12:01")
+        compose.onNodeWithTag("hike-moments-toggle").performScrollTo().performClick()
+        compose.onNodeWithTag("hike-moments").performScrollTo()
+        capture("loop-all-moments")
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
     fun narrowReplayKeepsSliderStableAcrossMidnightAndMomentsReadable() {
         val start = LocalDateTime.parse("2026-09-30T22:00").atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -2112,8 +2186,8 @@ class ScreenshotTest {
         compose.onNodeWithText("Непроверено", substring = true, ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Непроверенных GPS-точек", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Подозрение на подмену").assertDoesNotExist()
-        compose.onNodeWithText("Старт").assertExists()
-        compose.onNodeWithText("Финиш").assertExists()
+        compose.onAllNodesWithText("Старт").assertCountEquals(2)
+        compose.onAllNodesWithText("Финиш").assertCountEquals(2)
         compose.onNodeWithText("Стоянка > 10 мин").assertExists()
         compose.onNodeWithText("Пунктир · оценка без GPS").performScrollTo().assertIsDisplayed()
         org.junit.Assert.assertTrue(slider.fetchSemanticsNode().config[SemanticsProperties.StateDescription].endsWith(" · 01:00"))

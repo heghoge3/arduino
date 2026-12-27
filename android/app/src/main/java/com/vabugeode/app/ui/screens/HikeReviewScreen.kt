@@ -4,9 +4,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import com.vabugeode.app.data.MAX_SAMPLE_GAP_MS
@@ -65,7 +65,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -74,7 +73,6 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -164,7 +162,7 @@ internal fun HikeDetailsReview(
                 }
                 val measurements = hikeMeasurementData(track, review)
                 HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
-                    if (completed) hikeMoments(review, measurements, sun) else emptyList())
+                    if (completed) hikeMoments(review, measurements, sun, track) else emptyList())
             }
         }
     }
@@ -516,7 +514,12 @@ private fun ReviewMap(
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
 
-    val readings = content.measurements.measurements
+    val readings = remember(content.measurements) {
+        content.measurements.measurements.filter {
+            it.kind == HikeMeasurementKind.TEMPERATURE || it.kind == HikeMeasurementKind.SPEED ||
+                it.kind == HikeMeasurementKind.ALTITUDE
+        }
+    }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
             ReviewTimeline(review, route, progress, selectedMs, player.playing, onToggle = {
@@ -530,12 +533,12 @@ private fun ReviewMap(
     }
     val mapReadings: @Composable () -> Unit = {
         if (player.time != null || expanded) {
-            FlowRow(Modifier.padding(8.dp).readingPanelSurface().padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (m in readings) {
-                    if (m.kind == HikeMeasurementKind.PRESSURE || m.kind == HikeMeasurementKind.HUMIDITY) continue
-                    m.near(selectedMs)?.let {
-                        Text("${Fmt.num(it, m.kind.digits)} ${m.kind.unit}", style = MaterialTheme.typography.labelMedium, color = m.kind.color)
+            val values = readings.mapNotNull { m -> m.near(selectedMs)?.let { m.kind to it } }
+            if (values.isNotEmpty()) {
+                FlowRow(Modifier.testTag("review-map-readings").padding(8.dp).readingPanelSurface().padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for ((kind, value) in values) {
+                        Text("${Fmt.num(value, kind.digits)} ${kind.unit}", style = MaterialTheme.typography.labelMedium, color = kind.color)
                     }
                 }
             }
@@ -655,7 +658,7 @@ private fun ReviewTimeline(
     val measurer = rememberTextMeasurer()
     val sample = if (crossesMidnight) "30 сент · 23:59" else "23:59"
     val labelWidth = with(LocalDensity.current) { measurer.measure(sample, style).size.width.toDp() + 2.dp }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("review-timeline")) {
         val separateTime = maxWidth < 48.dp + 120.dp + 10.dp + labelWidth
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -678,35 +681,31 @@ private fun ReviewPlayButton(playing: Boolean, onToggle: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val focused by interaction.collectIsFocusedAsState()
-    val depth by animateFloatAsState(
-        if (pressed) 1f else 0f, tween(if (pressed) 65 else 130), label = "play button depth",
-    )
-    IconButton(onClick = onToggle, modifier = Modifier.size(48.dp), interactionSource = interaction) {
-        Box(
-            Modifier.size(40.dp).drawWithCache {
-                val edge = 1.dp.toPx()
-                val radius = size.minDimension / 2
-                val lip = Brush.verticalGradient(listOf(Palette.Geo.copy(alpha = 0.72f), Palette.Outline, Palette.Geo.copy(alpha = 0.34f)))
-                val highlight = lerp(Palette.SurfaceHigh, Palette.Geo, 0.21f)
-                val raised = Brush.verticalGradient(listOf(highlight, Palette.SurfaceHigh))
-                val recessed = Brush.verticalGradient(listOf(Palette.Bg, highlight))
-                onDrawBehind {
-                    drawCircle(Palette.Bg)
-                    drawCircle(lip, radius - edge, style = Stroke(1.5f * edge))
-                    if (focused) drawCircle(Palette.Geo, radius - edge, style = Stroke(2 * edge))
-                    val face = center + Offset(0f, (depth - 0.5f) * edge)
-                    drawCircle(raised, radius - 3 * edge, face)
-                    drawCircle(recessed, radius - 3 * edge, face, alpha = depth)
+    val label = if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут"
+    Box(
+        Modifier.size(48.dp).semantics { contentDescription = label }
+            .clickable(interaction, indication = null, role = Role.Button, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Keep the entire target, with only a small pixel glyph at rest.
+        Canvas(Modifier.size(28.dp)) {
+            val ink = if (pressed || focused) Palette.Text else Palette.Geo
+            if (pressed || focused) drawRect(Palette.Geo.copy(alpha = .14f))
+            if (focused) drawRect(Palette.Geo, style = Stroke(1.dp.toPx()))
+            // Snap the shared edges of the pixel rows to avoid hairline seams.
+            val step = 14.dp.toPx() / 9
+            fun x(i: Float) = (center.x + i * step).roundToInt().toFloat()
+            fun y(i: Int) = (center.y + (i - 4.5f) * step + if (pressed) 1.dp.toPx() else 0f).roundToInt().toFloat()
+            if (playing) {
+                val bar = Size(x(4f) - x(1.5f), y(9) - y(0))
+                drawRect(ink, Offset(x(-4f), y(0)), bar)
+                drawRect(ink, Offset(x(1.5f), y(0)), bar)
+            } else {
+                for (i in 0..8) {
+                    val width = x(6f - 2 * kotlin.math.abs(i - 4)) - x(-3f)
+                    drawRect(ink, Offset(x(-3f), y(i)), Size(width, y(i + 1) - y(i)))
                 }
-            },
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут",
-                modifier = Modifier.graphicsLayer { translationY = (depth - 0.5f) * 1.dp.toPx() },
-                tint = Palette.Geo,
-            )
+            }
         }
     }
 }
@@ -728,22 +727,20 @@ private fun ReviewScrubber(
         },
         interactionSource = interaction,
         thumb = {
-            Canvas(Modifier.size(18.dp)) {
+            Canvas(Modifier.size(14.dp)) {
                 val active = dragging || pressed || focused
-                drawCircle(Palette.Bg)
-                drawCircle(if (active) Palette.Text else Palette.Geo, 8.dp.toPx(), style = Stroke(1.5.dp.toPx()))
-                drawCircle(if (active) Palette.Text else Palette.Geo, if (active) 7.dp.toPx() else 5.5.dp.toPx())
+                val radius = if (active) 6.dp.toPx() else 4.5.dp.toPx()
+                drawCircle(Palette.Bg, radius + 1.dp.toPx())
+                drawCircle(if (active) Palette.Text else Palette.Geo, radius)
             }
         },
         track = { state ->
-            val lip = remember { Brush.verticalGradient(listOf(Color.Black, Palette.Outline, Palette.Geo.copy(alpha = 0.46f))) }
-            Canvas(Modifier.fillMaxWidth().height(12.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
                 if (size.width <= 0f) return@Canvas
                 val start = Offset(0f, center.y)
                 val end = Offset(size.width, center.y)
-                drawLine(lip, start, end, size.height, cap = StrokeCap.Round)
-                drawLine(Palette.Bg, start, end, 9.dp.toPx(), cap = StrokeCap.Round)
-                val thickness = 4.dp.toPx()
+                val thickness = 3.dp.toPx()
+                drawLine(Palette.Bg, start, end, size.height, cap = StrokeCap.Round)
                 drawLine(Palette.Outline, start, end, thickness, cap = StrokeCap.Round)
                 val played = state.value
                 if (played > 0f) {
