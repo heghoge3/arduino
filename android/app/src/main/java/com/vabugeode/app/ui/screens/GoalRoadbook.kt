@@ -94,13 +94,14 @@ internal fun GoalRoadbook(
                 }
             }
         }
-        CompactHikeButton("Сверить с GPS", Icons.Outlined.GpsFixed, Palette.Geo, true, false,
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { checking = true }
-        CompactHikeButton("По участкам", Icons.Outlined.Route, Palette.Geo, true, false,
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { cards = true }
-        if (legs.size > 1) {
-            CompactHikeButton("Встреча групп", Icons.Outlined.Groups, Palette.Geo, true, false,
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)) { meeting = true }
+        Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
+            GoalLink("Сверить с GPS", Icons.Outlined.GpsFixed) { checking = true }
+            HorizontalDivider(color = Palette.Outline)
+            GoalLink("По участкам", Icons.Outlined.Route) { cards = true }
+            if (legs.size > 1) {
+                HorizontalDivider(color = Palette.Outline)
+                GoalLink("Встреча групп", Icons.Outlined.Groups) { meeting = true }
+            }
         }
         Text("Только непройденные точки. Показаны прямые отрезки без подхода к первой точке. Тропы и рельеф не учтены. Порядок целей не меняется.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)

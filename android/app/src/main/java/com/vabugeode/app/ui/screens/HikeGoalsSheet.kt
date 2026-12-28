@@ -285,7 +285,7 @@ internal fun HikeGoalsSheet(
 }
 
 @Composable
-private fun GoalLink(label: String, icon: ImageVector, action: () -> Unit) {
+internal fun GoalLink(label: String, icon: ImageVector, action: () -> Unit) {
     Row(Modifier.fillMaxWidth().quietClick(onClick = action).heightIn(min = 50.dp).padding(vertical = 7.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
         Icon(icon, null, Modifier.size(20.dp), tint = Palette.Geo)
