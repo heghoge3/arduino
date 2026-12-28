@@ -2,7 +2,6 @@ package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -22,13 +21,6 @@ internal fun TrailCardSheet(legs: List<GoalLeg>, back: () -> Unit) {
     var index by remember(legs) { mutableIntStateOf(0) }
     val leg = legs[index]
     val next = legs.getOrNull(index + 1)
-    var rate by remember(legs) { mutableIntStateOf(65) }
-    var pairs by remember(leg) { mutableStateOf(false) }
-    val counts = remember(legs) { mutableStateMapOf<GoalLeg, Int>() }
-    if (pairs) {
-        PairStepSheet(leg, rate, { rate = it }, counts) { pairs = false }
-        return
-    }
     HikeConfirmationSheet(onDismiss = back) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) {
@@ -54,10 +46,6 @@ internal fun TrailCardSheet(legs: List<GoalLeg>, back: () -> Unit) {
         } else {
             Text("Дальше · ${next.to.label}", style = MaterialTheme.typography.titleMedium)
             Text(next.direction.description(), style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
-        }
-        if (walkingPairs(leg.direction.metres, rate) != null) {
-            CompactHikeButton("Пары шагов", Icons.AutoMirrored.Filled.DirectionsWalk, Palette.Geo, true, false,
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)) { pairs = true }
         }
         Text("Расстояние по прямой. Азимут от истинного севера.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
