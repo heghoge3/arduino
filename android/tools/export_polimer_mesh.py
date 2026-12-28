@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the Android presentation mesh from the B10/J1 print plate and K1 assembly.
+"""Build the Android presentation mesh from the B10b/J1 print plate and K1 assembly.
 
-Usage: export_polimer_mesh.py Polimer-B10-J1-SS22-A1mini-PETG.3mf Polimer-K1.step model.plm
+Usage: export_polimer_mesh.py Polimer-B10b-J1-SS22-A1mini-PETG.3mf Polimer-K1.step model.plm
 The print coordinates are not assembly coordinates. Use the base centre as the
 origin, +Y towards GPS, +Z towards the LCD, and 74 mm per PLM1 unit.
 """
@@ -31,7 +31,7 @@ MATERIALS = (
 )
 
 
-def simplify(vertices, faces, limit):
+def simplify(vertices, faces, limit, feature_angle=42):
     mesh = vtkPolyData()
     points = vtkPoints()
     points.SetData(numpy_to_vtk(vertices, deep=True))
@@ -48,7 +48,7 @@ def simplify(vertices, faces, limit):
         mesh = reducer.GetOutput()
     normals = vtkPolyDataNormals()
     normals.SetInputData(mesh)
-    normals.SetFeatureAngle(42)
+    normals.SetFeatureAngle(feature_angle)
     normals.Update()
     surface = normals.GetOutput()
     positions = vtk_to_numpy(surface.GetPoints().GetData())
@@ -77,7 +77,8 @@ def build(plate, clip):
         part(material, cq.Workplane(obj=cylinder).edges("%Circle").fillet(bevel).val(), 550)
 
     base, faces = plate_mesh(plate, 1)
-    batches[SHELL].append(simplify(base, faces, 32500))
+    # Split the retainer chamfer from the flat wall to keep reflections off the USB surround.
+    batches[SHELL].append(simplify(base, faces, 32500, feature_angle=32))
     lid, faces = plate_mesh(plate, 2)
     # J1 is printed face down. Align the four lid screws at X=±23.5, Y=-2.6±53.5.
     lid = lid * [-1, 1, -1] + [0, -2.6, 17.7]
@@ -119,13 +120,14 @@ def build(plate, clip):
         disc(FACES, (38.9, y, 3.7), (1, 0, 0), 5.85, .72, .24)
     # Housing coordinates include the PCB half-turn and the 2.7 mm shift
     # towards the switch for screwdriver access past the J1 posts.
+    # The left wall is now flush at X=-34. Keep presentation hardware just inside it.
     usb_y = -41.08
-    box(DARK, (-35.1, usb_y, .95), (3.15, 13.95, 7.77), 1.5, "X")
-    box(STEEL, (-36.65, usb_y, .95), (.6, 10.1, 4.2), 1.97, "X")
-    box(DARK, (-36.91, usb_y, .95), (.2, 9.2, 3.38), 1.58, "X")
-    box(INK, (-37.01, usb_y, .95), (.18, 6.5, .82), .37, "X")
-    disc(LED, (-36.5, usb_y, 9.15), (-1, 0, 0), 1.68, 1.04, .4)
-    disc(DARK, (-35.4, -18.58, .95), (-1, 0, 0), 1.87, .7, .19)
+    box(DARK, (-31.95, usb_y, .95), (3.15, 13.95, 7.77), 1.5, "X")
+    box(STEEL, (-33.50, usb_y, .95), (.6, 10.1, 4.2), 1.97, "X")
+    box(DARK, (-33.76, usb_y, .95), (.2, 9.2, 3.38), 1.58, "X")
+    box(INK, (-33.86, usb_y, .95), (.18, 6.5, .82), .37, "X")
+    disc(LED, (-32.86, usb_y, 9.15), (-1, 0, 0), 1.68, 1.04, .4)
+    disc(DARK, (-32.5, -18.58, .95), (-1, 0, 0), 1.87, .7, .19)
     return batches
 
 
@@ -137,7 +139,7 @@ def main():
     args = parser.parse_args()
     # Pin only the three mesh resources. Thumbnails and print settings may vary.
     expected = {
-        1: "b7870aca989ca18b0c4d68980713595bb25786f6a798d8feb4e5b667ca63c542",  # B10 base
+        1: "96ace5dd5cea051bc81635db95dd6e02a2c973e88f469a7b01d042b5dd7dc70b",  # B10b base
         2: "2a8715dfc789ca4ca9511e8f602edc877a59931a917e1034be2ed3a02b4a4d13",  # J1 lid
         5: "e96f1c79120dba6be9afc60f694a148b17af13d092409faea058b5174be3225e",  # B9a slider
     }
@@ -145,7 +147,7 @@ def main():
         for index, digest in expected.items():
             name = f"3D/Objects/object_{index}.model"
             if name not in plate.namelist() or hashlib.sha256(plate.read(name)).hexdigest() != digest:
-                parser.error(f"Expected B10/J1/SS22 part {index}. Check anchors before changing revision.")
+                parser.error(f"Expected B10b/J1/SS22 part {index}. Check anchors before changing revision.")
         batches = build(plate, cq.Assembly.importStep(str(args.clip)))
     with args.output.open("wb") as file, gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as out:
         out.write(struct.pack("<4sI", b"PLM1", len(batches)))
