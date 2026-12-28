@@ -75,6 +75,7 @@ NEEDS = {
     "K06": {"K05"},
     "K07": {"K06"},
     "K08": {"K07"},
+    "K09": {"K07"},
     "H06": {"H02"},
 }
 ROOT = Path(__file__).resolve().parents[1]

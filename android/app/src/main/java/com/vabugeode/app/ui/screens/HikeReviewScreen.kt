@@ -386,7 +386,7 @@ internal fun PaceHistory(
                 KilometersHeader(kilometers)
                 Spacer(Modifier.height(12.dp))
             }
-            HikePaceHistoryChart(review, intervals, fastest)
+            HikePaceHistoryChart(review, intervals, fastest, kilometers)
         }
         if (intervals.isNotEmpty()) KilometerPanel(
             review.startMs, intervals, kilometers, fastest, review.paceSummarySamples.isNotEmpty(), onMap,
