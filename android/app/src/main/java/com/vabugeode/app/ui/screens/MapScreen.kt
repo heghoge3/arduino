@@ -225,10 +225,10 @@ internal fun MapScreen(
     val marks = remember(recordedMarks, goals.savedMarks, startPin, hidden) {
         listOfNotNull(startPin) + recordedMarks.filterNot { it.recordKey in hidden } + goals.savedMarks
     }
-    var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS && goals.key != null) }
-    var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.GOALS && goals.key != null) }
+    var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(false) }
+    var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool != null && goals.key != null) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
-    var browse by remember(goals.key) { mutableStateOf(goals.goals.isEmpty()) }
+    var browse by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS || goals.goals.isEmpty()) }
     var creating by remember(goals.key) { mutableStateOf(false) }
     var suggestedName by remember(goals.key) { mutableStateOf("") }
     var selected by remember(goals.key) { mutableStateOf(emptyList<Mark>()) }
@@ -407,8 +407,6 @@ internal fun MapScreen(
             returning = goals.goals.firstOrNull { !it.reached }?.markId == START_MARK,
             direction = if (picking) null else goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
             onGoals = if (!compactActions && goals.key != null && !picking) (::openRoute) else null,
-            onMarks = if (!compactActions && goals.key != null && !picking) ({ showMarks = true }) else null,
-            markCount = marks.size,
             targetLabel = targetLabel.takeUnless { compactActions },
             onTarget = { picking = false },
         )
@@ -417,11 +415,8 @@ internal fun MapScreen(
             Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = bottom + 6.dp)
                 .readingPanelSurface().testTag("compact-field-actions")) {
                 if (goals.key != null && !picking) {
-                    IconButton(onClick = { showMarks = true }) {
-                        Icon(Icons.Filled.Place, "Метки", tint = Palette.Geo)
-                    }
                     IconButton(onClick = ::openRoute) {
-                        Icon(Icons.Filled.Flag, "Цели маршрута", tint = if (goals.activeId == null) Palette.Geo else Palette.Good)
+                        Icon(Icons.Filled.Place, "Метки и цели", tint = if (goals.activeId == null) Palette.Geo else Palette.Good)
                     }
                 }
                 if (targetLabel != null) {
@@ -443,8 +438,13 @@ internal fun MapScreen(
     }
 
     if (showMarks && !creating && draft == null && goals.key != null) {
+        fun closeQuick() {
+            showMarks = false
+            browse = true
+            showGoals = true
+        }
         ModalBottomSheet(
-            onDismissRequest = { showMarks = false },
+            onDismissRequest = ::closeQuick,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             sheetMaxWidth = 460.dp,
             shape = RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp),
@@ -453,18 +453,9 @@ internal fun MapScreen(
             dragHandle = { androidx.compose.material3.BottomSheetDefaults.DragHandle(
                 width = 34.dp, height = 3.dp, color = Palette.TextDim) },
         ) {
-            MarksPanel(vm, marks, start, onAdded, onClose = { showMarks = false },
-                modifier = Modifier.fillMaxWidth(),
-                onCreate = { name -> suggestedName = name; selected = emptyList(); createMark() },
-                onUseAsGoal = { mark ->
-                    if (mark.id == START_MARK) returnToStart()
-                    else if (mark.hasMapPosition()) {
-                        showMarks = false
-                        selected = listOf(mark)
-                        browse = true
-                        showGoals = true
-                    }
-                })
+            MarksPanel(vm, emptyList(), start, onAdded, onClose = ::closeQuick,
+                modifier = Modifier.fillMaxWidth(), editorOnly = true,
+                onCreate = { name -> suggestedName = name; createMark() })
         }
     }
 
@@ -481,7 +472,8 @@ internal fun MapScreen(
                     vm.hikeGoals.deleteMark(goals.key, pin)
                 },
                 restore = if (hidden.isEmpty()) null else ({ vm.hikeGoals.restoreMarks(goals.key) }),
-                create = ::createMark),
+                quick = { showGoals = false; showMarks = true },
+                create = { suggestedName = ""; createMark() }),
             onMove = { id, offset -> vm.hikeGoals.move(goals.key, id, offset) },
             onChangeIcon = { id, icon -> vm.hikeGoals.changeIcon(goals.key, id, icon) },
             onRemove = { id -> vm.hikeGoals.remove(goals.key, id) },
@@ -523,8 +515,6 @@ private fun LiveMapReadings(
     returning: Boolean,
     direction: GoalDirection?,
     onGoals: (() -> Unit)?,
-    onMarks: (() -> Unit)?,
-    markCount: Int,
     targetLabel: String?,
     onTarget: () -> Unit,
 ) {
@@ -607,18 +597,12 @@ private fun LiveMapReadings(
                 if (hasDetails) PositionDetailsButton(expanded) { expanded = !expanded }
             }
             if (!compact && showDetails) Times()
-            if (onGoals != null || onMarks != null || targetLabel != null) {
+            if (onGoals != null || targetLabel != null) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    if (onMarks != null) {
-                        CompactHikeButton(if (markCount == 0) "Метки" else "Метки · $markCount",
-                            Icons.Filled.Place, Palette.Geo, true, true,
-                            Modifier.weight(1f).heightIn(min = 48.dp), onMarks)
-                    }
                     if (onGoals != null) {
-                        CompactHikeButton(if (returning) "Цель · Старт" else activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута",
-                            Icons.Filled.Flag, Palette.Geo, true, true,
-                            Modifier.weight(1.38f).heightIn(min = 48.dp), onGoals)
+                        CompactHikeButton("Метки и цели", Icons.Filled.Place, Palette.Geo, true, true,
+                            Modifier.weight(1f).heightIn(min = 48.dp), onGoals)
                     }
                     if (targetLabel != null) {
                         CompactHikeButton(targetLabel, Icons.Filled.Flag, Palette.Geo, true, true,
@@ -626,9 +610,13 @@ private fun LiveMapReadings(
                     }
                 }
             }
-            if (direction != null) {
-                Text("До цели · ${direction.description()}", modifier = Modifier.padding(vertical = 5.dp),
-                    style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+            if (activeGoalId != null && targetLabel == null) {
+                FlowRow(Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(if (returning) "Цель · Старт" else "Цель · точка $activeGoalId",
+                        style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+                    direction?.let { Text(it.description(), style = MaterialTheme.typography.labelLarge, color = Palette.Text) }
+                }
             }
         }
         BoxWithConstraints(

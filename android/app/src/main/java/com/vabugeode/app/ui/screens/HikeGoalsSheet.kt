@@ -120,7 +120,7 @@ internal fun HikeGoalsSheet(
         if (picker != null) {
             val small = LocalDensity.current.fontScale > 1.25f || LocalConfiguration.current.screenWidthDp < 350
             Row(Modifier.fillMaxWidth().selectableGroup().readingPanelSurface()) {
-                for (pins in listOf(false, true)) {
+                for (pins in listOf(true, false)) {
                     val current = pins == browse
                     ConsoleKey(Palette.Geo, { onBrowse(pins) }, Modifier.weight(1f), selected = current) {
                         val title = if (pins) "Метки" else "Маршрут"

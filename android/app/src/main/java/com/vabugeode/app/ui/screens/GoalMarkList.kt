@@ -11,6 +11,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
@@ -27,6 +28,7 @@ internal class MarkSelection(
     val submit: (Boolean) -> Unit,
     val delete: (Mark) -> Unit,
     val create: () -> Unit,
+    val quick: () -> Unit,
     val restore: (() -> Unit)? = null,
 )
 
@@ -36,18 +38,41 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
     val inPlan = remember(plan.goals) { plan.goals.associateBy { it.markId } }
     var query by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<Mark?>(null) }
-    val marks = remember(picker.entries, query) {
-        val term = query.trim()
-        picker.entries.asReversed().sortedByDescending { it.id == START_MARK && it.canNavigate }
-            .filter { it.text.contains(term, true) ||
-            it.type.title.contains(term, true) || it.id >= 0 && it.id.toString() == term.removePrefix("#") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    var search by remember { mutableStateOf(false) }
+    var gpsOnly by remember { mutableStateOf(false) }
+    var origin by remember(fix != null) { mutableStateOf<GoalFix?>(null) }
+    val marks = remember(picker.entries, search, query, gpsOnly, origin) {
+        val filtered = if (search) findMarks(picker.entries, query, gpsOnly) else picker.entries
+        val anchor = origin
+        if (search && anchor != null) nearestMarks(filtered, anchor).map { it.first }
+        else filtered.asReversed().sortedByDescending { it.id == START_MARK && it.canNavigate }
     }
-    HikeActionButton("Новая метка", Icons.Filled.AddLocationAlt, Palette.Geo, true,
-        Modifier.fillMaxWidth(), picker.create)
-    if (picker.entries.size > 6) {
+    val stack = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f ||
+        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 350
+    @Composable fun Quick(modifier: Modifier) {
+        CompactHikeButton("Здесь", Icons.Filled.MyLocation, Palette.Geo, true, true,
+            modifier.heightIn(min = 48.dp), picker.quick)
+    }
+    if (search) {
         OutlinedTextField(query, { query = it.take(80) }, singleLine = true,
             modifier = Modifier.fillMaxWidth(), label = { Text("Поиск меток") },
-            trailingIcon = { if (query.isNotEmpty()) IconButton({ query = "" }) { Icon(Icons.Filled.Close, "Очистить поиск") } })
+            trailingIcon = { IconButton({ search = false; query = ""; origin = null; gpsOnly = false }) {
+                Icon(Icons.Filled.Close, "Завершить поиск")
+            } })
+        MarkSearchKeys(gpsOnly, fix != null, origin, toggleGps = { gpsOnly = !gpsOnly; origin = null },
+            nearby = { refresh -> gpsOnly = false; origin = if (origin == null || refresh) fix else null })
+    } else {
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            if (!stack) Quick(Modifier.weight(1f))
+            CompactHikeButton("Новая метка", Icons.Filled.AddLocationAlt, Palette.Geo, true, true,
+                Modifier.weight(1.45f).heightIn(min = 48.dp), picker.create)
+            if (picker.entries.isNotEmpty()) IconButton(onClick = { search = true }) {
+                Icon(Icons.Filled.Search, "Поиск меток", tint = Palette.Geo)
+            }
+        }
+        if (stack) Quick(Modifier.fillMaxWidth())
     }
     if (marks.isEmpty()) Text("Метки не найдены", color = Palette.TextDim)
     else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 296.dp).readingPanelSurface().testTag("goal-mark-list")) {
@@ -73,14 +98,20 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                     else Icon(if (canChoose) Icons.Filled.CheckBoxOutlineBlank else Icons.Filled.LocationOff,
                         null, Modifier.size(22.dp), tint = color)
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(mark.text.ifBlank { mark.type.title }, style = MaterialTheme.typography.titleMedium,
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            val symbol = mark.pinIcon()
+                            androidx.compose.foundation.Image(remember(symbol) { symbol.bitmap().asImageBitmap() },
+                                null, Modifier.size(19.dp, 24.dp))
+                            Text(mark.text.ifBlank { mark.type.title }, style = MaterialTheme.typography.titleMedium,
                             color = if (selected) color else Palette.Text)
+                        }
+                        if (mark.tsUtcMs > 0) Text(Fmt.timeSec(mark.tsUtcMs), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                         val point = inPlan[mark.id]
                         Text(when {
                             !canChoose -> if (start) "Нет позиции на старте" else "Без координат"
                             point != null && !point.reached -> "В маршруте · точка ${point.id}"
                             point?.reached == true -> "Пройдена"
-                            fix != null -> directionBetween(fix.lat, fix.lon, mark.lat!!, mark.lon!!)?.description()
+                            fix != null -> directionBetween((origin ?: fix).lat, (origin ?: fix).lon, mark.lat!!, mark.lon!!)?.description()
                                 ?: Fmt.coord(mark.lat, mark.lon)
                             else -> Fmt.coord(mark.lat!!, mark.lon!!)
                         }, color = if (selected) color else Palette.TextDim, style = MaterialTheme.typography.labelLarge)
@@ -91,6 +122,11 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                     Box {
                         IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "Действия с меткой ${mark.text.ifBlank { mark.type.title }}") }
                         DropdownMenu(more, { more = false }) {
+                            if (canChoose) DropdownMenuItem(text = { Text("Скопировать координаты") },
+                                onClick = {
+                                    more = false
+                                    copyPrivateCoordinates(context, Fmt.coord(mark.lat!!, mark.lon!!))
+                                })
                             DropdownMenuItem(text = { Text("Удалить метку", color = Palette.Bad) },
                                 onClick = { more = false; pending = mark })
                         }

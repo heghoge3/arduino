@@ -113,6 +113,7 @@ fun MarksPanel(
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
     onCreate: ((String) -> Unit)? = null,
+    editorOnly: Boolean = false,
 ) {
     val repo = vm.repo
     val context by remember(repo) {
@@ -129,7 +130,7 @@ fun MarksPanel(
         val blocker = if (destination.startMs == start) context.blocker else "Уточняем состояние похода"
         MarksContent(
             marks, start, context.gps, blocker, delivery, onAdded, onClose, modifier, onUseAsGoal,
-            onCreate = onCreate,
+            onCreate = onCreate, editorOnly = editorOnly,
             saveAtStop = if (!context.stopped || start == null) null else { lat, lon, label ->
                 val latest = repo.markContext()
                 val sample = repo.status.value
@@ -190,6 +191,7 @@ internal fun MarksContent(
     onUseAsGoal: ((Mark) -> Unit)? = null,
     takePosition: (() -> GoalFix?)? = null,
     onCreate: ((String) -> Unit)? = null,
+    editorOnly: Boolean = false,
     saveAtStop: ((Double, Double, String) -> Boolean)? = null,
     stillCurrent: (String) -> Boolean,
     onSubmit: (MarkType, String) -> Boolean,
@@ -232,7 +234,7 @@ internal fun MarksContent(
             Modifier.fillMaxWidth().padding(start = 16.dp, end = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Метки · ${marks.size}", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
+            Text(if (editorOnly) "Поставить здесь" else "Метки · ${marks.size}", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge,
                 color = Palette.Text)
             if (marks.isNotEmpty() || searching) {
                 IconButton(
@@ -340,6 +342,7 @@ internal fun MarksContent(
                         Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp)) { onCreate(markLabel(preset, note)) }
                 }
             }
+            if (editorOnly) return@LazyColumn
             item("history") {
                 val heading = when {
                     marks.isEmpty() -> "Пока нет меток"
@@ -379,7 +382,7 @@ internal fun nearestMarks(marks: List<Mark>, from: GoalFix): List<Pair<Mark, Goa
 }
 
 @Composable
-private fun MarkSearchKeys(
+internal fun MarkSearchKeys(
     located: Boolean, allowPosition: Boolean, origin: GoalFix?, toggleGps: () -> Unit, nearby: (Boolean) -> Unit,
 ) {
     @Composable fun Filter(modifier: Modifier, label: String, icon: ImageVector, active: Boolean, tap: () -> Unit) {
@@ -411,7 +414,7 @@ private fun MarkSearchKeys(
     }
 }
 
-private fun findMarks(marks: List<Mark>, query: String, locatedOnly: Boolean): List<Mark> {
+internal fun findMarks(marks: List<Mark>, query: String, locatedOnly: Boolean): List<Mark> {
     val term = query.trim()
     if (term.isEmpty() && !locatedOnly) return marks
     val id = term.removePrefix("#").toIntOrNull()
