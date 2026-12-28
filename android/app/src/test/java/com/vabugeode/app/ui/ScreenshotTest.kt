@@ -1347,7 +1347,18 @@ class ScreenshotTest {
         tap("Выбрать на карте")
         compose.onNodeWithText("Коснитесь карты для выбора точки").assertIsDisplayed()
         tap("Отменить выбор")
-        tap("Отмена")
+        compose.onNodeWithText("Выбрать на карте").assertIsDisplayed()
+        tap("Ввести координаты")
+        compose.onNodeWithText("Широта").performTextReplacement("60.1510643; 30.5262899")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Сохранить на телефоне").assertIsEnabled()
+        compose.onNodeWithText("Отмена").assertDoesNotExist()
+        compose.onNodeWithText("Выбрать на карте").assertDoesNotExist()
+        capture("goal-coordinate-clean", withMenu = true)
+        compose.onNodeWithText("Новая метка").performTouchInput {
+            swipe(center, center + Offset(0f, 290.dp.toPx()), durationMillis = 220)
+        }
+        compose.mainClock.advanceTimeBy(1200)
         compose.onNodeWithText("В цели · 2").assertExists()
         org.junit.Assert.assertEquals(2, vm.hikeGoals.plan.value.savedMarks.size)
         org.junit.Assert.assertNull(vm.hikeGoals.plan.value.activeId)
@@ -1391,9 +1402,8 @@ class ScreenshotTest {
         compose.onNodeWithText("Широта").performTextReplacement("59,95; 30,32")
         compose.onNodeWithText("30.32").assertExists()
         capture("live-goals-draft", withDialog = true)
-        tap("Выбрать на карте")
-        compose.onNodeWithText("Коснитесь карты для выбора точки").assertIsDisplayed()
-        tap("Отменить выбор")
+        compose.onNodeWithText("Выбрать на карте").assertDoesNotExist()
+        compose.onNodeWithText("Отмена").assertDoesNotExist()
         compose.onNodeWithText("Родник").assertExists()
         compose.onNodeWithText("59.95").assertExists()
         tap("Сохранить на телефоне")
@@ -2347,6 +2357,9 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Широта").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Сохранить на телефоне").performScrollTo().assertIsDisplayed().assertIsNotEnabled()
+        compose.onNodeWithText("Отмена").assertDoesNotExist()
+        compose.onNodeWithText("Выбрать на карте").assertDoesNotExist()
+        capture("$name-coordinates", withDialog = true)
     }
 
     private fun checkTabs(scale: Float, name: String) {

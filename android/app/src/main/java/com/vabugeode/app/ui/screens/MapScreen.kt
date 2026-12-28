@@ -277,8 +277,7 @@ internal fun MapScreen(
         }
         HikeConfirmationSheet(onDismiss = ::close) {
             HikeTargetForm(
-                editor.lat, editor.lon, available, onCancel = ::close,
-                onMap = { (lat, lon) -> draft = editor.copy(lat = lat, lon = lon); picking = true },
+                editor.lat, editor.lon, available,
                 onConfirm = { lat, lon ->
                     if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
                         val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
@@ -346,7 +345,12 @@ internal fun MapScreen(
     val cursor = remember(route) { HikeMapCursor(route, Long.MAX_VALUE, completed = false, liveMap = true) }
     var readoutHeight by remember { mutableIntStateOf(0) }
 
-    BackHandler(enabled = picking) { picking = false }
+    fun cancelPick() {
+        picking = false
+        draft = null
+        creating = goals.key != null
+    }
+    BackHandler(enabled = picking, onBack = ::cancelPick)
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
         // MapLibre actions occupy 48 dp each, with 10 dp gaps and 12 dp outer padding.
         val actionSpace = if (currentPoint != null) 188.dp else 130.dp
@@ -399,7 +403,7 @@ internal fun MapScreen(
             direction = if (picking) null else goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
             onGoals = if (!compactActions && goals.key != null && !picking) (::openRoute) else null,
             targetLabel = targetLabel.takeUnless { compactActions },
-            onTarget = { picking = false },
+            onTarget = ::cancelPick,
         )
         if (compactActions && (goals.key != null || targetLabel != null)) {
             val bottom = with(LocalDensity.current) { readoutHeight.toDp() }
@@ -411,7 +415,7 @@ internal fun MapScreen(
                     }
                 }
                 if (targetLabel != null) {
-                    IconButton(onClick = { picking = false }) {
+                    IconButton(onClick = ::cancelPick) {
                         Icon(if (picking) Icons.Filled.Close else Icons.Filled.Flag, targetLabel,
                             tint = if (picking) Palette.Warn else Palette.Geo)
                     }

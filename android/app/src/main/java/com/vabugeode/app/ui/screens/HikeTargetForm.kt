@@ -26,8 +26,8 @@ internal fun HikeTargetForm(
     initialLat: String,
     initialLon: String,
     available: Boolean,
-    onCancel: () -> Unit,
-    onMap: (Pair<String, String>) -> Unit,
+    onCancel: () -> Unit = {},
+    onMap: (Pair<String, String>) -> Unit = {},
     onConfirm: (Double, Double) -> Unit,
     onClearTarget: () -> Unit,
     active: Boolean = false,
@@ -93,7 +93,7 @@ internal fun HikeTargetForm(
             Text("В одно поле · пара координат или ссылка geo:\n59.93, 30.31  ·  59°55′48″N 30°18′36″E\nС прибора · N59°55.800′ E30°18.600′",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
-        CompactHikeButton("Выбрать на карте", Icons.Filled.Map, Palette.Geo, !saving, false,
+        if (!local) CompactHikeButton("Выбрать на карте", Icons.Filled.Map, Palette.Geo, !saving, false,
             Modifier.fillMaxWidth().heightIn(min = 48.dp)) { onMap(latitude to longitude) }
         HikeActionButton(
             text = when {
@@ -106,9 +106,9 @@ internal fun HikeTargetForm(
             onClick = { if (lat != null && lon != null) onConfirm(lat, lon) },
             modifier = Modifier.fillMaxWidth(),
         )
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        if (!local) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             TextButton(onClick = onCancel, enabled = !saving) { Text("Отмена") }
-            if (!local) TextButton(onClick = { confirmClear = true }, enabled = available && !saving) {
+            TextButton(onClick = { confirmClear = true }, enabled = available && !saving) {
                 Text("Убрать цель", color = Palette.Bad)
             }
         }
