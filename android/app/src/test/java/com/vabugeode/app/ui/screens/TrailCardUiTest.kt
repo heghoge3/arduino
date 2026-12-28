@@ -47,11 +47,11 @@ class TrailCardUiTest {
         compose.mainClock.advanceTimeBy(500)
     }
 
-    @Test fun turnsAreForThePlanAndNotGps() {
+    @Test fun previewLegsWithoutTurnPrompts() {
         open()
-        compose.onNodeWithText("Направо").assertIsDisplayed()
+        compose.onNodeWithText("Поворот", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Мост → Брод").assertIsDisplayed()
-        capture("trail-turn")
+        capture("trail-leg")
         compose.onNodeWithContentDescription("Следующий участок").performClick()
         compose.onNodeWithText("Конец плана · Лагерь").assertIsDisplayed()
         compose.onNodeWithText("Направо").assertDoesNotExist()
@@ -62,18 +62,18 @@ class TrailCardUiTest {
         compose.onNodeWithText("От точки 1 до точки 3").assertIsDisplayed()
     }
 
-    @Test fun returnRouteFlipsTurns() {
+    @Test fun reverseStartsAtCamp() {
         open(true)
-        compose.onNodeWithText("Налево").assertIsDisplayed()
+        compose.onNodeWithText("Налево").assertDoesNotExist()
         compose.onNodeWithText("Лагерь → Брод").assertIsDisplayed()
         capture("trail-reverse")
         assertEquals(1, route.activeId)
     }
 
-    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun largeTurn() {
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun largeLeg() {
         RuntimeEnvironment.setFontScale(1.8f)
         open()
-        compose.onNodeWithText("Направо").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Мост → Брод").performScrollTo().assertIsDisplayed()
         capture("trail-large")
         compose.onNodeWithText("Дальше · Лагерь").performScrollTo().assertIsDisplayed()
         compose.onNodeWithContentDescription("Следующий участок").performScrollTo().performClick()
