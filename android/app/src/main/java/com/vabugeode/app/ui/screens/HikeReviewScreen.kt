@@ -176,7 +176,7 @@ internal fun HikeDetailsReview(
         }
     }
     val content = result
-    ReviewGlass(hike, end, content?.review?.activity, imprint)
+    ReviewGlass(hike, end, content, imprint)
     afterSummary()
     if (content == null || data == null) {
         if (LocalFinishStage.current == FinishStage.DONE) Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -206,7 +206,8 @@ internal fun HikeDetailsReview(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?, imprint: @Composable () -> Unit) {
+private fun ReviewGlass(hike: HikeSummary, endMs: Long, content: HikeReviewContent?, imprint: @Composable () -> Unit) {
+    val activity = content?.review?.activity
     val elapsed = endMs - hike.startMs
     val days = elapsed / 86_400_000L
     val (hours, minutes) = Fmt.hikeClock(elapsed % 86_400_000L).split(":")
@@ -261,10 +262,25 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?,
                     ReviewLegend("Стоянки ${Fmt.activityDuration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
                 }
                 ActivitySummary(activity, elapsed)
-            } else if (activity != null && elapsed > 0) {
-                Text(
-                    unmeasuredLabel(elapsed, 100), Modifier.padding(top = 5.dp),
-                    style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+            } else if (content != null) {
+                // Step/GPS coverage is independent of the sensor log. Reuse the chart's
+                // filtered readings and units, including a single valid measurement.
+                val reading = content.measurements.measurements.firstOrNull {
+                    it.value != null && (it.kind == HikeMeasurementKind.TEMPERATURE ||
+                        it.kind == HikeMeasurementKind.PRESSURE || it.kind == HikeMeasurementKind.HUMIDITY)
+                }
+                if (reading != null) {
+                    HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(reading.kind.title, Modifier.padding(end = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                        Text(reading.value.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = reading.kind.color)
+                    }
+                }
+                if (elapsed > 0) Text(
+                    NO_MOTION_DATA, Modifier.padding(top = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
                 )
             }
         }
@@ -284,8 +300,17 @@ private fun reviewReading(vararg parts: Pair<String, String>) = buildAnnotatedSt
     }
 }
 
-internal fun unmeasuredLabel(ms: Long, percentage: Int): String =
-    "Без замеров · ${Fmt.activityDuration(ms)} · ${if (percentage == 0) "< 1" else percentage}%"
+internal const val NO_MOTION_DATA = "Нет данных о движении"
+
+// Only partial intervals reach this label. Rounding must not erase a short known interval.
+internal fun motionGapLabel(ms: Long, percentage: Int): String {
+    val share = when (percentage) {
+        0 -> "< 1"
+        100 -> "> 99"
+        else -> percentage.toString()
+    }
+    return "$NO_MOTION_DATA · ${Fmt.activityDuration(ms)} · $share%"
+}
 
 @Composable
 private fun ActivitySummary(activity: HikeActivity, elapsed: Long) {
@@ -298,7 +323,7 @@ private fun ActivitySummary(activity: HikeActivity, elapsed: Long) {
             Text("$stoppedPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
         if (unknown > 0) Text(
-            unmeasuredLabel(unknown, unknownPercent), style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+            motionGapLabel(unknown, unknownPercent), style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
         )
     }
 }

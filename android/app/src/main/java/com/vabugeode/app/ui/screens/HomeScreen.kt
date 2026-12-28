@@ -197,6 +197,10 @@ private fun MotionSummary(activity: HikeActivity, elapsed: Long, live: Boolean) 
             .testTag("home-motion-summary").alpha(if (live) 1f else .78f),
         verticalArrangement = Arrangement.spacedBy(if (gap > 0) 4.dp else 7.dp),
     ) {
+        if (activity.knownMs == 0L) {
+            Text(NO_MOTION_DATA, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            return@Column
+        }
         FlowRow(
             Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
             verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -206,7 +210,7 @@ private fun MotionSummary(activity: HikeActivity, elapsed: Long, live: Boolean) 
         }
         ActivityBar(activity, gap, Modifier.fillMaxWidth().height(6.dp))
         if (gap > 0) {
-            Text(unmeasuredLabel(gap, activity.shares(gap).third), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            Text(motionGapLabel(gap, activity.shares(gap).third), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
     }
 }

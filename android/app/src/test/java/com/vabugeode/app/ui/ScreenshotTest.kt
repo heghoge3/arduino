@@ -2295,6 +2295,30 @@ class ScreenshotTest {
         compose.onNodeWithText("до разряда", substring = true).assertDoesNotExist()
     }
 
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun homeSensorsWithoutMotionEvidence() {
+        val vm = activeHome(freezeClock = true)
+        val current = checkNotNull(vm.repo.status.value)
+        val readings = vm.repo.track.value.map {
+            it.copy(src = com.vabugeode.app.model.PositionSource.NONE, lat = Double.NaN, lon = Double.NaN,
+                steps = 0, speedKmh = 0.0)
+        }
+        compose.runOnIdle {
+            vm.repo.track.value = readings
+            vm.repo.status.value = current.copy(steps = 0, distanceKm = 0.0,
+                gps = current.gps.copy(fix = GpsFix.OFF))
+        }
+        compose.mainClock.advanceTimeBy(600)
+        val panel = hasAnyAncestor(hasTestTag("home-motion-summary"))
+        compose.onNode(panel and androidx.compose.ui.test.hasText("Нет данных о движении")).assertIsDisplayed()
+        for (text in listOf("Стоянки", "В движении", "Без замеров", "100%")) {
+            compose.onNode(panel and androidx.compose.ui.test.hasText(text, substring = true)).assertDoesNotExist()
+        }
+        assertMotionAboveNavigation()
+        capture("home-sensors-only")
+    }
+
     private fun captureMotionReadout(vm: AppViewModel, minutes: Int, mode: PowerMode, name: String) {
         val current = checkNotNull(vm.repo.status.value)
         val track = vm.repo.track.value
