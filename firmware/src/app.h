@@ -15,7 +15,7 @@
 #include "altitude_filter.h"
 #include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x5642473E;  // RTC snapshot with deep sleep accounting.
+constexpr uint32_t PERSIST_MAGIC = 0x5642473F;  // RTC snapshot with the daily load history.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки NVS. Общие поля меняются с прибора и по BLE.

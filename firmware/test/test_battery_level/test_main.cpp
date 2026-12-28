@@ -148,9 +148,9 @@ void profile_survives_power_cycle_without_seeding_a_voltage() {
   for(int i=0;i<840;++i) cold.observe(80,1000,false,false,4.05f,90);
   TEST_ASSERT_TRUE(cold.needsSave(false));
   auto bad=before.profile();
-  bad.all.ma=NAN;
+  bad.all.partialMaMs=NAN;
   TEST_ASSERT_FALSE(cold.restore(bad));
-  bad=before.profile(); bad.version=2;
+  bad=before.profile(); bad.version=3;
   TEST_ASSERT_FALSE(cold.restore(bad));
 }
 
@@ -200,22 +200,22 @@ void measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time() {
     TEST_ASSERT_EQUAL_FLOAT(0, avg.observeDeep(invalid, 60000));
   for (uint32_t gap : {0, 30, 99, 3600001})
     TEST_ASSERT_EQUAL_FLOAT(0, avg.observeDeep(3, gap));
-  TEST_ASSERT_EQUAL(120000, avg.profile().all.ms);
+  TEST_ASSERT_EQUAL(120000, avg.profile().all.durationMs());
 }
 
-void long_sleep_does_not_extrapolate_past_window_or_confirm_charge_state() {
+void long_sleep_keeps_earlier_measurements_without_confirming_charge() {
   battery::DischargeAverage avg;
   avg.observe(100, 1000, false, false, 3.9f, 70);
   TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f, avg.observeDeep(0.5f, 3600000));
   TEST_ASSERT_TRUE(avg.state() == battery::Forecast::Learning);
   TEST_ASSERT_EQUAL_FLOAT(0, avg.hoursLeft(70, 5000));
-  TEST_ASSERT_FLOAT_WITHIN(0.001f, 0.5f, avg.averageMa());
-  TEST_ASSERT_EQUAL(1800000, avg.profile().all.ms);
+  TEST_ASSERT_FLOAT_WITHIN(0.00001f, (100.f + 3600.f * .5f) / 3601, avg.averageMa());
+  TEST_ASSERT_EQUAL(3601000, avg.profile().all.durationMs());
   battery::DischargeAverage cold;
   TEST_ASSERT_TRUE(cold.restore(avg.profile()));
   TEST_ASSERT_EQUAL_FLOAT(0, cold.hoursLeft(70, 5000));
   auto bad = avg.profile();
-  bad.bluetooth = bad.all;
+  bad.bluetooth.ma = 0.5f; bad.bluetooth.ms = 60000;
   TEST_ASSERT_FALSE(cold.restore(bad));
   avg.observe(100, 1000, false, false, 4.1f, 71);
   avg.observeDeep(2, 3600000);
@@ -238,6 +238,81 @@ void timer_cycles_and_button_wake_retain_energy_through_rtc() {
   TEST_ASSERT_FLOAT_WITHIN(.001f, (6000 + expected * 3600) / 1600, avg.averageMa());
   TEST_ASSERT_EQUAL(110000, avg.profile().bluetooth.ms);
 }
+
+void replay_phone_session_after_overnight_rest() {
+  battery::DischargeAverage avg;
+  // 17.8 mA at rest and 109.1 mA during a phone session (28 Dec log).
+  for (int i=0; i<8*3600; ++i) avg.observe(17.8f,1000,false,false,4.05f,90);
+  const float before = avg.hoursLeft(90,5000);
+  TEST_ASSERT_FLOAT_WITHIN(.01f,4500.f/17.8f,before);
+  for (int i=1; i<=300; ++i) {
+    const float prior = avg.hoursLeft(90,5000);
+    avg.observe(109.1f,1000,false,true,4.05f,90);
+    if (i%60) TEST_ASSERT_EQUAL_FLOAT(prior,avg.hoursLeft(90,5000));
+  }
+  const float weighted = (17.8f*480 + 109.1f*5)/485;
+  TEST_ASSERT_FLOAT_WITHIN(.0001f,weighted,avg.averageMa());
+  TEST_ASSERT_FLOAT_WITHIN(.01f,4500.f/weighted,avg.hoursLeft(90,5000));
+  TEST_ASSERT_TRUE(avg.hoursLeft(90,5000)>before*.94f);
+  TEST_ASSERT_FLOAT_WITHIN(.01f,109.1f,avg.profile().bluetooth.ma);
+  TEST_ASSERT_EQUAL_FLOAT(0,avg.hoursLeft(0,5000));
+  // A real charge drop does not wait a minute.
+  TEST_ASSERT_FLOAT_WITHIN(.01f,500.f/weighted,avg.hoursLeft(10,5000));
+}
+
+void daily_average_rolls_smoothly_and_keeps_sleep_across_cold_start() {
+  constexpr uint32_t hour = battery::DayMean::hourMs;
+  battery::DischargeAverage avg;
+  for (int i=0;i<60;++i) avg.observe(20,1000,false,false,3.90f,70);
+  avg.observeDeep(20,hour-60000);
+  for (int i=1;i<24;++i) avg.observeDeep(12,hour);
+  TEST_ASSERT_EQUAL_UINT32(24*hour,avg.profile().all.durationMs());
+  TEST_ASSERT_FLOAT_WITHIN(.0001f,(20+23*12)/24.f,avg.averageMa());
+  // An incomplete hour replaces only that fraction of the oldest bucket.
+  avg.observeDeep(40,hour/4);
+  TEST_ASSERT_FLOAT_WITHIN(.0001f,(15+23*12+10)/24.f,avg.averageMa());
+  battery::DischargeAverage after;
+  TEST_ASSERT_TRUE(after.restore(avg.profile()));
+  TEST_ASSERT_EQUAL_FLOAT(avg.averageMa(),after.averageMa());
+  TEST_ASSERT_EQUAL_FLOAT(0,after.hoursLeft(70,5000));
+  for (int i=0;i<60;++i) after.observe(40,1000,false,true,3.90f,70);
+  TEST_ASSERT_TRUE(after.state()==battery::Forecast::Ready);
+  // A single valid sample can cross an hour boundary.
+  after.observeDeep(40,hour);
+  TEST_ASSERT_FLOAT_WITHIN(.0001f,(40+23*12+28*(.25f+1.f/60))/24.f,after.averageMa());
+  for (int i=0;i<24*720;++i) after.observe(100,5000,true,true,3.90f,70);
+  // The oldest partial bucket is prorated, so use one extra hour to
+  // remove all trace of a load change inside that bucket.
+  for (int i=0;i<720;++i) after.observe(100,5000,true,true,3.90f,70);
+  TEST_ASSERT_FLOAT_WITHIN(.001f,100,after.averageMa());
+  TEST_ASSERT_FLOAT_WITHIN(.01f,35,after.hoursLeft(70,5000));
+}
+
+void profile_upgrade_and_invalid_daily_state() {
+  static_assert(sizeof(battery::LegacyLoadProfile)==36, "load-v1 layout");
+  static_assert(std::is_trivially_copyable<battery::LoadProfile>::value, "NVS");
+  battery::LegacyLoadProfile old;
+  old.all.add(18,1800000);
+  battery::DischargeAverage avg;
+  TEST_ASSERT_TRUE(avg.restoreLegacy(old));
+  TEST_ASSERT_EQUAL_UINT32(1800000,avg.profile().all.durationMs());
+  TEST_ASSERT_EQUAL_FLOAT(0,avg.hoursLeft(80,5000));
+  old.all.ms+=1;
+  TEST_ASSERT_FALSE(avg.restoreLegacy(old));
+  avg.observeDeep(22,1800000);
+  auto good=avg.profile();
+  auto bad=good; bad.all.next=24;
+  TEST_ASSERT_FALSE(avg.restore(bad));
+  bad=good; bad.all.count=25;
+  TEST_ASSERT_FALSE(avg.restore(bad));
+  bad=good; bad.all.partialMaMs=NAN;
+  TEST_ASSERT_FALSE(avg.restore(bad));
+  bad=good; bad.all.partialMs=battery::DayMean::hourMs;
+  TEST_ASSERT_FALSE(avg.restore(bad));
+  bad=good; bad.all.history[0]=NAN;
+  TEST_ASSERT_FALSE(avg.restore(bad));
+  TEST_ASSERT_EQUAL_FLOAT(20,avg.averageMa());
+}
 }
 
 int main() {
@@ -253,7 +328,10 @@ int main() {
   RUN_TEST(sleep_result_requires_matching_trigger_and_complete_conversion);
   RUN_TEST(rtc_sleep_uses_the_elapsed_interval_and_rejects_bad_time);
   RUN_TEST(measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time);
-  RUN_TEST(long_sleep_does_not_extrapolate_past_window_or_confirm_charge_state);
+  RUN_TEST(long_sleep_keeps_earlier_measurements_without_confirming_charge);
   RUN_TEST(timer_cycles_and_button_wake_retain_energy_through_rtc);
+  RUN_TEST(replay_phone_session_after_overnight_rest);
+  RUN_TEST(daily_average_rolls_smoothly_and_keeps_sleep_across_cold_start);
+  RUN_TEST(profile_upgrade_and_invalid_daily_state);
   return UNITY_END();
 }
