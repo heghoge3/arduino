@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Route
-import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.GpsFixed
@@ -39,11 +38,6 @@ internal fun GoalRoadbook(
     var cards by remember(legs) { mutableStateOf(false) }
     if (cards && !legs.isNullOrEmpty()) {
         TrailCardSheet(legs) { cards = false }
-        return
-    }
-    var meeting by remember(legs) { mutableStateOf(false) }
-    if (meeting && legs != null && legs.size > 1) {
-        MeetingSheet(legs, locate) { meeting = false }
         return
     }
     HikeConfirmationSheet(onDismiss = backToList) {
@@ -98,10 +92,6 @@ internal fun GoalRoadbook(
             GoalLink("Сверить с GPS", Icons.Outlined.GpsFixed) { checking = true }
             HorizontalDivider(color = Palette.Outline)
             GoalLink("По участкам", Icons.Outlined.Route) { cards = true }
-            if (legs.size > 1) {
-                HorizontalDivider(color = Palette.Outline)
-                GoalLink("Встреча групп", Icons.Outlined.Groups) { meeting = true }
-            }
         }
         Text("Только непройденные точки. Показаны прямые отрезки без подхода к первой точке. Тропы и рельеф не учтены. Порядок целей не меняется.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
