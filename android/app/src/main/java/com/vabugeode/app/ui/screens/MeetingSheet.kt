@@ -20,8 +20,22 @@ import com.vabugeode.app.ui.theme.Palette
 
 private val HikeGoal.stopTitle get() = name.ifBlank { "Точка $id" }
 
+private fun displayedMinutes(seconds: Long) = (seconds + 30) / 60
+
 private fun walkingTime(seconds: Long): String =
-    if (seconds < 60) "меньше минуты" else Fmt.duration(((seconds + 30) / 60) * 60_000)
+    if (seconds < 60) "меньше минуты" else Fmt.duration(displayedMinutes(seconds) * 60_000)
+        .replace(" мин", "\u00a0мин").replace(" ч", "\u00a0ч").replace(" д", "\u00a0д")
+
+// Subtract the same minute readings shown in both rows. Independently rounding
+// three durations used to show a 23 min wait between 37 and 61 minutes.
+internal fun MeetingStop.displayedWait(): String {
+    val minutes = kotlin.math.abs(displayedMinutes(firstSeconds) - displayedMinutes(secondSeconds))
+    return when {
+        waitSeconds < 60 -> "Почти одновременно"
+        firstSeconds < secondSeconds -> "А ждёт · ${walkingTime(minutes * 60)}"
+        else -> "Б ждёт · ${walkingTime(minutes * 60)}"
+    }
+}
 
 @Composable
 internal fun MeetingSheet(legs: List<GoalLeg>, locate: ((HikeGoal) -> Unit)?, back: () -> Unit) {
@@ -42,11 +56,7 @@ internal fun MeetingSheet(legs: List<GoalLeg>, locate: ((HikeGoal) -> Unit)?, ba
         var index by remember(plan, speedA, speedB) { mutableIntStateOf(plan.best) }
         val stop = plan.options[index]
         val time = walkingTime(stop.meetingSeconds)
-        val waiting = when {
-            stop.waitSeconds < 60 -> "Почти одновременно"
-            stop.firstSeconds < stop.secondSeconds -> "А ждёт · ${walkingTime(stop.waitSeconds)}"
-            else -> "Б ждёт · ${walkingTime(stop.waitSeconds)}"
-        }
+        val waiting = stop.displayedWait()
         Column(Modifier.fillMaxWidth().recessedDisplay().padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val hint = when {

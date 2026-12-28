@@ -48,13 +48,20 @@ class MeetingUiTest {
         compose.mainClock.advanceTimeBy(500)
     }
 
+    @Test fun waitMatchesBothVisibleMinuteReadings() {
+        val stop = MeetingStop(route.goals[1], 2490.0, 4060.0, 2241, 3654)
+        assertEquals("А ждёт · 24\u00a0мин", stop.displayedWait())
+        assertEquals("Б ждёт · 24\u00a0мин", stop.copy(firstSeconds = 3654, secondSeconds = 2241).displayedWait())
+        assertEquals("Почти одновременно", stop.copy(firstSeconds = 3640).displayedWait())
+    }
+
     @Test fun chooseStopAndCompareWaitingWithoutChangingThePlan() {
         open()
         compose.onNodeWithText("Поляна").assertIsDisplayed()
-        compose.onNodeWithText("До встречи · 45 мин").assertIsDisplayed()
+        compose.onNodeWithText("До встречи · 45\u00a0мин").assertIsDisplayed()
         capture("meet-even")
         compose.onNodeWithContentDescription("Предыдущее место").performClick()
-        compose.onNodeWithText("А ждёт · 30 мин").assertIsDisplayed()
+        compose.onNodeWithText("А ждёт · 30\u00a0мин").assertIsDisplayed()
         capture("meet-alternative")
         repeat(2) { compose.onNodeWithContentDescription("Медленнее · группа А").performScrollTo().performClick() }
         compose.onNodeWithContentDescription("Медленнее · группа А").assertIsNotEnabled()
