@@ -111,42 +111,6 @@ class GoalRoadbookUiTest {
         compose.onNodeWithText("2 → 3").assertIsDisplayed()
     }
 
-    private fun openSight() {
-        openCheck()
-        compose.runOnIdle { position.value = GoalFix(201L, 59.925, 30.205) }
-        compose.onNodeWithText("По ориентиру").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(600)
-    }
-
-    @Test fun sightCanBeSwappedAndNeverSurvivesStaleGps() {
-        openSight()
-        compose.onNodeWithText("Левее").assertIsDisplayed()
-        capture("leg-sight")
-        compose.onNodeWithText("Поменять местами").performScrollTo().performClick()
-        compose.onNodeWithText("Правее").assertIsDisplayed()
-        capture("leg-swapped")
-        compose.runOnIdle { position.value = GoalFix(202L, 59.91, 30.20) }
-        compose.onNodeWithText("Правее").assertDoesNotExist()
-        compose.onNodeWithText("хотя бы 100 м", substring = true).assertIsDisplayed()
-        compose.runOnIdle { position.value = null }
-        compose.onNodeWithText("Направление недоступно", substring = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("К сверке с GPS").performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Отрезок 1 → 2").assertIsDisplayed()
-        assertEquals(1, route.activeId)
-    }
-
-    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun sightOnSmallScreen() {
-        RuntimeEnvironment.setFontScale(1.8f)
-        openSight()
-        compose.onNodeWithText("По ориентиру").assertIsDisplayed()
-        capture("leg-sight-large")
-        compose.onNodeWithText("Поменять местами").performScrollTo().performClick()
-        compose.onNodeWithText("Правее").assertIsDisplayed()
-        capture("leg-sight-swap-large")
-        compose.onNodeWithText("Схема не вращается", substring = true).performScrollTo().assertIsDisplayed()
-    }
-
     @Test fun noFabricatedLegFromGps() {
         show(route.copy(goals = route.goals.take(1)))
         compose.onNodeWithText("Между точками").assertDoesNotExist()

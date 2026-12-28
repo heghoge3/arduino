@@ -2,7 +2,6 @@ package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Visibility
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -27,11 +26,6 @@ private fun lengthText(m: Double): String =
 internal fun LegCheckSheet(legs: List<GoalLeg>, fix: GoalFix?, back: () -> Unit) {
     var index by remember(legs) { mutableIntStateOf(0) }
     val leg = legs[index]
-    var sight by remember(leg) { mutableStateOf(false) }
-    if (sight) {
-        SightSheet(leg, fix) { sight = false }
-        return
-    }
     val position = fix?.let { leg.positionOf(it) }
     HikeConfirmationSheet(onDismiss = back) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -65,8 +59,6 @@ internal fun LegCheckSheet(legs: List<GoalLeg>, fix: GoalFix?, back: () -> Unit)
             return@HikeConfirmationSheet
         }
         key(leg.from.id, leg.to.id, position.zone) { OffsetReading(position) }
-        CompactHikeButton("По ориентиру", Icons.Outlined.Visibility, Palette.Geo, true, false,
-            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { sight = true }
         Text("Сторона указана от точки ${leg.from.id} к точке ${leg.to.id}. Тропа может отклоняться от прямой.",
             style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
     }
