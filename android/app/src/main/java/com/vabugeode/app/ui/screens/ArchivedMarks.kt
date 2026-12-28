@@ -11,6 +11,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material3.*
@@ -62,9 +63,10 @@ internal fun archiveMarkRows(marks: List<Mark>, query: String): List<Mark> {
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ArchivedMarks(
-    marks: List<Mark>, start: Long, end: Long, onOpen: (Long) -> Unit,
+    marks: List<Mark>, start: Long, end: Long,
+    remove: ((Mark) -> Unit)? = null, restore: (() -> Unit)? = null, onOpen: (Long) -> Unit,
 ) {
-    if (marks.isEmpty()) return
+    if (marks.isEmpty() && restore == null) return
     var expanded by rememberSaveable(start) { mutableStateOf(false) }
     val mapped = remember(marks, start, end) { marks.count { it.replayStatus(start, end) == MarkReplay.AVAILABLE } }
     Row(
@@ -93,6 +95,10 @@ internal fun ArchivedMarks(
         dragHandle = { BottomSheetDefaults.DragHandle(width = 34.dp, height = 3.dp, color = Palette.TextDim) },
     ) {
         var query by rememberSaveable { mutableStateOf("") }
+        var deleting by remember(start) { mutableStateOf<Mark?>(null) }
+        deleting?.takeIf { it in marks }?.let { pin ->
+            RemoveMarkDialog(pin, false, { deleting = null }) { remove?.invoke(pin) }
+        }
         val visible = remember(marks, query) { archiveMarkRows(marks, query) }
         val focus = LocalFocusManager.current
         LazyColumn(
@@ -108,6 +114,7 @@ internal fun ArchivedMarks(
                     IconButton(onClick = { expanded = false }) { Icon(Icons.Filled.Close, "Закрыть метки") }
                 }
             }
+            if (restore != null) item { TextButton(restore) { Text("Вернуть скрытые метки") } }
             if (marks.size > 4 || query.isNotEmpty()) item {
                 OutlinedTextField(
                     value = query, onValueChange = { query = it }, singleLine = true,
@@ -134,7 +141,7 @@ internal fun ArchivedMarks(
                 Text("Метки не найдены", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             }
             items(visible) { mark ->
-                ArchivedMarkRow(mark, mark.replayStatus(start, end)) {
+                ArchivedMarkRow(mark, mark.replayStatus(start, end), if (remove != null) ({ deleting = mark }) else null) {
                     expanded = false
                     onOpen(if (mark.isPlanned && mark.tsUtcMs !in start..end) end else mark.tsUtcMs)
                 }
@@ -145,7 +152,7 @@ internal fun ArchivedMarks(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ArchivedMarkRow(mark: Mark, status: MarkReplay, onOpen: () -> Unit) {
+private fun ArchivedMarkRow(mark: Mark, status: MarkReplay, remove: (() -> Unit)?, onOpen: () -> Unit) {
     val available = status == MarkReplay.AVAILABLE
     val accent = if (available) Palette.Geo else Palette.TextDim
     val action = if (!available) Modifier else Modifier.frameAction(Palette.Geo, "Открыть момент на карте", onClick = onOpen)
@@ -179,6 +186,9 @@ private fun ArchivedMarkRow(mark: Mark, status: MarkReplay, onOpen: () -> Unit) 
                     Text(status.status, style = MaterialTheme.typography.labelMedium, color = accent)
                 }
             }
+        }
+        if (remove != null) IconButton(onClick = remove) {
+            Icon(Icons.Filled.DeleteOutline, "Удалить метку ${mark.text.ifBlank { mark.type.title }}", tint = Palette.TextDim)
         }
         if (available) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.Geo)
     }

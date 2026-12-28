@@ -69,6 +69,21 @@ class ArchivedMarksUiTest {
         assertEquals(end, opened)
     }
 
+    @Test fun deletionNeedsConfirmationAndDoesNotSeek() {
+        val point = Mark(1, 1500L, MarkType.TEXT, "Вода", 60.0, 30.0)
+        var removed: Mark? = null
+        compose.setContent {
+            VabuTheme { ArchivedMarks(listOf(point), 1000, 3000, remove = { removed = it }) { error("unexpected seek") } }
+        }
+        compose.onNodeWithText("Метки похода · 1").performClick()
+        compose.onNodeWithContentDescription("Удалить метку Вода").performClick()
+        compose.onNodeWithText("Отмена").performClick()
+        assertEquals(null, removed)
+        compose.onNodeWithContentDescription("Удалить метку Вода").performClick()
+        compose.onNodeWithText("Удалить").performClick()
+        assertEquals(point, removed)
+    }
+
     @Test fun onlyPositionedMarksOpenTheirOwnMoment() {
         val start = 1_780_050_000_000L
         val marks = listOf(

@@ -72,6 +72,16 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         }
     }
 
+    private val edits = MutableStateFlow(0)
+    val markEdits = edits.asStateFlow()
+
+    fun hidden(key: HikeGoalKey) = prefs.getStringSet("hidden/" + key.preferenceKey, null).orEmpty().toSet()
+
+    fun restoreMarks(key: HikeGoalKey) {
+        prefs.edit().remove("hidden/" + key.preferenceKey).apply()
+        edits.value++
+    }
+
     fun savedMarks(key: HikeGoalKey) = prefs.readRouteMarks(key)
 
     fun saveMark(key: HikeGoalKey, lat: Double, lon: Double, name: String, timeMs: Long = 0): Mark? {
@@ -89,12 +99,20 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         return mark
     }
 
-    fun deleteMark(key: HikeGoalKey, mark: Mark) {
+    fun deleteMark(key: HikeGoalKey, mark: Mark, archive: Boolean = false) {
         val old = current.value
-        if (old.key != key || !mark.isPlanned || mark !in old.savedMarks) return
-        val pins = old.savedMarks - mark
-        prefs.writeRouteMarks(key, pins)
-        current.value = old.copy(savedMarks = pins)
+        if (!archive && key != old.key) return
+        if (mark.isPlanned) {
+            val pins = savedMarks(key)
+            if (mark !in pins) return
+            prefs.writeRouteMarks(key, pins - mark)
+            if (old.key == key) current.value = old.copy(savedMarks = pins - mark)
+        } else {
+            // MARK is an append-only device journal. Filter just this record, also after re-sync.
+            if (mark.id == START_MARK && mark.tsUtcMs / 1000 != key.hike) return
+            prefs.edit().putStringSet("hidden/" + key.preferenceKey, hidden(key) + mark.recordKey).apply()
+        }
+        edits.value++
     }
 
     /** One explicit edit, in tap order. Keep the rest of the route and never send a device command. */
@@ -145,6 +163,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     fun forget(key: HikeGoalKey) {
         if (current.value.key == key) select(null)
         prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey)
+            .remove("hidden/" + key.preferenceKey)
             .remove("clear/" + key.preferenceKey)
             .remove(key.markKey).remove("recovery/" + key.markKey).apply()
     }

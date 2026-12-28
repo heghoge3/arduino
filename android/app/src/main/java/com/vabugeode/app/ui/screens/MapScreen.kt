@@ -31,6 +31,7 @@ import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.data.startMark
 import com.vabugeode.app.data.canNavigate
 import com.vabugeode.app.data.START_MARK
+import com.vabugeode.app.data.recordKey
 import com.vabugeode.app.data.HikeGoalPlan
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.ReplayLine
@@ -216,9 +217,13 @@ internal fun MapScreen(
     val selectedDevice = vm.repo.currentTransport
     val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
-    val startPin = remember(goals.key, track) { goals.key?.let { startMark(it.hike * 1000, track) } }
-    val marks = remember(recordedMarks, goals.savedMarks, startPin) {
-        if (startPin == null) recordedMarks else listOf(startPin) + recordedMarks + goals.savedMarks
+    val markEdits by vm.hikeGoals.markEdits.collectAsStateWithLifecycle()
+    val hidden = remember(goals.key, markEdits) { goals.key?.let(vm.hikeGoals::hidden).orEmpty() }
+    val startPin = remember(goals.key, track, hidden) {
+        goals.key?.let { startMark(it.hike * 1000, track) }?.takeUnless { it.recordKey in hidden }
+    }
+    val marks = remember(recordedMarks, goals.savedMarks, startPin, hidden) {
+        listOfNotNull(startPin) + recordedMarks.filterNot { it.recordKey in hidden } + goals.savedMarks
     }
     var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS && goals.key != null) }
     var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.GOALS && goals.key != null) }
@@ -475,6 +480,7 @@ internal fun MapScreen(
                     selected = chosen - pin
                     vm.hikeGoals.deleteMark(goals.key, pin)
                 },
+                restore = if (hidden.isEmpty()) null else ({ vm.hikeGoals.restoreMarks(goals.key) }),
                 create = ::createMark),
             onMove = { id, offset -> vm.hikeGoals.move(goals.key, id, offset) },
             onChangeIcon = { id, icon -> vm.hikeGoals.changeIcon(goals.key, id, icon) },

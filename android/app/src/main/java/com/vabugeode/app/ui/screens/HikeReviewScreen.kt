@@ -113,6 +113,8 @@ import com.vabugeode.app.data.longitudeDelta
 import com.vabugeode.app.data.mercatorY
 import com.vabugeode.app.data.reviewHike
 import com.vabugeode.app.model.Mark
+import com.vabugeode.app.data.recordKey
+import androidx.compose.runtime.collectAsState
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
@@ -150,6 +152,7 @@ internal fun HikeDetailsReview(
     afterSummary: @Composable () -> Unit,
     compare: @Composable () -> Unit,
     journal: @Composable () -> Unit,
+    markStore: com.vabugeode.app.data.HikeGoals? = null,
 ) {
     val track = data?.first
     val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
@@ -181,8 +184,12 @@ internal fun HikeDetailsReview(
     val stage = LocalFinishStage.current
     val playback = rememberPlayback(review.startMs)
     val route = content.route
-    val allMarks = remember(data, review.startMs, review.endMs) {
-        listOf(com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs)) + data.second
+    val markKey = com.vabugeode.app.data.HikeGoalKey(hike.device, hike.hike)
+    val edits = markStore?.markEdits?.collectAsState()?.value
+    val hidden = remember(markKey, edits) { markStore?.hidden(markKey).orEmpty() }
+    val allMarks = remember(data, review.startMs, review.endMs, markKey, edits) {
+        val origin = com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs)
+        (listOf(origin) + data.second).filterNot { it.recordKey in hidden } + markStore?.savedMarks(markKey).orEmpty()
     }
     val mapMarks = remember(completed, allMarks, review.startMs, review.endMs) {
         if (!completed) allMarks
@@ -192,7 +199,10 @@ internal fun HikeDetailsReview(
     if (stage < FinishStage.ROUTE) return
     ReviewMap(mapMarks, review, route, completed, playback, content)
     if (stage == FinishStage.ROUTE) return
-    if (completed) ArchivedMarks(allMarks, review.startMs, review.endMs, playback::open)
+    if (completed) ArchivedMarks(allMarks, review.startMs, review.endMs,
+        remove = markStore?.let { store -> { pin -> store.deleteMark(markKey, pin, archive = true) } },
+        restore = if (hidden.isEmpty()) null else ({ markStore?.restoreMarks(markKey) }),
+        onOpen = playback::open)
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
     val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }

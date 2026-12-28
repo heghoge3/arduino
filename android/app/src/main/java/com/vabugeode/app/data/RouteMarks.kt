@@ -10,6 +10,7 @@ import org.json.JSONObject
 
 // Radio marks have unsigned IDs. These IDs exist only in the phone's presentation and local route.
 internal const val START_MARK = Int.MIN_VALUE
+internal val Mark.recordKey get() = "$id/$tsUtcMs"
 internal val Mark.isPlanned get() = id < 0 && id != START_MARK
 internal val Mark.canNavigate get() = lat != null && lon != null && lat in -90.0..90.0 &&
     lon in -180.0..180.0 && (lat != 0.0 || lon != 0.0)

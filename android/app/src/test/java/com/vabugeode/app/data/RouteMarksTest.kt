@@ -81,6 +81,22 @@ class RouteMarksTest {
         assertTrue(store().plan.value.savedMarks.isEmpty())
     }
 
+    @Test fun hidingDeviceRecordSurvivesSyncOnlyInThatHikeAndCanBeReversed() {
+        val m = store()
+        val point = com.vabugeode.app.model.Mark(2, key.hike * 1000 + 3000,
+            com.vabugeode.app.model.MarkType.TEXT, "Лагерь", 60.0, 30.0)
+        m.deleteMark(key, point)
+        assertTrue(point.recordKey in store().hidden(key))
+        assertTrue(m.hidden(key.copy(device = "other")).isEmpty())
+        assertFalse(point.copy(tsUtcMs = point.tsUtcMs + 1000).recordKey in m.hidden(key))
+        m.restoreMarks(key)
+        assertTrue(store().hidden(key).isEmpty())
+        val local = m.saveMark(key, 60.0, 30.0, "Стоянка", key.hike * 1000 + 9000)!!
+        m.select(null)
+        m.deleteMark(key, local, archive = true)
+        assertTrue(store().savedMarks(key).isEmpty())
+    }
+
     @Test fun removalDoesNotLeaveBrokenRouteOrReuseLinkedId() {
         val m = store()
         val a = m.saveMark(key, 60.0, 31.0, "А")!!

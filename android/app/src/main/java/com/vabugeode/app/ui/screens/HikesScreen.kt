@@ -530,9 +530,7 @@ private fun HikeDetail(
     // Измениться может содержимое с прежним числом точек и меток.
     var data by remember(h.device, h.hike) { mutableStateOf<Pair<List<TrackPoint>, List<Mark>>?>(null) }
     LaunchedEffect(h.device, h.hike, h.contentRevision) {
-        val raw = vm.loadHike(h.device, h.hike)
-        val pins = vm.hikeGoals.savedMarks(com.vabugeode.app.data.HikeGoalKey(h.device, h.hike))
-        data = raw.first to (raw.second + pins)
+        data = vm.loadHike(h.device, h.hike)
     }
     var menu by remember { mutableStateOf(false) }
     var rename by remember { mutableStateOf(false) }
@@ -642,7 +640,7 @@ private fun HikeDetail(
                 }
             }
         }
-        HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed,
+        HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed, markStore = vm.hikeGoals,
             imprint = { FinishImprint(art) { target } },
             afterSummary = {
                 if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)

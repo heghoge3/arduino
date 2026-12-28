@@ -27,6 +27,7 @@ internal class MarkSelection(
     val submit: (Boolean) -> Unit,
     val delete: (Mark) -> Unit,
     val create: () -> Unit,
+    val restore: (() -> Unit)? = null,
 )
 
 @Composable
@@ -85,10 +86,10 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                         }, color = if (selected) color else Palette.TextDim, style = MaterialTheme.typography.labelLarge)
                     }
                 }
-                if (mark.isPlanned) {
+                key(mark.id) {
                     var more by remember { mutableStateOf(false) }
                     Box {
-                        IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "Действия с меткой ${mark.text}") }
+                        IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "Действия с меткой ${mark.text.ifBlank { mark.type.title }}") }
                         DropdownMenu(more, { more = false }) {
                             DropdownMenuItem(text = { Text("Удалить метку", color = Palette.Bad) },
                                 onClick = { more = false; pending = mark })
@@ -114,10 +115,25 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
     } else if (marks.any { it.canNavigate }) {
         Text("Выберите метки по порядку.", color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
     }
-    pending?.let { mark ->
-        AlertDialog(onDismissRequest = { pending = null }, title = { Text("Удалить метку?") },
-            text = { Text(mark.text + if (mark.id in inPlan) "\nТочка останется в маршруте." else "") },
-            confirmButton = { TextButton({ pending = null; picker.delete(mark) }) { Text("Удалить", color = Palette.Bad) } },
-            dismissButton = { TextButton({ pending = null }) { Text("Отмена") } })
+    picker.restore?.let { restore ->
+        TextButton(onClick = restore) { Text("Вернуть скрытые метки") }
     }
+    pending?.takeIf { it in picker.entries }?.let { mark ->
+        RemoveMarkDialog(mark, mark.id in inPlan, { pending = null }) { picker.delete(mark) }
+    }
+}
+
+@Composable
+internal fun RemoveMarkDialog(mark: Mark, inPlan: Boolean, close: () -> Unit, remove: () -> Unit) {
+    val source = when {
+        mark.isPlanned -> "Метка будет удалена с телефона."
+        mark.id == START_MARK -> "Старт скроется в приложении. Его можно вернуть."
+        else -> "Метка скроется в приложении. На приборе запись останется."
+    }
+    AlertDialog(onDismissRequest = close,
+        title = { Text("Удалить метку?") },
+        text = { Text(mark.text.ifBlank { mark.type.title } + "\n" + source +
+            if (inPlan) " Точка останется в маршруте." else "") },
+        confirmButton = { TextButton({ close(); remove() }) { Text("Удалить", color = Palette.Bad) } },
+        dismissButton = { TextButton(close) { Text("Отмена") } })
 }
