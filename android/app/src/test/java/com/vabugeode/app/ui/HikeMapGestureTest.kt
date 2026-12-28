@@ -21,6 +21,10 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.vabugeode.app.ui.screens.TrackMapTouchContainer
+import com.vabugeode.app.ui.screens.reviewFrameUpdate
+import org.maplibre.android.camera.CameraUpdateFactory
+import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -33,6 +37,24 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34])
 class HikeMapGestureTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test
+    fun frameContainsTheWholeLoopAndKeepsTheBottomOverlayClear() {
+        val start = LatLng(60.2, 30.3)
+        val loop = listOf(start, LatLng(60.3, 30.1), LatLng(60.1, 30.4), start)
+        val bounds = LatLngBounds.Builder().include(LatLng(60.1, 30.1)).include(LatLng(60.3, 30.4)).build()
+        assertEquals(CameraUpdateFactory.newLatLngBounds(bounds, 24, 24, 24, 104),
+            reviewFrameUpdate(loop, inset = 24, bottom = 80))
+    }
+
+    @Test
+    fun stationaryTrackUsesOneCentreAndEmptyTrackLeavesCameraAlone() {
+        val point = LatLng(60.2, 30.3)
+        val single = reviewFrameUpdate(listOf(point), 24, 0)
+        org.junit.Assert.assertNotNull(single)
+        assertEquals(single, reviewFrameUpdate(listOf(point, point), 24, 0))
+        org.junit.Assert.assertNull(reviewFrameUpdate(emptyList(), 24, 0))
+    }
 
     @Test
     fun mapKeepsVerticalAndDiagonalDragsWhilePageScrollsOutsideIt() {

@@ -2739,6 +2739,41 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun reviewFrameButtonDoesNotChangeLayerOrCloseMap() {
+        var fits = 0
+        var switches = 0
+        var closes = 0
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f)
+            ) {
+                VabuTheme {
+                    Surface(color = Palette.Surface) {
+                        Column(Modifier.padding(horizontal = 10.dp)) {
+                            com.vabugeode.app.ui.screens.ReviewMapHeader(
+                                onExpand = { closes++ }, expanded = true, onFit = { fits++ },
+                                baseMapLabel = "Подложка", onBaseMapChange = { switches++ },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val fit = compose.onNodeWithContentDescription("Весь трек")
+        val layer = compose.onNodeWithContentDescription("Подложка")
+        val close = compose.onNodeWithContentDescription("Закрыть карту")
+        fit.assertIsDisplayed().assertWidthIsEqualTo(48.dp).performClick()
+        org.junit.Assert.assertEquals(listOf(1, 0, 0), listOf(fits, switches, closes))
+        layer.assertIsDisplayed().performClick()
+        close.assertIsDisplayed().performClick()
+        org.junit.Assert.assertEquals(listOf(1, 1, 1), listOf(fits, switches, closes))
+        compose.onNodeWithContentDescription("Развернуть карту").assertDoesNotExist()
+        capture("review-fit-header-200")
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
     fun narrowReplayKeepsSliderStableAcrossMidnightAndMomentsReadable() {
         val start = LocalDateTime.parse("2026-09-30T22:00").atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -2775,6 +2810,13 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(before.width, bounds.width, 1f)
         org.junit.Assert.assertTrue(label.fetchSemanticsNode().boundsInRoot.top >= bounds.bottom)
         capture("review-narrow-timeline")
+        compose.onNodeWithContentDescription("Весь трек").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Развернуть карту").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        capture("review-fit-narrow", withDialog = true)
+        compose.onNode(hasContentDescription("Весь трек") or androidx.compose.ui.test.hasText("Весь трек"))
+            .assertIsDisplayed().performClick()
+        compose.onNodeWithContentDescription("Закрыть карту").performClick()
         compose.onNodeWithTag("hike-moments-toggle").performScrollTo().performClick()
         val pressure = compose.onNodeWithText("Минимум давления", useUnmergedTree = true).performScrollTo()
         val value = compose.onNodeWithText("1006,0 гПа", useUnmergedTree = true).performScrollTo()
@@ -3117,7 +3159,7 @@ class ScreenshotTest {
         mapButton.performScrollTo().assertIsDisplayed().performClick()
         val inMapDialog = hasAnyAncestor(androidx.compose.ui.test.isDialog())
         compose.onNode(inMapDialog and hasContentDescription("Закрыть карту")).assertIsDisplayed()
-        for (label in listOf("Развернуть карту", "Весь маршрут", "Весь трек")) {
+        for (label in listOf("Развернуть карту", "Весь маршрут")) {
             compose.onNode(inMapDialog and hasContentDescription(label)).assertDoesNotExist()
         }
         compose.onNode(
@@ -3127,6 +3169,12 @@ class ScreenshotTest {
             .performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
         compose.mainClock.advanceTimeBy(300)
         compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and androidx.compose.ui.test.hasText("Стоянка · 1 ч 00 мин")).assertIsDisplayed()
+        val timeline = compose.onNode(inMapDialog and hasContentDescription("Время на треке"))
+        val timeBeforeFit = timeline.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        compose.onNode(inMapDialog and androidx.compose.ui.test.hasText("Весь трек")).assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        org.junit.Assert.assertEquals(timeBeforeFit, timeline.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
+        compose.onNode(inMapDialog and hasContentDescription("Закрыть карту")).assertIsDisplayed()
         capture("completed-review-map-expanded", withDialog = true)
         compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and hasContentDescription("Время на треке"))
             .performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }

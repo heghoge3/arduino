@@ -20,6 +20,7 @@ import android.view.View
 import android.widget.FrameLayout
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.Route
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
@@ -134,6 +135,7 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.withContext
 import org.maplibre.android.MapLibre
+import org.maplibre.android.camera.CameraUpdate
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.geometry.LatLng
@@ -627,9 +629,10 @@ internal val reviewMapGround = Color(0xFF101A20)
 internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSource.GPS) 2.5.dp else 1.7.dp
 
 @Composable
-private fun ReviewMapHeader(
+internal fun ReviewMapHeader(
     onExpand: () -> Unit,
     expanded: Boolean,
+    onFit: () -> Unit,
     baseMapLabel: String? = null,
     onBaseMapChange: () -> Unit = {},
 ) {
@@ -637,7 +640,24 @@ private fun ReviewMapHeader(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text("Маршрут", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+        BoxWithConstraints(Modifier.weight(1f)) {
+            // Reserve room for the title and leave the two map controls at full touch size.
+            val labelled = maxWidth >= 54.dp + 148.dp * LocalDensity.current.fontScale
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Маршрут", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                if (expanded) {
+                    TextButton(
+                        onClick = onFit,
+                        modifier = if (labelled) Modifier else Modifier.size(48.dp),
+                        contentPadding = PaddingValues(horizontal = if (labelled) 10.dp else 0.dp),
+                    ) {
+                        Icon(Icons.Filled.Route, if (labelled) null else "Весь трек", Modifier.size(21.dp), tint = Palette.Geo)
+                        if (labelled) Text("Весь трек", Modifier.padding(start = 6.dp),
+                            style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+                    }
+                }
+            }
+        }
         if (baseMapLabel != null) {
             IconButton(onClick = onBaseMapChange) {
                 Icon(Icons.Filled.Layers, baseMapLabel, Modifier.size(21.dp), tint = Palette.Text)
@@ -681,7 +701,8 @@ internal fun TrackMap(
     if (!mapAvailable) {
         if (cursor != null) {
             Column(modifier) {
-                onReviewExpand?.let { ReviewMapHeader(it, expandedReview) }
+                // The JVM preview always draws the complete bounds and has no movable camera.
+                onReviewExpand?.let { ReviewMapHeader(it, expandedReview, onFit = {}) }
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan, marks)
                     reviewOverlay()
@@ -927,7 +948,7 @@ internal fun TrackMap(
     }
     Column(modifier) {
         onReviewExpand?.let {
-            ReviewMapHeader(it, expandedReview, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
+            ReviewMapHeader(it, expandedReview, fit, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(reviewMapGround)) {
             AndroidView(
@@ -1391,10 +1412,14 @@ private fun centerMapPosition(point: LatLng, zoom: Double, bottom: Int) =
     )
 
 private fun fitReviewTrack(map: MapLibreMap, points: List<LatLng>, inset: Int, bottom: Int) {
-    val first = points.firstOrNull() ?: return
-    val camera = if (points.all { it == first }) centerMapPosition(first, 14.0, bottom)
-    else CameraUpdateFactory.newLatLngBounds(LatLngBounds.Builder().includes(points).build(), inset, inset, inset, inset + bottom)
-    map.moveCamera(camera)
+    reviewFrameUpdate(points, inset, bottom)?.let { map.moveCamera(it) }
+}
+
+internal fun reviewFrameUpdate(points: List<LatLng>, inset: Int, bottom: Int): CameraUpdate? {
+    val first = points.firstOrNull() ?: return null
+    if (points.all { it == first }) return centerMapPosition(first, 14.0, bottom)
+    val bounds = LatLngBounds.Builder().includes(points).build()
+    return CameraUpdateFactory.newLatLngBounds(bounds, inset, inset, inset, inset + bottom)
 }
 
 private fun fitPoints(map: MapLibreMap?, pts: List<LatLng>, top: Int) {
