@@ -111,7 +111,7 @@ internal fun HikeGoalsSheet(
     var roadbook by remember(plan.key) { mutableStateOf(false) }
     val hasLegs = plan.key != null && plan.goals.count { !it.reached } > 1
     if (roadbook && hasLegs) {
-        GoalRoadbook(plan, actions?.locate, fix) { roadbook = false }
+        GoalRoadbook(plan, actions?.locate) { roadbook = false }
         return
     }
     androidx.compose.runtime.LaunchedEffect(hasLegs) { if (!hasLegs) roadbook = false }

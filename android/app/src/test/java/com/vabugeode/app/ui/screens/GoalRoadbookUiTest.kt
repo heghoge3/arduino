@@ -1,14 +1,9 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.activity.ComponentActivity
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
-import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.vabugeode.app.data.*
-import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
 import org.junit.Assert.assertEquals
 import org.junit.Rule
@@ -45,11 +40,10 @@ class GoalRoadbookUiTest {
         HikeGoal(3, 59.93, 30.31, GoalIcon.CIRCLE, name = "Лагерь"),
     ))
 
-    private val position = androidx.compose.runtime.mutableStateOf<GoalFix?>(null)
     private fun show(route: HikeGoalPlan = this.route) {
         compose.setContent { VabuTheme {
             HikeGoalsSheet(route, GoalIcon.CIRCLE, {}, {}, { _, _ -> }, { _, _ -> }, {},
-                null, {}, {}, fix = position.value, actions = GoalActions({}, null, { _, _ -> }, {}, { located = it }, null))
+                null, {}, {}, actions = GoalActions({}, null, { _, _ -> }, {}, { located = it }, null))
         } }
         compose.mainClock.advanceTimeBy(500)
     }
@@ -67,48 +61,6 @@ class GoalRoadbookUiTest {
         compose.onNodeWithContentDescription("К списку точек").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Точка 1 · активная").assertIsDisplayed()
-    }
-
-    private fun openCheck() {
-        position.value = GoalFix(100L, 59.916, 30.22)
-        show()
-        compose.onNodeWithText("Между точками").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Сверить с GPS").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(600)
-    }
-
-    @Test fun liveOffsetNextLegAndDisconnect() {
-        openCheck()
-        compose.onNodeWithText("Слева от линии").assertIsDisplayed()
-        compose.onNodeWithText("Отрезок 1 → 2").assertIsDisplayed()
-        capture("leg-check")
-        compose.onNodeWithContentDescription("Следующий отрезок").performClick()
-        compose.onNodeWithText("До начала отрезка").assertIsDisplayed()
-        compose.onNodeWithText("Отрезок 2 → 3").assertIsDisplayed()
-        capture("leg-before")
-        compose.runOnIdle { position.value = null }
-        compose.onNodeWithText("До начала отрезка").assertDoesNotExist()
-        compose.onNodeWithText("Нужны запись", substring = true).assertIsDisplayed()
-        capture("leg-offline")
-        compose.runOnIdle { position.value = GoalFix(200L, 59.94, 30.32) }
-        compose.onNodeWithText("За концом отрезка").assertIsDisplayed()
-        compose.onNodeWithContentDescription("К отрезкам").performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("От точки 1 до точки 3").assertIsDisplayed()
-        assertEquals(1, route.activeId)
-        assertEquals(null, located)
-    }
-
-    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun largeCheckReachesBottom() {
-        RuntimeEnvironment.setFontScale(1.8f)
-        openCheck()
-        compose.onNodeWithText("Сверка с GPS").assertIsDisplayed()
-        capture("leg-check-large")
-        compose.onNodeWithText("Сторона указана", substring = true).performScrollTo().assertIsDisplayed()
-        capture("leg-check-detail")
-        compose.onNodeWithContentDescription("Следующий отрезок").performScrollTo().performClick()
-        compose.onNodeWithText("2 → 3").assertIsDisplayed()
     }
 
     @Test fun noFabricatedLegFromGps() {

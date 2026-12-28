@@ -40,7 +40,7 @@ class TrailCardUiTest {
     ))
 
     private fun open(reverse: Boolean = false) {
-        compose.setContent { VabuTheme { GoalRoadbook(route, null, null) {} } }
+        compose.setContent { VabuTheme { GoalRoadbook(route, null) {} } }
         compose.mainClock.advanceTimeBy(500)
         if (reverse) compose.onNodeWithText("Обратно").performScrollTo().performClick()
         compose.onNodeWithText("По участкам").performScrollTo().performClick()

@@ -6,8 +6,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Place
-import androidx.compose.material.icons.outlined.GpsFixed
-import com.vabugeode.app.data.GoalFix
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -25,16 +23,10 @@ import kotlin.math.roundToInt
 
 @Composable
 internal fun GoalRoadbook(
-    plan: HikeGoalPlan, locate: ((HikeGoal) -> Unit)?, fix: GoalFix?, backToList: () -> Unit,
+    plan: HikeGoalPlan, locate: ((HikeGoal) -> Unit)?, backToList: () -> Unit,
 ) {
     var reverse by remember(plan.key) { mutableStateOf(false) }
     val legs = remember(plan.goals, reverse) { plan.legs(reverse) }
-    // Leave the reading if the remaining route changes, never switch legs silently.
-    var checking by remember(legs) { mutableStateOf(false) }
-    if (checking && !legs.isNullOrEmpty()) {
-        LegCheckSheet(legs, fix) { checking = false }
-        return
-    }
     var cards by remember(legs) { mutableStateOf(false) }
     if (cards && !legs.isNullOrEmpty()) {
         TrailCardSheet(legs) { cards = false }
@@ -89,8 +81,6 @@ internal fun GoalRoadbook(
             }
         }
         Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
-            GoalLink("Сверить с GPS", Icons.Outlined.GpsFixed) { checking = true }
-            HorizontalDivider(color = Palette.Outline)
             GoalLink("По участкам", Icons.Outlined.Route) { cards = true }
         }
         Text("Только непройденные точки. Показаны прямые отрезки без подхода к первой точке. Тропы и рельеф не учтены. Порядок целей не меняется.",
