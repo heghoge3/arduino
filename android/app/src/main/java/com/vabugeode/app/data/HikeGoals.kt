@@ -1,6 +1,8 @@
 package com.vabugeode.app.data
 
 import android.content.SharedPreferences
+import com.vabugeode.app.model.Mark
+import com.vabugeode.app.model.MarkType
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -25,11 +27,12 @@ internal fun goalName(input: String): String {
 
 internal data class HikeGoal(
     val id: Int, val lat: Double, val lon: Double, val icon: GoalIcon,
-    val reached: Boolean = false, val name: String = "",
+    val reached: Boolean = false, val name: String = "", val markId: Int? = null,
 )
 
 internal data class HikeGoalPlan(
     val key: HikeGoalKey? = null, val goals: List<HikeGoal> = emptyList(), val recovered: Boolean = false,
+    val savedMarks: List<Mark> = emptyList(),
 ) {
     val activeId get() = goals.firstOrNull { !it.reached }?.id
 }
@@ -47,7 +50,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         if (key == current.value.key) return
         nearbyFix = null
         lastFix = null
-        current.value = key?.let(::read) ?: HikeGoalPlan()
+        current.value = key?.let { read(it).copy(savedMarks = savedMarks(it)) } ?: HikeGoalPlan()
     }
 
     fun add(key: HikeGoalKey, lat: Double, lon: Double, icon: GoalIcon, name: String = "") {
@@ -57,6 +60,56 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             if (id <= 0) return@edit goals
             goals + HikeGoal(id, lat, lon, icon, name = goalName(name))
         }
+    }
+
+    fun savedMarks(key: HikeGoalKey) = prefs.readRouteMarks(key)
+
+    fun saveMark(key: HikeGoalKey, lat: Double, lon: Double, name: String): Mark? {
+        val old = current.value
+        if (old.key != key) return null
+        // Do not reuse the ID of a deleted mark that still has a route entry.
+        val used = old.savedMarks.mapTo(mutableSetOf()) { it.id }
+        old.goals.mapNotNullTo(used) { it.markId }
+        val id = (-1 downTo START_MARK + 1).firstOrNull { it !in used } ?: return null
+        val mark = Mark(id, 0, MarkType.TEXT, goalName(name).ifEmpty { "Метка " + -id }, lat, lon)
+        if (!mark.canNavigate) return null
+        val pins = old.savedMarks + mark
+        prefs.writeRouteMarks(key, pins)
+        current.value = old.copy(savedMarks = pins)
+        return mark
+    }
+
+    fun deleteMark(key: HikeGoalKey, mark: Mark) {
+        val old = current.value
+        if (old.key != key || !mark.isPlanned || mark !in old.savedMarks) return
+        val pins = old.savedMarks - mark
+        prefs.writeRouteMarks(key, pins)
+        current.value = old.copy(savedMarks = pins)
+    }
+
+    /** One explicit edit, in tap order. Keep the rest of the route and never send a device command. */
+    fun useMarks(key: HikeGoalKey, marks: List<Mark>, first: Boolean, icon: GoalIcon): Boolean {
+        val old = current.value
+        if (old.key != key || marks.isEmpty() || marks.any { !it.canNavigate ||
+                it.isPlanned && it !in old.savedMarks || it.id == START_MARK && it.tsUtcMs / 1000 != key.hike }) return false
+        val ids = marks.mapTo(mutableSetOf()) { it.id }
+        if (ids.size != marks.size) return false
+        val known = old.goals.associateBy { it.markId }
+        var next = old.goals.maxOfOrNull { it.id } ?: 0
+        val selected = marks.map { mark ->
+            val previous = known[mark.id]
+            if (previous != null) previous.copy(reached = false, lat = mark.lat!!, lon = mark.lon!!)
+            else {
+                if (next >= Int.MAX_VALUE - 1) return false
+                HikeGoal(++next, mark.lat!!, mark.lon!!, icon,
+                    name = goalName(mark.text.ifBlank { mark.type.title }), markId = mark.id)
+            }
+        }
+        edit(key) { goals ->
+            val rest = goals.filterNot { it.markId in ids }
+            if (first) selected + rest else rest + selected
+        }
+        return true
     }
 
     fun rename(key: HikeGoalKey, id: Int, name: String) =
@@ -81,7 +134,8 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
 
     fun forget(key: HikeGoalKey) {
         if (current.value.key == key) select(null)
-        prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey).apply()
+        prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey)
+            .remove(key.markKey).remove("recovery/" + key.markKey).apply()
     }
 
     fun accept(fix: GoalFix?) {
@@ -126,7 +180,9 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         if (old.key != key) return
         val goals = transform(old.goals)
         if (goals == old.goals) return
-        if (old.activeId != goals.firstOrNull { !it.reached }?.id) nearbyFix = null
+        val before = old.goals.firstOrNull { !it.reached }
+        val after = goals.firstOrNull { !it.reached }
+        if (before?.id != after?.id || before?.lat != after?.lat || before?.lon != after?.lon) nearbyFix = null
         val json = JSONArray()
         for (goal in goals) json.put(JSONObject().apply {
             put("id", goal.id)
@@ -134,6 +190,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             put("lon", goal.lon)
             put("icon", goal.icon.name)
             put("reached", goal.reached)
+            goal.markId?.let { put("mark", it) }
             if (goal.name.isNotEmpty()) put("name", goal.name)
         })
         prefs.edit().putString(key.preferenceKey, json.toString()).apply()
@@ -157,7 +214,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
                     val icon = GoalIcon.entries.firstOrNull { it.name == row.optString("icon") }
                     if (icon == null) recovered = true
                     HikeGoal(id.toInt(), lat, lon, icon ?: GoalIcon.CIRCLE, row.optBoolean("reached"),
-                        goalName(row.optString("name")))
+                        goalName(row.optString("name")), if (row.has("mark")) row.getInt("mark") else null)
                 }.getOrNull()
                 if (point != null && ids.add(point.id)) add(point) else recovered = true
             }
