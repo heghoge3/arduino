@@ -40,6 +40,8 @@ import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.assertWidthIsEqualTo
 import androidx.compose.ui.test.SemanticsMatcher
@@ -207,7 +209,7 @@ class ScreenshotTest {
             }
         }
         compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Точка 2 добавлена в маршрут").assertIsDisplayed()
+        compose.onNodeWithText("Точка 2 добавлена в цели").assertIsDisplayed()
         capture("tabs-goal-undo", withDialog = true)
         compose.onNodeWithText("Отменить").performClick()
         org.junit.Assert.assertEquals(listOf(1), points.plan.value.goals.map { it.id })
@@ -406,7 +408,7 @@ class ScreenshotTest {
         }
         compose.onNodeWithText("Метки похода", ignoreCase = true).assertDoesNotExist()
         compose.onNodeWithText("Точки").assertDoesNotExist()
-        compose.onNodeWithText("Точки маршрута").assertDoesNotExist()
+        goalsHeading().assertDoesNotExist()
         compose.onNodeWithText("Походы").performClick()
         compose.mainClock.advanceTimeBy(32)
         compose.onNodeWithTag("map-viewport").assertDoesNotExist()
@@ -818,7 +820,7 @@ class ScreenshotTest {
         capture("settings-map-pair")
         compose.onNodeWithText("Цели маршрута").performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        goalsHeading().assertIsDisplayed()
         capture("settings-tool-goals", withDialog = true)
         compose.onNodeWithContentDescription("Закрыть точки").performClick()
         compose.mainClock.advanceTimeBy(500)
@@ -1107,6 +1109,10 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
     }
 
+    private fun goalsHeading() = compose.onNode(
+        androidx.compose.ui.test.hasText("Метки и цели") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
+    )
+
     private fun startedMap(): AppViewModel {
         compose.mainClock.autoAdvance = false
         val app = RuntimeEnvironment.getApplication()
@@ -1123,6 +1129,43 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = true
         compose.mainClock.advanceTimeBy(5000) // Allow the result of starting the hike to leave the map.
         return vm
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun markNumbersStayVisibleWithLargeTextAndTwoDigits() {
+        val marks = (1..11).map {
+            com.vabugeode.app.model.Mark(it, 0, com.vabugeode.app.model.MarkType.TEXT,
+                if (it == 11) "Старая водонапорная башня" else "Мост $it", 60.15, 30.52)
+        }
+        val selection = androidx.compose.runtime.mutableStateOf(marks)
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 1.5f)
+            ) {
+                VabuTheme {
+                    com.vabugeode.app.ui.screens.HikeGoalsSheet(
+                        com.vabugeode.app.data.HikeGoalPlan(HikeGoalKey("test", 42)),
+                        onMove = { _, _ -> }, onChangeIcon = { _, _ -> }, onRemove = {},
+                        addedGoal = null, onUndo = {}, onClose = {}, browse = true,
+                        picker = com.vabugeode.app.ui.screens.MarkSelection(
+                            marks, selection.value, update = { selection.value = it },
+                            submit = {}, delete = {}, create = {}, quick = {},
+                        ),
+                    )
+                }
+            }
+        }
+        compose.mainClock.advanceTimeBy(600)
+        val tower = compose.onNodeWithTag("pick-mark-11")
+        tower.performScrollTo().assertIsOn().assert(hasContentDescription("Порядок выбора: 11"))
+        compose.onNodeWithTag("pick-mark-10").assertIsOn().assert(hasContentDescription("Порядок выбора: 10"))
+        capture("goal-check-large", withDialog = true)
+        tower.performTouchInput { click(Offset(22.dp.toPx(), height / 2f)) }
+        compose.mainClock.advanceTimeBy(500)
+        tower.assertIsOff()
+        org.junit.Assert.assertEquals(marks.dropLast(1), selection.value)
     }
 
     @Test
@@ -1149,6 +1192,22 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Закрыть точки").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(950)
         tap("Метки и цели")
+        compose.onNodeWithText("Цели · 0").assertIsDisplayed()
+        val bridge = compose.onNodeWithText("Мост")
+        val spring = compose.onNodeWithText("Родник")
+        bridge.assertIsOff()
+        tap("Мост")
+        bridge.assertIsOn().assert(hasContentDescription("Порядок выбора: 1"))
+        tap("Родник")
+        spring.assertIsOn().assert(hasContentDescription("Порядок выбора: 2"))
+        tap("Мост")
+        bridge.assertIsOff()
+        spring.assertIsOn().assert(hasContentDescription("Порядок выбора: 1"))
+        compose.onNodeWithContentDescription("Порядок выбора: 2").assertDoesNotExist()
+        capture("goal-unchecked", withMenu = true)
+        tap("Родник")
+        spring.assertIsOff()
+        compose.onNodeWithText("Выбрать целью").assertDoesNotExist()
         tap("Мост")
         tap("Родник")
         compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and
@@ -1158,13 +1217,14 @@ class ScreenshotTest {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500)
         capture("goal-three", withMenu = true)
-        tap("В маршрут · 3")
+        tap("В цели · 3")
+        compose.onNodeWithText("Цели · 3").assertIsDisplayed()
         org.junit.Assert.assertEquals(listOf("Мост", "Родник", "Старт"),
             vm.hikeGoals.plan.value.goals.map { it.name.substringBefore(" ·") })
         compose.onNodeWithContentDescription("Поднять точку 2").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(950)
         org.junit.Assert.assertEquals(2, vm.hikeGoals.plan.value.activeId)
-        compose.onNodeWithText("Точки маршрута").performScrollTo()
+        goalsHeading().performScrollTo()
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500)
         capture("goal-ordered", withMenu = true)
@@ -1176,7 +1236,7 @@ class ScreenshotTest {
         waitForMap { vm.demo.hikeTarget == start.lat to start.lon && !vm.repo.settingBusy.value }
         compose.onNodeWithText("Нет подтверждения изменения", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Цель на приборе").assertDoesNotExist()
-        compose.onNodeWithText("Точки маршрута").performScrollTo()
+        goalsHeading().performScrollTo()
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500)
         capture("goal-return-home", withMenu = true)
@@ -1288,7 +1348,7 @@ class ScreenshotTest {
         compose.onNodeWithText("Коснитесь карты для выбора точки").assertIsDisplayed()
         tap("Отменить выбор")
         tap("Отмена")
-        compose.onNodeWithText("В маршрут · 2").assertExists()
+        compose.onNodeWithText("В цели · 2").assertExists()
         org.junit.Assert.assertEquals(2, vm.hikeGoals.plan.value.savedMarks.size)
         org.junit.Assert.assertNull(vm.hikeGoals.plan.value.activeId)
         org.junit.Assert.assertNull(vm.demo.hikeTarget)
@@ -1304,7 +1364,7 @@ class ScreenshotTest {
         }
         capture("live-goals-entry")
         tap("Метки и цели")
-        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        goalsHeading().assertIsDisplayed()
         capture("live-goals-empty", withDialog = true)
         tap("Новая метка")
         compose.mainClock.advanceTimeBy(600)
@@ -1344,7 +1404,7 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         capture("goal-saved-pin", withMenu = true)
         tap("Выбрать целью")
-        compose.onNodeWithText("Точка 1 добавлена в маршрут").assertIsDisplayed()
+        compose.onNodeWithText("Точка 1 добавлена в цели").assertIsDisplayed()
         org.junit.Assert.assertEquals("Родник", vm.hikeGoals.plan.value.goals.single().name)
         waitForMap { vm.demo.hikeTarget == 59.95 to 30.32 && !vm.repo.settingBusy.value }
         compose.onNodeWithText("Цель на телефоне и приборе").assertExists()
@@ -1410,7 +1470,7 @@ class ScreenshotTest {
         compose.onNodeWithText("Сохранить на телефоне").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
         org.junit.Assert.assertEquals(1, vm.hikeGoals.plan.value.goals.size)
-        compose.onNodeWithText("В конец маршрута").performScrollTo().performClick()
+        compose.onNodeWithText("В конец списка").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
         val points = vm.hikeGoals.plan.value.goals
         org.junit.Assert.assertEquals(2, points.size)
@@ -1448,7 +1508,7 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(mark.lat, goal.lat)
         org.junit.Assert.assertEquals(mark.lon, goal.lon)
         waitForMap { vm.demo.hikeTarget == mark.lat to mark.lon }
-        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        goalsHeading().assertIsDisplayed()
         capture("live-mark-goal", withMenu = true)
     }
 
@@ -2240,7 +2300,7 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = true
         compose.onNodeWithContentDescription("Метки и цели").performClick()
         compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
+        goalsHeading().assertIsDisplayed()
         capture("$name-goals", withDialog = true)
         compose.onNodeWithText("Новая метка").performScrollTo().assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(600)

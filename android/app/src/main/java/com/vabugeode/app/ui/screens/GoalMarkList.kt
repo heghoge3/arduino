@@ -14,7 +14,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.vabugeode.app.data.*
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.ui.Fmt
@@ -31,6 +35,25 @@ internal class MarkSelection(
     val quick: () -> Unit,
     val restore: (() -> Unit)? = null,
 )
+
+@Composable
+private fun MarkCheck(canChoose: Boolean, number: Int?, color: androidx.compose.ui.graphics.Color) {
+    // Keep the square centred and the title in place when a mark is toggled.
+    val room = with(LocalDensity.current) { 16.sp.toDp() }
+    Box(Modifier.widthIn(min = 32.dp), contentAlignment = Alignment.Center) {
+        val icon = when {
+            !canChoose -> Icons.Filled.LocationOff
+            number != null -> Icons.Filled.CheckBox
+            else -> Icons.Filled.CheckBoxOutlineBlank
+        }
+        Icon(icon, null, Modifier.padding(vertical = room).size(22.dp), tint = color)
+        if (number != null) {
+            Text(number.toString(), Modifier.align(Alignment.TopEnd).clearAndSetSemantics {
+                contentDescription = "Порядок выбора: $number"
+            }, style = MaterialTheme.typography.labelLarge, lineHeight = 16.sp, maxLines = 1, color = color)
+        }
+    }
+}
 
 @Composable
 internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFix?) {
@@ -91,13 +114,10 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                 Row(Modifier.weight(1f).testTag("pick-mark-${mark.id}")
                     .toggleable(selected, enabled = canChoose, role = Role.Checkbox) {
                         picker.update(if (selected) chosen - mark else chosen + mark)
-                    }.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 9.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                    if (selected) Text((order + 1).toString(), Modifier.widthIn(min = 22.dp),
-                        style = MaterialTheme.typography.titleLarge, color = color)
-                    else Icon(if (canChoose) Icons.Filled.CheckBoxOutlineBlank else Icons.Filled.LocationOff,
-                        null, Modifier.size(22.dp), tint = color)
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    }.heightIn(min = 60.dp).padding(start = 6.dp, end = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    MarkCheck(canChoose, if (selected) order + 1 else null, color)
+                    Column(Modifier.weight(1f).padding(vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             val symbol = mark.pinIcon()
                             androidx.compose.foundation.Image(remember(symbol) { symbol.bitmap().asImageBitmap() },
@@ -109,7 +129,7 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                         val point = inPlan[mark.id]
                         Text(when {
                             !canChoose -> if (start) "Нет позиции на старте" else "Без координат"
-                            point != null && !point.reached -> "В маршруте · точка ${point.id}"
+                            point != null && !point.reached -> "В целях · точка ${point.id}"
                             point?.reached == true -> "Пройдена"
                             fix != null -> directionBetween((origin ?: fix).lat, (origin ?: fix).lon, mark.lat!!, mark.lon!!)?.description()
                                 ?: Fmt.coord(mark.lat, mark.lon)
@@ -140,12 +160,12 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
             chosen.singleOrNull()?.id == START_MARK -> "К старту"
             chosen.size == 1 -> "Выбрать целью"
             plan.activeId != null -> "В начало · ${chosen.size}"
-            else -> "В маршрут · ${chosen.size}"
+            else -> "В цели · ${chosen.size}"
         }
         HikeActionButton(label, Icons.Filled.Flag, Palette.Good, true,
             Modifier.fillMaxWidth()) { picker.submit(true) }
         if (plan.activeId != null) {
-            CompactHikeButton("В конец маршрута", Icons.AutoMirrored.Filled.PlaylistAdd, Palette.Geo, true, false,
+            CompactHikeButton("В конец списка", Icons.AutoMirrored.Filled.PlaylistAdd, Palette.Geo, true, false,
                 Modifier.fillMaxWidth().heightIn(min = 48.dp)) { picker.submit(false) }
         }
     } else if (marks.any { it.canNavigate }) {
@@ -169,7 +189,7 @@ internal fun RemoveMarkDialog(mark: Mark, inPlan: Boolean, close: () -> Unit, re
     AlertDialog(onDismissRequest = close,
         title = { Text("Удалить метку?") },
         text = { Text(mark.text.ifBlank { mark.type.title } + "\n" + source +
-            if (inPlan) " Точка останется в маршруте." else "") },
+            if (inPlan) " Точка останется в списке целей." else "") },
         confirmButton = { TextButton({ close(); remove() }) { Text("Удалить", color = Palette.Bad) } },
         dismissButton = { TextButton(close) { Text("Отмена") } })
 }

@@ -57,6 +57,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.foundation.layout.Box
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.GoalIcon
@@ -106,7 +107,7 @@ internal fun HikeGoalsSheet(
     androidx.compose.runtime.LaunchedEffect(anchor) { if (anchor == null) origin = null }
     HikeConfirmationSheet(onDismiss = onClose) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Text("Точки маршрута", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+            Text("Метки и цели", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
             IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть точки") }
         }
         if (plan.key == null) {
@@ -114,7 +115,7 @@ internal fun HikeGoalsSheet(
             return@HikeConfirmationSheet
         }
         if (plan.recovered) {
-            Text("Часть данных точек не удалось прочитать. Проверьте маршрут. Исходная копия сохранена на телефоне.",
+            Text("Часть данных точек не удалось прочитать. Проверьте цели. Исходная копия сохранена на телефоне.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
         if (picker != null) {
@@ -123,7 +124,7 @@ internal fun HikeGoalsSheet(
                 for (pins in listOf(true, false)) {
                     val current = pins == browse
                     ConsoleKey(Palette.Geo, { onBrowse(pins) }, Modifier.weight(1f), selected = current) {
-                        val title = if (pins) "Метки" else "Маршрут"
+                        val title = if (pins) "Метки" else "Цели"
                         val count = if (pins) picker.entries.size else plan.goals.size
                         Text(if (small) title else "$title · $count",
                             style = MaterialTheme.typography.titleMedium, color = if (current) Palette.Geo else Palette.TextDim)
@@ -137,12 +138,12 @@ internal fun HikeGoalsSheet(
         }
         if (addedGoal != null && plan.goals.any { it.id == addedGoal }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Точка $addedGoal добавлена в маршрут", Modifier.weight(1f), color = Palette.Good)
+                Text("Точка $addedGoal добавлена в цели", Modifier.weight(1f), color = Palette.Good)
                 TextButton(onClick = { onUndo(addedGoal) }) { Text("Отменить") }
             }
         }
         if (plan.goals.isEmpty()) {
-            Text("Выберите одну или несколько меток для маршрута.",
+            Text("Выберите одну или несколько меток во вкладке «Метки».",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         } else {
             val count = plan.goals.count { it.reached }
