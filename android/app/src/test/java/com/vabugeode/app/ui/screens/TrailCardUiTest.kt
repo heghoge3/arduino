@@ -117,4 +117,49 @@ class TrailCardUiTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Мост → Брод").performScrollTo().assertIsDisplayed()
     }
+
+    private fun openCounter() {
+        pairs()
+        compose.onNodeWithText("Считать по 50").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    @Test fun tallyUndoLimitAndSeparateLegs() {
+        open()
+        openCounter()
+        compose.onNodeWithText("Отменить 50").assertIsNotEnabled()
+        repeat(3) { compose.onNodeWithText("Ещё 50 пар").performClick() }
+        compose.onNodeWithText("Отмечено · 150 из 325").assertIsDisplayed()
+        capture("pairs-progress")
+        compose.onNodeWithText("Отменить 50").performClick()
+        compose.onNodeWithText("Отмечено · 100 из 325").assertIsDisplayed()
+        repeat(4) { compose.onNodeWithText("Ещё 50 пар").performClick() }
+        compose.onNodeWithText("Ещё 50 пар").assertIsNotEnabled()
+        compose.onNodeWithText("Остаток отсчитайте", substring = true).assertIsDisplayed()
+        capture("pairs-last")
+        fun changeLeg(action: String) {
+            compose.onNodeWithContentDescription("К расчёту пар").performScrollTo().performClick()
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithContentDescription("К участку").performScrollTo().performClick()
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithContentDescription(action).performClick()
+            openCounter()
+        }
+        changeLeg("Следующий участок")
+        compose.onNodeWithText("Отмечено · 0 из", substring = true).assertIsDisplayed()
+        changeLeg("Предыдущий участок")
+        compose.onNodeWithText("Отмечено · 300 из 325").assertIsDisplayed()
+        assertEquals(1, route.activeId)
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun counterAtLargeFont() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        open()
+        openCounter()
+        compose.onNodeWithText("Ещё 50 пар").performScrollTo().performClick()
+        compose.onNodeWithText("Счёт · 50/325").performScrollTo().assertIsDisplayed()
+        capture("pairs-progress-large")
+        compose.onNodeWithText("Отменить 50").performScrollTo().performClick()
+        compose.onNodeWithText("Счёт · 0/325").performScrollTo().assertIsDisplayed()
+    }
 }

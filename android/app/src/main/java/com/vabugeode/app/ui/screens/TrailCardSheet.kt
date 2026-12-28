@@ -31,8 +31,9 @@ internal fun TrailCardSheet(legs: List<GoalLeg>, back: () -> Unit) {
     val next = legs.getOrNull(index + 1)
     var rate by remember(legs) { mutableIntStateOf(65) }
     var pairs by remember(leg) { mutableStateOf(false) }
+    val counts = remember(legs) { mutableStateMapOf<GoalLeg, Int>() }
     if (pairs) {
-        PairStepSheet(leg, rate, { rate = it }) { pairs = false }
+        PairStepSheet(leg, rate, { rate = it }, counts) { pairs = false }
         return
     }
     HikeConfirmationSheet(onDismiss = back) {

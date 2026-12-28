@@ -20,8 +20,21 @@ import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.roundToInt
 
 @Composable
-internal fun PairStepSheet(leg: GoalLeg, rate: Int, onRate: (Int) -> Unit, back: () -> Unit) {
+internal fun PairStepSheet(
+    leg: GoalLeg, rate: Int, onRate: (Int) -> Unit, counts: MutableMap<GoalLeg, Int>, back: () -> Unit,
+) {
     val pairs = walkingPairs(leg.direction.metres, rate) ?: return
+    var tally by remember(leg) { mutableStateOf(false) }
+    val counted = counts[leg] ?: 0
+    if (tally) {
+        TallySheet(leg, pairs, counted, { amount ->
+            val current = counts[leg] ?: 0
+            if (amount == -50 && current >= 50 || amount == 50 && current <= pairs - 50) {
+                counts[leg] = current + amount
+            }
+        }) { tally = false }
+        return
+    }
     val large = LocalDensity.current.fontScale > 1.3f
     HikeConfirmationSheet(onDismiss = back) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -58,7 +71,45 @@ internal fun PairStepSheet(leg: GoalLeg, rate: Int, onRate: (Int) -> Unit, back:
                 colors = SliderDefaults.colors(thumbColor = Palette.Geo, activeTrackColor = Palette.Geo,
                     inactiveTrackColor = Palette.Outline))
         }
+        if (pairs >= 50 || counted > 0) {
+            CompactHikeButton("Считать по 50", Icons.Filled.Add, Palette.Geo, true, false,
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)) { tally = true }
+        }
         Text("Пройдите 100 м и считайте касания земли одной ногой. Введите свой результат вместо примера 65. На склоне и в снегу шаг меняется.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
+// Counts are manual. They do not advance a goal or update the track.
+@Composable
+private fun TallySheet(leg: GoalLeg, total: Int, counted: Int, adjust: (Int) -> Unit, back: () -> Unit) {
+    val left = (total - counted).coerceAtLeast(0)
+    HikeConfirmationSheet(onDismiss = back) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = back) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "К расчёту пар", tint = Palette.Geo)
+            }
+            Text("Ручной счёт", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
+        }
+        Column(Modifier.fillMaxWidth().recessedDisplay().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("${leg.from.label} → ${leg.to.label}", style = MaterialTheme.typography.titleMedium)
+            SectionLabel("Осталось пар")
+            BigValue(left.toString(), "", Palette.Geo, if (left > 99999) 24.sp else 42.sp)
+            Meter((counted.toFloat() / total).coerceIn(0f, 1f), Palette.Geo)
+            Text(if (LocalDensity.current.fontScale > 1.3f) "Счёт · $counted/$total" else "Отмечено · $counted из $total",
+                style = MaterialTheme.typography.labelLarge)
+        }
+        if (left < 50) {
+            Text(if (left == 0) "Расчёт исчерпан. Сверьтесь с ориентиром."
+                else "Остаток отсчитайте без кнопки. Сверьтесь с ориентиром.",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.Warn)
+        }
+        HikeActionButton("Ещё 50 пар", Icons.Filled.Add, Palette.Geo, left >= 50,
+            Modifier.fillMaxWidth().heightIn(min = 62.dp)) { adjust(50) }
+        CompactHikeButton("Отменить 50", Icons.Filled.Remove, Palette.Geo, counted >= 50, false,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { adjust(-50) }
+        Text("Отмечайте каждые 50 касаний одной ногой. Счёт хранится по участкам до закрытия карточек. Цели не меняются.",
+            style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
     }
 }
