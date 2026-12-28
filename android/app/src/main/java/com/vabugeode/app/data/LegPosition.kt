@@ -54,3 +54,19 @@ internal fun GoalLeg.sightAngle(fix: GoalFix): Int? {
     val turn = course(fix.lat, fix.lon, to.lat, to.lon) - course(fix.lat, fix.lon, from.lat, from.lon)
     return Math.toDegrees(atan2(sin(turn), cos(turn))).roundToInt()
 }
+
+/** Turn at the shared vertex, in the tangent plane there. The bearing on
+ * arrival points away from the previous point. It may differ substantially
+ * from the initial course of that leg, particularly at high latitude. */
+internal fun GoalLeg.turnAtEnd(next: GoalLeg): Int? {
+    if (to != next.from || abs(to.lat) == 90.0) return null
+    for (leg in listOf(this, next)) {
+        val length = directionBetween(leg.from.lat, leg.from.lon, leg.to.lat, leg.to.lon)?.metres ?: return null
+        if (length <= 2 * GOAL_RADIUS_M || length >= Math.PI / 2 * EARTH_RADIUS) return null
+    }
+    val entering = course(to.lat, to.lon, from.lat, from.lon) + Math.PI
+    val leaving = course(to.lat, to.lon, next.to.lat, next.to.lon)
+    val difference = leaving - entering
+    val signed = Math.toDegrees(atan2(sin(difference), cos(difference))).roundToInt()
+    return if (signed == -180) 180 else signed
+}
