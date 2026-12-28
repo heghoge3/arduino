@@ -18,8 +18,9 @@ internal fun startMark(start: Long, track: List<TrackPoint>, end: Long = Long.MA
     // The published track is chronological. Never take the current location, a PDR estimate,
     // a later manual correction or a rejected sample as the origin of the hike.
     val baseline = track.firstOrNull { it.tsUtcMs >= start }
-    val first = track.firstOrNull {
-        it.tsUtcMs in start..end && it.tsUtcMs - start <= 60_000 && it.isRoutePoint() && !it.spoof && (it.lat != 0.0 || it.lon != 0.0) &&
+    val first = track.asSequence().dropWhile { it.tsUtcMs < start }
+        .takeWhile { it.tsUtcMs <= end && it.tsUtcMs - start <= 60_000 }.firstOrNull {
+        it.isRoutePoint() && !it.spoof && (it.lat != 0.0 || it.lon != 0.0) &&
             (it.src == PositionSource.GPS && it.sats >= 4 && it.hdop in .1..5.0 && it.steps == baseline?.steps ||
                 it.src == PositionSource.START && it.tsUtcMs == start)
     }

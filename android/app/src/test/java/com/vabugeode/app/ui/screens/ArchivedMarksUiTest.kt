@@ -46,6 +46,29 @@ class ArchivedMarksUiTest {
         }
     }
 
+    @Test fun startHasItsOwnTimestampAndPlannedPinsHaveNoInventedEventTime() {
+        val start = 1_780_050_000_000L
+        val end = start + 180_000
+        val rows = listOf(
+            Mark(com.vabugeode.app.data.START_MARK, start, MarkType.TEXT, "Старт", 60.15, 30.01),
+            Mark(1, start + 70_000, MarkType.TEXT, "Вода", 60.16, 30.02),
+            Mark(-1, 0, MarkType.TEXT, "Перевал", 60.17, 30.03),
+        )
+        var opened: Long? = null
+        compose.setContent {
+            VabuTheme { ArchivedMarks(rows, start, end) { opened = it } }
+        }
+        compose.onNodeWithText("Метки похода · 3").performClick()
+        compose.onNodeWithText("Старт").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("На телефоне").assertExists()
+        capture("goal-archive")
+        compose.onNodeWithText("Старт").performClick()
+        assertEquals(start, opened)
+        compose.onNodeWithText("Метки похода · 3").performClick()
+        compose.onNodeWithText("Перевал").performScrollTo().performClick()
+        assertEquals(end, opened)
+    }
+
     @Test fun onlyPositionedMarksOpenTheirOwnMoment() {
         val start = 1_780_050_000_000L
         val marks = listOf(

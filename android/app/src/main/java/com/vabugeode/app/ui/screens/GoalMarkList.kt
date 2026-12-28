@@ -102,6 +102,7 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
         val label = when {
             chosen.singleOrNull()?.id == START_MARK -> "К старту"
             chosen.size == 1 -> "Выбрать целью"
+            plan.activeId != null -> "В начало · ${chosen.size}"
             else -> "В маршрут · ${chosen.size}"
         }
         HikeActionButton(label, Icons.Filled.Flag, Palette.Good, true,

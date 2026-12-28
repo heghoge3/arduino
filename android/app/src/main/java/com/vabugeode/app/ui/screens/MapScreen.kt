@@ -226,6 +226,7 @@ internal fun MapScreen(
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
     var browse by remember(goals.key) { mutableStateOf(goals.goals.isEmpty()) }
     var creating by remember(goals.key) { mutableStateOf(false) }
+    var suggestedName by remember(goals.key) { mutableStateOf("") }
     var selected by remember(goals.key) { mutableStateOf(emptyList<Mark>()) }
     val chosen = remember(selected, marks) { selected.filter { it in marks } }
     fun openRoute() {
@@ -274,7 +275,8 @@ internal fun MapScreen(
         addedGoal = null
         creating = false
         showGoals = false
-        draft = GoalDraft(key, null, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(), goalName(name))
+        draft = GoalDraft(key, null, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(),
+            goalName(if (showMarks) suggestedName.ifBlank { name } else name))
         picking = pick
     }
     fun deviceDraft(goal: HikeGoal? = null) {
@@ -438,6 +440,7 @@ internal fun MapScreen(
             camping = camping,
             link = link,
             activeGoalId = goals.activeId,
+            returning = goals.goals.firstOrNull { !it.reached }?.markId == START_MARK,
             direction = if (picking) null else goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
             onGoals = if (!compactActions && goals.key != null && !picking) (::openRoute) else null,
             onMarks = if (!compactActions && goals.key != null && !picking) ({ showMarks = true }) else null,
@@ -468,7 +471,7 @@ internal fun MapScreen(
     }
 
     if (creating && goals.key != null) {
-        NewRouteMark(marks, goals.goals, fix, track,
+        NewRouteMark(marks, goals.goals, fix?.takeUnless { current?.gps?.uncertain == true }, track,
             cancel = { creating = false; showGoals = !showMarks },
             map = { localDraft(pick = true) },
             coordinates = { localDraft() },
@@ -488,7 +491,7 @@ internal fun MapScreen(
         ) {
             MarksPanel(vm, marks, start, onAdded, onClose = { showMarks = false },
                 modifier = Modifier.fillMaxWidth(),
-                onCreate = { selected = emptyList(); createMark() },
+                onCreate = { name -> suggestedName = name; selected = emptyList(); createMark() },
                 onUseAsGoal = { mark ->
                     if (mark.id == START_MARK) returnToStart()
                     else if (mark.hasMapPosition()) {
@@ -525,7 +528,8 @@ internal fun MapScreen(
             onClose = { addedGoal = null; selected = emptyList(); showGoals = false },
             fix = fix,
             actions = GoalActions(
-                toStart = if (startPin?.canNavigate == true) ::returnToStart else null,
+                toStart = if (startPin?.canNavigate == true &&
+                    goals.goals.firstOrNull { !it.reached }?.markId != START_MARK) ::returnToStart else null,
                 rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
                 locate = { focusGoal = it; showGoals = false },
@@ -551,6 +555,7 @@ private fun LiveMapReadings(
     camping: Boolean,
     link: LinkState,
     activeGoalId: Int?,
+    returning: Boolean,
     direction: GoalDirection?,
     onGoals: (() -> Unit)?,
     onMarks: (() -> Unit)?,
@@ -646,7 +651,7 @@ private fun LiveMapReadings(
                             Modifier.weight(1f).heightIn(min = 48.dp), onMarks)
                     }
                     if (onGoals != null) {
-                        CompactHikeButton(activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута",
+                        CompactHikeButton(if (returning) "Цель · Старт" else activeGoalId?.let { "Цель · точка $it" } ?: "Цели маршрута",
                             Icons.Filled.Flag, Palette.Geo, true, true,
                             Modifier.weight(1.38f).heightIn(min = 48.dp), onGoals)
                     }

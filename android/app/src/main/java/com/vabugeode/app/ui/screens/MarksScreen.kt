@@ -104,7 +104,7 @@ fun MarksPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
-    onCreate: (() -> Unit)? = null,
+    onCreate: ((String) -> Unit)? = null,
 ) {
     val repo = vm.repo
     val context by remember(repo) {
@@ -173,7 +173,7 @@ internal fun MarksContent(
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
     takePosition: (() -> GoalFix?)? = null,
-    onCreate: (() -> Unit)? = null,
+    onCreate: ((String) -> Unit)? = null,
     stillCurrent: (String) -> Boolean,
     onSubmit: (MarkType, String) -> Boolean,
 ) {
@@ -309,7 +309,7 @@ internal fun MarksContent(
             if (onCreate != null && !searching && delivery != MarkDelivery.PENDING) {
                 item("custom-mark") {
                     CompactHikeButton("Другие способы", Icons.Outlined.AddLocationAlt, Palette.Geo, true, false,
-                        Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp), onCreate)
+                        Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp)) { onCreate(markLabel(preset, note)) }
                 }
             }
             item("history") {

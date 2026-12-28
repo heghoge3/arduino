@@ -144,7 +144,7 @@ internal fun HikeGoalsSheet(
         }
         if (addedGoal != null && plan.goals.any { it.id == addedGoal }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Точка $addedGoal сохранена на телефоне", Modifier.weight(1f), color = Palette.Good)
+                Text("Точка $addedGoal добавлена в маршрут", Modifier.weight(1f), color = Palette.Good)
                 TextButton(onClick = { onUndo(addedGoal) }) { Text("Отменить") }
             }
         }
@@ -155,13 +155,23 @@ internal fun HikeGoalsSheet(
             val count = plan.goals.count { it.reached }
             Text(if (count == plan.goals.size) "Все точки пройдены" else "Пройдено $count из ${plan.goals.size}",
                 style = MaterialTheme.typography.titleMedium, color = if (count == plan.goals.size) Palette.Good else Palette.Text)
-            Text(if (fix == null) "Для расстояния и азимута ждём свежую позицию GPS."
-                else "По прямой от позиции GPS. Азимут от истинного севера.",
+            if (fix == null) Text("Для расстояния и азимута ждём GPS.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
-        if (hasLegs) {
-            CompactHikeButton("Между точками", Icons.Filled.Route, Palette.Geo, true, false,
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)) { roadbook = true }
+        val home = actions?.toStart
+        if (hasLegs || home != null) {
+            val stacked = LocalConfiguration.current.screenWidthDp < 350 || LocalDensity.current.fontScale > 1.15f
+            @Composable fun Commands(button: Modifier) {
+                if (hasLegs) CompactHikeButton("Между точками", Icons.Filled.Route, Palette.Geo, true, true,
+                    button.heightIn(min = 48.dp)) { roadbook = true }
+                if (home != null) CompactHikeButton("К старту", Icons.Filled.GpsFixed, Palette.Geo, true, true,
+                    button.heightIn(min = 48.dp), home)
+            }
+            if (stacked) Commands(Modifier.fillMaxWidth()) else {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Commands(Modifier.weight(1f))
+                }
+            }
         }
         var pendingRemoval by remember(plan.key) { mutableStateOf<Int?>(null) }
         var editing by remember(plan.key) { mutableStateOf<Int?>(null) }
@@ -193,7 +203,7 @@ internal fun HikeGoalsSheet(
         }
         val context = LocalContext.current
         val activeId = plan.activeId
-        val inlineArrows = LocalConfiguration.current.screenWidthDp >= 224 + 156 * LocalDensity.current.fontScale
+        val sideArrows = LocalConfiguration.current.screenWidthDp >= 180 + 156 * LocalDensity.current.fontScale
         plan.goals.forEachIndexed { index, goal -> key(goal.id) {
             val active = goal.id == activeId
             var chooseIcon by remember { mutableStateOf(false) }
@@ -208,7 +218,7 @@ internal fun HikeGoalsSheet(
                 }
             }
             Row(Modifier.fillMaxWidth().readingPanelSurface(if (active) Palette.Geo else Palette.TextDim)
-                .padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                .padding(vertical = if (sideArrows && plan.goals.size > 1) 3.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box {
                     IconButton(onClick = { chooseIcon = true }, modifier = Modifier.semantics { contentDescription = "Значок точки $id" }) {
                         Text(goal.icon.glyph, style = MaterialTheme.typography.titleLarge, color = if (active) Palette.Geo else Palette.TextDim)
@@ -231,7 +241,7 @@ internal fun HikeGoalsSheet(
                         Text(it.description(), style = MaterialTheme.typography.labelMedium, color = if (active) Palette.Geo else Palette.Text)
                     }
                 }
-                if (inlineArrows && plan.goals.size > 1) ReorderButtons()
+                if (sideArrows && plan.goals.size > 1) Column { ReorderButtons() }
                 Box {
                     IconButton(onClick = { more = true }) { Icon(Icons.Filled.MoreVert, "Действия с точкой $id") }
                     DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
@@ -255,29 +265,27 @@ internal fun HikeGoalsSheet(
                     }
                 }
             }
-            if (!inlineArrows && plan.goals.size > 1) {
+            if (!sideArrows && plan.goals.size > 1) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Text("Порядок", Modifier.weight(1f), color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
                     ReorderButtons()
                 }
             }
         } }
-        if (picker != null) {
+        if (picker != null && plan.goals.isEmpty()) {
             HikeActionButton("Выбрать метки", Icons.Filled.Route, Palette.Geo, true,
                 Modifier.fillMaxWidth()) { onBrowse(true) }
         }
-        if (actions?.toStart != null || actions?.send != null) {
+        actions?.send?.let { send ->
             Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
-                actions?.toStart?.let { GoalLink("К старту", Icons.Filled.GpsFixed, it) }
-                actions?.send?.let { send ->
-                    if (actions.toStart != null) HorizontalDivider(color = Palette.Outline)
-                    GoalLink("Цель на приборе", Icons.Filled.Memory) { send(null) }
-                }
+                GoalLink("Цель на приборе", Icons.Filled.Memory) { send(null) }
             }
         }
         var help by remember { mutableStateOf(false) }
         PanelDisclosure("Как работают цели", help, { help = !help })
         if (help) {
+            Text("Расстояние по прямой от GPS. Азимут от истинного севера.",
+                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             Text("Прибытие засчитывается по двум замерам GPS в радиусе 25 м во время записи.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             Text(if (actions?.send != null) "Для стрелки прибора выберите точку в меню ⋮ и подтвердите отправку. Автосмены на приборе нет."

@@ -207,7 +207,7 @@ class ScreenshotTest {
             }
         }
         compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Точка 2 сохранена на телефоне").assertIsDisplayed()
+        compose.onNodeWithText("Точка 2 добавлена в маршрут").assertIsDisplayed()
         capture("tabs-goal-undo", withDialog = true)
         compose.onNodeWithText("Отменить").performClick()
         org.junit.Assert.assertEquals(listOf(1), points.plan.value.goals.map { it.id })
@@ -1178,6 +1178,10 @@ class ScreenshotTest {
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500)
         capture("goal-return-home", withMenu = true)
+        compose.onNodeWithContentDescription("Закрыть точки").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Цель · Старт").assertIsDisplayed()
+        capture("goal-return-live")
     }
 
     @Test
@@ -1284,7 +1288,7 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         capture("goal-saved-pin", withMenu = true)
         tap("Выбрать целью")
-        compose.onNodeWithText("Точка 1 сохранена на телефоне").assertIsDisplayed()
+        compose.onNodeWithText("Точка 1 добавлена в маршрут").assertIsDisplayed()
         org.junit.Assert.assertEquals("Родник", vm.hikeGoals.plan.value.goals.single().name)
         org.junit.Assert.assertNull(vm.demo.hikeTarget)
         capture("live-goals-saved", withDialog = true)
