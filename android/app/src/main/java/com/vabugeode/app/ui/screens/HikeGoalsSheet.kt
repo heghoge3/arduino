@@ -11,10 +11,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Memory
-import androidx.compose.material.icons.filled.EditLocationAlt
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
@@ -24,7 +22,6 @@ import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.PanelDisclosure
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.quietClick
-import com.vabugeode.app.ui.components.SectionLabel
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material3.OutlinedTextField
@@ -68,7 +65,6 @@ import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
 
 internal class GoalActions(
-    val coordinates: () -> Unit,
     val toStart: (() -> Unit)?,
     val rename: (Int, String) -> Unit,
     val navigate: (Int) -> Unit,
@@ -89,9 +85,6 @@ internal fun GoalDirection.description(): String {
 @Composable
 internal fun HikeGoalsSheet(
     plan: HikeGoalPlan,
-    newIcon: GoalIcon,
-    onNewIcon: (GoalIcon) -> Unit,
-    onAdd: () -> Unit,
     onMove: (Int, Int) -> Unit,
     onChangeIcon: (Int, GoalIcon) -> Unit,
     onRemove: (Int) -> Unit,
@@ -100,6 +93,9 @@ internal fun HikeGoalsSheet(
     onClose: () -> Unit,
     fix: GoalFix? = null,
     actions: GoalActions? = null,
+    picker: MarkSelection? = null,
+    browse: Boolean = false,
+    onBrowse: (Boolean) -> Unit = {},
 ) {
     var origin by remember(plan.key) { mutableStateOf<HikeGoal?>(null) }
     val anchor = origin?.takeIf { point -> plan.goals.any { it == point } }
@@ -128,6 +124,24 @@ internal fun HikeGoalsSheet(
             Text("Часть данных точек не удалось прочитать. Проверьте маршрут. Исходная копия сохранена на телефоне.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
+        if (picker != null) {
+            val small = LocalDensity.current.fontScale > 1.25f || LocalConfiguration.current.screenWidthDp < 350
+            Row(Modifier.fillMaxWidth().selectableGroup().readingPanelSurface()) {
+                for (pins in listOf(false, true)) {
+                    val current = pins == browse
+                    ConsoleKey(Palette.Geo, { onBrowse(pins) }, Modifier.weight(1f), selected = current) {
+                        val title = if (pins) "Метки" else "Маршрут"
+                        val count = if (pins) picker.entries.size else plan.goals.size
+                        Text(if (small) title else "$title · $count",
+                            style = MaterialTheme.typography.titleMedium, color = if (current) Palette.Geo else Palette.TextDim)
+                    }
+                }
+            }
+            if (browse) {
+                GoalMarkList(plan, picker, fix)
+                return@HikeConfirmationSheet
+            }
+        }
         if (addedGoal != null && plan.goals.any { it.id == addedGoal }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Точка $addedGoal сохранена на телефоне", Modifier.weight(1f), color = Palette.Good)
@@ -135,7 +149,7 @@ internal fun HikeGoalsSheet(
             }
         }
         if (plan.goals.isEmpty()) {
-            Text("Выберите первую точку на карте или введите координаты. Перед сохранением их можно проверить.",
+            Text("Выберите одну или несколько меток для маршрута.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         } else {
             val count = plan.goals.count { it.reached }
@@ -248,26 +262,15 @@ internal fun HikeGoalsSheet(
                 }
             }
         } }
-        SectionLabel("Новая точка")
-        Row(Modifier.fillMaxWidth().selectableGroup().readingPanelSurface()) {
-            GoalIcon.entries.forEach { icon ->
-                ConsoleKey(Palette.Geo, { onNewIcon(icon) }, modifier = Modifier.weight(1f), selected = newIcon == icon) {
-                    Text("${icon.glyph}  ${icon.title}", style = MaterialTheme.typography.labelLarge,
-                        color = if (newIcon == icon) Palette.Geo else Palette.TextDim)
-                }
-            }
+        if (picker != null) {
+            HikeActionButton("Выбрать метки", Icons.Filled.Route, Palette.Geo, true,
+                Modifier.fillMaxWidth()) { onBrowse(true) }
         }
-        HikeActionButton("Добавить на карте", Icons.Filled.AddLocationAlt, Palette.Geo, true,
-            Modifier.fillMaxWidth(), onAdd)
-        if (actions != null) {
+        if (actions?.toStart != null || actions?.send != null) {
             Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
-                GoalLink("Ввести координаты", Icons.Filled.EditLocationAlt, actions.coordinates)
-                actions.toStart?.let {
-                    HorizontalDivider(color = Palette.Outline)
-                    GoalLink("К старту", Icons.Filled.GpsFixed, it)
-                }
-                actions.send?.let { send ->
-                    HorizontalDivider(color = Palette.Outline)
+                actions?.toStart?.let { GoalLink("К старту", Icons.Filled.GpsFixed, it) }
+                actions?.send?.let { send ->
+                    if (actions.toStart != null) HorizontalDivider(color = Palette.Outline)
                     GoalLink("Цель на приборе", Icons.Filled.Memory) { send(null) }
                 }
             }

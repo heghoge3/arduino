@@ -42,8 +42,8 @@ class GoalRoadbookUiTest {
 
     private fun show(route: HikeGoalPlan = this.route) {
         compose.setContent { VabuTheme {
-            HikeGoalsSheet(route, GoalIcon.CIRCLE, {}, {}, { _, _ -> }, { _, _ -> }, {},
-                null, {}, {}, actions = GoalActions({}, null, { _, _ -> }, {}, { located = it }, null))
+            HikeGoalsSheet(route, { _, _ -> }, { _, _ -> }, {},
+                null, {}, {}, actions = GoalActions(null, { _, _ -> }, {}, { located = it }, null))
         } }
         compose.mainClock.advanceTimeBy(500)
     }

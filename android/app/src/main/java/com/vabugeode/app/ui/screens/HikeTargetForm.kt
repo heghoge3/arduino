@@ -66,13 +66,13 @@ internal fun HikeTargetForm(
         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(if (local) Icons.Filled.Place else Icons.Filled.Memory, null, tint = Palette.Geo)
             Text(when {
-                local -> "Точка маршрута"
+                local -> "Новая метка"
                 active -> "Цель текущего похода"
                 else -> "Цель следующего похода"
             }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
         }
         Text(when {
-            local -> "Сохранится на телефоне. Стрелка прибора не изменится."
+            local -> "После сохранения метку можно выбрать целью."
             active -> "Стрелка «Трек» будет вести к этой точке до смены цели или конца похода."
             else -> "На приборе стрелка «Трек» покажет направление по прямой к этой цели."
         }, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
@@ -85,6 +85,10 @@ internal fun HikeTargetForm(
         }
         CoordinateField("Широта", latitude, 90, lat == null, enabled = !saving) { update(it, true) }
         CoordinateField("Долгота", longitude, 180, lon == null, enabled = !saving) { update(it, false) }
+        if (local && lat == 0.0 && lon == 0.0) {
+            Text("Нулевая пара означает отсутствие позиции.", color = Palette.Warn,
+                style = MaterialTheme.typography.labelMedium)
+        }
         if (latitude.isBlank() && longitude.isBlank()) {
             Text("В одно поле · пара координат или ссылка geo:\n59.93, 30.31  ·  59°55′48″N 30°18′36″E\nС прибора · N59°55.800′ E30°18.600′",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -98,7 +102,7 @@ internal fun HikeTargetForm(
                 else -> "Сохранить на устройстве"
             },
             icon = Icons.Filled.Check, color = Palette.Good,
-            enabled = available && !saving && lat != null && lon != null,
+            enabled = available && !saving && lat != null && lon != null && !(local && lat == 0.0 && lon == 0.0),
             onClick = { if (lat != null && lon != null) onConfirm(lat, lon) },
             modifier = Modifier.fillMaxWidth(),
         )
@@ -117,7 +121,7 @@ internal fun HikeTargetForm(
 }
 
 @Composable
-private fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
+internal fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
     val error = invalid && value.isNotBlank()
     OutlinedTextField(
         value, onChange, enabled = enabled, label = { Text(label) }, singleLine = true, shape = RoundedCornerShape(6.dp),

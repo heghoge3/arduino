@@ -104,6 +104,7 @@ fun MarksPanel(
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
+    onCreate: (() -> Unit)? = null,
 ) {
     val repo = vm.repo
     val context by remember(repo) {
@@ -120,6 +121,7 @@ fun MarksPanel(
         val blocker = if (destination.startMs == start) context.blocker else "Уточняем состояние похода"
         MarksContent(
             marks, start, context.gps, blocker, delivery, onAdded, onClose, modifier, onUseAsGoal,
+            onCreate = onCreate,
             takePosition = {
                 val latest = repo.markContext()
                 if (latest.destination == destination && latest.device == context.device &&
@@ -171,6 +173,7 @@ internal fun MarksContent(
     modifier: Modifier = Modifier,
     onUseAsGoal: ((Mark) -> Unit)? = null,
     takePosition: (() -> GoalFix?)? = null,
+    onCreate: (() -> Unit)? = null,
     stillCurrent: (String) -> Boolean,
     onSubmit: (MarkType, String) -> Boolean,
 ) {
@@ -188,6 +191,9 @@ internal fun MarksContent(
         if (searching) findMarks(marks, query, locatedOnly) else marks
     }
     BackHandler(enabled = searching) { searching = false }
+    val history = remember(visible) {
+        visible.asReversed().sortedByDescending { it.id == START_MARK }
+    }
     val origin = anchor
     val nearest = if (origin == null) null else key(visible, origin) {
         produceState<List<Pair<Mark, GoalDirection>>?>(null) {
@@ -300,6 +306,12 @@ internal fun MarksContent(
                     }
                 }
             }
+            if (onCreate != null && !searching && delivery != MarkDelivery.PENDING) {
+                item("custom-mark") {
+                    CompactHikeButton("Другие способы", Icons.Outlined.AddLocationAlt, Palette.Geo, true, false,
+                        Modifier.fillMaxWidth().padding(top = 10.dp).heightIn(min = 48.dp), onCreate)
+                }
+            }
             item("history") {
                 val heading = when {
                     marks.isEmpty() -> "Пока нет меток"
@@ -307,7 +319,7 @@ internal fun MarksContent(
                     origin != null && !nearest.isNullOrEmpty() -> "По расстоянию · ${nearest.size}"
                     origin != null || visible.isEmpty() -> "Ничего не найдено"
                     searching -> "Найдено · ${visible.size}"
-                    else -> "Сначала новые"
+                    else -> "Метки похода"
                 }
                 Row(Modifier.fillMaxWidth().padding(top = 20.dp, bottom = 10.dp),
                     verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -320,7 +332,7 @@ internal fun MarksContent(
                     MarkLine(mark, start, onUseAsGoal = onUseAsGoal, fromPosition = direction.description())
                 }
             } else {
-                items(visible.asReversed(), key = { it.id }) { mark ->
+                items(history, key = { it.id }) { mark ->
                     MarkLine(mark, start, onUseAsGoal = onUseAsGoal)
                 }
             }

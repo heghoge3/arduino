@@ -41,7 +41,7 @@ internal fun BearingPointSheet(origin: HikeGoal, onBack: () -> Unit, openDraft: 
         Row(Modifier.fillMaxWidth().recessedDisplay().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                SectionLabel("От точки ${origin.id}")
+                SectionLabel(if (origin.id == 0) "От ориентира" else "От точки ${origin.id}")
                 if (origin.name.isNotEmpty()) Text(origin.name, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
                 if (heading == null) Text("Истинный север", color = Palette.Geo, style = MaterialTheme.typography.labelLarge)
                 else BigValue("${heading % 360}°", Fmt.compass((heading % 360).toDouble()), Palette.Geo, 32.sp)

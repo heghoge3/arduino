@@ -224,7 +224,15 @@ internal fun MapScreen(
     var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS && goals.key != null) }
     var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.GOALS && goals.key != null) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
-    var goalIcon by rememberSaveable { mutableStateOf(GoalIcon.CIRCLE) }
+    var browse by remember(goals.key) { mutableStateOf(goals.goals.isEmpty()) }
+    var creating by remember(goals.key) { mutableStateOf(false) }
+    var selected by remember(goals.key) { mutableStateOf(emptyList<Mark>()) }
+    val chosen = remember(selected, marks) { selected.filter { it in marks } }
+    fun openRoute() {
+        selected = emptyList()
+        browse = goals.goals.isEmpty()
+        showGoals = true
+    }
     var draft by remember(selectedDevice, start) { mutableStateOf<GoalDraft?>(null) }
     var picking by remember(selectedDevice, start) { mutableStateOf(false) }
     var sending by remember(selectedDevice, start) { mutableStateOf(false) }
@@ -238,18 +246,33 @@ internal fun MapScreen(
         (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
     val canUpdate = ready && fresh && vm.repo.supportsActiveTarget() &&
         lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == goals.key?.hike
-    fun returnToStart() {
+    fun submitMarks(points: List<Mark>, first: Boolean) {
         val key = goals.key ?: return
-        val pin = startPin?.takeIf { it.canNavigate } ?: return
-        if (vm.repo.currentTransport === selectedDevice && vm.hikeGoals.useMarks(key, listOf(pin), true, goalIcon)) {
+        if (vm.repo.currentTransport !== selectedDevice || points.any { it !in marks }) return
+        val before = vm.hikeGoals.plan.value
+        if (vm.hikeGoals.useMarks(key, points, first, GoalIcon.CIRCLE)) {
+            addedGoal = points.singleOrNull()?.let { pin ->
+                vm.hikeGoals.plan.value.goals.singleOrNull { it.markId == pin.id &&
+                    before.goals.none { old -> old.id == it.id } }?.id
+            }
             showMarks = false
-            addedGoal = null
+            selected = emptyList()
+            browse = false
             showGoals = true
         }
+    }
+    fun returnToStart() {
+        val pin = startPin?.takeIf { it.canNavigate } ?: return
+        submitMarks(listOf(pin), true)
+    }
+    fun createMark() {
+        creating = true
+        showGoals = false
     }
     fun localDraft(lat: Double? = null, lon: Double? = null, name: String = "", pick: Boolean = false) {
         val key = goals.key ?: return
         addedGoal = null
+        creating = false
         showGoals = false
         draft = GoalDraft(key, null, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(), goalName(name))
         picking = pick
@@ -270,7 +293,7 @@ internal fun MapScreen(
                 expected.revision == lifecycle?.revision
         fun close() {
             draft = null
-            showGoals = editor.local != null && editor.local == goals.key
+            showGoals = !showMarks && editor.local != null && editor.local == goals.key
         }
         fun saveTarget(position: Pair<Double, Double>?) {
             if (sending || !available || expected == null || vm.repo.currentTransport !== selectedDevice) return
@@ -294,11 +317,11 @@ internal fun MapScreen(
                 onConfirm = { lat, lon ->
                     if (editor.local == null) saveTarget(lat to lon)
                     else if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
-                        val before = vm.hikeGoals.plan.value.goals.size
-                        vm.hikeGoals.add(editor.local, lat, lon, goalIcon, editor.name)
-                        val after = vm.hikeGoals.plan.value
-                        if (after.key == editor.local && after.goals.size > before) {
-                            addedGoal = after.goals.last().id
+                        val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
+                        if (pin != null) {
+                            selected = chosen + pin
+                            showMarks = false
+                            browse = true
                             close()
                         }
                     }
@@ -416,7 +439,7 @@ internal fun MapScreen(
             link = link,
             activeGoalId = goals.activeId,
             direction = if (picking) null else goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
-            onGoals = if (!compactActions && goals.key != null && !picking) ({ showGoals = true }) else null,
+            onGoals = if (!compactActions && goals.key != null && !picking) (::openRoute) else null,
             onMarks = if (!compactActions && goals.key != null && !picking) ({ showMarks = true }) else null,
             markCount = marks.size,
             targetLabel = targetLabel.takeUnless { compactActions },
@@ -430,7 +453,7 @@ internal fun MapScreen(
                     IconButton(onClick = { showMarks = true }) {
                         Icon(Icons.Filled.Place, "Метки", tint = Palette.Geo)
                     }
-                    IconButton(onClick = { showGoals = true }) {
+                    IconButton(onClick = ::openRoute) {
                         Icon(Icons.Filled.Flag, "Цели маршрута", tint = if (goals.activeId == null) Palette.Geo else Palette.Good)
                     }
                 }
@@ -444,7 +467,15 @@ internal fun MapScreen(
         }
     }
 
-    if (showMarks && goals.key != null) {
+    if (creating && goals.key != null) {
+        NewRouteMark(marks, goals.goals, fix, track,
+            cancel = { creating = false; showGoals = !showMarks },
+            map = { localDraft(pick = true) },
+            coordinates = { localDraft() },
+            preview = { lat, lon, name -> localDraft(lat, lon, name) })
+    }
+
+    if (showMarks && !creating && draft == null && goals.key != null) {
         ModalBottomSheet(
             onDismissRequest = { showMarks = false },
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -457,11 +488,14 @@ internal fun MapScreen(
         ) {
             MarksPanel(vm, marks, start, onAdded, onClose = { showMarks = false },
                 modifier = Modifier.fillMaxWidth(),
+                onCreate = { selected = emptyList(); createMark() },
                 onUseAsGoal = { mark ->
                     if (mark.id == START_MARK) returnToStart()
                     else if (mark.hasMapPosition()) {
                         showMarks = false
-                        localDraft(mark.lat, mark.lon, mark.text.ifBlank { mark.type.title })
+                        selected = listOf(mark)
+                        browse = true
+                        showGoals = true
                     }
                 })
         }
@@ -469,8 +503,17 @@ internal fun MapScreen(
 
     if (showGoals && goals.key != null) {
         HikeGoalsSheet(
-            goals, goalIcon, onNewIcon = { goalIcon = it },
-            onAdd = { localDraft(pick = true) },
+            goals,
+            browse = browse,
+            onBrowse = { browse = it; addedGoal = null },
+            picker = MarkSelection(marks, chosen,
+                update = { selected = it },
+                submit = { first -> submitMarks(chosen, first) },
+                delete = { pin ->
+                    selected = chosen - pin
+                    vm.hikeGoals.deleteMark(goals.key, pin)
+                },
+                create = ::createMark),
             onMove = { id, offset -> vm.hikeGoals.move(goals.key, id, offset) },
             onChangeIcon = { id, icon -> vm.hikeGoals.changeIcon(goals.key, id, icon) },
             onRemove = { id -> vm.hikeGoals.remove(goals.key, id) },
@@ -479,10 +522,9 @@ internal fun MapScreen(
                 vm.hikeGoals.remove(goals.key, id)
                 addedGoal = null
             },
-            onClose = { addedGoal = null; showGoals = false },
+            onClose = { addedGoal = null; selected = emptyList(); showGoals = false },
             fix = fix,
             actions = GoalActions(
-                coordinates = { localDraft() },
                 toStart = if (startPin?.canNavigate == true) ::returnToStart else null,
                 rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
