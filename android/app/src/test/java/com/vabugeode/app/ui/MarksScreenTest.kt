@@ -17,6 +17,8 @@ import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.MarkDelivery
 import com.vabugeode.app.data.GoalFix
 import com.vabugeode.app.ui.screens.nearestMarks
+import com.vabugeode.app.ui.screens.MapMarkIcon
+import com.vabugeode.app.ui.screens.pinIcon
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
 import com.vabugeode.app.ui.screens.MarksContent
@@ -150,6 +152,21 @@ class MarksScreenTest {
         assertEquals("Лагерь · " + exact, sent.single().second)
         assertFalse(closed)
         assertNull(notice)
+    }
+
+    @Test fun fieldPinsShareIconsAndPreserveCategoryWithNote() {
+        assertEquals(MapMarkIcon.WATER, marks[2].pinIcon())
+        assertEquals(MapMarkIcon.CAMP, marks[1].pinIcon())
+        assertEquals(MapMarkIcon.START, marks[0].copy(id = Int.MIN_VALUE).pinIcon())
+        val icons = MapMarkIcon.entries.map { it.bitmap() }
+        val bmp = Bitmap.createBitmap(icons.size * 140, 180, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bmp)
+        canvas.drawColor(android.graphics.Color.rgb(10, 18, 30))
+        icons.forEachIndexed { index, icon ->
+            canvas.drawBitmap(icon, null, android.graphics.Rect(index * 140 + 14, 18, index * 140 + 126, 162), null)
+        }
+        val dir = File("build/screenshots").apply { mkdirs() }
+        File(dir, "marks-icons.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     @Test fun campDistinguishesSleepingReceiverAndStillOffersTimeOnly() {

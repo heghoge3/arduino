@@ -799,8 +799,9 @@ internal fun ReplayMapPreview(
             listOf(false, true).map { active -> (icon to active) to goalIconBitmap(icon, active).asImageBitmap() }
         }.toMap() else emptyMap()
     }
+    val markIcons = remember { MapMarkIcon.entries.associateWith { it.bitmap().asImageBitmap() } }
     val geoMarks = remember(marks) {
-        marks.filter { it.hasMapPosition() }.map { ReplayPoint(it.tsUtcMs, it.lat!!, it.lon!!) to markColor(it.type) }
+        marks.filter { it.hasMapPosition() }.map { ReplayPoint(it.tsUtcMs, it.lat!!, it.lon!!) to it.pinIcon() }
     }
     val reference = remember(cursor.route, liveMarker?.point, goalPlan.goals, geoMarks) {
         cursor.route.lines.flatMap { it.points }.ifEmpty {
@@ -878,11 +879,12 @@ internal fun ReplayMapPreview(
         }
         cursor.route.startPoint?.let { pin(it, ReviewPin.START) }
         if (!cursor.liveMap) cursor.route.endPoint?.let { pin(it, cursor.endPin) }
-        geoMarks.forEach { (point, color) ->
+        geoMarks.forEach { (point, icon) ->
             if (point.tsMs <= cursor.timeMs) {
                 val at = position(point)
-                drawCircle(Palette.Bg, 6.dp.toPx(), at)
-                drawCircle(color, 4.dp.toPx(), at)
+                drawImage(markIcons.getValue(icon),
+                    dstOffset = IntOffset((at.x - 14.dp.toPx()).roundToInt(), (at.y - 36.dp.toPx()).roundToInt()),
+                    dstSize = IntSize(28.dp.roundToPx(), 36.dp.roundToPx()), filterQuality = FilterQuality.High)
             }
         }
         val active = goalPlan.activeId

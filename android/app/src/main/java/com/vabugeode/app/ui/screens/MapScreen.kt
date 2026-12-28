@@ -1104,14 +1104,13 @@ private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int, liveMa
             PropertyFactory.lineDasharray(arrayOf(1.5f, 1.5f)),
         ).apply { setFilter(Expression.eq(Expression.get("src"), "pdr")) }
     )
-    s.addLayer(
-        CircleLayer("marks-pts", "marks").withProperties(
-            PropertyFactory.circleColor(Expression.get("color")),
-            PropertyFactory.circleRadius(7f),
-            PropertyFactory.circleStrokeColor("#0D1013"),
-            PropertyFactory.circleStrokeWidth(2f),
-        )
-    )
+    for (pin in MapMarkIcon.entries) s.addImage(pin.image, pin.bitmap())
+    s.addLayer(SymbolLayer("marks-pts", "marks").withProperties(
+        PropertyFactory.iconImage(Expression.get("icon")),
+        PropertyFactory.iconAnchor(Property.ICON_ANCHOR_BOTTOM),
+        PropertyFactory.iconAllowOverlap(true),
+        PropertyFactory.iconIgnorePlacement(true),
+    ))
     s.addLayer(
         SymbolLayer("marks-labels", "marks").withProperties(
             PropertyFactory.textField(Expression.get("label")),
@@ -1169,7 +1168,7 @@ internal fun Mark.hasMapPosition() = canNavigate
 private fun markFeatures(marks: List<Mark>) = marks.mapNotNull { m ->
     if (m.lat == null || m.lon == null || !m.hasMapPosition()) return@mapNotNull null
     Feature.fromGeometry(Point.fromLngLat(m.lon, m.lat)).apply {
-        addStringProperty("color", hex(markColor(m.type)))
+        addStringProperty("icon", m.pinIcon().image)
         addStringProperty("label", if (m.text.isNotBlank()) m.text else m.type.title)
     }
 }
