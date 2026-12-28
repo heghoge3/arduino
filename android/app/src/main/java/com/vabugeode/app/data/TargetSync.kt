@@ -45,8 +45,11 @@ internal suspend fun HikeGoals.followTargets(repo: ProtocolDeviceRepository) {
                 return@collect
             }
             val expected = repo.lifecycle.value ?: return@collect
-            acknowledged = null
             targetState.value = TargetState.SENDING
+            // A short burst of arrow taps should only update the final destination on flash.
+            kotlinx.coroutines.delay(250)
+            if (request().first != next) return@collect
+            acknowledged = null
             val accepted = repo.setActiveTarget(expected, next.position) { request().first == next }
             if (accepted) {
                 if (next.position == null) cleared(next.key) else acknowledged = next

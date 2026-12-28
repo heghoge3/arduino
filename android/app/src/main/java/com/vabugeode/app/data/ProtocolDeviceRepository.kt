@@ -288,6 +288,9 @@ class ProtocolDeviceRepository(
                     reply.await()
                 }
                 confirmed = result != null
+                // Reordering can invalidate an automatic target in the GATT queue.
+                // No write started, so there is no missing acknowledgement to warn about.
+                if (cmd is Cmd.ActiveTarget && !attempted && !stillAllowed()) return@withLock false
                 if (target !== transport || epoch != connectionEpoch || link.value != LinkState.CONNECTED ||
                     target.state.value != LinkState.CONNECTED || result != Proto.ACK_OK
                 ) {

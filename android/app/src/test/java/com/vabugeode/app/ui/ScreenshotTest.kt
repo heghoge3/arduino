@@ -1173,7 +1173,8 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(3, plan.activeId)
         org.junit.Assert.assertEquals(3, plan.goals.size)
         org.junit.Assert.assertEquals(start.lat, plan.goals.first().lat, 0.0000001)
-        waitForMap { vm.demo.hikeTarget == start.lat to start.lon }
+        waitForMap { vm.demo.hikeTarget == start.lat to start.lon && !vm.repo.settingBusy.value }
+        compose.onNodeWithText("Нет подтверждения изменения", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Цель на приборе").assertDoesNotExist()
         compose.onNodeWithText("Точки маршрута").performScrollTo()
         compose.waitForIdle()
@@ -1183,6 +1184,27 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Цель · Старт").assertIsDisplayed()
         capture("goal-return-live")
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun automaticSyncFollowsArrivalAndClearsWithoutSendingAnEmptyNewRoute() {
+        val vm = startedMap()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        compose.runOnIdle {
+            vm.hikeGoals.add(key, 59.0, 30.0, GoalIcon.CIRCLE, "А")
+            vm.hikeGoals.add(key, 61.0, 33.0, GoalIcon.CIRCLE, "Б")
+        }
+        waitForMap { vm.demo.hikeTarget == 59.0 to 30.0 && !vm.repo.settingBusy.value }
+        compose.runOnIdle {
+            vm.hikeGoals.accept(null)
+            vm.hikeGoals.accept(com.vabugeode.app.data.GoalFix(1000, 59.0, 30.0))
+            vm.hikeGoals.accept(com.vabugeode.app.data.GoalFix(6000, 59.0, 30.0))
+        }
+        waitForMap { vm.demo.hikeTarget == 61.0 to 33.0 && !vm.repo.settingBusy.value }
+        compose.runOnIdle { vm.hikeGoals.remove(key, 2) }
+        waitForMap { vm.demo.hikeTarget == null && !vm.hikeGoals.plan.value.clearPending }
     }
 
     @Test
@@ -1511,8 +1533,13 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(200)
         compose.onNodeWithText("Точка 2 · активная").assertIsDisplayed()
         compose.mainClock.advanceTimeBy(600)
+        ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
         compose.onNodeWithContentDescription("Значок точки 2").performScrollTo().assertIsDisplayed().performClick()
-        compose.mainClock.advanceTimeBy(300)
+        ShadowLooper.idleMainLooper()
+        compose.mainClock.advanceTimeBy(500)
+        capture("goal-icon-picker", withMenu = true)
         compose.onNodeWithText("Круг").assertExists()
         compose.onNodeWithText("Круг").performClick()
         compose.mainClock.advanceTimeBy(300)

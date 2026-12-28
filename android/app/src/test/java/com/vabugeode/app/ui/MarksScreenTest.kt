@@ -169,6 +169,41 @@ class MarksScreenTest {
         File(dir, "marks-icons.png").outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
+    @Test fun deliberatePhoneFixShowsPrecisionAndNeedsConfirmation() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.ACCESS_FINE_LOCATION)
+        var requests = 0
+        var saved: String? = null
+        compose.setContent {
+            VabuTheme {
+                com.vabugeode.app.ui.screens.PhoneMarkAction("Лагерь", { lat, lon, name ->
+                    assertEquals(60.0, lat, 0.00001)
+                    assertEquals(30.0, lon, 0.00001)
+                    saved = name
+                    true
+                }) {
+                    requests++
+                    android.location.Location("gps").apply {
+                        latitude = 60.0
+                        longitude = 30.0
+                        accuracy = 8.5f
+                        elapsedRealtimeNanos = android.os.SystemClock.elapsedRealtimeNanos()
+                    }
+                }
+            }
+        }
+        assertEquals(0, requests)
+        compose.onNodeWithText("Взять GPS телефона").performClick()
+        compose.onNodeWithText("GPS телефона · ±9 м", substring = true).assertIsDisplayed()
+        assertNull(saved)
+        compose.onNodeWithText("Отмена").performClick()
+        assertNull(saved)
+        compose.onNodeWithText("Взять GPS телефона").performClick()
+        compose.onNodeWithText("Сохранить на телефоне").performClick()
+        assertEquals("Лагерь", saved)
+        assertEquals(2, requests)
+    }
+
     @Test fun campDistinguishesSleepingReceiverAndStillOffersTimeOnly() {
         show(gps = null, camp = true)
         compose.onNodeWithText("GPS прибора выключен").assertIsDisplayed()
