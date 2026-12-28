@@ -32,7 +32,6 @@ internal class MarkSelection(
     val submit: (Boolean) -> Unit,
     val delete: (Mark) -> Unit,
     val create: () -> Unit,
-    val quick: () -> Unit,
     val restore: (() -> Unit)? = null,
 )
 
@@ -71,12 +70,6 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
         if (search && anchor != null) nearestMarks(filtered, anchor).map { it.first }
         else filtered.asReversed().sortedByDescending { it.id == START_MARK && it.canNavigate }
     }
-    val stack = androidx.compose.ui.platform.LocalDensity.current.fontScale > 1.25f ||
-        androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 350
-    @Composable fun Quick(modifier: Modifier) {
-        CompactHikeButton("Здесь", Icons.Filled.MyLocation, Palette.Geo, true, true,
-            modifier.heightIn(min = 48.dp), picker.quick)
-    }
     if (search) {
         OutlinedTextField(query, { query = it.take(80) }, singleLine = true,
             modifier = Modifier.fillMaxWidth(), label = { Text("Поиск меток") },
@@ -88,14 +81,12 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
     } else {
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            if (!stack) Quick(Modifier.weight(1f))
             CompactHikeButton("Новая метка", Icons.Filled.AddLocationAlt, Palette.Geo, true, true,
-                Modifier.weight(1.45f).heightIn(min = 48.dp), picker.create)
+                Modifier.weight(1f).heightIn(min = 48.dp), picker.create)
             if (picker.entries.isNotEmpty()) IconButton(onClick = { search = true }) {
                 Icon(Icons.Filled.Search, "Поиск меток", tint = Palette.Geo)
             }
         }
-        if (stack) Quick(Modifier.fillMaxWidth())
     }
     if (marks.isEmpty()) Text("Метки не найдены", color = Palette.TextDim)
     else LazyColumn(Modifier.fillMaxWidth().heightIn(max = 296.dp).readingPanelSurface().testTag("goal-mark-list")) {

@@ -1151,7 +1151,7 @@ class ScreenshotTest {
                         addedGoal = null, onUndo = {}, onClose = {}, browse = true,
                         picker = com.vabugeode.app.ui.screens.MarkSelection(
                             marks, selection.value, update = { selection.value = it },
-                            submit = {}, delete = {}, create = {}, quick = {},
+                            submit = {}, delete = {}, create = {},
                         ),
                     )
                 }
@@ -1481,11 +1481,50 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun newMarkAtCampKeepsPhoneGpsWithoutASeparateShortcut() {
+        val vm = activeHome(freezeClock = true)
+        compose.runOnIdle {
+            val current = checkNotNull(vm.repo.status.value)
+            vm.repo.status.value = current.copy(
+                mode = PowerMode.CAMP, lat = null, lon = null,
+                positionSource = com.vabugeode.app.model.PositionSource.NONE,
+                gps = current.gps.copy(fix = GpsFix.OFF, spoof = false, uncertain = false, spoofMask = 0),
+                alerts = current.alerts and Proto.AL_SPOOF.inv(),
+            )
+        }
+        compose.onNodeWithText("Карта").performClick()
+        settleHomeTransition()
+        fun tap(text: String) {
+            compose.onNodeWithText(text).performScrollTo().assertIsDisplayed().performClick()
+            settleHomeTransition()
+        }
+        tap("Метки и цели")
+        compose.onNodeWithText("Здесь").assertDoesNotExist()
+        tap("Новая метка")
+        tap("Моя позиция")
+        tap("Лагерь")
+        compose.onNodeWithText("Взять GPS телефона").assertIsDisplayed()
+        compose.onNodeWithText("Поставить без GPS").assertIsEnabled()
+        capture("goal-current-camp", withMenu = true)
+        settleHomeTransition()
+        compose.onNodeWithContentDescription("Закрыть метки").assertIsDisplayed().performClick()
+        settleHomeTransition()
+        settleHomeTransition()
+        capture("goal-camp-return", withMenu = true)
+        goalsHeading().performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Новая метка").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveMarkCanBecomeTheSharedDestination() {
         val vm = startedMap()
         compose.onNodeWithText("Метки и цели").performScrollTo().assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Здесь").performScrollTo().performClick()
+        compose.onNodeWithText("Здесь").assertDoesNotExist()
+        compose.onNodeWithText("Новая метка").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("Моя позиция").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithTag("marks-submit").assertIsNotEnabled()
         compose.onNodeWithText("Вода").performClick()

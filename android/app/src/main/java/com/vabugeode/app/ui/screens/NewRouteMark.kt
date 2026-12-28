@@ -25,7 +25,7 @@ private enum class NewMarkStep { SOURCE, BASE, BEARING, TRACK }
 @Composable
 internal fun NewRouteMark(
     marks: List<Mark>, goals: List<HikeGoal>, fix: GoalFix?, track: List<TrackPoint>,
-    cancel: () -> Unit, map: () -> Unit, coordinates: () -> Unit,
+    here: (() -> Unit)?, cancel: () -> Unit, map: () -> Unit, coordinates: () -> Unit,
     preview: (Double, Double, String) -> Unit,
 ) {
     var step by remember { mutableStateOf(NewMarkStep.SOURCE) }
@@ -64,12 +64,17 @@ internal fun NewRouteMark(
         when (step) {
             NewMarkStep.SOURCE -> {
                 Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
+                    if (here != null) {
+                        GoalLink("Моя позиция", Icons.Filled.MyLocation, here)
+                        HorizontalDivider(color = Palette.Outline)
+                    }
                     GoalLink("Выбрать на карте", Icons.Filled.Map, map)
                     HorizontalDivider(color = Palette.Outline)
                     GoalLink("Ввести координаты", Icons.Filled.EditLocationAlt, coordinates)
                     HorizontalDivider(color = Palette.Outline)
                     GoalLink("Азимут и расстояние", Icons.Filled.Explore) { step = NewMarkStep.BASE }
-                    if (fix != null) {
+                    // From the preset editor, keep a local GPS draft without reopening the editor.
+                    if (here == null && fix != null) {
                         HorizontalDivider(color = Palette.Outline)
                         GoalLink("Моя позиция GPS", Icons.Filled.GpsFixed) { preview(fix.lat, fix.lon, "") }
                     }

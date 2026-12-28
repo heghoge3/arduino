@@ -423,6 +423,7 @@ internal fun MapScreen(
     if (creating && goals.key != null) {
         NewRouteMark(marks, goals.goals, fix?.takeUnless { current?.gps?.uncertain == true }, track,
             cancel = { creating = false; showGoals = !showMarks },
+            here = if (showMarks) null else ({ creating = false; showMarks = true }),
             map = { localDraft(pick = true) },
             coordinates = { localDraft() },
             preview = { lat, lon, name -> localDraft(lat, lon, name) })
@@ -463,7 +464,6 @@ internal fun MapScreen(
                     vm.hikeGoals.deleteMark(goals.key, pin)
                 },
                 restore = if (hidden.isEmpty()) null else ({ vm.hikeGoals.restoreMarks(goals.key) }),
-                quick = { showGoals = false; showMarks = true },
                 create = { suggestedName = ""; createMark() }),
             onMove = { id, offset -> vm.hikeGoals.move(goals.key, id, offset) },
             onChangeIcon = { id, icon -> vm.hikeGoals.changeIcon(goals.key, id, icon) },
