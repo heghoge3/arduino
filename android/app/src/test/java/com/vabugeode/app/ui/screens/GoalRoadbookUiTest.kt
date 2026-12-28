@@ -63,7 +63,21 @@ class GoalRoadbookUiTest {
         compose.onNodeWithText("Точка 1 · активная").assertIsDisplayed()
     }
 
-    @Test fun noFabricatedLegFromGps() {
+    @Test fun twoPointsNeedNoExtraMenuToPreviewEitherEnd() {
+        show(route.copy(goals = route.goals.take(2)))
+        compose.onNodeWithText("Между точками").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("1 → 2 · Родник").assertIsDisplayed().performClick()
+        assertEquals(2, located?.id)
+        compose.onNodeWithText("Обратно").performClick()
+        compose.onNodeWithText("2 → 1 · Мост").assertIsDisplayed().performClick()
+        assertEquals(1, located?.id)
+        compose.onNodeWithText("По плану").performClick()
+        compose.onNodeWithText("1 → 2 · Родник").assertIsDisplayed()
+        assertEquals(1, route.activeId)
+    }
+
+    @Test fun onePointDoesNotOfferSegments() {
         show(route.copy(goals = route.goals.take(1)))
         compose.onNodeWithText("Между точками").assertDoesNotExist()
     }
@@ -77,6 +91,8 @@ class GoalRoadbookUiTest {
         compose.onNodeWithText("От точки 1 до точки 3").assertExists()
         compose.onNodeWithContentDescription("К списку точек").performScrollTo().assertIsDisplayed()
         capture("goal-legs-large")
+        compose.onNodeWithText("По прямой между", substring = true).performScrollTo().assertIsDisplayed()
+        capture("goal-legs-large-bottom")
         compose.onNodeWithText("Обратно").performScrollTo().performClick()
         compose.onNodeWithText("2 → 1 · Мост").performScrollTo().assertIsDisplayed().performClick()
         assertEquals(1, located?.id)
