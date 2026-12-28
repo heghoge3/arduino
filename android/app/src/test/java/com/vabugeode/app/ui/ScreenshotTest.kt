@@ -1253,7 +1253,7 @@ class ScreenshotTest {
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
     fun liveMarkCanBeUsedAsAGoalWithoutChangingTheDeviceDestination() {
         val vm = startedMap()
-        compose.onNodeWithText("Метки").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Метки · 1").performScrollTo().assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithTag("marks-submit").assertIsNotEnabled()
         compose.onNodeWithText("Вода").performClick()
@@ -1266,7 +1266,7 @@ class ScreenshotTest {
         val mark = vm.repo.marks.value.single()
         org.junit.Assert.assertEquals("Вода", mark.text)
         org.junit.Assert.assertNotNull(mark.lat)
-        compose.onNodeWithText("Метки · 1").performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Метки · 2").performScrollTo().assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Как цель").performScrollTo().assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)

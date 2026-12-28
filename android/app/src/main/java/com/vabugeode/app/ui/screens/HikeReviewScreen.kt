@@ -181,15 +181,18 @@ internal fun HikeDetailsReview(
     val stage = LocalFinishStage.current
     val playback = rememberPlayback(review.startMs)
     val route = content.route
-    val mapMarks = remember(completed, data.second, review.startMs, review.endMs) {
-        if (!completed) data.second
-        else data.second.filter { it.replayStatus(review.startMs, review.endMs) == MarkReplay.AVAILABLE }
+    val allMarks = remember(data, review.startMs, review.endMs) {
+        listOf(com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs)) + data.second
+    }
+    val mapMarks = remember(completed, allMarks, review.startMs, review.endMs) {
+        if (!completed) allMarks
+        else allMarks.filter { it.replayStatus(review.startMs, review.endMs) == MarkReplay.AVAILABLE }
     }
     val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || mapMarks.any { it.lat != null && it.lon != null }
     if (stage < FinishStage.ROUTE) return
     ReviewMap(mapMarks, review, route, completed, playback, content)
     if (stage == FinishStage.ROUTE) return
-    if (completed) ArchivedMarks(data.second, review.startMs, review.endMs, playback::open)
+    if (completed) ArchivedMarks(allMarks, review.startMs, review.endMs, playback::open)
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
     val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }

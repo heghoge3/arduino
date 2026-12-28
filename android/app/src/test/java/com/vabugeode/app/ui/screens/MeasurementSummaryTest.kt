@@ -79,7 +79,7 @@ class MeasurementSummaryTest {
         compose.onNode(glass and hasText("Нет данных о движении")).assertIsDisplayed()
         compose.onNode(glass and hasText("100%", substring = true)).assertDoesNotExist()
         compose.onNodeWithText("Маршрут не записан").assertExists()
-        compose.onNodeWithText("Метки похода · 2").assertExists()
+        compose.onNodeWithText("Метки похода · 3").assertExists()
         compose.onNodeWithTag("hike-measurements").assertExists()
     }
 

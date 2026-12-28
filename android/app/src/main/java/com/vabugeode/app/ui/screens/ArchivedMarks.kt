@@ -29,6 +29,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.model.Mark
+import com.vabugeode.app.data.isPlanned
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.readingPanelSurface
@@ -40,6 +41,7 @@ internal enum class MarkReplay(val status: String) {
 
 /** A mark without a position remains in the journal. Never substitute a nearby track point. */
 internal fun Mark.replayStatus(start: Long, end: Long) = when {
+    isPlanned && hasMapPosition() -> MarkReplay.AVAILABLE
     tsUtcMs <= 0L -> MarkReplay.NO_TIME
     tsUtcMs !in start..end -> MarkReplay.OUTSIDE
     lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0 ||
@@ -134,7 +136,7 @@ internal fun ArchivedMarks(
             items(visible) { mark ->
                 ArchivedMarkRow(mark, mark.replayStatus(start, end)) {
                     expanded = false
-                    onOpen(mark.tsUtcMs)
+                    onOpen(if (mark.isPlanned) end else mark.tsUtcMs)
                 }
             }
         }
@@ -155,7 +157,7 @@ private fun ArchivedMarkRow(mark: Mark, status: MarkReplay, onOpen: () -> Unit) 
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val prefix = SpanStyle(color = Palette.TextDim, fontSize = MaterialTheme.typography.labelMedium.fontSize)
             Text(buildAnnotatedString {
-                withStyle(prefix) { append("№${mark.id} · ") }
+                if (mark.id >= 0) withStyle(prefix) { append("№${mark.id} · ") }
                 append(mark.text.ifBlank { mark.type.title })
             }, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
             if (mark.tsUtcMs > 0L) {
@@ -163,7 +165,9 @@ private fun ArchivedMarkRow(mark: Mark, status: MarkReplay, onOpen: () -> Unit) 
                     style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                if (mark.text.isNotBlank()) {
+                if (mark.isPlanned) {
+                    Text("На телефоне", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                } else if (mark.id >= 0 && mark.text.isNotBlank()) {
                     Text(mark.type.title, style = MaterialTheme.typography.labelMedium, color = markColor(mark.type))
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {

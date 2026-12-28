@@ -264,7 +264,7 @@ internal fun HikeGoalsSheet(
                 GoalLink("Ввести координаты", Icons.Filled.EditLocationAlt, actions.coordinates)
                 actions.toStart?.let {
                     HorizontalDivider(color = Palette.Outline)
-                    GoalLink("К первой точке GPS", Icons.Filled.GpsFixed, it)
+                    GoalLink("К старту", Icons.Filled.GpsFixed, it)
                 }
                 actions.send?.let { send ->
                     HorizontalDivider(color = Palette.Outline)

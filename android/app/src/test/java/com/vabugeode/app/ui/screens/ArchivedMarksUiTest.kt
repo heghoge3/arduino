@@ -95,18 +95,19 @@ class ArchivedMarksUiTest {
             }
         }
         compose.waitUntil(10_000) {
-            compose.onAllNodesWithText("Метки похода · 1").fetchSemanticsNodes().isNotEmpty()
+            compose.onAllNodesWithText("Метки похода · 2").fetchSemanticsNodes().isNotEmpty()
         }
         compose.onNodeWithText("Маршрут не записан").assertExists()
-        compose.onNodeWithText("Метки похода · 1").performScrollTo().performClick()
+        compose.onNodeWithText("Метки похода · 2").performScrollTo().performClick()
+        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Старт")).assertHasNoClickAction()
         compose.onNodeWithText("№1 · Стоянка").assertHasNoClickAction()
         compose.onNodeWithContentDescription("Закрыть метки").performClick()
         compose.runOnIdle { marks.value = listOf(mark.copy(lat = 54.0, lon = 31.0)) }
-        compose.onNodeWithText("Метки похода · 1").performScrollTo().performClick()
+        compose.onNodeWithText("Метки похода · 2").performScrollTo().performClick()
         compose.onNodeWithText("№1 · Стоянка").performClick()
         val full = compose.onNode(hasAnyAncestor(isDialog()) and hasContentDescription("Время на треке"))
         assertEquals("10:01", full.fetchSemanticsNode().config[SemanticsProperties.StateDescription])
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
-        compose.onNodeWithText("Метки похода · 1").assertExists()
+        compose.onNodeWithText("Метки похода · 2").assertExists()
     }
 }

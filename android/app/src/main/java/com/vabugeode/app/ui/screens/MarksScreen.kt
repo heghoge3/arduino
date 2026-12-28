@@ -49,6 +49,8 @@ import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.model.GpsFix
 import com.vabugeode.app.model.Mark
+import com.vabugeode.app.data.START_MARK
+import com.vabugeode.app.data.isPlanned
 import com.vabugeode.app.model.MarkType
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.protocol.Codec
@@ -535,7 +537,8 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
             Icon(category?.icon ?: Icons.Outlined.Place, null, Modifier.size(20.dp), tint = accent)
             Text(if (textOnly) m.text else m.type.title, Modifier.weight(1f),
                 style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-            Text("#${m.id}", style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
+            if (m.id != START_MARK) Text(if (m.isPlanned) "На телефоне" else "#${m.id}",
+                style = MaterialTheme.typography.labelLarge, color = Palette.TextDim)
         }
         if (fromPosition != null) {
             Text(fromPosition, style = MaterialTheme.typography.titleMedium, color = Palette.Geo)
@@ -543,7 +546,7 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
         if (!textOnly && m.text.isNotBlank()) {
             Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
         }
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (!m.isPlanned) FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             MarkTime(Icons.Outlined.Schedule, Fmt.timeSec(m.tsUtcMs))
             if (start != null && m.tsUtcMs >= start) MarkTime(Icons.Outlined.Timer, "+" + Fmt.clock(m.tsUtcMs - start))
         }
@@ -552,7 +555,7 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
                 verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 CopyCoordinates(gps, m.id)
                 if (onUseAsGoal != null) {
-                    CompactHikeButton("Как цель", Icons.Outlined.Flag, Palette.Geo, enabled = true, narrow = true,
+                    CompactHikeButton(if (m.id == START_MARK) "К старту" else "Как цель", Icons.Outlined.Flag, Palette.Geo, enabled = true, narrow = true,
                         modifier = Modifier.heightIn(min = 48.dp)) { onUseAsGoal(m) }
                 }
             }
@@ -582,7 +585,7 @@ private fun CopyCoordinates(gps: String, id: Int) {
         IconButton(onClick = {
             copyPrivateCoordinates(context, gps)
         }) {
-            Icon(Icons.Outlined.ContentCopy, "Скопировать координаты метки $id",
+            Icon(Icons.Outlined.ContentCopy, if (id < 0) "Скопировать координаты" else "Скопировать координаты метки $id",
                 Modifier.size(18.dp), tint = Palette.Geo)
         }
     }

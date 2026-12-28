@@ -28,6 +28,9 @@ import com.vabugeode.app.data.hikeReplay
 import com.vabugeode.app.data.stoppedDurationMs
 import com.vabugeode.app.data.GoalIcon
 import com.vabugeode.app.data.HikeGoalKey
+import com.vabugeode.app.data.startMark
+import com.vabugeode.app.data.canNavigate
+import com.vabugeode.app.data.START_MARK
 import com.vabugeode.app.data.HikeGoalPlan
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.ReplayLine
@@ -202,7 +205,7 @@ internal fun MapScreen(
     vm: AppViewModel, contentPadding: PaddingValues, initialTool: MapTool? = null, onAdded: (String) -> Unit,
 ) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
-    val marks by vm.repo.marks.collectAsStateWithLifecycle()
+    val recordedMarks by vm.repo.marks.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
@@ -214,6 +217,10 @@ internal fun MapScreen(
     val selectedDevice = vm.repo.currentTransport
     val goalPlan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
+    val startPin = remember(goals.key, track) { goals.key?.let { startMark(it.hike * 1000, track) } }
+    val marks = remember(recordedMarks, goals.savedMarks, startPin) {
+        if (startPin == null) recordedMarks else listOf(startPin) + recordedMarks + goals.savedMarks
+    }
     var showMarks by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS && goals.key != null) }
     var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.GOALS && goals.key != null) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
@@ -231,6 +238,15 @@ internal fun MapScreen(
         (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
     val canUpdate = ready && fresh && vm.repo.supportsActiveTarget() &&
         lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == goals.key?.hike
+    fun returnToStart() {
+        val key = goals.key ?: return
+        val pin = startPin?.takeIf { it.canNavigate } ?: return
+        if (vm.repo.currentTransport === selectedDevice && vm.hikeGoals.useMarks(key, listOf(pin), true, goalIcon)) {
+            showMarks = false
+            addedGoal = null
+            showGoals = true
+        }
+    }
     fun localDraft(lat: Double? = null, lon: Double? = null, name: String = "", pick: Boolean = false) {
         val key = goals.key ?: return
         addedGoal = null
@@ -442,7 +458,8 @@ internal fun MapScreen(
             MarksPanel(vm, marks, start, onAdded, onClose = { showMarks = false },
                 modifier = Modifier.fillMaxWidth(),
                 onUseAsGoal = { mark ->
-                    if (mark.hasMapPosition()) {
+                    if (mark.id == START_MARK) returnToStart()
+                    else if (mark.hasMapPosition()) {
                         showMarks = false
                         localDraft(mark.lat, mark.lon, mark.text.ifBlank { mark.type.title })
                     }
@@ -451,9 +468,6 @@ internal fun MapScreen(
     }
 
     if (showGoals && goals.key != null) {
-        val firstGps = remember(track) {
-            track.firstOrNull { it.src == PositionSource.GPS && it.isRoutePoint() }
-        }
         HikeGoalsSheet(
             goals, goalIcon, onNewIcon = { goalIcon = it },
             onAdd = { localDraft(pick = true) },
@@ -469,7 +483,7 @@ internal fun MapScreen(
             fix = fix,
             actions = GoalActions(
                 coordinates = { localDraft() },
-                toStart = firstGps?.let { { localDraft(it.lat, it.lon, "Первая точка GPS") } },
+                toStart = if (startPin?.canNavigate == true) ::returnToStart else null,
                 rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
                 locate = { focusGoal = it; showGoals = false },
@@ -1144,8 +1158,7 @@ private fun updateLayers(s: Style, track: List<TrackPoint>, marks: List<Mark>, r
         me?.let { listOf(Feature.fromGeometry(Point.fromLngLat(it.lon, it.lat))) } ?: emptyList()))
 }
 
-internal fun Mark.hasMapPosition() =
-    lat != null && lon != null && lat in -90.0..90.0 && lon in -180.0..180.0 && (lat != 0.0 || lon != 0.0)
+internal fun Mark.hasMapPosition() = canNavigate
 
 private fun markFeatures(marks: List<Mark>) = marks.mapNotNull { m ->
     if (m.lat == null || m.lon == null || !m.hasMapPosition()) return@mapNotNull null
