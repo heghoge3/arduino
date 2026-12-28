@@ -42,16 +42,10 @@ import com.vabugeode.app.data.correctedRoute
 import androidx.compose.ui.platform.LocalDensity
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.gestures.Orientation
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.filled.ExpandLess
-import androidx.compose.material.icons.filled.ExpandMore
 import com.vabugeode.app.model.GpsFix
 import com.vabugeode.app.protocol.Proto
 import androidx.compose.foundation.background
@@ -109,7 +103,6 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -391,8 +384,6 @@ internal fun MapScreen(
         val targetLabel = if (picking) "Отменить выбор" else null
         LiveMapReadings(
             status = current,
-            startMs = start,
-            finishedAtMs = lifecycle?.endedAt?.takeIf { it > 0 }?.times(1_000),
             speedKmh = speedKmh,
             // Reserve enough height for the readouts, status and up to five lines of legend.
             compact = panelLimit < 110.dp + 110.dp * LocalDensity.current.fontScale,
@@ -501,8 +492,6 @@ internal fun MapScreen(
 @Composable
 private fun LiveMapReadings(
     status: DeviceStatus?,
-    startMs: Long?,
-    finishedAtMs: Long?,
     speedKmh: Double?,
     compact: Boolean,
     modifier: Modifier,
@@ -519,10 +508,6 @@ private fun LiveMapReadings(
     onTarget: () -> Unit,
 ) {
     val distance = status?.distanceKm?.takeIf { it.isFinite() && it >= 0 }
-    val end = finishedAtMs ?: status?.timeUtcMs
-    val elapsed = if (startMs != null && end != null && end >= startMs) end - startMs else null
-    val elapsedLabel = elapsed?.let { if (it >= 86_400_000) "${it / 86_400_000} д ${Fmt.hikeClock(it % 86_400_000)}" else Fmt.hikeClock(it) }
-    var expanded by rememberSaveable { mutableStateOf(false) }
     val fixTime = marker?.point?.tsMs
     val located = marker != null && marker.kind != ReviewPin.LAST_KNOWN
     val reason = when {
@@ -541,10 +526,7 @@ private fun LiveMapReadings(
             "$reason · точка ${Fmt.dateTime(fixTime)}"
         else -> "$reason · точка в ${Fmt.time(fixTime)}"
     }
-    val hasDetails = elapsedLabel != null || status != null
     val scroll = rememberScrollState()
-    val showDetails = expanded && hasDetails
-    LaunchedEffect(showDetails) { scroll.scrollTo(0) }
     Column(
         modifier.fillMaxWidth().padding(6.dp)
             .testTag("live-map-readings")
@@ -556,20 +538,7 @@ private fun LiveMapReadings(
                 .verticalScroll(scroll).padding(start = 12.dp, end = 12.dp, top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(3.dp),
         ) {
-            @Composable
-            fun Times() {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    if (elapsedLabel != null) {
-                        Text("Длительность · $elapsedLabel", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    }
-                    status?.let { Text("Замер ${Fmt.time(it.timeUtcMs)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
-                }
-            }
-            // On a short display, swap just the two readings for timing details.
-            // Keep the GPS status, the collapse button and the legend in reach.
-            if (compact && showDetails) {
-                Box(Modifier.fillMaxWidth().heightIn(min = 84.dp), contentAlignment = Alignment.CenterStart) { Times() }
-            } else Row(
+            Row(
                 Modifier.fillMaxWidth().drawBehind {
                     val x = size.width / 2
                     drawLine(Palette.Geo.copy(alpha = 0.22f), Offset(x, 6.dp.toPx()), Offset(x, size.height - 4.dp.toPx()))
@@ -588,15 +557,13 @@ private fun LiveMapReadings(
             }
             HorizontalDivider(color = Palette.Outline)
             Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                Modifier.fillMaxWidth().testTag("map-gps-status").padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 SignalLamp(if (located) Palette.Good else Palette.Warn, lit = true, pulsing = link == LinkState.CONNECTING)
                 Text(statusText, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-                if (hasDetails) PositionDetailsButton(expanded) { expanded = !expanded }
             }
-            if (!compact && showDetails) Times()
             if (onGoals != null || targetLabel != null) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -636,28 +603,6 @@ private fun LiveMapReadings(
                 RoutePinLegend(ReviewPin.LAST_KNOWN, "Последняя позиция", style)
             }
         }
-    }
-}
-
-@Composable
-private fun PositionDetailsButton(expanded: Boolean, onToggle: () -> Unit) {
-    val source = remember { MutableInteractionSource() }
-    val pressed by source.collectIsPressedAsState()
-    val focused by source.collectIsFocusedAsState()
-    Box(
-        Modifier.size(48.dp).testTag("map-position")
-            .clickable(source, indication = null, role = Role.Button, onClick = onToggle)
-            .drawBehind {
-                if (pressed) drawCircle(Palette.Geo.copy(alpha = .16f), radius = 15.dp.toPx())
-                if (focused) drawCircle(Palette.Geo, radius = 15.dp.toPx(), style = androidx.compose.ui.graphics.drawscope.Stroke(1.dp.toPx()))
-            },
-        contentAlignment = Alignment.Center,
-    ) {
-        Icon(
-            if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            if (expanded) "Свернуть подробности" else "Показать подробности",
-            tint = if (pressed || focused) Palette.Geo else Palette.TextDim,
-        )
     }
 }
 

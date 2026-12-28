@@ -1605,12 +1605,8 @@ class ScreenshotTest {
             compose.onNode(speedReadout and androidx.compose.ui.test.hasText("0 км/ч")).assertIsDisplayed()
             compose.onNodeWithContentDescription("Последняя известная позиция").assertIsDisplayed()
         }
-        compose.onNodeWithTag("map-position").performClick()
-        compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithText("Длительность · 1 д 20:54").assertIsDisplayed()
-        capture("map-live-details")
-        compose.onNodeWithTag("map-position").performClick()
-        compose.mainClock.advanceTimeBy(200)
+        checkStaticGpsStatus()
+        compose.onNodeWithText("Стоянка · точка в ${Fmt.time(campTime)}").assertIsDisplayed()
         compose.onNodeWithText("К старту").assertDoesNotExist()
         compose.runOnIdle {
             vm.repo.track.value = savedTrack
@@ -2201,11 +2197,24 @@ class ScreenshotTest {
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun mapLegendStaysVisibleAtDoubleTextSize() = checkMapLegend(2f, "map-200")
 
+    private fun checkStaticGpsStatus() {
+        val status = compose.onNodeWithTag("map-gps-status")
+        status.assertIsDisplayed().assertHasNoClickAction()
+        compose.onNodeWithTag("map-position").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Показать подробности").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Свернуть подробности").assertDoesNotExist()
+        status.performTouchInput { click(Offset(width * .94f, height * .5f)) }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Длительность ·", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Замер ", substring = true).assertDoesNotExist()
+        compose.onNodeWithTag("map-distance").assertIsDisplayed()
+        compose.onNodeWithTag("map-current-speed").assertIsDisplayed()
+    }
+
     private fun checkMapLegend(scale: Float, name: String) {
         activeHome(scale = scale, freezeClock = true)
         compose.onNodeWithText("Карта").performClick()
         settleHomeTransition()
-        val arrow = compose.onNodeWithTag("map-position")
         val legend = hasAnyAncestor(hasTestTag("live-map-legend"))
         fun fullyVisible(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
             val n = node.assertIsDisplayed().fetchSemanticsNode()
@@ -2222,19 +2231,11 @@ class ScreenshotTest {
         fullyVisible(compose.onNodeWithTag("map-distance"))
         fullyVisible(compose.onNodeWithTag("map-current-speed"))
         capture(name)
-        fullyVisible(arrow)
-        arrow.performClick()
-        settleHomeTransition()
+        fullyVisible(compose.onNodeWithTag("map-gps-status"))
+        checkStaticGpsStatus()
         checkLegend()
-        fullyVisible(compose.onNodeWithText("Длительность ·", substring = true))
-        fullyVisible(compose.onNodeWithText("Замер ", substring = true))
-        capture("$name-details")
         compose.onNodeWithTag("live-map-readings").performTouchInput { swipeUp() }
         settleHomeTransition()
-        checkLegend()
-        arrow.performClick()
-        settleHomeTransition()
-        fullyVisible(compose.onNodeWithTag("map-distance"))
         checkLegend()
         compose.mainClock.autoAdvance = true
         compose.onNodeWithContentDescription("Метки и цели").performClick()
@@ -2701,12 +2702,8 @@ class ScreenshotTest {
         }
         compose.onNodeWithText("Карта").performClick()
         settleHomeTransition()
-        val arrow = compose.onNodeWithTag("map-position")
-        arrow.assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
-        checkPress(arrow, "map") { x, y, w, h ->
-            kotlin.math.hypot(x - w / 2.0, y - h / 2.0) < w * .35
-        }
-        compose.onNodeWithContentDescription("Показать подробности").assertIsDisplayed()
+        checkStaticGpsStatus()
+        capture("map-gps-static")
     }
 
     private fun nodePixels(node: androidx.compose.ui.test.SemanticsNodeInteraction): Bitmap {
