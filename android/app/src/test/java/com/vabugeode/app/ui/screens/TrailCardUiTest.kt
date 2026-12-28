@@ -79,4 +79,42 @@ class TrailCardUiTest {
         compose.onNodeWithContentDescription("Следующий участок").performScrollTo().performClick()
         compose.onNodeWithText("Конец плана · Лагерь").performScrollTo().assertIsDisplayed()
     }
+
+    private fun pairs() {
+        compose.onNodeWithText("Пары шагов").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    @Test fun walkByPairsAndRetainRateWhileLookingThroughLegs() {
+        open()
+        pairs()
+        compose.onNodeWithText("325").assertIsDisplayed()
+        compose.onNodeWithText("6 × 50 + 25").assertIsDisplayed()
+        capture("pairs-65")
+        compose.onNodeWithContentDescription("На одну пару больше").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("330").assertIsDisplayed()
+        compose.onNodeWithContentDescription("К участку").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Следующий участок").performClick()
+        pairs()
+        compose.onNodeWithText("66").performScrollTo().assertIsDisplayed()
+        capture("pairs-next")
+        assertEquals(1, route.activeId)
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun pairsLargeAdjustAndReturn() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        open()
+        pairs()
+        capture("pairs-large")
+        compose.onNodeWithContentDescription("На одну пару меньше").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("64").assertIsDisplayed()
+        compose.onNodeWithText("Пройдите 100 м", substring = true).performScrollTo().assertIsDisplayed()
+        capture("pairs-detail")
+        compose.onNodeWithContentDescription("К участку").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Мост → Брод").performScrollTo().assertIsDisplayed()
+    }
 }

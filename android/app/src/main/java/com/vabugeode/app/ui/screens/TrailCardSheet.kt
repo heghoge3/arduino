@@ -3,6 +3,7 @@ package com.vabugeode.app.ui.screens
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -21,13 +22,19 @@ import com.vabugeode.app.ui.components.*
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.abs
 
-private val HikeGoal.label get() = name.ifEmpty { "Точка $id" }
+internal val HikeGoal.label get() = name.ifEmpty { "Точка $id" }
 
 @Composable
 internal fun TrailCardSheet(legs: List<GoalLeg>, back: () -> Unit) {
     var index by remember(legs) { mutableIntStateOf(0) }
     val leg = legs[index]
     val next = legs.getOrNull(index + 1)
+    var rate by remember(legs) { mutableIntStateOf(65) }
+    var pairs by remember(leg) { mutableStateOf(false) }
+    if (pairs) {
+        PairStepSheet(leg, rate, { rate = it }) { pairs = false }
+        return
+    }
     HikeConfirmationSheet(onDismiss = back) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = back) {
@@ -65,6 +72,10 @@ internal fun TrailCardSheet(legs: List<GoalLeg>, back: () -> Unit) {
                 Text("Дальше · ${next.to.label}", style = MaterialTheme.typography.titleMedium)
                 Text(next.direction.description(), style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
             }
+        }
+        if (walkingPairs(leg.direction.metres, rate) != null) {
+            CompactHikeButton("Пары шагов", Icons.AutoMirrored.Filled.DirectionsWalk, Palette.Geo, true, false,
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)) { pairs = true }
         }
         Text(if (next == null) "Расстояние по прямой. Азимут от истинного севера."
             else "Азимут от истинного севера. Поворот между прямыми участками плана может отличаться от изгиба тропы.",
