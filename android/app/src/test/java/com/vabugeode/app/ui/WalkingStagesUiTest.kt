@@ -70,7 +70,7 @@ class WalkingStagesUiTest {
     private fun shot(name: String) {
         compose.mainClock.advanceTimeBy(700)
         compose.waitForIdle()
-        val view = checkNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window).decorView
+        val view = compose.activity.window.decorView
         val bmp = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         compose.runOnUiThread { view.draw(Canvas(bmp)) }
         val dir = File("build/screenshots").apply { mkdirs() }
@@ -81,23 +81,27 @@ class WalkingStagesUiTest {
         compose.waitUntil(10000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    @Test fun thresholdsSplitMeasuredWalksButNotHoles() {
+    @Test fun inlineRowsFollowTheWalkAndCollapseInPlace() {
         show()
-        compose.onNodeWithText("Между привалами").performScrollTo().performClick()
-        awaitText("№1 · 4,90 км")
-        compose.onNodeWithText("Остановки · 7 мин").assertIsDisplayed()
-        compose.onNodeWithText("Разрывы записи · 1").assertIsDisplayed()
-        shot("stages-15")
-        compose.onNodeWithText("5 мин").performScrollTo().performClick()
-        awaitText("№1 · 2,80 км")
-        compose.onNodeWithText("Привал · 7 мин").assertIsDisplayed()
-        shot("stages-5")
-        compose.onNodeWithText("30 мин").performScrollTo().performClick()
-        awaitText("№1 · 8,40 км")
-        compose.onNodeWithText("Дальше разрыв записи").assertIsDisplayed()
-        shot("stages-30")
-        compose.onNodeWithContentDescription("Закрыть переходы").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(600)
+        awaitText("Между привалами")
+        val toggle = compose.onNodeWithText("Между привалами")
+        toggle.performScrollTo().performClick()
+        awaitText("2,8 км")
+        compose.onNode(isDialog()).assertDoesNotExist()
+        compose.onNodeWithText("Минимальный привал").assertDoesNotExist()
+        compose.onNodeWithText("Самый длинный переход").assertDoesNotExist()
+        val rows = compose.onNodeWithTag("walking-stages").performScrollTo()
+        val values = listOf("2,8 км", "Привал · 7 мин", "2,1 км", "Привал · 24 мин", "3,5 км")
+            .map { compose.onNodeWithText(it).assertIsDisplayed().getUnclippedBoundsInRoot() }
+        values.zipWithNext().forEach { (a, b) -> org.junit.Assert.assertTrue(a.bottom <= b.top) }
+        shot("stages-inline")
+        rows.performScrollToIndex(3)
+        compose.onNodeWithText("900 м").assertIsDisplayed()
+        compose.onNodeWithText("Разрыв записи").assertIsDisplayed()
+        compose.onNodeWithText("Привал · 20 мин").assertDoesNotExist()
+        shot("stages-inline-end")
+        toggle.performScrollTo().performClick()
+        rows.assertDoesNotExist()
         compose.onNodeWithTag("pace-intervals").assertExists()
     }
 
@@ -105,28 +109,32 @@ class WalkingStagesUiTest {
     fun manyStagesAndLargeText() {
         org.robolectric.RuntimeEnvironment.setFontScale(1.8f)
         show(1.8f, many = true)
+        awaitText("Между привалами")
         compose.onNodeWithText("Между привалами").performScrollTo().performClick()
-        awaitText("№1 · 4,90 км")
-        shot("stages-large")
-        compose.onNodeWithContentDescription("Следующие переходы").performScrollTo().performClick()
-        compose.onNodeWithText("№5 · 1,40 км").performScrollTo().assertIsDisplayed()
-        shot("stages-page")
-        compose.onNodeWithText("30 мин").performScrollTo().performClick()
-        awaitText("№1 · 14,00 км")
+        awaitText("2,8 км")
+        val list = compose.onNodeWithTag("walking-stages").performScrollTo()
+        shot("stages-inline-large")
+        list.performScrollToIndex(7)
+        compose.onNodeWithText("900 м").assertIsDisplayed()
         compose.onNodeWithContentDescription("Следующие переходы").assertDoesNotExist()
+        shot("stages-inline-last")
     }
 
     @Test fun openOnlyTheRecordedStopTime() {
         var selected: Long? = null
         show(onMap = { selected = it })
+        awaitText("Между привалами")
         compose.onNodeWithText("Между привалами").performScrollTo().performClick()
-        awaitText("№1 · 4,90 км")
+        compose.waitUntil(10000) {
+            compose.onAllNodesWithContentDescription("Привал на карте").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("walking-stages").performScrollTo()
+        compose.onNodeWithText("Привал · 7 мин").assertHasNoClickAction()
         compose.onNodeWithContentDescription("Привал на карте").assertIsDisplayed()
-        shot("stages-map")
+        shot("stages-inline-map")
         compose.onNodeWithText("Привал · 24 мин").performClick()
-        compose.mainClock.advanceTimeBy(500)
         org.junit.Assert.assertEquals(java.time.Instant.parse("2026-07-12T07:50:00Z").toEpochMilli(), selected)
-        compose.onNodeWithText("Минимальный привал").assertDoesNotExist()
+        compose.onNodeWithTag("walking-stages").assertExists()
     }
 
     @Test fun noReviewButtonWhenNotCompleted() {

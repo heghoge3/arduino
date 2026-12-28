@@ -6,15 +6,11 @@ internal data class WalkingStage(
     val startMs: Long,
     val endMs: Long,
     val metres: Double,
-    val movingMs: Long,
     val restAfterMs: Long?,
     val gapAfter: Boolean,
-) {
-    val shortStopsMs: Long get() = endMs - startMs - movingMs
-}
+)
 
 internal data class WalkingStages(val stages: List<WalkingStage>) {
-    val longest = stages.maxByOrNull { it.metres }
     val rests = stages.count { it.restAfterMs != null }
     val gaps = stages.count { it.gapAfter }
 }
@@ -22,19 +18,16 @@ internal data class WalkingStages(val stages: List<WalkingStage>) {
 // Derive consecutive walking stretches from the same measured intervals as
 // the pace chart. Only a *bounded* stop counts. A gap always terminates a
 // stretch, even if part of it overlaps a long period of apparent rest.
-internal fun HikeReview.walkingStages(restMinutes: Int): WalkingStages? {
-    if (restMinutes !in 1..180 || paceSummarySamples.isNotEmpty() || startMs < 0) return null
-    val threshold = restMinutes * 60_000L
+internal fun HikeReview.walkingStages(): WalkingStages? {
+    if (paceSummarySamples.isNotEmpty() || startMs < 0) return null
     val result = mutableListOf<WalkingStage>()
     var first = 0L
     var lastMotion = 0L
     var lastSample = startMs
     var gap = false
     var metres = 0.0
-    var moving = 0L
     fun end(rest: Long? = null, interrupted: Boolean = false) {
-        if (moving > 0) result += WalkingStage(first, lastMotion, metres, moving, rest, interrupted)
-        moving = 0
+        if (metres > 0.0) result += WalkingStage(first, lastMotion, metres, rest, interrupted)
         metres = 0.0
     }
     for (sample in activitySamples()) {
@@ -43,14 +36,13 @@ internal fun HikeReview.walkingStages(restMinutes: Int): WalkingStages? {
         if (sample.startMs != lastSample) gap = true
         lastSample = sample.endMs
         if (sample.meters == 0.0) continue
-        if (moving > 0) {
+        if (metres > 0.0) {
             val stopped = sample.startMs - lastMotion
-            if (gap) end(interrupted = true) else if (stopped >= threshold) end(rest = stopped)
+            if (gap) end(interrupted = true) else if (stopped > 0L) end(rest = stopped)
         }
-        if (moving == 0L) first = sample.startMs
+        if (metres == 0.0) first = sample.startMs
         lastMotion = sample.endMs
         gap = false
-        moving += sample.endMs - sample.startMs
         metres += sample.meters
         if (!metres.isFinite()) return null
     }
