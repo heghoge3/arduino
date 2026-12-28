@@ -2,6 +2,8 @@ package com.vabugeode.app.ui.screens
 
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.test.*
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.vabugeode.app.data.*
 import com.vabugeode.app.ui.theme.VabuTheme
@@ -55,6 +57,24 @@ class GoalRoadbookUiTest {
         compose.onNodeWithTag("leg-2-3").performScrollTo().assertIsDisplayed()
         compose.onNodeWithTag("leg-1-3").assertDoesNotExist()
         capture("goal-legs")
+    }
+
+    @Test fun canChangeSymbolAfterMovingAPoint() {
+        var order by androidx.compose.runtime.mutableStateOf(route)
+        compose.setContent { VabuTheme {
+            HikeGoalsSheet(order,
+                { id, _ -> order = order.copy(goals = order.goals.sortedByDescending { it.id == id }) },
+                { id, icon -> order = order.copy(goals = order.goals.map { if (it.id == id) it.copy(icon = icon) else it }) },
+                {}, null, {}, {})
+        } }
+        compose.onNodeWithContentDescription("Поднять точку 2").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        assertEquals(2, order.goals.first().id)
+        compose.onNodeWithContentDescription("Значок точки 2").performClick()
+        compose.mainClock.advanceTimeBy(600)
+        capture("after-reorder")
+        compose.onNodeWithText("Круг").performClick()
+        assertEquals(GoalIcon.CIRCLE, order.goals.first().icon)
     }
 
     @Test fun aSinglePointHasNoDistanceRow() {
