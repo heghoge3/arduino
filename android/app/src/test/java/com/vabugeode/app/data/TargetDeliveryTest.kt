@@ -60,6 +60,15 @@ class TargetDeliveryTest {
         return repo
     }
 
+    @Test fun changingSelectionInTheGattQueueDiscardsTheOldGoal() = runTest {
+        val device = Device()
+        val repo = ready(device)
+        var current = true
+        device.beforeWrite = { current = false }
+        assertFalse(repo.setActiveTarget(active, 1.0 to 2.0) { current })
+        assertTrue(device.writes.isEmpty())
+    }
+
     @Test fun changingHikeInTheGattQueueDiscardsTheOldCommandBeforeSubmission() = runTest {
         val device = Device()
         val repo = ready(device)

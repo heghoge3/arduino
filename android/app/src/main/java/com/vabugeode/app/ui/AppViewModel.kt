@@ -12,6 +12,7 @@ import com.vabugeode.app.data.BlacklistSettings
 import com.vabugeode.app.data.navigationFix
 import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.data.HikeGoals
+import com.vabugeode.app.data.followTargets
 import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.log.LogText
 import androidx.room.invalidationTrackerFlow
@@ -123,6 +124,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     internal val hikeGoals = HikeGoals(app.getSharedPreferences("hike-goals", 0))
 
     init {
+        viewModelScope.launch {
+            hikeGoals.followTargets(repo)
+        }
         viewModelScope.launch {
             val session = combine(repo.lifecycle, repo.lifecycleFresh) { state, fresh -> state to fresh }
             combine(repo.hikeStartMs, session, repo.status, repo.statusFresh, repo.link) { start, sessionState, sample, fresh, link ->

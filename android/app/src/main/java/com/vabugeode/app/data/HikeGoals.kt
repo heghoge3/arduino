@@ -33,6 +33,7 @@ internal data class HikeGoal(
 internal data class HikeGoalPlan(
     val key: HikeGoalKey? = null, val goals: List<HikeGoal> = emptyList(), val recovered: Boolean = false,
     val savedMarks: List<Mark> = emptyList(),
+    val clearPending: Boolean = false,
 ) {
     val activeId get() = goals.firstOrNull { !it.reached }?.id
 }
@@ -43,6 +44,15 @@ internal data class GoalFix(val timeMs: Long, val lat: Double, val lon: Double, 
 internal class HikeGoals(private val prefs: SharedPreferences) {
     private val current = MutableStateFlow(HikeGoalPlan())
     val plan = current.asStateFlow()
+    internal val targetState = MutableStateFlow(TargetState.NONE)
+
+    fun cleared(key: HikeGoalKey) {
+        val old = current.value
+        if (key != old.key || !old.clearPending || old.activeId != null) return
+        prefs.edit().remove("clear/" + key.preferenceKey).apply()
+        current.value = old.copy(clearPending = false)
+    }
+
     private var nearbyFix: GoalFix? = null
     private var lastFix: GoalFix? = null
 
@@ -135,6 +145,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     fun forget(key: HikeGoalKey) {
         if (current.value.key == key) select(null)
         prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey)
+            .remove("clear/" + key.preferenceKey)
             .remove(key.markKey).remove("recovery/" + key.markKey).apply()
     }
 
@@ -193,8 +204,11 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             goal.markId?.let { put("mark", it) }
             if (goal.name.isNotEmpty()) put("name", goal.name)
         })
-        prefs.edit().putString(key.preferenceKey, json.toString()).apply()
-        current.value = old.copy(goals = goals)
+        // An empty new hike must never erase a destination prepared on the instrument.
+        val clear = after == null && (before != null || old.clearPending)
+        prefs.edit().putString(key.preferenceKey, json.toString())
+            .putBoolean("clear/" + key.preferenceKey, clear).apply()
+        current.value = old.copy(goals = goals, clearPending = clear)
     }
 
     private fun read(key: HikeGoalKey): HikeGoalPlan {
@@ -223,6 +237,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         if (recovered && !prefs.contains(key.recoveryKey)) {
             prefs.edit().putString(key.recoveryKey, raw).apply()
         }
-        return HikeGoalPlan(key, goals, recovered)
+        return HikeGoalPlan(key, goals, recovered, clearPending = !recovered &&
+            goals.none { !it.reached } && prefs.getBoolean("clear/" + key.preferenceKey, false))
     }
 }

@@ -95,7 +95,6 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -195,7 +194,7 @@ private fun hasInternet(context: Context): Boolean {
 }
 
 private data class GoalDraft(
-    val local: HikeGoalKey?, val device: HikeStateMsg?,
+    val local: HikeGoalKey,
     val lat: String, val lon: String, val name: String = "",
 )
 
@@ -211,7 +210,7 @@ internal fun MapScreen(
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val stride by vm.pdrSettings.collectAsStateWithLifecycle()
-    val settingBusy by vm.repo.settingBusy.collectAsStateWithLifecycle()
+    val targetState by vm.hikeGoals.targetState.collectAsStateWithLifecycle()
     val lifecycle by vm.repo.lifecycle.collectAsStateWithLifecycle()
     val lifecycleFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
     val selectedDevice = vm.repo.currentTransport
@@ -236,17 +235,9 @@ internal fun MapScreen(
     }
     var draft by remember(selectedDevice, start) { mutableStateOf<GoalDraft?>(null) }
     var picking by remember(selectedDevice, start) { mutableStateOf(false) }
-    var sending by remember(selectedDevice, start) { mutableStateOf(false) }
     var focusGoal by remember(goals.key) { mutableStateOf<HikeGoal?>(null) }
-    val scope = rememberCoroutineScope()
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
-    val firmwareConfirmed by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
     val pending by vm.repo.lifecyclePending.collectAsStateWithLifecycle()
-    val ready = firmwareConfirmed && link == LinkState.CONNECTED && lifecycleFresh && !pending
-    val canPrepare = ready && vm.repo.supportsHikeTarget() &&
-        (lifecycle?.phase == HikeStateMsg.IDLE || lifecycle?.phase == HikeStateMsg.ENDED)
-    val canUpdate = ready && fresh && vm.repo.supportsActiveTarget() &&
-        lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == goals.key?.hike
     fun submitMarks(points: List<Mark>, first: Boolean) {
         val key = goals.key ?: return
         if (vm.repo.currentTransport !== selectedDevice || points.any { it !in marks }) return
@@ -275,50 +266,23 @@ internal fun MapScreen(
         addedGoal = null
         creating = false
         showGoals = false
-        draft = GoalDraft(key, null, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(),
+        draft = GoalDraft(key, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(),
             goalName(if (showMarks) suggestedName.ifBlank { name } else name))
         picking = pick
     }
-    fun deviceDraft(goal: HikeGoal? = null) {
-        val expected = lifecycle ?: return
-        if (!canPrepare && !canUpdate) return
-        showGoals = false
-        draft = GoalDraft(null, expected, goal?.lat?.goalText().orEmpty(), goal?.lon?.goalText().orEmpty())
-    }
     val editor = draft
     if (editor != null && !picking) {
-        val expected = editor.device
-        val active = expected?.phase == HikeStateMsg.ACTIVE
-        val available = if (editor.local != null) editor.local == goals.key
-            else !settingBusy && (if (active) canUpdate else canPrepare) &&
-                expected != null && expected.phase == lifecycle?.phase && expected.hike == lifecycle?.hike &&
-                expected.revision == lifecycle?.revision
+        val available = editor.local == goals.key
         fun close() {
             draft = null
-            showGoals = !showMarks && editor.local != null && editor.local == goals.key
+            showGoals = !showMarks && available
         }
-        fun saveTarget(position: Pair<Double, Double>?) {
-            if (sending || !available || expected == null || vm.repo.currentTransport !== selectedDevice) return
-            sending = true
-            scope.launch {
-                try {
-                    if (vm.repo.currentTransport !== selectedDevice) return@launch
-                    val saved = if (active) vm.repo.setActiveTarget(expected, position)
-                        else vm.repo.setHikeTarget(expected, position)
-                    if (saved) {
-                        draft = null
-                        onAdded(if (position == null) "Цель убрана с прибора" else "Цель сохранена на приборе")
-                    } else onAdded("Прибор не подтвердил изменение цели")
-                } finally { sending = false }
-            }
-        }
-        HikeConfirmationSheet(onDismiss = { if (!sending) close() }) {
+        HikeConfirmationSheet(onDismiss = ::close) {
             HikeTargetForm(
                 editor.lat, editor.lon, available, onCancel = ::close,
                 onMap = { (lat, lon) -> draft = editor.copy(lat = lat, lon = lon); picking = true },
                 onConfirm = { lat, lon ->
-                    if (editor.local == null) saveTarget(lat to lon)
-                    else if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
+                    if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
                         val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
                         if (pin != null) {
                             selected = chosen + pin
@@ -328,8 +292,7 @@ internal fun MapScreen(
                         }
                     }
                 },
-                onClearTarget = { saveTarget(null) }, active = active, saving = sending,
-                localName = editor.name.takeIf { editor.local != null },
+                onClearTarget = {}, localName = editor.name,
                 onNameChange = { draft = editor.copy(name = it) },
             )
         }
@@ -420,11 +383,7 @@ internal fun MapScreen(
         )
         // On small screens the readings scroll. Keep field actions outside that scroll area.
         val compactActions = panelLimit < 160.dp + 110.dp * LocalDensity.current.fontScale
-        val targetLabel = when {
-            picking -> "Отменить выбор"
-            canPrepare -> "Цель на приборе"
-            else -> null
-        }
+        val targetLabel = if (picking) "Отменить выбор" else null
         LiveMapReadings(
             status = current,
             startMs = start,
@@ -446,7 +405,7 @@ internal fun MapScreen(
             onMarks = if (!compactActions && goals.key != null && !picking) ({ showMarks = true }) else null,
             markCount = marks.size,
             targetLabel = targetLabel.takeUnless { compactActions },
-            onTarget = { if (picking) picking = false else deviceDraft() },
+            onTarget = { picking = false },
         )
         if (compactActions && (goals.key != null || targetLabel != null)) {
             val bottom = with(LocalDensity.current) { readoutHeight.toDp() }
@@ -461,7 +420,7 @@ internal fun MapScreen(
                     }
                 }
                 if (targetLabel != null) {
-                    IconButton(onClick = { if (picking) picking = false else deviceDraft() }) {
+                    IconButton(onClick = { picking = false }) {
                         Icon(if (picking) Icons.Filled.Close else Icons.Filled.Flag, targetLabel,
                             tint = if (picking) Palette.Warn else Palette.Geo)
                     }
@@ -533,7 +492,7 @@ internal fun MapScreen(
                 rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
                 locate = { focusGoal = it; showGoals = false },
-                send = if (canUpdate) ({ goal -> deviceDraft(goal) }) else null,
+                sync = targetState,
                 project = { lat, lon -> localDraft(lat, lon) },
             ),
         )

@@ -16,6 +16,22 @@ class HikeGoalsTest {
     private val prefs = RuntimeEnvironment.getApplication().getSharedPreferences("hike-goals-test", 0)
     private val key = HikeGoalKey("device", 123)
 
+    @Test fun clearSurvivesDisconnectOnlyAfterTheLastActiveGoalIsRemoved() {
+        val store = HikeGoals(prefs)
+        val session = key.copy(hike = 812)
+        store.select(session)
+        assertFalse(store.plan.value.clearPending)
+        store.add(session, 59.0, 30.0, GoalIcon.CIRCLE)
+        store.remove(session, 1)
+        val restored = HikeGoals(prefs)
+        restored.select(session)
+        assertTrue(restored.plan.value.clearPending)
+        restored.cleared(key)
+        assertTrue(restored.plan.value.clearPending)
+        restored.cleared(session)
+        assertFalse(restored.plan.value.clearPending)
+    }
+
     @Test
     fun planPersistsOrderIconAndProgressForOnlyItsHike() {
         val store = HikeGoals(prefs)

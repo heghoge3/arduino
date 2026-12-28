@@ -69,7 +69,7 @@ internal class GoalActions(
     val rename: (Int, String) -> Unit,
     val navigate: (Int) -> Unit,
     val locate: (HikeGoal) -> Unit,
-    val send: ((HikeGoal?) -> Unit)?,
+    val sync: com.vabugeode.app.data.TargetState?,
     val project: ((Double, Double) -> Unit)? = null,
 )
 
@@ -235,8 +235,6 @@ internal fun HikeGoalsSheet(
                             DropdownMenuItem(text = { Text("Показать на карте") }, onClick = { more = false; actions.locate(goal) })
                             if (actions.project != null) DropdownMenuItem(text = { Text("Точка по азимуту") },
                                 onClick = { more = false; origin = goal })
-                            if (actions.send != null) DropdownMenuItem(text = { Text("Отправить на прибор") },
-                                onClick = { more = false; actions.send.invoke(goal) })
                             DropdownMenuItem(text = { Text("Переименовать") }, onClick = { more = false; editing = id })
                         }
                         DropdownMenuItem(text = { Text("Скопировать координаты") }, onClick = {
@@ -259,10 +257,13 @@ internal fun HikeGoalsSheet(
             HikeActionButton("Выбрать метки", Icons.Filled.Route, Palette.Geo, true,
                 Modifier.fillMaxWidth()) { onBrowse(true) }
         }
-        actions?.send?.let { send ->
-            Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
-                GoalLink("Цель на приборе", Icons.Filled.Memory) { send(null) }
-            }
+        actions?.sync?.hint?.let { label ->
+            Text(label, style = MaterialTheme.typography.labelMedium,
+                color = when (actions.sync) {
+                    com.vabugeode.app.data.TargetState.SENT -> Palette.Good
+                    com.vabugeode.app.data.TargetState.FAILED, com.vabugeode.app.data.TargetState.OLD -> Palette.Warn
+                    else -> Palette.TextDim
+                })
         }
         var help by remember { mutableStateOf(false) }
         PanelDisclosure("Как работают цели", help, { help = !help })
@@ -271,8 +272,7 @@ internal fun HikeGoalsSheet(
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
             Text("Прибытие засчитывается по двум замерам GPS в радиусе 25 м во время записи.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
-            Text(if (actions?.send != null) "Для стрелки прибора выберите точку в меню ⋮ и подтвердите отправку. Автосмены на приборе нет."
-                else "Точки хранятся на телефоне. Стрелка прибора не меняется.",
+            Text("При связи телефон передаёт текущую цель. Без связи стрелка прибора указывает на последнюю полученную точку.",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         }
     }

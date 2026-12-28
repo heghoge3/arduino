@@ -130,6 +130,7 @@ class ProtocolDeviceRepository(
     // Monotonic time avoids extending freshness when phone time is corrected.
     private var statusReceivedAt: Long? = null
     private var connectionEpoch = 0L
+    internal val targetSession get() = connectionEpoch
     private val _statusFresh = MutableStateFlow(false)
     val statusFresh: StateFlow<Boolean> = _statusFresh
     private val _firmwareConfirmed = MutableStateFlow(false)
@@ -323,14 +324,15 @@ class ProtocolDeviceRepository(
         transport.key == VIRTUAL_ID || it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 62)
     } == true
 
-    suspend fun setActiveTarget(expected: HikeStateMsg, position: Pair<Double, Double>?): Boolean {
+    suspend fun setActiveTarget(expected: HikeStateMsg, position: Pair<Double, Double>?,
+        stillSelected: () -> Boolean = { true }): Boolean {
         if (expected.hike <= 0 || expected.revision <= 0 || expected.phase != HikeStateMsg.ACTIVE ||
             position != null && (position.first !in -90.0..90.0 || position.second !in -180.0..180.0)
         ) return false
         val selected = transport
         fun matches(): Boolean {
             val state = lifecycle.value
-            return selected === transport && supportsActiveTarget() && lifecycleFresh.value &&
+            return stillSelected() && selected === transport && supportsActiveTarget() && lifecycleFresh.value &&
                 link.value == LinkState.CONNECTED && hasFreshStatus() && !lifecyclePending.value &&
                 state?.phase == HikeStateMsg.ACTIVE && state.hike == expected.hike &&
                 state.revision == expected.revision

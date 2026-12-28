@@ -1127,7 +1127,7 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun chooseSeveralMarksReorderAndReturnToStartWithoutRadio() {
+    fun chooseSeveralMarksReorderAndReturnToStartOnBothDevices() {
         val vm = startedMap()
         val key = checkNotNull(vm.hikeGoals.plan.value.key)
         waitForMap { vm.repo.track.value.size >= 3 }
@@ -1173,7 +1173,8 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(3, plan.activeId)
         org.junit.Assert.assertEquals(3, plan.goals.size)
         org.junit.Assert.assertEquals(start.lat, plan.goals.first().lat, 0.0000001)
-        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        waitForMap { vm.demo.hikeTarget == start.lat to start.lon }
+        compose.onNodeWithText("Цель на приборе").assertDoesNotExist()
         compose.onNodeWithText("Точки маршрута").performScrollTo()
         compose.waitForIdle()
         compose.mainClock.advanceTimeBy(500)
@@ -1240,7 +1241,7 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun liveGoalsCanStartEmptyKeepDraftAndSendOnlyOnConfirmation() {
+    fun liveGoalsCanStartEmptyKeepDraftAndSyncOnlyOnSelection() {
         val vm = startedMap()
         fun tap(text: String) {
             compose.onNodeWithText(text).performScrollTo().assertIsDisplayed().performClick()
@@ -1290,17 +1291,11 @@ class ScreenshotTest {
         tap("Выбрать целью")
         compose.onNodeWithText("Точка 1 добавлена в маршрут").assertIsDisplayed()
         org.junit.Assert.assertEquals("Родник", vm.hikeGoals.plan.value.goals.single().name)
-        org.junit.Assert.assertNull(vm.demo.hikeTarget)
-        capture("live-goals-saved", withDialog = true)
-        compose.onNodeWithContentDescription("Действия с точкой 1").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Отправить на прибор").assertIsDisplayed().performClick()
-        compose.mainClock.advanceTimeBy(500)
-        org.junit.Assert.assertNull(vm.demo.hikeTarget)
-        compose.onNodeWithText("Сохранить на устройстве").assertIsEnabled()
-        capture("live-goals-send", withMenu = true)
-        tap("Сохранить на устройстве")
         waitForMap { vm.demo.hikeTarget == 59.95 to 30.32 && !vm.repo.settingBusy.value }
+        compose.onNodeWithText("Цель на телефоне и приборе").assertExists()
+        capture("live-goals-saved", withDialog = true)
+        compose.onNodeWithContentDescription("Закрыть точки").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(600)
         compose.onNodeWithText("Цель · точка 1").assertExists()
         compose.mainClock.advanceTimeBy(5000)
         capture("live-goals-navigation")
@@ -1308,7 +1303,7 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun liveGoalsLegsPreviewReturnsToMapWithoutChangingTarget() {
+    fun liveGoalsDistancesRecomputeAfterReorder() {
         val vm = startedMap()
         val key = checkNotNull(vm.hikeGoals.plan.value.key)
         compose.runOnIdle {
@@ -1330,12 +1325,12 @@ class ScreenshotTest {
         compose.onNodeWithTag("leg-3-2").assertExists()
         capture("goal-legs-return", withDialog = true)
         org.junit.Assert.assertEquals(1, vm.hikeGoals.plan.value.activeId)
-        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        waitForMap { vm.demo.hikeTarget == 59.91 to 30.20 }
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun liveGoalsBearingRequiresASecondStepAndNeverWritesToGadget() {
+    fun liveGoalsBearingDraftDoesNotReplaceActiveTarget() {
         val vm = startedMap()
         val key = checkNotNull(vm.hikeGoals.plan.value.key)
         compose.runOnIdle {
@@ -1366,12 +1361,12 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals(2, points.size)
         org.junit.Assert.assertEquals(750.0, com.vabugeode.app.data.distanceM(
             points[0].lat, points[0].lon, points[1].lat, points[1].lon), 0.02)
-        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        waitForMap { vm.demo.hikeTarget == 59.91 to 30.20 }
     }
 
     @Test
     @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
-    fun liveMarkCanBeUsedAsAGoalWithoutChangingTheDeviceDestination() {
+    fun liveMarkCanBecomeTheSharedDestination() {
         val vm = startedMap()
         compose.onNodeWithText("Метки · 1").performScrollTo().assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
@@ -1397,7 +1392,7 @@ class ScreenshotTest {
         org.junit.Assert.assertEquals("Вода", goal.name)
         org.junit.Assert.assertEquals(mark.lat, goal.lat)
         org.junit.Assert.assertEquals(mark.lon, goal.lon)
-        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        waitForMap { vm.demo.hikeTarget == mark.lat to mark.lon }
         compose.onNodeWithText("Точки маршрута").assertIsDisplayed()
         capture("live-mark-goal", withMenu = true)
     }
@@ -1425,7 +1420,7 @@ class ScreenshotTest {
         waitForState(HikeStateMsg.IDLE)
         compose.onNodeWithText("Карта").performClick()
         compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("Цель на приборе").assertIsDisplayed()
+        compose.onNodeWithText("Цель на приборе").assertDoesNotExist()
         compose.onNodeWithText("Главная").performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithTag("standby-eyes").assertDoesNotExist()
