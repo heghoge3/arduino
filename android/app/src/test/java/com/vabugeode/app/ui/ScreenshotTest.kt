@@ -2833,11 +2833,16 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(250)
         chart.assertIsDisplayed()
         capture("hike-review-kilometer-selection")
-        compose.onNodeWithText("Все интервалы (8)").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(250)
-        compose.onNodeWithText("Километр 1").assertIsDisplayed()
-
         compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Все интервалы (8)").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Разбор километров").assertDoesNotExist()
+        compose.onNodeWithTag("pace-intervals").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Км 1").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Открыть на карте · км 1").performClick()
+        compose.onNodeWithContentDescription("Закрыть карту").assertIsDisplayed()
+        capture("km-replay-jump", withDialog = true)
+        compose.onNodeWithContentDescription("Закрыть карту").performClick()
+
         val mapButton = compose.onNodeWithContentDescription("Развернуть карту")
         mapButton.performScrollTo().performClick()
         compose.onNodeWithContentDescription("Закрыть карту").assertIsDisplayed()

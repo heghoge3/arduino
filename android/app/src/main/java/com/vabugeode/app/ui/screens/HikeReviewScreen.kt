@@ -1,8 +1,6 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.key
 import androidx.compose.foundation.clickable
@@ -46,8 +44,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -110,7 +106,6 @@ import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.data.KilometerReview
 import com.vabugeode.app.data.kilometerReview
-import com.vabugeode.app.data.METERS_PER_KILOMETER
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.hikeReplay
 import com.vabugeode.app.data.isRoutePoint
@@ -352,13 +347,17 @@ private fun ReviewLegend(text: String, color: Color) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PaceHistory(
     review: HikeReview, routeKm: Double? = null, kilometers: KilometerReview? = null,
     onMap: ((Long) -> Unit)? = null, showStages: Boolean = false, stageRoute: HikeReplay? = null,
 ) {
-    val count = review.kilometerCount
+    val intervals = remember(review, kilometers) { review.paceIntervals(kilometers) }
+    val fastest = when {
+        kilometers != null -> kilometers.fastest?.number?.minus(1)
+        review.paceSummarySamples.isEmpty() -> review.fastestKilometer?.first
+        else -> null
+    }
     val average = review.activity.paceSeconds?.let(Fmt::pace)
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -383,62 +382,15 @@ internal fun PaceHistory(
                 Text("Для темпа учтено ${Fmt.num(review.activity.meters / 1000, 2)} км по замерам движения. Общий путь рассчитан по треку и шагам.",
                     style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
-            HikePaceHistoryChart(review)
-        }
-
-        if (count > 0) {
-            var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
-            HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .quietClick { expanded = !expanded }
-                    .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Все интервалы ($count)", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-                Icon(
-                    if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null, modifier = Modifier.size(18.dp), tint = Palette.Geo,
-                )
+            if (kilometers != null && kilometers.splits.isNotEmpty()) {
+                KilometersHeader(kilometers)
+                Spacer(Modifier.height(12.dp))
             }
-            if (expanded) {
-                val fastestIndex = review.fastestKilometer?.first
-                val requester = remember { BringIntoViewRequester() }
-                LaunchedEffect(Unit) {
-                    withFrameNanos { }
-                    requester.bringIntoView()
-                }
-                PaceHoursList(Modifier.heightIn(max = 146.dp).bringIntoViewRequester(requester)) {
-                    items(count) { index ->
-                        val interval = review.kilometer(index)
-                        val fastest = index == fastestIndex
-                        val label = if (interval.toMeters - interval.fromMeters >= METERS_PER_KILOMETER) "Километр ${index + 1}"
-                            else "${index}–${Fmt.num(interval.toMeters / METERS_PER_KILOMETER, 2)} км"
-                        HorizontalDivider(color = Palette.Outline)
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                label, Modifier.weight(1f),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (fastest) Palette.Good else Palette.TextDim,
-                            )
-                            Text(
-                                interval.seconds?.let { "${Fmt.pace(it)} мин/км" } ?: "Нет данных",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (fastest) Palette.Good else Palette.Text,
-                                textAlign = TextAlign.End,
-                            )
-                        }
-                    }
-                }
-            }
+            HikePaceHistoryChart(review, intervals, fastest)
         }
-        if (kilometers != null) KilometerPanel(review.startMs, kilometers, onMap)
+        if (intervals.isNotEmpty()) KilometerPanel(
+            review.startMs, intervals, kilometers, fastest, review.paceSummarySamples.isNotEmpty(), onMap,
+        )
         if (showStages) WalkingStagesButton(review, stageRoute, onMap)
         Spacer(Modifier.height(6.dp))
     }

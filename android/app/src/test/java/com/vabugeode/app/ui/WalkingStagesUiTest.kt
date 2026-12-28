@@ -98,7 +98,7 @@ class WalkingStagesUiTest {
         shot("stages-30")
         compose.onNodeWithContentDescription("Закрыть переходы").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Разбор километров").assertExists()
+        compose.onNodeWithTag("pace-intervals").assertExists()
     }
 
     @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")

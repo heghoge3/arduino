@@ -16,6 +16,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import com.vabugeode.app.data.KilometerPace
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -23,89 +30,81 @@ import com.vabugeode.app.data.KilometerReview
 import com.vabugeode.app.data.KilometerSplit
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.ConsoleKey
-import com.vabugeode.app.ui.components.PanelDisclosure
 import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.abs
 
-private const val PAGE_SIZE = 5
-
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun KilometerPanel(startMs: Long, report: KilometerReview, onMap: ((Long) -> Unit)?) {
-    var expanded by rememberSaveable(startMs) { mutableStateOf(false) }
+internal fun KilometerPanel(
+    startMs: Long,
+    intervals: List<KilometerPace>,
+    report: KilometerReview?,
+    fastest: Int?,
+    legacy: Boolean,
+    onMap: ((Long) -> Unit)?,
+) {
+    var expanded by rememberSaveable(startMs) { mutableStateOf(report != null) }
     var medianMode by rememberSaveable(startMs) { mutableStateOf(false) }
-    var page by rememberSaveable(startMs) { mutableIntStateOf(0) }
-    val lastPage = report.splits.lastIndex / PAGE_SIZE
-    val current = page.coerceIn(0, lastPage)
+    val median = report?.median
     val requester = remember { BringIntoViewRequester() }
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-        HorizontalDivider(color = Palette.Outline)
-        Column(Modifier.bringIntoViewRequester(requester)) {
-            PanelDisclosure("Разбор километров", expanded, { expanded = !expanded })
-            if (expanded) {
-                LaunchedEffect(Unit) {
-                    withFrameNanos { }
-                    requester.bringIntoView()
-                }
-                KilometersHeader(report)
-            }
+    var reveal by remember { mutableStateOf(false) }
+    HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
+    Column(Modifier.fillMaxWidth().bringIntoViewRequester(requester)) {
+        Row(
+            Modifier.fillMaxWidth().quietClick {
+                expanded = !expanded
+                reveal = expanded
+            }.heightIn(min = 48.dp)
+                .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text("Все интервалы (${intervals.size})", Modifier.weight(1f),
+                style = MaterialTheme.typography.labelLarge, color = Palette.Text)
+            Icon(if (expanded) Icons.Outlined.KeyboardArrowUp else Icons.Outlined.KeyboardArrowDown,
+                null, Modifier.size(18.dp), tint = Palette.Geo)
         }
         if (!expanded) return@Column
-        val median = report.median
+        // Opening the list by hand may scroll it into view. Never move the page as data loads.
+        LaunchedEffect(reveal) {
+            if (reveal) {
+                withFrameNanos { }
+                requester.bringIntoView()
+                reveal = false
+            }
+        }
         if (median != null) {
-            Spacer(Modifier.height(10.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.fillMaxWidth().padding(start = 12.dp, end = 12.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 RelationKey("К прошлому", !medianMode, Modifier.weight(1f)) { medianMode = false }
                 RelationKey("К медиане", medianMode, Modifier.weight(1f)) { medianMode = true }
             }
         }
-        Spacer(Modifier.height(8.dp))
-        val first = current * PAGE_SIZE
-        val end = minOf(first + PAGE_SIZE, report.splits.size)
-        val rows = report.splits.subList(first, end)
         BoxWithConstraints(Modifier.fillMaxWidth()) {
-            val compact = maxWidth / LocalDensity.current.fontScale < 222.dp
-            Column {
-                for (row in rows) {
-                    SplitLine(row, report, if (medianMode) median else null, compact, onMap)
-                    HorizontalDivider(color = Palette.Outline)
+            val compact = (maxWidth - 24.dp) / LocalDensity.current.fontScale < 254.dp
+            PaceHoursList(Modifier.fillMaxWidth().heightIn(max = 240.dp).testTag("pace-intervals")) {
+                items(intervals.size) { index ->
+                    val interval = intervals[index]
+                    val split = report?.interval(index)
+                    val partial = report != null && index == report.splits.size
+                    SplitLine(
+                        interval.intervalLabel(index, legacy), interval.seconds, split, index == fastest,
+                        compare = median != null && !partial, reserveDelta = partial && median != null,
+                        median = median.takeIf { medianMode },
+                        compact = compact, onMap = onMap,
+                    )
                 }
             }
         }
-        if (lastPage > 0) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween) {
-                IconButton(enabled = current > 0, onClick = { page = current - 1 }) {
-                    Icon(Icons.Outlined.ChevronLeft, "Предыдущие километры",
-                        tint = if (current > 0) Palette.Geo else Palette.TextFaint.copy(alpha = .45f))
-                }
-                Text("${first + 1}–$end из ${report.splits.size}", Modifier.weight(1f),
-                    style = MaterialTheme.typography.labelLarge, color = Palette.Geo, textAlign = TextAlign.Center)
-                IconButton(enabled = current < lastPage, onClick = { page = current + 1 }) {
-                    Icon(Icons.Outlined.ChevronRight, "Следующие километры",
-                        tint = if (current < lastPage) Palette.Geo else Palette.TextFaint.copy(alpha = .45f))
-                }
-            }
-        }
-        val tail = report.remainingMeters
-        val hint = buildList {
-            if (median != null) add("Минус — быстрее, плюс — медленнее.")
-            if (tail > 0.0) {
-                val remainder = if (tail < 1.0) "меньше 1" else tail.toInt().toString()
-                add("Вне сравнения · $remainder м")
-            }
-        }
-        if (hint.isNotEmpty()) Text(hint.joinToString("\n"), Modifier.padding(vertical = 8.dp),
-            color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun KilometersHeader(report: KilometerReview) {
+internal fun KilometersHeader(report: KilometerReview) {
     val fastest = report.fastest
     if (fastest == null) {
         Text("Нет полных километров с непрерывной записью", color = Palette.Warn,
@@ -151,45 +150,68 @@ private fun RelationKey(text: String, active: Boolean, modifier: Modifier, onCli
 
 @Composable
 private fun SplitLine(
-    row: KilometerSplit, report: KilometerReview, median: Int?, compact: Boolean, onMap: ((Long) -> Unit)?,
+    label: String, seconds: Int?, split: KilometerSplit?, best: Boolean, compare: Boolean,
+    reserveDelta: Boolean, median: Int?, compact: Boolean, onMap: ((Long) -> Unit)?,
 ) {
-    val seconds = row.seconds
-    val best = seconds != null && seconds == report.fastest?.seconds
-    val delta = if (median != null && seconds != null) seconds - median else row.previousDelta
+    val delta = if (median != null && seconds != null) seconds - median else split?.previousDelta
     val color = when {
         delta == null || delta == 0 -> Palette.TextDim
         delta < 0 -> Palette.Good
         else -> Palette.Warn
     }
-    val time = row.gpsTimeMs
-    val link = if (time != null && onMap != null) "Открыть на карте · км ${row.number}" else null
-    val target = if (time != null && onMap != null) {
-        Modifier.quietClick(link) { onMap(time) }.heightIn(min = 48.dp)
+    val time = split?.gpsTimeMs
+    val link = if (time != null && onMap != null) "Открыть на карте · ${label.replaceFirstChar { it.lowercase() }}" else null
+    val target = if (link != null && time != null && onMap != null) {
+        Modifier.quietClick(link) { onMap(time) }
     } else Modifier
-    Column(Modifier.fillMaxWidth().then(target).padding(vertical = 8.dp), verticalArrangement = Arrangement.Center) {
-        if (row.breakBefore) Text("После разрыва", color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Км ${row.number}", color = if (best) Palette.Good else Palette.TextDim,
-                    style = MaterialTheme.typography.bodyMedium)
-                if (best) Icon(Icons.Outlined.Star, "Лучший темп", Modifier.size(15.dp), tint = Palette.Good)
-            }
-            if (seconds == null) {
-                Text(if (row.interrupted) "Разрыв записи" else "Нет темпа", color = Palette.Warn,
-                    style = MaterialTheme.typography.labelMedium)
-            } else {
-                Text(Fmt.pace(seconds), color = if (best) Palette.Good else Palette.Text,
-                    style = MaterialTheme.typography.titleMedium)
-                if (!compact && report.median != null) {
-                    DeltaReading(delta, color, Modifier.weight(1f))
-                }
-                if (link != null) Icon(Icons.Outlined.Place, link, Modifier.size(17.dp), tint = Palette.Geo)
-            }
+    @Composable fun Name(modifier: Modifier) {
+        Row(modifier, verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(label, color = if (best) Palette.Good else Palette.TextDim,
+                style = if (label.length > 7) MaterialTheme.typography.labelMedium else MaterialTheme.typography.bodyMedium)
+            if (best) Icon(Icons.Outlined.Star, "Лучший темп", Modifier.size(15.dp), tint = Palette.Good)
         }
-        if (seconds != null && report.median != null && compact) {
-            DeltaReading(delta, color, Modifier.fillMaxWidth())
+    }
+    @Composable fun Pace() {
+        if (seconds == null) {
+            Text(if (split?.interrupted == true) "Разрыв записи" else "Нет темпа", color = Palette.Warn,
+                style = MaterialTheme.typography.labelMedium)
+        } else {
+            Text(buildAnnotatedString {
+                append(Fmt.pace(seconds))
+                withStyle(SpanStyle(fontSize = 11.sp, color = if (best) Palette.Good else Palette.TextDim)) {
+                    append(" мин/км")
+                }
+            }, color = if (best) Palette.Good else Palette.Text, style = MaterialTheme.typography.titleMedium)
+        }
+    }
+    @Composable fun Pin() {
+        if (link != null) Icon(Icons.Outlined.Place, link, Modifier.size(18.dp), tint = Palette.Geo)
+        else if (onMap != null) Spacer(Modifier.size(18.dp))
+    }
+    Column(Modifier.fillMaxWidth().then(target).heightIn(min = 48.dp), verticalArrangement = Arrangement.Center) {
+        HorizontalDivider(color = Palette.Outline)
+        Column(Modifier.fillMaxWidth().heightIn(min = 47.dp).padding(vertical = 6.dp),
+            verticalArrangement = Arrangement.Center) {
+            if (split?.breakBefore == true) Text("После разрыва", color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
+            if (compact) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Name(Modifier.weight(1f))
+                    Pin()
+                }
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Pace()
+                    if (compare && seconds != null) DeltaReading(delta, color, Modifier.weight(1f))
+                }
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Name(Modifier.weight(1f))
+                    Pace()
+                    if (compare && seconds != null) DeltaReading(delta, color, Modifier.weight(.72f))
+                    else if (reserveDelta && seconds != null) Spacer(Modifier.weight(.72f))
+                    Pin()
+                }
+            }
         }
     }
 }

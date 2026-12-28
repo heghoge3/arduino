@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.KilometerPace
+import com.vabugeode.app.data.KilometerReview
 import com.vabugeode.app.data.METERS_PER_KILOMETER
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
@@ -39,23 +40,41 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+// Both the chart and its single list must use the same boundaries and gap rules.
+// Legacy archives only contain hourly averages. Keep those original intervals intact.
+internal fun HikeReview.paceIntervals(report: KilometerReview?): List<KilometerPace> {
+    if (paceSummarySamples.isNotEmpty()) {
+        var meters = 0.0
+        return paceSummarySamples.filter { it.meters > 0.0 }.map { sample ->
+            val from = meters
+            meters += sample.meters
+            val pace = ((sample.endMs - sample.startMs) / sample.meters).roundToInt().takeIf { it > 0 }
+            KilometerPace(from, meters, pace)
+        }
+    }
+    return List(kilometerCount) { index ->
+        val split = report?.interval(index)
+        if (split == null) kilometer(index)
+        else KilometerPace(index * METERS_PER_KILOMETER,
+            minOf((index + 1) * METERS_PER_KILOMETER, activity.meters), split.seconds)
+    }
+}
+
+internal fun KilometerPace.intervalLabel(index: Int, legacy: Boolean): String {
+    if (!legacy && toMeters - fromMeters >= METERS_PER_KILOMETER) return "Км ${index + 1}"
+    fun boundary(meters: Double) = Fmt.num(meters / METERS_PER_KILOMETER, 3)
+        .let { if (',' in it) it.trimEnd('0').trimEnd(',') else it }
+    val start = boundary(fromMeters)
+    val end = boundary(toMeters)
+    return if (start == end) "< 1 м" else "$start–$end км"
+}
+
 @Composable
-internal fun HikePaceHistoryChart(review: HikeReview) {
+internal fun HikePaceHistoryChart(review: HikeReview, intervals: List<KilometerPace>, fastestIndex: Int?) {
     val distance = review.activity.meters
     val average = review.activity.paceSeconds
     val summaries = review.paceSummarySamples
-    val intervals = remember(review) {
-        if (summaries.isEmpty()) List(review.kilometerCount, review::kilometer) else {
-            var meters = 0.0
-            summaries.filter { it.meters > 0.0 }.map { sample ->
-                val from = meters
-                meters += sample.meters
-                val pace = ((sample.endMs - sample.startMs) / sample.meters).roundToInt().takeIf { it > 0 }
-                KilometerPace(from, meters, pace)
-            }
-        }
-    }
-    val fastest = if (summaries.isEmpty()) review.fastestKilometer?.first?.let(intervals::getOrNull) else null
+    val fastest = fastestIndex?.let(intervals::getOrNull)
     val scales = remember(intervals, average) {
         val values = intervals.mapNotNull { it.seconds } + listOfNotNull(average)
         val fastest = values.minOrNull() ?: 0
@@ -70,15 +89,10 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
         return
     }
 
-    var selected by remember(review) { mutableStateOf<Int?>(null) }
+    var selected by remember(review, intervals) { mutableStateOf<Int?>(null) }
     val annotation = selected?.let { index ->
         val interval = intervals[index]
-        val label = when {
-            summaries.isNotEmpty() -> "${kilometers(interval.fromMeters)}–${kilometers(interval.toMeters)} км"
-            interval.toMeters - interval.fromMeters < METERS_PER_KILOMETER ->
-                "${kilometers(interval.fromMeters)}–${kilometers(interval.toMeters)} км"
-            else -> "Км ${index + 1}"
-        }
+        val label = interval.intervalLabel(index, summaries.isNotEmpty())
         "$label · ${Fmt.pace(checkNotNull(interval.seconds))} мин/км"
     }
     val measurer = rememberTextMeasurer()

@@ -26,6 +26,22 @@ class KilometerReviewTest {
         assertEquals(20, result.spread)
     }
 
+    @Test fun fastPartialFinishUsesItsOwnMidpointAndNeverWins() {
+        val hike = review(sample(0, 600, 1000), sample(600, 630, 100), sample(630, 660, 100))
+        val gps = ReplayLine(listOf(0L, 600L, 630L, 660L).map { ReplayPoint(it * 1000, 55.0, 37.0) },
+            PositionSource.GPS)
+        val result = checkNotNull(hike.kilometerReview(HikeReplay(listOf(gps), emptyList())))
+        assertEquals(1, result.fastest?.number)
+        assertEquals(300, result.partial?.seconds)
+        assertEquals(630000L, result.partial?.gpsTimeMs)
+        assertNull(result.partial?.previousDelta)
+        val gap = review(sample(0, 600, 1000), sample(600, 630, 100), sample(650, 660, 100))
+        val partial = gap.kilometerReview(HikeReplay(listOf(gps), emptyList()))!!.partial!!
+        assertTrue(partial.interrupted)
+        assertNull(partial.seconds)
+        assertNull(partial.gpsTimeMs)
+    }
+
     @Test fun interruptedFastSplitCannotWinAndCannotBeTheReferenceForTheNextOne() {
         val result = checkNotNull(review(sample(0, 600, 1000), sample(600, 750, 500),
             sample(1000, 1150, 500), sample(1150, 1800, 1000), sample(1800, 2520, 1000)).kilometerReview())
@@ -50,7 +66,11 @@ class KilometerReviewTest {
 
     @Test fun noManufacturedPaceForMissingDataShortWalksOrHourlySummaries() {
         assertNull(review().kilometerReview())
-        assertNull(review(sample(0, 600, 999)).kilometerReview())
+        val short = checkNotNull(review(sample(0, 600, 999)).kilometerReview())
+        assertTrue(short.splits.isEmpty())
+        assertNull(short.fastest)
+        assertNull(short.median)
+        assertEquals(601, short.partial?.seconds)
         assertNull(review(sample(0, 3600, 4000), track = false).kilometerReview())
         val result = checkNotNull(review(sample(0, 300, 500), sample(500, 800, 500)).kilometerReview())
         assertEquals(0, result.counted)

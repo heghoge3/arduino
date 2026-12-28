@@ -21,7 +21,12 @@ internal data class KilometerReview(
     val median: Int?,
     val spread: Int?,
     val remainingMeters: Double,
-)
+    // Visible in the distance list and on the map, never used for comparison.
+    val partial: KilometerSplit?,
+) {
+    fun interval(index: Int): KilometerSplit? =
+        if (index == splits.size) partial else splits.getOrNull(index)
+}
 
 /**
  * The recorded distance stays aligned with PaceHistory even across gaps. A missing interval
@@ -31,7 +36,7 @@ internal data class KilometerReview(
 internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerReview? {
     val meters = activity.meters
     // Older hourly summaries do not tell us how fast any individual kilometre was.
-    if (paceSummarySamples.isNotEmpty() || !meters.isFinite() || meters < METERS_PER_KILOMETER) return null
+    if (paceSummarySamples.isNotEmpty() || !meters.isFinite() || meters <= 0.0) return null
     val count = (meters / METERS_PER_KILOMETER).toInt()
     val interruptions = mutableSetOf<Int>()
     val boundaries = mutableSetOf<Int>()
@@ -48,7 +53,7 @@ internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerRev
         end = sample.endMs
         distance += sample.meters
     }
-    val anchors = route?.let { recordedTimes(it, count) }
+    val anchors = route?.let { recordedTimes(it, kilometerCount) }
     val splits = buildList {
         var previous: Int? = null
         for (index in 0 until count) {
@@ -60,6 +65,12 @@ internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerRev
             previous = seconds
         }
     }
+    val partial = if (count < kilometerCount) {
+        val interrupted = count in interruptions
+        val seconds = if (interrupted) null else kilometer(count).seconds
+        KilometerSplit(count + 1, seconds, interrupted, count in boundaries, previousDelta = null,
+            gpsTimeMs = if (seconds == null) null else anchors?.get(count + 1))
+    } else null
     val times = splits.mapNotNull { it.seconds }.sorted()
     val median = if (times.size < 2) null else {
         val left = times[(times.size - 1) / 2]
@@ -68,7 +79,7 @@ internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerRev
     }
     return KilometerReview(
         splits, times.size, times.firstOrNull()?.let { best -> splits.first { it.seconds == best } }, median,
-        if (times.size < 2) null else times.last() - times.first(), meters - count * METERS_PER_KILOMETER,
+        if (times.size < 2) null else times.last() - times.first(), meters - count * METERS_PER_KILOMETER, partial,
     )
 }
 
@@ -90,7 +101,9 @@ private fun HikeReview.recordedTimes(route: HikeReplay, count: Int): Map<Int, Lo
         if (number > count || fix == null) break
         while (fix != null && fix.tsMs < sample.endMs) fix = fixes.nextOrNull()
         if (fix?.tsMs != sample.endMs) continue
-        val offset = abs(distance - (number - .5) * METERS_PER_KILOMETER)
+        val start = (number - 1) * METERS_PER_KILOMETER
+        val end = minOf(number * METERS_PER_KILOMETER, activity.meters)
+        val offset = abs(distance - (start + end) / 2)
         if (number !in result || offset < best) {
             result[number] = sample.endMs
             best = offset
