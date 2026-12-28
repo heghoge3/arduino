@@ -3,6 +3,7 @@ package com.vabugeode.app.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Route
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.outlined.Place
 import androidx.compose.material.icons.outlined.GpsFixed
@@ -32,6 +33,11 @@ internal fun GoalRoadbook(
     var checking by remember(legs) { mutableStateOf(false) }
     if (checking && !legs.isNullOrEmpty()) {
         LegCheckSheet(legs, fix) { checking = false }
+        return
+    }
+    var cards by remember(legs) { mutableStateOf(false) }
+    if (cards && !legs.isNullOrEmpty()) {
+        TrailCardSheet(legs) { cards = false }
         return
     }
     HikeConfirmationSheet(onDismiss = backToList) {
@@ -84,6 +90,8 @@ internal fun GoalRoadbook(
         }
         CompactHikeButton("Сверить с GPS", Icons.Outlined.GpsFixed, Palette.Geo, true, false,
             Modifier.fillMaxWidth().heightIn(min = 48.dp)) { checking = true }
+        CompactHikeButton("По участкам", Icons.Outlined.Route, Palette.Geo, true, false,
+            Modifier.fillMaxWidth().heightIn(min = 48.dp)) { cards = true }
         Text("Только непройденные точки. Показаны прямые отрезки без подхода к первой точке. Тропы и рельеф не учтены. Порядок целей не меняется.",
             color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
     }

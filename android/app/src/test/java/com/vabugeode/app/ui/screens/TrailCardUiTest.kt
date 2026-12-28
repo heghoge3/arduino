@@ -1,0 +1,82 @@
+package com.vabugeode.app.ui.screens
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.vabugeode.app.data.*
+import com.vabugeode.app.ui.theme.VabuTheme
+import org.junit.Assert.assertEquals
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h720dp-xhdpi")
+class TrailCardUiTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private fun capture(name: String) {
+        compose.mainClock.advanceTimeBy(500)
+        compose.waitForIdle()
+        val view = checkNotNull(org.robolectric.shadows.ShadowDialog.getLatestDialog().window).decorView
+        val bmp = android.graphics.Bitmap.createBitmap(view.width, view.height, android.graphics.Bitmap.Config.ARGB_8888)
+        compose.runOnUiThread { view.draw(android.graphics.Canvas(bmp)) }
+        java.io.File("build/screenshots").mkdirs()
+        java.io.File("build/screenshots/$name.png").outputStream().use {
+            bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
+        }
+    }
+
+
+    private val route = HikeGoalPlan(HikeGoalKey("demo", 18), listOf(
+        HikeGoal(1, 59.9100, 30.20, GoalIcon.CIRCLE, name = "Мост"),
+        HikeGoal(2, 59.9145, 30.20, GoalIcon.CIRCLE, name = "Брод"),
+        HikeGoal(3, 59.9145, 30.22, GoalIcon.CIRCLE, name = "Лагерь"),
+    ))
+
+    private fun open(reverse: Boolean = false) {
+        compose.setContent { VabuTheme { GoalRoadbook(route, null, null) {} } }
+        compose.mainClock.advanceTimeBy(500)
+        if (reverse) compose.onNodeWithText("Обратно").performScrollTo().performClick()
+        compose.onNodeWithText("По участкам").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+    }
+
+    @Test fun turnsAreForThePlanAndNotGps() {
+        open()
+        compose.onNodeWithText("Направо").assertIsDisplayed()
+        compose.onNodeWithText("Мост → Брод").assertIsDisplayed()
+        capture("trail-turn")
+        compose.onNodeWithContentDescription("Следующий участок").performClick()
+        compose.onNodeWithText("Конец плана · Лагерь").assertIsDisplayed()
+        compose.onNodeWithText("Направо").assertDoesNotExist()
+        capture("trail-end")
+        compose.onNodeWithContentDescription("Предыдущий участок").performClick()
+        compose.onNodeWithContentDescription("Вернуться к отрезкам").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("От точки 1 до точки 3").assertIsDisplayed()
+    }
+
+    @Test fun returnRouteFlipsTurns() {
+        open(true)
+        compose.onNodeWithText("Налево").assertIsDisplayed()
+        compose.onNodeWithText("Лагерь → Брод").assertIsDisplayed()
+        capture("trail-reverse")
+        assertEquals(1, route.activeId)
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi") fun largeTurn() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        open()
+        compose.onNodeWithText("Направо").performScrollTo().assertIsDisplayed()
+        capture("trail-large")
+        compose.onNodeWithText("Дальше · Лагерь").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Следующий участок").performScrollTo().performClick()
+        compose.onNodeWithText("Конец плана · Лагерь").performScrollTo().assertIsDisplayed()
+    }
+}
