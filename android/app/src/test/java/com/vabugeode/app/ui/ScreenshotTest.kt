@@ -36,6 +36,7 @@ import androidx.compose.ui.test.assertCountEquals
 import androidx.compose.ui.test.assertHasNoClickAction
 import androidx.compose.ui.test.assertHeightIsEqualTo
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertIsEnabled
@@ -2584,16 +2585,18 @@ class ScreenshotTest {
         }
         compose.mainClock.autoAdvance = false
         compose.onNodeWithText(names.first()).performClick()
-        // Let Android lay out the detail view as well as advancing the Compose clock.
-        // Check the reveal during its opening seconds, independent of host render speed.
+        // A semantics node can exist one frame before it has visible bounds.
+        // Wait for actual layout within the same three-second opening window.
+        val reveal = compose.onNodeWithTag("finish-imprint", useUnmergedTree = true)
         val openedAt = compose.mainClock.currentTime
         compose.waitUntil(10_000) {
-            ShadowLooper.idleMainLooper()
             compose.mainClock.advanceTimeBy(50)
-            compose.onAllNodesWithTag("finish-imprint", useUnmergedTree = true)
-                .fetchSemanticsNodes().isNotEmpty() || compose.mainClock.currentTime - openedAt >= 3_000
+            ShadowLooper.idleMainLooper()
+            reveal.isDisplayed() || compose.mainClock.currentTime - openedAt >= 3_000
         }
-        compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertIsDisplayed()
+        reveal.assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(1400)
+        capture("imprint-resumed")
         compose.onNodeWithText("Пропустить").performClick()
         settleHomeTransition()
         compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()

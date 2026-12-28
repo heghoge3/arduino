@@ -139,8 +139,7 @@ internal val LocalFinishScope = androidx.compose.runtime.staticCompositionLocalO
 internal val LocalFinished = androidx.compose.runtime.staticCompositionLocalOf<(String, Long) -> Unit> { { _, _ -> } }
 
 @Composable
-internal fun finishMotion() = pocketPreferences().observe(MOTION) && ValueAnimator.areAnimatorsEnabled() &&
-    LocalContext.current.getSystemService(PowerManager::class.java)?.isPowerSaveMode != true
+internal fun finishMotion() = pocketPreferences().observe(MOTION) && !powerSaving() && ValueAnimator.areAnimatorsEnabled()
 
 @Composable
 internal fun FinishEyes(modifier: Modifier) {
@@ -184,7 +183,7 @@ private fun EyeWindow(
         else -> Look.OPEN
     }
     val animate = motion && resumed == Lifecycle.State.RESUMED &&
-        ValueAnimator.areAnimatorsEnabled() && power?.isPowerSaveMode != true
+        !powerSaving() && ValueAnimator.areAnimatorsEnabled()
     var frame by remember { mutableStateOf<Look?>(null) }
     var greeting by remember { mutableIntStateOf(0) }
     var lastTouch by remember { mutableStateOf(0L) }

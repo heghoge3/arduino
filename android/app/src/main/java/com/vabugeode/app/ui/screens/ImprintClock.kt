@@ -26,7 +26,7 @@ internal class ImprintRhythm(id: String) {
 @Composable
 internal fun imprintMotionAllowed(): Boolean {
     val state by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
-    return state == Lifecycle.State.RESUMED && !powerSaving() && finishMotion()
+    return state == Lifecycle.State.RESUMED && finishMotion()
 }
 
 /** One elapsed time for the archive and its detail screen, read only while drawing.
