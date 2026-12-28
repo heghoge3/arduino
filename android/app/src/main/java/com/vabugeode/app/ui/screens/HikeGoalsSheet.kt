@@ -104,13 +104,6 @@ internal fun HikeGoalsSheet(
         return
     }
     androidx.compose.runtime.LaunchedEffect(anchor) { if (anchor == null) origin = null }
-    var roadbook by remember(plan.key) { mutableStateOf(false) }
-    val hasLegs = plan.key != null && plan.goals.count { !it.reached } > 1
-    if (roadbook && hasLegs) {
-        GoalRoadbook(plan, actions?.locate) { roadbook = false }
-        return
-    }
-    androidx.compose.runtime.LaunchedEffect(hasLegs) { if (!hasLegs) roadbook = false }
     HikeConfirmationSheet(onDismiss = onClose) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Точки маршрута", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
@@ -158,20 +151,9 @@ internal fun HikeGoalsSheet(
             if (fix == null) Text("Для расстояния и азимута ждём GPS.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
-        val home = actions?.toStart
-        if (hasLegs || home != null) {
-            val stacked = LocalConfiguration.current.screenWidthDp < 350 || LocalDensity.current.fontScale > 1.15f
-            @Composable fun Commands(button: Modifier) {
-                if (hasLegs) CompactHikeButton("Между точками", Icons.Filled.Route, Palette.Geo, true, true,
-                    button.heightIn(min = 48.dp)) { roadbook = true }
-                if (home != null) CompactHikeButton("К старту", Icons.Filled.GpsFixed, Palette.Geo, true, true,
-                    button.heightIn(min = 48.dp), home)
-            }
-            if (stacked) Commands(Modifier.fillMaxWidth()) else {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Commands(Modifier.weight(1f))
-                }
-            }
+        actions?.toStart?.let { home ->
+            CompactHikeButton("К старту", Icons.Filled.GpsFixed, Palette.Geo, true, true,
+                Modifier.fillMaxWidth().heightIn(min = 48.dp), home)
         }
         var pendingRemoval by remember(plan.key) { mutableStateOf<Int?>(null) }
         var editing by remember(plan.key) { mutableStateOf<Int?>(null) }
@@ -205,6 +187,7 @@ internal fun HikeGoalsSheet(
         val activeId = plan.activeId
         val sideArrows = LocalConfiguration.current.screenWidthDp >= 180 + 156 * LocalDensity.current.fontScale
         plan.goals.forEachIndexed { index, goal -> key(goal.id) {
+            if (index > 0) LegDistance(plan.goals[index - 1], goal)
             val active = goal.id == activeId
             var chooseIcon by remember { mutableStateOf(false) }
             var more by remember { mutableStateOf(false) }
@@ -237,7 +220,7 @@ internal fun HikeGoalsSheet(
                         else -> "Точка $id"
                     }, style = MaterialTheme.typography.labelLarge, color = if (active) Palette.Geo else Palette.TextDim)
                     Text(Fmt.coord(goal.lat, goal.lon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    fix?.directionTo(goal)?.let {
+                    if (active) fix?.directionTo(goal)?.let {
                         Text(it.description(), style = MaterialTheme.typography.labelMedium, color = if (active) Palette.Geo else Palette.Text)
                     }
                 }

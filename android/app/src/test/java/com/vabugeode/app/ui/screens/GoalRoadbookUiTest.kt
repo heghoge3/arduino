@@ -48,53 +48,26 @@ class GoalRoadbookUiTest {
         compose.mainClock.advanceTimeBy(500)
     }
 
-    @Test fun previewAndReverseLeaveTheHikeUntouched() {
+    @Test fun onlyDistancesRemainBetweenNeighboursEvenWithoutLiveGps() {
         show()
-        compose.onNodeWithText("Между точками").performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("От точки 1 до точки 3").assertIsDisplayed()
-        compose.onNodeWithText("Обратно").performClick()
-        compose.onNodeWithText("От точки 3 до точки 1").assertIsDisplayed()
-        compose.onNodeWithText("3 → 2 · Родник").performScrollTo().performClick()
-        assertEquals(2, located?.id)
-        assertEquals(1, route.activeId)
-        compose.onNodeWithContentDescription("К списку точек").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Точка 1 · активная").assertIsDisplayed()
+        compose.onNodeWithText("Между точками").assertDoesNotExist()
+        compose.onNodeWithTag("leg-1-2").assertIsDisplayed()
+        compose.onNodeWithTag("leg-2-3").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("leg-1-3").assertDoesNotExist()
+        capture("goal-legs")
     }
 
-    @Test fun twoPointsNeedNoExtraMenuToPreviewEitherEnd() {
-        show(route.copy(goals = route.goals.take(2)))
-        compose.onNodeWithText("Между точками").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("1 → 2 · Родник").assertIsDisplayed().performClick()
-        assertEquals(2, located?.id)
-        compose.onNodeWithText("Обратно").performClick()
-        compose.onNodeWithText("2 → 1 · Мост").assertIsDisplayed().performClick()
-        assertEquals(1, located?.id)
-        compose.onNodeWithText("По плану").performClick()
-        compose.onNodeWithText("1 → 2 · Родник").assertIsDisplayed()
-        assertEquals(1, route.activeId)
-    }
-
-    @Test fun onePointDoesNotOfferSegments() {
+    @Test fun aSinglePointHasNoDistanceRow() {
         show(route.copy(goals = route.goals.take(1)))
+        compose.onNodeWithTag("leg-1-2").assertDoesNotExist()
         compose.onNodeWithText("Между точками").assertDoesNotExist()
     }
 
-    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
-    fun narrowWithLargeFont() {
-        RuntimeEnvironment.setFontScale(1.8f)
-        show()
-        compose.onNodeWithText("Между точками").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("От точки 1 до точки 3").assertExists()
-        compose.onNodeWithContentDescription("К списку точек").performScrollTo().assertIsDisplayed()
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun aShortLegFitsTheNarrowScreen() {
+        show(route.copy(goals = listOf(route.goals[0], route.goals[1].copy(lat = 59.911, lon = 30.20))))
+        compose.onNodeWithText("111 м").performScrollTo().assertIsDisplayed()
         capture("goal-legs-large")
-        compose.onNodeWithText("По прямой между", substring = true).performScrollTo().assertIsDisplayed()
-        capture("goal-legs-large-bottom")
-        compose.onNodeWithText("Обратно").performScrollTo().performClick()
-        compose.onNodeWithText("2 → 1 · Мост").performScrollTo().assertIsDisplayed().performClick()
-        assertEquals(1, located?.id)
     }
 }
