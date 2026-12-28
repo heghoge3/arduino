@@ -234,22 +234,38 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, content: HikeReviewConte
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val gap = 18.dp
                 val measurer = rememberTextMeasurer()
-                val style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 58.sp, letterSpacing = 0.sp)
-                val available = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
+                val columnWidth = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
+                val labelStyle = MaterialTheme.typography.labelSmall
+                val stacked = listOf("РАССТОЯНИЕ", "ДЛИТЕЛЬНОСТЬ").any {
+                    measurer.measure(it, labelStyle, maxLines = 1, softWrap = false).size.width > columnWidth
+                }
+                val style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = Fonts.Pixel, fontSize = if (stacked) 36.sp else 58.sp, letterSpacing = 0.sp,
+                )
+                val available = if (stacked) with(LocalDensity.current) { maxWidth.toPx() } else columnWidth
                 val widest = maxOf(
                     measurer.measure(distance, style, maxLines = 1, softWrap = false).size.width,
                     measurer.measure(duration, style, maxLines = 1, softWrap = false).size.width,
                 )
                 val fitted = style.copy(fontSize = style.fontSize * ((available - 1f) / widest).coerceIn(0.01f, 1f))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    SectionLabel("Расстояние", Modifier.weight(1f))
-                    SectionLabel("Длительность", Modifier.weight(1f))
+                if (stacked) {
+                    Column(Modifier.fillMaxWidth()) {
+                        SectionLabel("Расстояние")
+                        Text(distance, color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                        SectionLabel("Длительность", Modifier.padding(top = 4.dp))
+                        Text(duration, color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        SectionLabel("Расстояние", Modifier.weight(1f))
+                        SectionLabel("Длительность", Modifier.weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                        Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                    }
+                    Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
-                    Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
-                }
-                Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
             }
             if (activity != null && activity.knownMs > 0) {
                 HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))

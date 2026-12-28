@@ -2355,6 +2355,38 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun largeReviewLabelsStayAboveTheirValues() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        val start = 1_798_410_000_000L
+        val row = com.vabugeode.app.data.HikeSummary("test", start / 1000, null,
+            start, start + 525 * 60_000L, 0.0, 0.0, 0.0, 0, 0, 0)
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        com.vabugeode.app.ui.screens.HikeDetailsReview(
+                            row, emptyList<com.vabugeode.app.model.TrackPoint>() to emptyList(),
+                            .75, true, {}, {}, {}, {},
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("hike-measurements").fetchSemanticsNodes().isNotEmpty()
+        }
+        val panel = hasAnyAncestor(hasTestTag("review-glass"))
+        val lines = listOf("РАССТОЯНИЕ", "0 км", "ДЛИТЕЛЬНОСТЬ", "8 ч 45 мин").map {
+            compose.onNode(panel and androidx.compose.ui.test.hasText(it))
+                .assertIsDisplayed().getUnclippedBoundsInRoot()
+        }
+        lines.zipWithNext().forEach { (above, below) ->
+            org.junit.Assert.assertTrue("Overlapping summary rows: $lines", above.bottom <= below.top)
+        }
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun finishedHikeOnHome() = finishedHikeScreenshot("home-finished-hike")
 
