@@ -104,6 +104,7 @@ internal fun layoutSuggestion(source: Source, query: String): String? {
     }.searchKey()
     val words = converted.split(' ')
     if (words.none { it.length >= 3 && it !in filler }) return null
+    if (words.any { mapWord(it) != null } && words.all { it in filler || mapWord(it) != null }) return converted
     return converted.takeIf {
         matchingSettings(source, it).any { page ->
             val tokens = page.index().split(' ')
@@ -170,18 +171,20 @@ internal fun rememberPhoneFiles(): PhoneFiles {
 
 internal enum class MapTool(val title: String, val symbol: ImageVector, val hint: String) {
     MARKS("Метки", Icons.Filled.Place, "Найти или поставить метку"),
-    GOALS("Цели маршрута", Icons.Filled.Flag, "Задать точку или проверить маршрут"),
+    GOALS("Цели маршрута", Icons.Filled.Flag, "Добавить точку или сверить путь"),
 }
 
-internal fun requestedMapTool(query: String): MapTool? {
-    val tokens = query.searchKey().split(' ')
-    val marks = tokens.any { it in setOf("метка", "метку", "метки", "меток", "меткам", "меткой") }
-    val goals = tokens.any { it in setOf("цель", "цели", "целью", "целей", "точку", "точка", "точки") }
-    return when {
-        marks -> MapTool.MARKS
-        goals -> MapTool.GOALS
-        else -> null
-    }
+private fun mapWord(token: String): MapTool? = when (token) {
+    "метка", "метку", "метки", "меток", "меткам", "меткой", "метке", "метками" -> MapTool.MARKS
+    "цель", "цели", "целью", "целей", "целям", "точку", "точка", "точки", "точек", "точке",
+    "маршрут", "маршрута", "маршруту", "маршруте" -> MapTool.GOALS
+    else -> null
+}
+
+internal fun requestedMapTools(query: String): List<MapTool> {
+    val words = query.searchKey().split(' ')
+    if ("доступа" in words) return emptyList()
+    return words.mapNotNull(::mapWord).distinct()
 }
 
 @Composable
@@ -204,7 +207,7 @@ internal fun SettingsDirectory(
     val device by vm.link.selectedId.collectAsStateWithLifecycle()
     val connection = linkDisplay(link, fresh, transfer != null || archive.active)
     val pages = remember(source, query) { matchingSettings(source, query) }
-    val tool = remember(query) { requestedMapTool(query) }
+    val tools = remember(query) { requestedMapTools(query) }
     OutlinedTextField(
         value = query, onValueChange = { onQuery(it.take(80)) },
         modifier = Modifier.fillMaxWidth(), singleLine = true,
@@ -222,7 +225,7 @@ internal fun SettingsDirectory(
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {
             focus.clearFocus()
-            if (query.isNotBlank() && tool == null) pages.singleOrNull()?.let(open)
+            if (query.isNotBlank() && tools.isEmpty()) pages.singleOrNull()?.let(open)
         }),
     )
     if (query.isBlank()) {
@@ -264,28 +267,34 @@ internal fun SettingsDirectory(
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
     }
-    if (tool != null) {
+    if (tools.isNotEmpty()) {
         val plan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
         val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
         val enabled = onMapTool != null && start != null && plan.key?.device == vm.repo.currentTransport.key &&
             plan.key?.hike == start?.div(1000)
         SectionLabel("На карте")
-        val action = if (!enabled) Modifier else Modifier.quietClick {
-            focus.clearFocus()
-            onMapTool?.invoke(tool)
-        }
-        Row(Modifier.fillMaxWidth().readingPanelSurface().then(action).heightIn(min = 60.dp).padding(12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(tool.symbol, null, Modifier.size(20.dp), tint = Palette.Geo)
-            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(tool.title, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
-                Text(if (enabled) tool.hint else "Доступно на карте во время похода.",
-                    color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+        Column(Modifier.fillMaxWidth().readingPanelSurface()) {
+            tools.forEachIndexed { index, tool ->
+                if (index > 0) HorizontalDivider(Modifier.padding(start = 44.dp), color = Palette.Outline)
+                val action = if (!enabled) Modifier else Modifier.quietClick {
+                    focus.clearFocus()
+                    onMapTool?.invoke(tool)
+                }
+                Row(Modifier.fillMaxWidth().then(action).heightIn(min = 60.dp).padding(12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(tool.symbol, null, Modifier.size(20.dp), tint = Palette.Geo)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(tool.title, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+                        if (enabled) Text(tool.hint, color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (enabled) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
+                }
             }
-            if (enabled) Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, Modifier.size(18.dp), tint = Palette.TextDim)
+            if (!enabled) Text("Доступно на карте во время похода.", Modifier.padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
         }
     }
-    if (pages.isEmpty() && tool == null) {
+    if (pages.isEmpty() && tools.isEmpty()) {
         Text("Нет подходящих настроек", color = Palette.Text)
         val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
         val otherMode = matchingSettings(other, query).isNotEmpty()

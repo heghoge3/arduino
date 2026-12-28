@@ -6,6 +6,15 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SettingsDirectoryTest {
+    @Test fun mapToolsStayInQueryOrderAndNeverGuessArbitraryWords() {
+        assertEquals(listOf(MapTool.GOALS, MapTool.MARKS), requestedMapTools("ЦЕЛИ, метки и точки маршрута"))
+        assertEquals(listOf(MapTool.MARKS, MapTool.GOALS), requestedMapTools("К метке по маршруту"))
+        assertTrue(requestedMapTools("точка доступа").isEmpty())
+        assertTrue(requestedMapTools("заметки").isEmpty())
+        assertEquals("метки и цели", settingsCorrection(Source.EMULATOR, "vtnrb b wtkb"))
+        assertNull(layoutSuggestion(Source.GADGET, "vtnrb jksr"))
+    }
+
     @Test fun queriesFindTasksAndRespectTheSource() {
         fun find(text: String) = matchingSettings(Source.GADGET, text)
         assertEquals(listOf(SettingsPage.MAPS), find("  ОФЛАЙН    карты "))
