@@ -74,14 +74,14 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
 
     fun savedMarks(key: HikeGoalKey) = prefs.readRouteMarks(key)
 
-    fun saveMark(key: HikeGoalKey, lat: Double, lon: Double, name: String): Mark? {
+    fun saveMark(key: HikeGoalKey, lat: Double, lon: Double, name: String, timeMs: Long = 0): Mark? {
         val old = current.value
         if (old.key != key) return null
         // Do not reuse the ID of a deleted mark that still has a route entry.
         val used = old.savedMarks.mapTo(mutableSetOf()) { it.id }
         old.goals.mapNotNullTo(used) { it.markId }
         val id = (-1 downTo START_MARK + 1).firstOrNull { it !in used } ?: return null
-        val mark = Mark(id, 0, MarkType.TEXT, goalName(name).ifEmpty { "Метка " + -id }, lat, lon)
+        val mark = Mark(id, timeMs, MarkType.TEXT, goalName(name).ifEmpty { "Метка " + -id }, lat, lon)
         if (!mark.canNavigate) return null
         val pins = old.savedMarks + mark
         prefs.writeRouteMarks(key, pins)

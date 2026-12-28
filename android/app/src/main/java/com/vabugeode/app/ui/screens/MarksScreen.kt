@@ -53,6 +53,9 @@ import com.vabugeode.app.data.START_MARK
 import com.vabugeode.app.data.isPlanned
 import com.vabugeode.app.model.MarkType
 import com.vabugeode.app.model.PositionSource
+import com.vabugeode.app.model.PowerMode
+import com.vabugeode.app.data.phoneMarkFix
+import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.ui.AppViewModel
@@ -74,10 +77,12 @@ private data class MarkContext(
     val destination: MarkDestination,
     val blocker: String?,
     val gps: String?,
+    val stopped: Boolean,
 )
 
 private fun ProtocolDeviceRepository.markContext() = MarkContext(
     currentTransport.key, markDestination, markBlocker(), status.value?.markGps(statusFresh.value),
+    statusFresh.value && status.value?.gpsSleeping() == true,
 )
 
 private fun hasCoordinates(lat: Double?, lon: Double?): Boolean =
@@ -86,6 +91,9 @@ private fun hasCoordinates(lat: Double?, lon: Double?): Boolean =
 
 private fun coordinates(lat: Double?, lon: Double?): String? =
     if (lat != null && lon != null && hasCoordinates(lat, lon)) Fmt.coord(lat, lon) else null
+
+internal fun DeviceStatus.gpsSleeping() = recording && mode != PowerMode.MOVING &&
+    gps.fix == GpsFix.OFF && !gps.spoof && !gps.recovering && alerts and Proto.AL_SPOOF == 0
 
 internal fun DeviceStatus.markGps(fresh: Boolean): String? {
     if (!fresh || alerts and Proto.AL_SPOOF != 0 || positionSource != PositionSource.GPS || gps.spoof || gps.recovering ||
@@ -122,6 +130,14 @@ fun MarksPanel(
         MarksContent(
             marks, start, context.gps, blocker, delivery, onAdded, onClose, modifier, onUseAsGoal,
             onCreate = onCreate,
+            saveAtStop = if (!context.stopped || start == null) null else { lat, lon, label ->
+                val latest = repo.markContext()
+                val sample = repo.status.value
+                if (latest.destination != destination || latest.device != context.device ||
+                    latest.blocker != null || !latest.stopped || sample == null) false
+                else vm.hikeGoals.saveMark(HikeGoalKey(context.device, start / 1000), lat, lon,
+                    label, sample.timeUtcMs) != null
+            },
             takePosition = {
                 val latest = repo.markContext()
                 if (latest.destination == destination && latest.device == context.device &&
@@ -174,6 +190,7 @@ internal fun MarksContent(
     onUseAsGoal: ((Mark) -> Unit)? = null,
     takePosition: (() -> GoalFix?)? = null,
     onCreate: ((String) -> Unit)? = null,
+    saveAtStop: ((Double, Double, String) -> Boolean)? = null,
     stillCurrent: (String) -> Boolean,
     onSubmit: (MarkType, String) -> Boolean,
 ) {
@@ -271,7 +288,18 @@ internal fun MarksContent(
                     val remaining = remainingBytes(label)
                     val valid = (preset != null || label.isNotEmpty()) && remaining != null && remaining >= 0
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        PositionReadout(gps, stillCurrent)
+                        PositionReadout(gps, stillCurrent, saveAtStop != null)
+                        if (saveAtStop != null && !delivery.blocked && gps == null) {
+                            val context = LocalContext.current
+                            PhoneMarkAction(label.ifEmpty { preset?.title ?: "Стоянка" }, { lat, lon, name ->
+                                saveAtStop(lat, lon, name).also { saved ->
+                                    if (saved) {
+                                        onClose()
+                                        onAdded("Метка сохранена на телефоне")
+                                    }
+                                }
+                            }) { phoneMarkFix(context) }
+                        }
                         Presets(preset, enabled = !delivery.blocked) { preset = it }
                         MarkInput(note, remaining, enabled = !delivery.blocked) { note = it }
                         val canSubmit = valid && !delivery.blocked
@@ -409,7 +437,7 @@ private fun MarkNotice(message: String, color: Color) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PositionReadout(gps: String?, stillCurrent: (String) -> Boolean) {
+private fun PositionReadout(gps: String?, stillCurrent: (String) -> Boolean, stopped: Boolean) {
     val context = LocalContext.current
     Row(Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 8.dp, vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically) {
@@ -422,10 +450,10 @@ private fun PositionReadout(gps: String?, stillCurrent: (String) -> Boolean) {
             Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 SignalLamp(color, lit = true)
-                Text(if (gps == null) "Нет надёжного GPS" else "GPS",
+                Text(if (stopped) "Стоянка" else if (gps == null) "Нет надёжного GPS" else "GPS",
                     color = color, style = MaterialTheme.typography.labelLarge)
             }
-            Text(gps ?: "Метка может остаться без координат.",
+            Text(gps ?: if (stopped) "GPS прибора выключен" else "Метка может остаться без координат.",
                 Modifier.align(Alignment.CenterVertically), textAlign = TextAlign.Center,
                 style = if (gps != null) MaterialTheme.typography.titleMedium else MaterialTheme.typography.bodyMedium,
                 color = if (gps != null) Palette.Text else Palette.TextDim)
@@ -558,7 +586,7 @@ fun MarkLine(m: Mark, start: Long?, compact: Boolean = false, onUseAsGoal: ((Mar
         if (!textOnly && m.text.isNotBlank()) {
             Text(m.text, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
         }
-        if (!m.isPlanned) FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (m.tsUtcMs > 0) FlowRow(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             MarkTime(Icons.Outlined.Schedule, Fmt.timeSec(m.tsUtcMs))
             if (start != null && m.tsUtcMs >= start) MarkTime(Icons.Outlined.Timer, "+" + Fmt.clock(m.tsUtcMs - start))
         }

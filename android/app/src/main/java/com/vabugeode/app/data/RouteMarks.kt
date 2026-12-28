@@ -44,7 +44,7 @@ internal fun SharedPreferences.readRouteMarks(key: HikeGoalKey): List<Mark> {
             val row = array.optJSONObject(i) ?: continue
             val id = row.optLong("id")
             if (id !in (Int.MIN_VALUE.toLong() + 1)..-1L) continue
-            val mark = Mark(id.toInt(), 0, MarkType.TEXT, goalName(row.optString("name")),
+            val mark = Mark(id.toInt(), row.optLong("time", 0), MarkType.TEXT, goalName(row.optString("name")),
                 row.optDouble("lat"), row.optDouble("lon"))
             if (mark.canNavigate && seen.add(mark.id)) add(mark)
         }
@@ -59,6 +59,7 @@ internal fun SharedPreferences.writeRouteMarks(key: HikeGoalKey, pins: List<Mark
     val array = JSONArray()
     for (pin in pins) array.put(JSONObject().apply {
         put("id", pin.id)
+        if (pin.tsUtcMs > 0) put("time", pin.tsUtcMs)
         put("name", pin.text)
         put("lat", pin.lat)
         put("lon", pin.lon)

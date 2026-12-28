@@ -51,6 +51,7 @@ class MarksScreenTest {
         gps: String? = "58.32677, 42.29192",
         blocker: String? = null,
         items: List<Mark> = marks,
+        camp: Boolean = false,
         fontScale: Float = 1f,
         stillCurrent: (String) -> Boolean = { it == gps },
         available: () -> Boolean = { true },
@@ -61,6 +62,7 @@ class MarksScreenTest {
                 VabuTheme {
                     MarksContent(
                         items, start, gps.takeIf { available() }, blocker, receipt.value,
+                        saveAtStop = if (camp) ({ _, _, _ -> true }) else null,
                         onAdded = { notice = it }, onClose = { closed = true },
                         modifier = Modifier.fillMaxSize(), onUseAsGoal = { goal = it }, stillCurrent = stillCurrent, takePosition = position,
                     ) { type, label ->
@@ -148,6 +150,17 @@ class MarksScreenTest {
         assertEquals("Лагерь · " + exact, sent.single().second)
         assertFalse(closed)
         assertNull(notice)
+    }
+
+    @Test fun campDistinguishesSleepingReceiverAndStillOffersTimeOnly() {
+        show(gps = null, camp = true)
+        compose.onNodeWithText("GPS прибора выключен").assertIsDisplayed()
+        compose.onNodeWithText("Нет надёжного GPS").assertDoesNotExist()
+        compose.onNodeWithText("Взять GPS телефона").assertIsDisplayed()
+        compose.onNodeWithText("Лагерь").performClick()
+        shot("camp")
+        compose.onNodeWithText("Поставить без GPS").performClick()
+        assertEquals(MarkType.TEXT to "Лагерь", sent.single())
     }
 
     @Test fun absentGpsIsVisibleAndDoesNotInventCoordinatesOrOfferAnInvalidGoal() {

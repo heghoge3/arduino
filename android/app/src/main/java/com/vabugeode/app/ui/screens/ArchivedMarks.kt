@@ -136,7 +136,7 @@ internal fun ArchivedMarks(
             items(visible) { mark ->
                 ArchivedMarkRow(mark, mark.replayStatus(start, end)) {
                     expanded = false
-                    onOpen(if (mark.isPlanned) end else mark.tsUtcMs)
+                    onOpen(if (mark.isPlanned && mark.tsUtcMs !in start..end) end else mark.tsUtcMs)
                 }
             }
         }
