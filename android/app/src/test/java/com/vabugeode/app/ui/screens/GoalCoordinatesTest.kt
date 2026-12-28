@@ -35,6 +35,23 @@ class GoalCoordinatesTest {
         ).forEach { assertNull(it, coordinatePair(it)) }
     }
 
+    @Test fun readsDecimalMinutesIncludingCarriedBoundaries() {
+        for (text in listOf("S 59° 55.800' W 120° 07.407'", "59°55,800′S; 120°7,407′W", "s59°55.8′\nw120°7.407′")) {
+            val (lat, lon) = requireNotNull(coordinatePair(text))
+            assertEquals(-59.93, lat, 1e-9)
+            assertEquals(-120.12345, lon, 1e-9)
+        }
+        assertEquals(0.0 to 180.0, coordinatePair("N0°00.000′ E180°00.000′"))
+        assertEquals(-90.0 to -180.0, coordinatePair("S90°0′ W180°0′"))
+    }
+
+    @Test fun neverGuessMissingUnitsOrMixedMinutePairs() {
+        for (text in listOf("N90°0.001′ W0°00′", "N0°0′ W180°00.001′", "N00°60.0′ E21°10′",
+            "N0°0′ W0°0′1″", "0°0′ 0°0′", "N1°1.2 E1°2.3", "N1°0′ E-12°0′", "N0°0′ E1°0′ + 100")) {
+            assertNull(text, coordinatePair(text))
+        }
+    }
+
     @Test fun noNetworkAndNoImplicitTextOrAltitudeFromGeoLinks() {
         assertEquals(59.93 to 30.31, coordinatePair("geo:59.93,30.31?z=16"))
         assertEquals(-50.0 to -180.0, coordinatePair("GEO:-50,-180"))

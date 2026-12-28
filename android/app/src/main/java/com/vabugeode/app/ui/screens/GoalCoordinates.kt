@@ -15,7 +15,7 @@ internal fun coordinate(input: String, limit: Int): Double? {
 internal fun coordinatePair(input: String): Pair<Double, Double>? {
     if (input.length > 128) return null
     val text = input.trim()
-    if ('°' in text) return degreePair(text)
+    if ('°' in text) return degreePair(text) ?: minutePair(text)
     if (text.startsWith("geo:", ignoreCase = true)) {
         val match = geoUri.matchEntire(text) ?: return null
         val lat = coordinate(match.groupValues[1], 90) ?: return null
@@ -63,4 +63,26 @@ private fun degreePair(text: String): Pair<Double, Double>? {
         return if (side == "S" || side == "W") -value else value
     }
     return (angle(1, 90) ?: return null) to (angle(5, 180) ?: return null)
+}
+
+// Degrees and decimal minutes from the GPS screen. Requiring both hemispheres
+// and both unit marks prevents treating half of a DMS input as a complete pair.
+private const val minutePart = """(\d{1,3})\s*°\s*(\d{1,2}(?:[.,]\d{1,6})?)\s*['′]"""
+private val minuteFirst = Regex("""([NS])\s*$minutePart$betweenAngles([EW])\s*$minutePart""")
+private val minuteLast = Regex("""$minutePart\s*([NS])$betweenAngles$minutePart\s*([EW])""")
+
+private fun minutePair(text: String): Pair<Double, Double>? {
+    val upper = text.uppercase(Locale.ROOT)
+    val prefix = minuteFirst.matchEntire(upper)
+    val parts = (prefix ?: minuteLast.matchEntire(upper) ?: return null).groupValues
+    fun angle(start: Int, limit: Int): Double? {
+        val i = if (prefix == null) start else start + 1
+        val side = parts[if (prefix == null) start + 2 else start]
+        val degrees = parts[i].toInt()
+        val minutes = parts[i + 1].replace(',', '.').toDouble()
+        if (minutes >= 60 || degrees > limit || degrees == limit && minutes != 0.0) return null
+        val value = degrees + minutes / 60
+        return if (side == "S" || side == "W") -value else value
+    }
+    return (angle(1, 90) ?: return null) to (angle(4, 180) ?: return null)
 }
