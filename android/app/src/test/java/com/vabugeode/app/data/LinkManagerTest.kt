@@ -92,6 +92,29 @@ class LinkManagerTest {
     }
 
     @Test
+    fun existingBondConnectsOnceWithoutBeaconAndStillNeedsFreshStatus() = runTest {
+        val prefs = MemPrefs(Source.GADGET)
+        val rig = Rig(this, prefs)
+        val known = com.vabugeode.app.transport.PairedPolimer("AA:BB:CC:DD:EE:01", "vabuGEOde")
+        rig.link.setForeground(true)
+        rig.link.choosePaired(known)
+        rig.link.choosePaired(known.copy(address = "AA:BB:CC:DD:EE:02"))
+        runCurrent()
+        assertEquals(known.address, prefs.gadgetId)
+        assertEquals(1, rig.transports.size)
+        val target = rig.transports.getValue(known.address)
+        assertEquals(1, target.connects)
+        assertEquals(null, rig.link.lastBeacon.value)
+        assertTrue(rig.link.firstConnectionPending.value)
+        target.state.value = LinkState.CONNECTED
+        runCurrent()
+        assertTrue(rig.link.firstConnectionPending.value)
+        target.emit(rig.dev.statusMsg(1))
+        advanceTimeBy(100)
+        assertFalse(rig.link.firstConnectionPending.value)
+    }
+
+    @Test
     fun manualConnectionRestoresForegroundAndCancelsQuietTimeout() = runTest {
         val rig = Rig(this, MemPrefs(Source.GADGET, "A", "tracker"))
         rig.link.setForeground(false)

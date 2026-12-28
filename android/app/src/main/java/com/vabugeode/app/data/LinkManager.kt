@@ -7,6 +7,7 @@ import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.transport.GadgetScanner
 import com.vabugeode.app.transport.GattRetry
 import com.vabugeode.app.transport.NoTransport
+import com.vabugeode.app.transport.PairedPolimer
 import com.vabugeode.app.transport.Transport
 import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.CoroutineScope
@@ -212,13 +213,24 @@ class LinkManager(
     fun choose(g: FoundGadget) {
         if(repo.ota.busy)return
         AppLog.i("LINK", "выбрано устройство, сигнал ${g.rssi} дБм")
+        selectGadget(g.id, g.name, g)
+    }
+
+    /** Explicit first choice after reinstall. Never replace an active selection or invent a beacon. */
+    internal fun choosePaired(device: PairedPolimer) {
+        if (repo.ota.busy || source.value != Source.GADGET || selectedId.value != null || localArchive) return
+        AppLog.i("LINK", "выбран сопряжённый прибор из списка Android")
+        selectGadget(device.address, device.name, null)
+    }
+
+    private fun selectGadget(id: String, name: String, beacon: FoundGadget?) {
         if (prefs.gadgetId == null) setFirstConnectionPending(true)
-        prefs.gadgetId = g.id
-        prefs.gadgetName = g.name
-        selectedId.value = g.id
-        selectedName.value = g.name
-        lastBeacon.value = g
-        repo.use(bleTransport(g.id, g.name))
+        prefs.gadgetId = id
+        prefs.gadgetName = name
+        selectedId.value = id
+        selectedName.value = name
+        lastBeacon.value = beacon
+        repo.use(bleTransport(id, name))
         selectionChanged(_scanner.value)
         repo.connect()
     }

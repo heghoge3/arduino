@@ -15,10 +15,14 @@ import com.vabugeode.app.data.Source
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.transport.FoundGadget
+import com.vabugeode.app.transport.PairedPolimer
+import com.vabugeode.app.transport.pairedPolimers
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.AppPermissions
 import com.vabugeode.app.ui.components.bluetoothOn
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 private fun FoundGadget.recent() = System.currentTimeMillis() - seenAtMs in 0..5000
 private fun FoundGadget.readyForPairing() = recent() && beacon.flags and Proto.B_WINDOW != 0
@@ -42,7 +46,25 @@ internal fun FirstConnectionScreen(
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val canScan = permissions.bluetooth && (Build.VERSION.SDK_INT >= 31 || permissions.location)
     val bluetooth = canScan && bluetoothOn(context)
-    val searching = selected == null && bluetooth && error == null
+    var paired by remember(bluetooth, selected) { mutableStateOf(emptyList<PairedPolimer>()) }
+    var discoverOther by rememberSaveable { mutableStateOf(false) }
+    var requested by remember { mutableStateOf<PairedPolimer?>(null) }
+    LaunchedEffect(lifecycle, bluetooth, selected, requested) {
+        if (lifecycle != Lifecycle.State.RESUMED || !bluetooth || selected != null) {
+            requested = null
+            return@LaunchedEffect
+        }
+        val choice = requested
+        val current = withContext(Dispatchers.IO) { pairedPolimers(context) }
+        paired = current
+        if (choice != null) {
+            // The bond may have been removed while the screen was open.
+            if (choice in current) vm.link.choosePaired(choice)
+            requested = null
+        }
+    }
+    val offerPaired = selected == null && bluetooth && !discoverOther && paired.isNotEmpty()
+    val searching = selected == null && bluetooth && error == null && !offerPaired
     var manual by rememberSaveable { mutableStateOf(false) }
     // A cached beacon can outlive the pairing window by two minutes. Expire even a silent scanner.
     var nearby by remember(scanner) { mutableStateOf(emptyList<FoundGadget>()) }
@@ -78,7 +100,7 @@ internal fun FirstConnectionScreen(
     val problem = when {
         !canScan -> "Разрешите поиск устройств"
         !bluetooth -> "Включите Bluetooth"
-        !connected && error != null -> "Поиск прерван"
+        selected == null && !offerPaired && error != null -> "Поиск прерван"
         else -> null
     }
     ConnectionIntro(
@@ -87,13 +109,17 @@ internal fun FirstConnectionScreen(
         inProgress = selected != null || choosing,
         title = when {
             problem != null -> problem
-            choosing -> "Выберите ПОЛИМЕР"
+            offerPaired && paired.size == 1 -> "Прибор уже сопряжён"
+            offerPaired || choosing -> "Выберите ПОЛИМЕР"
             slow -> "Нет свежих данных"
             connected -> "Получаем показания…"
             selected != null -> if (link == LinkState.DISCONNECTED) "Ищем прибор…" else "Подключаемся…"
             else -> null
         },
-        onStartPairing = onStartPairing,
+        onStartPairing = {
+            discoverOther = false
+            onStartPairing()
+        },
         onFinished = onFinished,
         onArchive = onArchive.takeIf { selected == null },
     ) {
@@ -105,6 +131,17 @@ internal fun FirstConnectionScreen(
             !bluetooth -> IntroAction("Настройки") {
                 context.startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
             }
+            offerPaired -> {
+                paired.forEach { device ->
+                    IntroAction("Подключить · " + device.address.takeLast(5)) {
+                        if (requested == null) requested = device
+                    }
+                }
+                IntroAction("Искать другой прибор", secondary = true) {
+                    requested = null
+                    discoverOther = true
+                }
+            }
             problem != null -> IntroAction("Повторить поиск") { vm.link.restartScan() }
             choosing -> ready.sortedBy { it.id }.forEach { device ->
                 IntroAction("ПОЛИМЕР · ${device.id.takeLast(5)}") {
@@ -115,6 +152,7 @@ internal fun FirstConnectionScreen(
         }
         if (selected != null) IntroAction("Отмена", secondary = true) {
             manual = true
+            discoverOther = false
             vm.link.forget()
         }
     }

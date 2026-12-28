@@ -1,0 +1,148 @@
+package com.vabugeode.app.ui
+
+import android.Manifest
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.ParcelUuid
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.vabugeode.app.App
+import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.transport.pairedPolimers
+import com.vabugeode.app.ui.theme.VabuTheme
+import java.io.File
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class PairedPolimerTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val app get() = RuntimeEnvironment.getApplication()
+    private val adapter: BluetoothAdapter get() = app.getSystemService(BluetoothManager::class.java)!!.adapter
+
+    private fun device(suffix: String, name: String, type: Int = BluetoothDevice.DEVICE_TYPE_LE): BluetoothDevice {
+        return adapter.getRemoteDevice("AA:BB:CC:DD:$suffix").also {
+            shadowOf(it).setType(type)
+            shadowOf(it).setName(name)
+            shadowOf(it).setBondState(BluetoothDevice.BOND_BONDED)
+        }
+    }
+
+    private fun setup(vararg devices: BluetoothDevice) {
+        shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        shadowOf(adapter).setState(BluetoothAdapter.STATE_ON)
+        shadowOf(adapter).setBondedDevices(devices.toSet())
+    }
+
+    private fun start(): AppViewModel {
+        app.getSharedPreferences("link", 0).edit().clear().commit()
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { App(vm) } }
+        step()
+        compose.onNodeWithText("Включите ПОЛИМЕР").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Перейти к подключению").performClick()
+        return vm
+    }
+
+    private fun step() {
+        ShadowLooper.idleMainLooper()
+        compose.mainClock.advanceTimeBy(150)
+    }
+
+    private fun await(text: String) {
+        compose.waitUntil(10000) {
+            step()
+            compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.mainClock.advanceTimeBy(1600)
+    }
+
+    private fun capture(name: String) {
+        compose.waitForIdle()
+        compose.runOnUiThread {
+            val view = compose.activity.window.decorView
+            val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
+            view.draw(Canvas(bitmap))
+            val folder = File("build/screenshots").apply { mkdirs() }
+            File(folder, "$name.png").outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+        }
+    }
+
+    @Test fun onlyKnownBondsWithAccess() {
+        val known = device("01:01", "vabuGEOde")
+        val renamed = device("02:02", "Custom")
+        shadowOf(renamed).setUuids(arrayOf(ParcelUuid(Proto.SERVICE)))
+        setup(known, renamed, device("03:03", "Headset"), device("04:04", "POLIMER PLUS"),
+            device("05:05", "POLIMER", BluetoothDevice.DEVICE_TYPE_CLASSIC))
+        assertEquals(listOf(known.address, renamed.address), pairedPolimers(app).map { it.address })
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
+        assertTrue(pairedPolimers(app).isEmpty())
+    }
+
+    @Test fun savedDeviceRequiresATapButNotAnAdvertisement() {
+        val known = device("12:34", "vabuGEOde")
+        setup(known)
+        val vm = start()
+        await("Прибор уже сопряжён")
+        assertNull(vm.link.selectedId.value)
+        compose.onNodeWithText(known.address, substring = true).assertDoesNotExist()
+        val choose = compose.onNodeWithText("Подключить · 12:34").assertIsDisplayed()
+        capture("paired-found")
+        choose.performClick()
+        compose.waitUntil(5000) { step(); vm.link.selectedId.value == known.address }
+        assertNull(vm.link.lastBeacon.value)
+        assertTrue(vm.link.firstConnectionPending.value)
+        step()
+        capture("paired-connecting")
+        compose.onNodeWithText("Отмена").assertIsDisplayed().performClick()
+        await("Прибор уже сопряжён")
+        assertNull(vm.link.selectedId.value)
+        assertEquals(known.address, pairedPolimers(app).single().address)
+    }
+
+    @Test fun removedBondCannotBeSelectedFromOldList() {
+        setup(device("12:34", "ПОЛИМЕР"))
+        val vm = start()
+        await("Прибор уже сопряжён")
+        shadowOf(adapter).setBondedDevices(emptySet())
+        compose.onNodeWithText("Подключить · 12:34").performClick()
+        await("Откройте меню")
+        assertNull(vm.link.selectedId.value)
+    }
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun narrowLargeTextSupportsMultipleChoicesAndOrdinaryPairing() {
+        RuntimeEnvironment.setFontScale(1.8f)
+        setup(device("12:34", "vabuGEOde"), device("56:78", "ПОЛИМЕР"))
+        val vm = start()
+        await("Выберите ПОЛИМЕР")
+        assertNull(vm.link.selectedId.value)
+        compose.onNodeWithText("Подключить · 12:34").assertIsDisplayed()
+        capture("paired-large")
+        compose.onNodeWithText("Подключить · 56:78").assertExists()
+        compose.onRoot().performTouchInput { swipeUp(startY = height * .92f, endY = height * .62f) }
+        compose.mainClock.advanceTimeBy(1200)
+        compose.onNodeWithText("Подключить · 56:78").assertIsDisplayed()
+        val other = compose.onNodeWithText("Искать другой прибор").assertIsDisplayed()
+        capture("paired-large-end")
+        other.performClick()
+        await("Откройте меню")
+        assertNull(vm.link.selectedId.value)
+    }
+}
