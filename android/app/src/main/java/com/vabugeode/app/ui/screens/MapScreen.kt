@@ -630,7 +630,6 @@ internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSo
 private fun ReviewMapHeader(
     onExpand: () -> Unit,
     expanded: Boolean,
-    onFit: (() -> Unit)? = null,
     baseMapLabel: String? = null,
     onBaseMapChange: () -> Unit = {},
 ) {
@@ -642,11 +641,6 @@ private fun ReviewMapHeader(
         if (baseMapLabel != null) {
             IconButton(onClick = onBaseMapChange) {
                 Icon(Icons.Filled.Layers, baseMapLabel, Modifier.size(21.dp), tint = Palette.Text)
-            }
-        }
-        if (expanded && onFit != null) {
-            IconButton(onClick = onFit) {
-                Icon(Icons.Filled.ZoomOutMap, "Весь маршрут", Modifier.size(21.dp), tint = Palette.Text)
             }
         }
         IconButton(onClick = onExpand) {
@@ -933,7 +927,7 @@ internal fun TrackMap(
     }
     Column(modifier) {
         onReviewExpand?.let {
-            ReviewMapHeader(it, expandedReview, fit, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
+            ReviewMapHeader(it, expandedReview, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(reviewMapGround)) {
             AndroidView(

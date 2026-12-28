@@ -3114,8 +3114,12 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
 
         val mapButton = compose.onNodeWithContentDescription("Развернуть карту")
-        mapButton.performScrollTo().performClick()
-        compose.onNodeWithContentDescription("Закрыть карту").assertIsDisplayed()
+        mapButton.performScrollTo().assertIsDisplayed().performClick()
+        val inMapDialog = hasAnyAncestor(androidx.compose.ui.test.isDialog())
+        compose.onNode(inMapDialog and hasContentDescription("Закрыть карту")).assertIsDisplayed()
+        for (label in listOf("Развернуть карту", "Весь маршрут", "Весь трек")) {
+            compose.onNode(inMapDialog and hasContentDescription(label)).assertDoesNotExist()
+        }
         compose.onNode(
             hasAnyAncestor(androidx.compose.ui.test.isDialog()) and androidx.compose.ui.test.hasText("Скорость, км/ч"),
         ).assertIsDisplayed()
@@ -3128,6 +3132,8 @@ class ScreenshotTest {
             .performSemanticsAction(SemanticsActions.SetProgress) { it(1f) }
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
         compose.onNodeWithContentDescription("Закрыть карту").assertDoesNotExist()
+        mapButton.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNode(inMapDialog and hasContentDescription("Закрыть карту")).assertIsDisplayed().performClick()
         val slider = compose.onNodeWithContentDescription("Время на треке")
         compose.onNodeWithText("Качество GPS").assertDoesNotExist()
         compose.onNodeWithText("Непроверено", substring = true, ignoreCase = true).assertDoesNotExist()
