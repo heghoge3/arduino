@@ -8,7 +8,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.vabugeode.app.astro.SunSchedule
-import com.vabugeode.app.data.GoalFix
 import com.vabugeode.app.data.HikePace
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
@@ -47,52 +46,15 @@ class DaylightUiTest {
         SunSchedule.Event(now + 16 * 3_600_000, SunSchedule.Kind.SUNRISE),
     ))
 
-    private fun show(at: Long = now, trust: Boolean = true, fix: () -> GoalFix? = { null }) {
+    private fun show(at: Long = now, trust: Boolean = true) {
         compose.setContent {
             VabuTheme {
                 Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
-                    DaylightSheet(at, sun, HikePace(1000.0, 900), trust, fix()) {}
+                    DaylightSheet(at, sun, HikePace(1000.0, 900), trust) {}
                 }
             }
         }
         compose.mainClock.advanceTimeBy(600)
-    }
-
-    private val position = GoalFix(now, 59.9, 37.6)
-
-    @Test fun shadowRequiresLivePositionAndReturnsToSamePlan() {
-        val live = androidx.compose.runtime.mutableStateOf<GoalFix?>(position)
-        show { live.value }
-        compose.onNodeWithTag("daylight-pause-30").performScrollTo().performClick()
-        compose.onNodeWithText("Световой день").performScrollTo()
-        capture("daylight-shadow-entry")
-        compose.onNodeWithText("Север по тени").performScrollTo().performClick()
-        compose.onNodeWithText("Азимут тени", ignoreCase = true).assertIsDisplayed()
-        capture("daylight-shadow")
-        compose.runOnIdle { live.value = null }
-        compose.onNodeWithText("Азимут тени", ignoreCase = true).assertDoesNotExist()
-        compose.onNodeWithText("Направление недоступно", substring = true).assertIsDisplayed()
-        compose.onNodeWithContentDescription("К световому дню").performClick()
-        compose.onNodeWithText("На ходьбу · 2 ч 30 мин").assertIsDisplayed()
-        compose.onNodeWithText("Север по тени").assertDoesNotExist()
-    }
-
-    @Test fun mismatchedFixOrMissingCoordinatesNeverShowArrow() {
-        assertEquals(null, shadowAt(now, position.copy(timeMs = now - 1)))
-        assertEquals(null, shadowAt(now, position.copy(lat = 0.0, lon = 0.0)))
-        show(trust = false) { position }
-        compose.onNodeWithText("Север по тени").assertDoesNotExist()
-    }
-
-    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
-    fun shadowNarrowAndLarge() {
-        RuntimeEnvironment.setFontScale(1.8f)
-        show { position }
-        compose.onNodeWithText("Север по тени").performScrollTo().performClick()
-        compose.onNodeWithContentDescription("К световому дню").assertIsDisplayed()
-        capture("daylight-shadow-large")
-        compose.onNodeWithText("Приблизительный", substring = true).performScrollTo().assertIsDisplayed()
-        capture("daylight-shadow-instructions")
     }
 
     @Test fun reserveAndRestChangeTheAvailableTime() {
@@ -106,6 +68,7 @@ class DaylightUiTest {
         compose.onNodeWithText("На ходьбу · 3 ч 00 мин").assertIsDisplayed()
         compose.onNodeWithText("15,0").assertExists()
         compose.onNodeWithText("7,5").assertExists()
+        compose.onNodeWithText("Север по тени").assertDoesNotExist()
         capture("daylight")
     }
 

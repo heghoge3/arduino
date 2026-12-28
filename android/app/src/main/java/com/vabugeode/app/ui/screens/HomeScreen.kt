@@ -294,9 +294,8 @@ private fun HikeDisplay(
 
     var showDaylight by rememberSaveable(hikeStart) { mutableStateOf(false) }
     if (showDaylight) {
-        val fix = st.navigationFix()?.takeIf { live && st.timeSynced != false && climate == null }
-        DaylightSheet(now, sun, pace.takeIf { distance != null }, trustworthy = fix != null,
-            position = fix?.takeIf { !paused && st.timeSynced == true }) { showDaylight = false }
+        DaylightSheet(now, sun, pace.takeIf { distance != null },
+            live && st.timeSynced != false && st.navigationFix() != null && climate == null) { showDaylight = false }
     }
 
     @Composable
