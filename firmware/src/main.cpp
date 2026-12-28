@@ -40,6 +40,7 @@
 #include "spoof.h"
 #include "gps_diagnostic.h"
 #include "storage.h"
+#include "sd_health.h"
 #include "sun.h"
 #include "ui.h"
 #include "sound_events.h"
@@ -63,6 +64,7 @@ uint32_t g_navigationHike = 0;
 
 bool g_storageReady = false;
 bool g_sdError = false;
+storage::SdHealth g_sdHealth;
 GpsOverride g_consoleGps;
 uint32_t g_bootMs = 0;
 uint32_t g_motionCheckUntil = 0;
@@ -466,7 +468,7 @@ proto::Status makeStatus() {
   m.time = N.now;
   m.mode = P.power.state();
   m.flags = (P.recording ? proto::F_RECORDING : 0) | (N.gpsOn ? proto::F_GPS_ON : 0) | (N.spoof ? proto::F_SPOOF : 0) |
-            (clockx::trusted() ? proto::F_TIME_OK : 0) | (storage::sdOk() && !g_sdError ? proto::F_SD_OK : 0) |
+            (clockx::trusted() ? proto::F_TIME_OK : 0) | (g_sdHealth.ok(g_sdError) ? proto::F_SD_OK : 0) |
             (P.power.low() ? proto::F_LOW_BATT : 0) | (P.alerts.unacked() ? proto::F_ALERT : 0);
   m.fix = !N.gpsOn ? 0 : (!N.fix ? 1 : (N.fixType >= 3 ? 3 : 2));
   m.satsUsed = N.satsUsed;
@@ -514,7 +516,7 @@ proto::Beacon makeBeacon() {
   b.mode = P.power.state();
   b.flags = (P.recording ? proto::B_RECORDING : 0) | (N.fix && !N.spoof && !N.recovering ? proto::B_FIX : 0) |
             (N.spoof ? proto::B_SPOOF : 0) | (clockx::trusted() ? proto::B_TIME_OK : 0) |
-            (storage::sdOk() && !g_sdError ? proto::B_SD_OK : 0);
+            (g_sdHealth.ok(g_sdError) ? proto::B_SD_OK : 0);
   b.alerts = P.alerts.unacked();
   b.tempCorr100 = s16(N.env.tempCorr, 100);
   b.battPct = N.pwr.batteryKnown() ? N.pwr.pct : 255;
@@ -544,16 +546,14 @@ void sendInfo() {
   String chip = ESP.getChipModel();
   info.chip = chip.indexOf("S3") >= 0 ? 1 : (chip.indexOf("C3") >= 0 ? 2 : 0);
   info.uptime = clockx::uptimeS();
-  ensureStorage();
+  info.nChecks = buildChecks(info.checks, true, &info.sdFreeMb);
   info.sdTotalMb = storage::totalMb();
-  info.sdFreeMb = storage::freeMb();
   info.gnssMask = gps::parser().systemsSeen();
   if (P.altitudeEnabled) info.gnssMask |= proto::INFO_ALTITUDE_TRACK;
   info.hikeStart = P.hikeStart;
   info.gpsMode = S.gpsMode;
   info.gpsPulseS = S.gpsPulseS;
   info.beaconS = S.beaconS;
-  info.nChecks = buildChecks(info.checks);
   info.hasSettings=g_clientSettings; info.tempOffset100=S.tempOffset100; info.strideCm=lroundf(S.strideM*100);
   uint8_t b[128];
   sendPacketEvent(b, proto::encodeInfo(info, b, sizeof(b)));
@@ -1533,9 +1533,12 @@ void heartbeat() {
        N.spoofMask, (unsigned long)P.stepDet.count(), (unsigned long)P.distM);
   LOGI(M_SENS, "ENV T=%.2f/%.2f P=%.1f H=%.0f U=%.3f I=%.1f %u%% mAh=%.0f avg=%.1f", N.env.tempRaw, N.env.tempCorr,
        N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, N.pwr.pct, P.usedMah, P.dischargeAverage.averageMa());
-  LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%luM up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
+  char sdSpace[16] = "?";
+  uint32_t mb;
+  if (g_storageReady && storage::readFreeMb(mb)) snprintf(sdSpace, sizeof(sdSpace), "%luM", (unsigned long)mb);
+  LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%s up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
        (unsigned long)(ESP.getMinFreeHeap() / 1024), (unsigned long)(ESP.getFreePsram() / 1024),
-       (unsigned long)storage::freeMb(), (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
+       sdSpace, (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
   LOGI(M_SYS, "ERR env=%lu pwr=%lu acc=%lu sd=%lu nmea=%lu/%lu drop=%lu loop=%lums", (unsigned long)c.envFail,
        (unsigned long)c.powerFail, (unsigned long)c.accelFail, (unsigned long)c.sdFail,
        (unsigned long)g.checksumErrors(), (unsigned long)g.sentences(), (unsigned long)c.dropped,
@@ -1559,7 +1562,7 @@ void watchState() {
     // Первое наблюдение после включения: запомнить, не сравнивая
     // Поля датчиков и SD хранят «плохо» (true — не работает), как и сравниваются ниже
     g_w = Watch{true, (uint8_t)radio::state(), radio::secured(), N.gpsOn, N.fix, nmeaDead, N.spoof, !N.env.ok, !N.pwr.ok,
-                !storage::sdOk(), clockx::trusted(), P.power.low(), P.power.critical(), !pr.bme, !pr.ina, !pr.mpu,
+                sdFault(), clockx::trusted(), P.power.low(), P.power.critical(), !pr.bme, !pr.ina, !pr.mpu,
                 !pr.display, !pr.compass, up, 0, 0, up, N.recovering};
     return;
   }
@@ -1625,7 +1628,7 @@ void watchState() {
   edge(!pr.mpu, g_w.noMpu, logbuf::WARN, logbuf::M_SENS, "MPU6050 пропал с шины I2C", "MPU6050 нашёлся на шине");
   edge(!pr.display, g_w.noOled, logbuf::WARN, logbuf::M_SENS, "ошибка передачи на LCD", "передача на LCD восстановлена");
   edge(!pr.compass, g_w.noCompass, logbuf::WARN, logbuf::M_SENS, "компас пропал с шины I2C", "компас нашёлся на шине");
-  if (g_storageReady) edge(!storage::sdOk(), g_w.sdBad, logbuf::ERR, logbuf::M_SD, "SD недоступна", "SD снова доступна");
+  if (g_storageReady) edge(sdFault(), g_w.sdBad, logbuf::ERR, logbuf::M_SD, "SD недоступна", "SD снова доступна");
   // Время и батарея
   edge(clockx::trusted(), g_w.trusted, logbuf::INFO, logbuf::M_RTC, "время проверено", "время больше не проверено");
   if (P.power.low() != g_w.low) {
@@ -1651,6 +1654,9 @@ void watchState() {
 // ---------------------------------------------------------------------------
 
 void sendCurrentStatus() {
+  // A subscribed phone may receive STATUS before GET_INFO after deep sleep.
+  // Never do this in makeBeacon() or on unattended wakeups.
+  ensureStorage();
   uint8_t b[proto::STATUS_POWER_SIZE];
   const size_t len = proto::encodeStatus(makeStatus(), b, sizeof(b),
       radio::altitudePackets() && P.altitudeEnabled, radio::powerPackets());
@@ -2337,7 +2343,7 @@ bool serviceSliderOff(uint32_t ms){
 // Самопроверка (ТЗ, раздел 13) — общая для INFO и экрана
 // ---------------------------------------------------------------------------
 
-uint8_t buildChecks(proto::Check* c) {
+uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb) {
   const sensors::Presence& pr = sensors::presence();
   uint8_t n = 0;
   c[n++] = {1, (uint8_t)(pr.display ? 0 : 2), (uint8_t)(pr.display ? 0 : 1), sensors::displayAddress()};
@@ -2347,11 +2353,7 @@ uint8_t buildChecks(proto::Check* c) {
   if (!pr.bme) c[n++] = {5, 2, 1, 0x76};
   else if (!pr.bmeIdOk) c[n++] = {5, 2, 2, pr.bmeAddr};
   else c[n++] = {5, 0, 0, pr.bmeAddr};
-  if (!storage::sdOk() || g_sdError) c[n++] = {6, 2, 9, 0};
-  else {
-    uint8_t pressure = storage::archivePressure();
-    c[n++] = {6, pressure, (uint8_t)(pressure ? 10 : 0), 0};
-  }
+  c[n++] = g_sdHealth.check(includeSd, ensureStorage, g_sdError, sdFreeMb);
   if (!gps::isOn()) c[n++] = {7, 0, 7, 0};
   else if (gps::onSeconds() > 5 && !gps::alive()) c[n++] = {7, 2, 4, 0};
   else if (N.spoof) c[n++] = {7, 1, 5, 0};

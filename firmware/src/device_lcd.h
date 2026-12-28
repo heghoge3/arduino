@@ -415,12 +415,13 @@ inline void checks(U8G2& d, Page page) {
   static const char* const name[]={"","Экран","Ток","Движение","Компас","Погода",
                                   "Карта SD","GPS","Батарея","Часы","Навигация"};
   proto::Check c[proto::MAX_CHECKS];
-  const unsigned n=buildChecks(c);
+  const unsigned n=buildChecks(c, page == Page::Checks2);
   for (unsigned i=group*3; i<group*3+3 && i<n; ++i) {
     const auto& test=c[i];
     const char* result=test.level==2 ? "Ошибка" : test.level ? "Проверь" : "Норма";
     if (test.id==4 && test.code==3) result="Калибровка";
     if (test.id==4 && test.code==18) result="Не распознан";
+    if (test.id==6 && test.code==10) result="Мало места";
     if (test.id==7 && !N.gpsOn) result="Выкл.";
     if (test.id==7 && test.level==1) result=gpsState();
     if (test.id==8 && !N.pwr.batteryKnown()) result="Нет замера";
