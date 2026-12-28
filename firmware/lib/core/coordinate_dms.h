@@ -18,4 +18,18 @@ inline bool split(double value, bool latitude, Dms& out) {
   out.hemisphere = latitude ? (value < 0 ? 'S' : 'N') : (value < 0 ? 'W' : 'E');
   return true;
 }
+struct DecimalMinutes {
+  unsigned degrees, minutes, thousandths;
+  char hemisphere;
+};
+
+inline bool splitMinutes(double value, bool latitude, DecimalMinutes& out) {
+  if (!isfinite(value) || fabs(value) > (latitude ? 90.0 : 180.0)) return false;
+  const unsigned units = unsigned(lround(fabs(value) * 60000));
+  out.degrees = units / 60000;
+  out.minutes = units / 1000 % 60;
+  out.thousandths = units % 1000;
+  out.hemisphere = latitude ? (value < 0 ? 'S' : 'N') : (value < 0 ? 'W' : 'E');
+  return true;
+}
 } // namespace coordinate

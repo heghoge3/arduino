@@ -18,7 +18,8 @@ struct ScreenReturn {
       case Page::List: case Page::Hike: case Page::Settings:
       case Page::Path: case Page::Track: case Page::Target: case Page::Return:
       case Page::Compass: case Page::Weather: case Page::Altitude: case Page::Sunset:
-      case Page::Gps: case Page::Coordinates: case Page::DegreePosition: case Page::Battery: case Page::Phone:
+      case Page::Gps: case Page::Coordinates: case Page::DegreePosition: case Page::MinutePosition:
+      case Page::Battery: case Page::Phone:
       case Page::Checks: case Page::Checks2: case Page::Checks3: case Page::Checks4:
         return true;
       default: return false;

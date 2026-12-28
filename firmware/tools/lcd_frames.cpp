@@ -172,9 +172,25 @@ int main() {
   N.spoof=true;
   draw(Page::MarkRoute);
 
+  N.spoof=false;
+  N.lat=-59.93;
+  N.lon=-120.12345;
+  draw(Page::MinutePosition);
+  N.lat=0;
+  N.lon=179.9999999;
+  draw(Page::MinutePosition);
+  N.recovering=true;
+  draw(Page::MinutePosition);
+  // No coordinates from a previous fix should remain on the screen.
+  auto hidden=frames.back();
+  N.lat=44;
+  N.lon=-12;
+  panel::draw(display,menu,900);
+  assert(memcmp(hidden.data(),display.getBufferPtr(),hidden.size())==0);
+
   // Grayscale PGM with nearest-neighbour scaling. Grab bits in the same page
   // order as the LCD driver. All sample screens use synthetic coordinates.
-  constexpr int cols=3, rows=9, width=128, height=64, gap=6, scale=3;
+  constexpr int cols=3, rows=10, width=128, height=64, gap=6, scale=3;
   assert(frames.size()==cols*rows);
   constexpr int sheetWidth=cols*(width+gap)+gap, sheetHeight=rows*(height+gap)+gap;
   printf("P5\n%d %d\n255\n",sheetWidth*scale,sheetHeight*scale);

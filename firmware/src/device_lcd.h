@@ -37,6 +37,7 @@ inline const char* label(Page p) {
     case Page::Gps: return "GPS";
     case Page::Coordinates: return "Координаты";
     case Page::DegreePosition: return "Градусы";
+    case Page::MinutePosition: return "Минуты";
     case Page::Battery: return "Питание";
     case Page::Phone: return "Телефон";
     case Page::Checks: return "Проверка";
@@ -392,6 +393,29 @@ inline void degreePosition(U8G2& d) {
   row(43,lon);
 }
 
+inline void minutePosition(U8G2& d) {
+  head(d,"МИНУТЫ",gpsState());
+  normal(d);
+  coordinate::DecimalMinutes lat{}, lon{};
+  if (!freshGps() || !coordinate::splitMinutes(N.lat,true,lat) ||
+      !coordinate::splitMinutes(N.lon,false,lon)) {
+    center(d,34,"Нет свежей точки");
+    return;
+  }
+  auto row=[&](int y,const coordinate::DecimalMinutes& part) {
+    char text[24];
+    snprintf(text,sizeof(text),"%c  %3u",part.hemisphere,part.degrees);
+    d.drawStr(13,y,text);
+    d.drawCircle(52,y-8,2);
+    // The built-in period looks like a plus at this resolution.
+    snprintf(text,sizeof(text),"%02u %03u'",part.minutes,part.thousandths);
+    d.drawStr(60,y,text);
+    d.drawBox(74,y-2,2,2);
+  };
+  row(27,lat);
+  row(43,lon);
+}
+
 inline void batteryPage(U8G2& d) {
   head(d,"ПИТАНИЕ",measurementsPaused() ? "Пауза" : nullptr);
   if (!N.pwr.batteryKnown()) {
@@ -490,6 +514,7 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
     case Page::Altitude: altitude(d); break;
     case Page::Sunset: sunset(d); break;
     case Page::DegreePosition: degreePosition(d); break;
+    case Page::MinutePosition: minutePosition(d); break;
     case Page::Gps: case Page::Coordinates: satellites(d,m.page==Page::Coordinates); break;
     case Page::Battery: batteryPage(d); break;
     case Page::Phone:
