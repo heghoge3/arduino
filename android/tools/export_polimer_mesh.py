@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Build the Android presentation mesh from the B8b/J1 print plate and K1 assembly.
+"""Build the Android presentation mesh from the B10/J1 print plate and K1 assembly.
 
-Usage: export_polimer_mesh.py Polimer-B8b-J1-A1mini-PETG.3mf Polimer-K1.step model.plm
+Usage: export_polimer_mesh.py Polimer-B10-J1-SS22-A1mini-PETG.3mf Polimer-K1.step model.plm
 The print coordinates are not assembly coordinates. Use the base centre as the
 origin, +Y towards GPS, +Z towards the LCD, and 74 mm per PLM1 unit.
 """
@@ -65,38 +65,6 @@ def plate_mesh(plate, number):
     return np.asarray(vertices, float), np.asarray(triangles, np.int64)
 
 
-def right_hand_base(triangles):
-    """Split only the B8b base, below the side openings and above the switch.
-
-    Work on the presentation triangles after decimation. At this cross-section
-    both sides match within 0.003 mm. Never use these triangles for slicing.
-    """
-    cut = -22.355 / 74.
-    result = []
-    for tri in triangles.reshape(-1, 3, 6).astype(np.float64):
-        if np.max(tri[:, 1]) < cut:
-            result.append(tri)
-            continue
-        if np.min(tri[:, 1]) > cut:
-            result.append(tri[[0, 2, 1]] * [-1, 1, 1, -1, 1, 1])
-            continue
-        for upper in (False, True):
-            polygon = []
-            for a, b in zip(tri, tri[[1, 2, 0]]):
-                if (a[1] > cut) == upper:
-                    polygon.append(a)
-                if (a[1] > cut) != (b[1] > cut):
-                    v = a + (b - a) * ((cut - a[1]) / (b[1] - a[1]))
-                    v[1] = cut
-                    polygon.append(v)
-            for i in range(2, len(polygon)):
-                face = np.array([polygon[0], polygon[i-1], polygon[i]])
-                if upper:
-                    face = face[[0, 2, 1]] * [-1, 1, 1, -1, 1, 1]
-                result.append(face)
-    return np.asarray(result, dtype="<f4").reshape(-1, 6)
-
-
 def build(plate, clip):
     batches = [[] for _ in MATERIALS]
 
@@ -109,7 +77,7 @@ def build(plate, clip):
         part(material, cq.Workplane(obj=cylinder).edges("%Circle").fillet(bevel).val(), 550)
 
     base, faces = plate_mesh(plate, 1)
-    batches[SHELL].append(right_hand_base(simplify(base, faces, 32500)))
+    batches[SHELL].append(simplify(base, faces, 32500))
     lid, faces = plate_mesh(plate, 2)
     # J1 is printed face down. Align the four lid screws at X=±23.5, Y=-2.6±53.5.
     lid = lid * [-1, 1, -1] + [0, -2.6, 17.7]
@@ -117,13 +85,13 @@ def build(plate, clip):
     batches[SHELL].append(simplify(lid, faces[~inset], 7500))
     batches[INK].append(simplify(lid, faces[inset], 1500))
 
-    # Ribbed 6.2 slide on the lower end. Its 3.2 mm travel is animated in model.vert.
+    # Ribbed B9a slide with the 5.9 x 5.0 mm socket on the lower end. Its 3.2 mm travel is animated in model.vert.
     slide, faces = plate_mesh(plate, 5)
     slide = slide[:, [1, 0, 2]] * [-1, 1, 1] + [0, -56.62, 8.1]
     # Preserve the shallow grooves and the plate behind the raised grip.
     batches[SLIDE].append(simplify(slide, faces, len(faces)))
 
-    # STEP contains the clip and fasteners in closed position. B8b sockets are
+    # STEP contains the clip and fasteners in closed position. B10 sockets are
     # at Y=47.8, compared to Y=51.8 on B3. Seat the stand on Z=-21.5.
     for name in ("stand", "jaw", "axle", "nut", "spring", "bolt0", "bolt1", "insert0", "insert1"):
         shape = clip.objects["K1-" + name].toCompound().translate((0, -4, -21.5))
@@ -147,22 +115,17 @@ def build(plate, clip):
     for x in (-9.5, 9.5):
         disc(STEEL, (x, -57.52, 8.1), (0, -1, 0), 2.13, 1.84, .25)
     for y in (35.65, 15.9):
-        disc(RINGS, (-36.6, y, 3.7), (-1, 0, 0), 9, 2.4, .44)
-        disc(FACES, (-38.9, y, 3.7), (-1, 0, 0), 5.85, .72, .24)
-    box(DARK, (35.1, 38.38, .95), (3.15, 13.95, 7.77), 1.5, "X")
-    box(STEEL, (36.65, 38.38, .95), (.6, 10.1, 4.2), 1.97, "X")
-    box(DARK, (36.91, 38.38, .95), (.2, 9.2, 3.38), 1.58, "X")
-    box(INK, (37.01, 38.38, .95), (.18, 6.5, .82), .37, "X")
-    disc(LED, (36.5, 38.38, 9.15), (1, 0, 0), 1.68, 1.04, .4)
-    disc(DARK, (35.4, 15.88, .95), (1, 0, 0), 1.87, .7, .19)
-    # Move complete side assemblies, including the tongue inside USB-C.
-    # Leave LCD, case lettering, switch, ventilation baffle and K1 untouched.
-    for parts in batches:
-        for i, mesh in enumerate(parts):
-            if np.min(np.abs(mesh[:, 0])) * 74 > 32 and np.min(mesh[:, 1]) > 0:
-                mirrored = mesh.reshape(-1, 3, 6)[:, [0, 2, 1]].reshape(-1, 6).copy()
-                mirrored[:, (0, 3)] *= -1
-                parts[i] = mirrored
+        disc(RINGS, (36.6, y, 3.7), (1, 0, 0), 9, 2.4, .44)
+        disc(FACES, (38.9, y, 3.7), (1, 0, 0), 5.85, .72, .24)
+    # Housing coordinates include the PCB half-turn and the 2.7 mm shift
+    # towards the switch for screwdriver access past the J1 posts.
+    usb_y = -41.08
+    box(DARK, (-35.1, usb_y, .95), (3.15, 13.95, 7.77), 1.5, "X")
+    box(STEEL, (-36.65, usb_y, .95), (.6, 10.1, 4.2), 1.97, "X")
+    box(DARK, (-36.91, usb_y, .95), (.2, 9.2, 3.38), 1.58, "X")
+    box(INK, (-37.01, usb_y, .95), (.18, 6.5, .82), .37, "X")
+    disc(LED, (-36.5, usb_y, 9.15), (-1, 0, 0), 1.68, 1.04, .4)
+    disc(DARK, (-35.4, -18.58, .95), (-1, 0, 0), 1.87, .7, .19)
     return batches
 
 
@@ -172,10 +135,17 @@ def main():
     parser.add_argument("clip", type=Path)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
-    digest = hashlib.sha256(args.plate.read_bytes()).hexdigest()
-    if digest != "3d1e44ccd666e65c6cac3c805c1003c504c9576105617d39f73787aaee64a346":
-        parser.error("Expected the B8b/J1 3MF plate. Recheck part order and anchors before using another revision.")
+    # Pin only the three mesh resources. Thumbnails and print settings may vary.
+    expected = {
+        1: "b7870aca989ca18b0c4d68980713595bb25786f6a798d8feb4e5b667ca63c542",  # B10 base
+        2: "2a8715dfc789ca4ca9511e8f602edc877a59931a917e1034be2ed3a02b4a4d13",  # J1 lid
+        5: "e96f1c79120dba6be9afc60f694a148b17af13d092409faea058b5174be3225e",  # B9a slider
+    }
     with zipfile.ZipFile(args.plate) as plate:
+        for index, digest in expected.items():
+            name = f"3D/Objects/object_{index}.model"
+            if name not in plate.namelist() or hashlib.sha256(plate.read(name)).hexdigest() != digest:
+                parser.error(f"Expected B10/J1/SS22 part {index}. Check anchors before changing revision.")
         batches = build(plate, cq.Assembly.importStep(str(args.clip)))
     with args.output.open("wb") as file, gzip.GzipFile(filename="", mode="wb", fileobj=file, mtime=0) as out:
         out.write(struct.pack("<4sI", b"PLM1", len(batches)))
