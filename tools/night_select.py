@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check Android night changes in a temporary Git index and print a reversible recipe."""
 import argparse
+from functools import lru_cache
 import os
 from pathlib import Path
 import subprocess
@@ -111,12 +112,19 @@ def expand(tags, adding):
             return tags
 
 
+@lru_cache(maxsize=256)
+def commit_patch(sha, all_files):
+    # Keys are full commit IDs, never branch names. The cache dies with this run.
+    return git("diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index",
+               sha + "^", sha, "--", *([] if all_files else ["android"]))
+
+
 def simulate(first, commits, undo, all_files=False):
     with tempfile.TemporaryDirectory() as folder:
         env = dict(os.environ, GIT_INDEX_FILE=str(Path(folder) / "index"))
         git("read-tree", first, env=env)
         for tag, sha in commits:
-            patch = git("diff", "--no-ext-diff", "--no-textconv", "--binary", "--full-index", sha + "^", sha, "--", *([] if all_files else ["android"]))
+            patch = commit_patch(sha, all_files)
             if not patch:
                 continue
             try:
@@ -134,14 +142,25 @@ def check_each(head, changes):
         missing = NEEDS.get(tag, set()) - tags
         if missing:
             raise ValueError(f"{tag} требует отсутствующие блоки {sorted(missing)}")
+    # Reuse only exact prefixes of the same path. Never infer the reverse
+    # result from the forward tree, even when the requested choices coincide.
+    @lru_cache(maxsize=1024)
+    def chunk(first, steps, undo):
+        return simulate(first, steps, undo)
+
+    def replay(first, steps, undo):
+        for start in range(0, len(steps), 8):
+            first = chunk(first, tuple(steps[start:start + 8]), undo)
+        return first
+
     for tag in changes:
         for adding in (True, False):
             selected = expand({tag}, adding) & tags
             keep = selected if adding else tags - selected
             forward = [(code, sha) for code, (sha, _) in changes.items() if code in keep]
             reverse = [(code, sha) for code, (sha, _) in reversed(list(changes.items())) if code not in keep]
-            a = simulate(BASE, forward, False)
-            b = simulate(head, reverse, True)
+            a = replay(BASE, forward, False)
+            b = replay(head, reverse, True)
             if word("rev-parse", a + ":android") != word("rev-parse", b + ":android"):
                 raise ValueError(f"Дерево Android для {tag} разное при прямом и обратном применении")
     print("Сверены прямой и обратный пути", len(changes) * 2, "вариантов")
