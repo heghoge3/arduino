@@ -189,4 +189,105 @@ class PairedPolimerTest {
 
     @Test fun delayedKnownDeviceTakesPriorityOverANearbyBeacon() = delayedBondLookup(true)
     @Test fun delayedEmptyBondListStillAllowsNormalAutoPairing() = delayedBondLookup(false)
+
+    private val other = "AA:BB:CC:DD:56:78"
+
+    private fun advertise(vm: AppViewModel) {
+        val beacon = BeaconMsg(1, Proto.B_WINDOW, 0, 21.7, 10, 0, null, 0, 0, 0)
+        val scanner = vm.link.scanner.value as BleScanner
+        scanner.found.value = mapOf(other to FoundGadget(other, "vabuGEOde", -50, beacon, System.currentTimeMillis()))
+    }
+
+    private fun firstVisit(
+        owner: androidx.lifecycle.LifecycleOwner,
+        read: suspend (android.content.Context) -> List<com.vabugeode.app.transport.PairedPolimer>,
+    ): AppViewModel {
+        app.getSharedPreferences("link", 0).edit().clear().commit()
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            androidx.compose.runtime.CompositionLocalProvider(androidx.lifecycle.compose.LocalLifecycleOwner provides owner) {
+                VabuTheme {
+                    FirstConnectionScreen(
+                        vm, AppPermissions(bluetooth = true, location = false, notifications = false),
+                        onStartPairing = {}, onArchive = {}, readPaired = read, onFinished = {},
+                    )
+                }
+            }
+        }
+        step()
+        compose.onNodeWithContentDescription("Перейти к подключению").performClick()
+        repeat(3) { step() }
+        return vm
+    }
+
+    @Test fun missingChosenBondMustNotSilentlyChooseAnotherNearbyPolimer() {
+        setup(device("12:34", "ПОЛИМЕР"))
+        val vm = firstVisit(compose.activity) { pairedPolimers(it) }
+        advertise(vm)
+        shadowOf(adapter).setBondedDevices(emptySet())
+        compose.onNodeWithText("Подключить · 12:34").performClick()
+        repeat(12) { step() }
+        assertNull(vm.link.selectedId.value)
+        capture("paired-bond-missing")
+        compose.onNodeWithText("ПОЛИМЕР · 56:78").assertIsDisplayed().performClick()
+        assertEquals(other, vm.link.selectedId.value)
+    }
+
+    private fun lateBondResult(pause: Boolean) {
+        val known = device("12:34", "ПОЛИМЕР")
+        setup(known)
+        val gate = CompletableDeferred<Unit>()
+        var rereading = false
+        val owner = object : androidx.lifecycle.LifecycleOwner {
+            override val lifecycle = androidx.lifecycle.LifecycleRegistry(this)
+        }
+        owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        val vm = firstVisit(owner) {
+            val result = pairedPolimers(it)
+            if (rereading) gate.await()
+            result
+        }
+        rereading = true
+        compose.onNodeWithText("Подключить · 12:34").performClick()
+        repeat(2) { step() }
+        assertNull(vm.link.selectedId.value)
+        if (pause) owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        else shadowOf(adapter).setState(BluetoothAdapter.STATE_OFF)
+        gate.complete(Unit)
+        ShadowLooper.idleMainLooper()
+        repeat(3) { step() }
+        assertNull(vm.link.selectedId.value)
+        shadowOf(adapter).setState(BluetoothAdapter.STATE_ON)
+        owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.CREATED
+        step()
+        owner.lifecycle.currentState = androidx.lifecycle.Lifecycle.State.RESUMED
+        repeat(4) { step() }
+        compose.onNodeWithText("Подключить · 12:34").assertIsDisplayed().performClick()
+        repeat(3) { step() }
+        assertEquals(known.address, vm.link.selectedId.value)
+    }
+
+    @Test fun pausedBeforePairedLookupResumesRequiresAnotherTap() = lateBondResult(true)
+    @Test fun bluetoothOffBeforePairedLookupResumesRequiresAnotherTap() = lateBondResult(false)
+
+    @Test fun lostScanPermissionCannotSaveACachedFirstChoice() {
+        setup()
+        val vm = firstVisit(compose.activity) { pairedPolimers(it) }
+        advertise(vm)
+        repeat(2) { step() }
+        shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_SCAN)
+        repeat(10) { step() }
+        assertNull(vm.link.selectedId.value)
+    }
+
+    @Test fun switchingToTheLocalArchiveDuringDiscoveryMustNotConnect() {
+        setup()
+        val vm = firstVisit(compose.activity) { pairedPolimers(it) }
+        advertise(vm)
+        repeat(2) { step() }
+        vm.link.setLocalArchive(true)
+        repeat(10) { step() }
+        assertNull(vm.link.selectedId.value)
+    }
 }

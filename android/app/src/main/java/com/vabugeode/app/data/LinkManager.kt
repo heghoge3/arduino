@@ -262,9 +262,12 @@ class LinkManager(
         selectGadget(g.id, g.name, g)
     }
 
+    internal val canChooseFirst get() =
+        !repo.ota.busy && source.value == Source.GADGET && selectedId.value == null && !localArchive
+
     /** Explicit first choice after reinstall. Never replace an active selection or invent a beacon. */
     internal fun choosePaired(device: PairedPolimer) {
-        if (repo.ota.busy || source.value != Source.GADGET || selectedId.value != null || localArchive) return
+        if (!canChooseFirst) return
         AppLog.i("LINK", "выбран сопряжённый прибор из списка Android")
         selectGadget(device.address, device.name, null)
     }

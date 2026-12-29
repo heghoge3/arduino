@@ -11,11 +11,11 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.vabugeode.app.data.Source
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.transport.PairedPolimer
+import com.vabugeode.app.transport.hasScanAccess
 import com.vabugeode.app.transport.pairedPolimers
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.AppPermissions
@@ -39,7 +39,8 @@ internal fun FirstConnectionScreen(
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val owner = LocalLifecycleOwner.current
+    val lifecycle by owner.lifecycle.currentStateAsState()
     val scanner by vm.link.scanner.collectAsStateWithLifecycle()
     val found by scanner.found.collectAsStateWithLifecycle()
     val error by scanner.error.collectAsStateWithLifecycle()
@@ -49,6 +50,9 @@ internal fun FirstConnectionScreen(
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val canScan = permissions.bluetooth && (Build.VERSION.SDK_INT >= 31 || permissions.location)
     val bluetooth = canScan && bluetoothOn(context)
+    // The Android lookup or the beacon timer can finish before the next Compose frame.
+    fun stillChoosing() = owner.lifecycle.currentState == Lifecycle.State.RESUMED &&
+        vm.link.canChooseFirst && vm.link.scanner.value === scanner && hasScanAccess(context) && bluetoothOn(context)
     // A slow Android bond lookup is not evidence that this is a new phone.
     // Wait for this visit's result before automatically choosing a nearby beacon.
     var bondResult by remember(bluetooth, selected, lifecycle) {
@@ -57,23 +61,25 @@ internal fun FirstConnectionScreen(
     val paired = bondResult.orEmpty()
     var discoverOther by rememberSaveable { mutableStateOf(false) }
     var requested by remember { mutableStateOf<PairedPolimer?>(null) }
-    LaunchedEffect(lifecycle, bluetooth, selected, requested) {
+    var manual by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(owner, lifecycle, bluetooth, scanner, selected, requested) {
         if (lifecycle != Lifecycle.State.RESUMED || !bluetooth || selected != null) {
             requested = null
             return@LaunchedEffect
         }
         val choice = requested
         val current = readPaired(context)
+        if (requested != choice) return@LaunchedEffect
+        if (choice != null) requested = null
+        if (!stillChoosing()) return@LaunchedEffect
         bondResult = current
         if (choice != null) {
-            // The bond may have been removed while the screen was open.
-            if (choice in current) vm.link.choosePaired(choice)
-            requested = null
+            // Losing the chosen bond must not grant permission to select another beacon.
+            if (choice in current) vm.link.choosePaired(choice) else manual = true
         }
     }
     val offerPaired = selected == null && bluetooth && !discoverOther && paired.isNotEmpty()
     val searching = selected == null && bluetooth && error == null && !offerPaired
-    var manual by rememberSaveable { mutableStateOf(false) }
     // A cached beacon can outlive the pairing window by two minutes. Expire even a silent scanner.
     var nearby by remember(scanner) { mutableStateOf(emptyList<FoundGadget>()) }
     LaunchedEffect(found, searching, lifecycle) {
@@ -85,12 +91,10 @@ internal fun FirstConnectionScreen(
     }
     val ready = nearby.filter { it.readyForPairing() }
     val candidate = ready.singleOrNull()?.id?.takeIf { bondResult != null || discoverOther }
-    LaunchedEffect(scanner, candidate, searching, manual, lifecycle) {
+    LaunchedEffect(owner, scanner, candidate, searching, manual, lifecycle) {
         if (candidate == null || !searching || manual || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         delay(850) // Allow nearby devices to advertise before choosing automatically.
-        if (vm.link.source.value != Source.GADGET || vm.link.scanner.value !== scanner ||
-            vm.link.selectedId.value != null || scanner.error.value != null || !bluetoothOn(context)
-        ) return@LaunchedEffect
+        if (!stillChoosing() || manual || requested != null || scanner.error.value != null) return@LaunchedEffect
         val current = scanner.found.value.values.filter { it.readyForPairing() }
         current.singleOrNull()?.takeIf { it.id == candidate }?.let(vm.link::choose)
     }
@@ -153,7 +157,9 @@ internal fun FirstConnectionScreen(
             problem != null -> IntroAction("Повторить поиск") { vm.link.restartScan() }
             choosing -> ready.sortedBy { it.id }.forEach { device ->
                 IntroAction("ПОЛИМЕР · ${device.id.takeLast(5)}") {
-                    scanner.found.value[device.id]?.takeIf { it.readyForPairing() }?.let(vm.link::choose)
+                    if (stillChoosing() && scanner.error.value == null) {
+                        scanner.found.value[device.id]?.takeIf { it.readyForPairing() }?.let(vm.link::choose)
+                    }
                 }
             }
             slow -> IntroAction("Повторить") { vm.link.connectNow() }
