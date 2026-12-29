@@ -3698,9 +3698,22 @@ class ScreenshotTest {
         compose.onNodeWithText("Начало от телефона").assertDoesNotExist()
         compose.onNodeWithText("Сохранить калибровку").assertDoesNotExist()
         compose.onNodeWithText("ПОПРАВКА ТЕМПЕРАТУРЫ").assertDoesNotExist()
-        compose.onNodeWithText("Дополнительные настройки").performClick()
+        compose.onNodeWithText("Шаг · 75 см").performClick()
         shot("12_navigation_advanced")
-        compose.onNodeWithText("Сохранить длину шага").assertExists()
+        compose.onNodeWithTag("step-save").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("151")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Введите от 30 до 150 см").assertIsDisplayed()
+        compose.onNodeWithTag("step-save").assertIsNotEnabled()
+        compose.onNode(hasSetTextAction()).performTextReplacement("88")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("step-save").performClick()
+        compose.mainClock.advanceTimeBy(400)
+        compose.onNodeWithText("Сохранить шаг 88 см?").assertIsDisplayed()
+        capture("step-legacy", withDialog = true)
+        compose.onNodeWithText("Отмена").performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Шаг · 75 см").assertIsDisplayed()
     }
 
     @Test
@@ -3822,4 +3835,70 @@ class ScreenshotTest {
         compose.onNodeWithText("Графики").performClick()
         shot("7_charts_evening")
     }
+
+    private fun startGpsSettings(fontScale: Float): AppViewModel {
+        val app = RuntimeEnvironment.getApplication()
+        RuntimeEnvironment.setFontScale(fontScale)
+        app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
+            .putString("gadget", "AA:BB:CC:DD:EE:01").commit()
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    com.vabugeode.app.ui.screens.SettingsScreen(
+                        vm, androidx.compose.foundation.layout.PaddingValues(0.dp),
+                        com.vabugeode.app.ui.screens.SettingsPage.GPS,
+                    ) {}
+                }
+            }
+        }
+        compose.runOnIdle {
+            vm.demo.handle(Cmd.PdrSettings(98, -120, true))
+            vm.demo.handle(Cmd.SetIntervals(17, 129))
+            vm.repo.use(com.vabugeode.app.transport.VirtualTransport(vm.viewModelScope, vm.demo))
+            vm.repo.connect()
+        }
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            vm.repo.deviceOptions.value?.movingSec == 17 && vm.repo.pdrSettings.value.strideCm == 98
+        }
+        compose.mainClock.advanceTimeBy(500)
+        return vm
+    }
+
+    private fun editStepInGpsSettings(label: String, scale: Float) {
+        val vm = startGpsSettings(scale)
+        compose.onNodeWithText("Шаг · 98 см").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNode(hasSetTextAction()).performScrollTo().performTextReplacement("109")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("step-save").performScrollTo().assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(300)
+        capture("settings-step-$label")
+        compose.onNodeWithTag("step-save").performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            vm.repo.pdrSettings.value.strideCm == 109 && !vm.repo.settingBusy.value
+        }
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("step-save").assertIsNotEnabled()
+        val result = vm.demo.infoMsg(withOptions = true)
+        org.junit.Assert.assertEquals(109, result.strideCm)
+        org.junit.Assert.assertEquals(-120, result.options!!.headingOffset10)
+        org.junit.Assert.assertTrue(result.options!!.inverted)
+        compose.onNodeWithText("Шаг · 109 см").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        capture("settings-step-saved-$label")
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun gpsSettingsChangeStepWithoutMovingCompass() = editStepInGpsSettings("normal", 1f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun gpsSettingsChangeStepWithLargeText() = editStepInGpsSettings("large", 2f)
 }

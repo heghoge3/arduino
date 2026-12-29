@@ -189,7 +189,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             changeStride(strideCm)
             return
         }
-        repo.setPdrSettings(strideCm, heading10, inverted)
+        if (repo.firmwareConfirmed.value) repo.setPdrSettings(strideCm, heading10, inverted)
+        // The next connection could be to an updated instrument.
+        repo.restoreStrideChoice(strideCm, Cmd.PdrSettings(strideCm, heading10, inverted))
         pdrPrefs.edit().putInt("stride", strideCm).putInt("heading", heading10)
             .putBoolean("inverted", inverted).putBoolean("strideOnly", false).apply()
     }
