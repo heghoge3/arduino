@@ -43,6 +43,7 @@ object Proto {
     const val CMD_PHONE_POS_V2 = 0x1E
     const val CMD_HIKE_TARGET = 0x1F
     const val CMD_ACTIVE_TARGET = 0x21
+    const val CMD_SET_STRIDE = 0x22
     const val CMD_PHONE_POS = 0x02
     const val CMD_RECORD = 0x03
     const val CMD_MARK = 0x04
@@ -320,6 +321,9 @@ sealed interface Cmd {
     data class ActiveTarget(override val hike: Long, override val revision: Long,
         override val position: Pair<Double, Double>?) : Target
     data class SetStart(val hike: Long, val lat: Double, val lon: Double) : Cmd
+    data class SetStride(val cm: Int) : Cmd {
+        init { require(cm in 30..150) }
+    }
     data class PdrSettings(val strideCm: Int, val headingOffset10: Int, val inverted: Boolean) : Cmd
     data class Blacklist(val points: List<Entry>, val explicitRadius: Boolean = false) : Cmd {
         data class Entry(val lat: Double, val lon: Double, val radiusM: Int)
@@ -376,6 +380,7 @@ object Codec {
             u32(cmd.hike); u32(cmd.revision); u8(if (cmd.position == null) 0 else 1); coord(lat); coord(lon)
         }
         is Cmd.SetStart -> packet(Proto.CMD_SET_START, 12) { u32(cmd.hike); coord(cmd.lat); coord(cmd.lon) }
+        is Cmd.SetStride -> packet(Proto.CMD_SET_STRIDE, 2) { u16(cmd.cm) }
         is Cmd.PdrSettings -> packet(Proto.CMD_PDR_SETTINGS, 5) { u16(cmd.strideCm); i16(cmd.headingOffset10); u8(if (cmd.inverted) 1 else 0) }
         is Cmd.CalibCompass -> packet(Proto.CMD_CALIB_COMPASS, 1) { u8(if (cmd.start) 1 else 0) }
         is Cmd.Blacklist -> {
@@ -449,6 +454,11 @@ object Codec {
                 } else Cmd.HikeTarget(hike, revision, position)
             }
             Proto.CMD_SET_START -> Cmd.SetStart(r.u32(), r.coordRaw(), r.coordRaw())
+            Proto.CMD_SET_STRIDE -> {
+                val cm = r.u16()
+                if (cm !in 30..150) throw ProtocolException("Неверная длина шага")
+                Cmd.SetStride(cm)
+            }
             Proto.CMD_PDR_SETTINGS -> Cmd.PdrSettings(r.u16(), r.i16(), r.u8() != 0)
             Proto.CMD_CALIB_COMPASS -> Cmd.CalibCompass(r.u8() != 0)
             Proto.CMD_BLACKLIST, Proto.CMD_BLACKLIST_V2 -> {

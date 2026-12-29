@@ -925,6 +925,7 @@ class DemoDevice(
             }
             is Cmd.CalibAlt -> {}
             is Cmd.CalibCompass -> {}
+            is Cmd.SetStride -> pdr = pdr.copy(strideCm = cmd.cm)
             is Cmd.PdrSettings -> {
                 if (cmd.strideCm !in 30..150 || cmd.headingOffset10 !in -1800..1800) return Proto.ACK_BAD_ARGS
                 pdr = cmd

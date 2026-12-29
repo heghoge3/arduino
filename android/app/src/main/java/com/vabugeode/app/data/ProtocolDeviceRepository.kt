@@ -2073,6 +2073,7 @@ class ProtocolDeviceRepository(
             Proto.CMD_NEW_HIKE -> "NEW_HIKE"
             Proto.CMD_DELETE_HIKE -> "DELETE_HIKE"
             Proto.CMD_PDR_SETTINGS -> "PDR_SETTINGS"
+            Proto.CMD_SET_STRIDE -> "SET_STRIDE"
             Proto.CMD_TEMP_OFFSET -> "TEMP_OFFSET"
             Proto.CMD_SET_START -> "SET_START"
             Proto.CMD_BLACKLIST_V2 -> "BLACKLIST"

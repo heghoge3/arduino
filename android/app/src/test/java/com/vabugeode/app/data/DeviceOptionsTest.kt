@@ -76,4 +76,29 @@ class DeviceOptionsTest {
         assertEquals(109, full.strideCm)
         assertNull(d.infoMsg().options)
     }
+
+    @Test fun strideCommandChangesOnlyOneFieldAndChecksItsRange() = runTest {
+        val d = DemoDevice(backgroundScope, autoStart = false)
+        assertEquals(Proto.ACK_OK, d.handle(Cmd.PdrSettings(88, -119, true)))
+        val options = d.infoMsg(withOptions = true).options!!
+        assertEquals(-119, options.headingOffset10)
+        assertTrue(options.inverted)
+        assertArrayEquals(byteArrayOf(2, 0x22, 109, 0), Codec.encode(Cmd.SetStride(109)))
+        for (cm in 30..150) {
+            val command = Cmd.SetStride(cm)
+            assertEquals(command, Codec.decodeCmd(Codec.encode(command)))
+            assertEquals(Proto.ACK_OK, d.handle(command))
+            val report = d.infoMsg(withOptions = true)
+            assertEquals(cm, report.strideCm)
+            assertEquals(options, report.options)
+        }
+        for (bad in listOf(0, 29, 151, 65535)) {
+            assertThrows(IllegalArgumentException::class.java) { Cmd.SetStride(bad) }
+            val payload = byteArrayOf(2, 0x22, bad.toByte(), (bad shr 8).toByte())
+            assertThrows(ProtocolException::class.java) { Codec.decodeCmd(payload) }
+        }
+        val payload = byteArrayOf(2, 0x22, 75, 0)
+        assertThrows(ProtocolException::class.java) { Codec.decodeCmd(payload.copyOf(3)) }
+        assertThrows(ProtocolException::class.java) { Codec.decodeCmd(payload + 0.toByte()) }
+    }
 }
