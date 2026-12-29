@@ -146,4 +146,56 @@ class LiveMarkRestoreTest {
         assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
         assertNull(vm.demo.hikeTarget)
     }
+
+    @Test fun restoreChoiceOrderBeforeSingleExplicitSubmission() {
+        val vm = start()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        compose.runOnIdle {
+            vm.hikeGoals.saveMark(key, 60.151, 30.015, "Мост")
+            vm.hikeGoals.saveMark(key, 60.152, 30.025, "Родник")
+        }
+        tap("Метки и цели")
+        tap("Родник")
+        tap("Мост")
+        recreate()
+        compose.onNodeWithText("Родник").assertIsOn().assert(hasContentDescription("Порядок выбора: 1"))
+        compose.onNodeWithText("Мост").assertIsOn().assert(hasContentDescription("Порядок выбора: 2"))
+        assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+        tap("В цели · 2")
+        waitFor { vm.demo.hikeTarget == 60.152 to 30.025 && !vm.repo.settingBusy.value }
+        assertEquals(listOf("Родник", "Мост"), vm.hikeGoals.plan.value.goals.map { it.name })
+    }
+
+    @Test fun anOldButtonCannotActivateAnEarlierSelectionAfterRestore() {
+        val vm = start()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        compose.runOnIdle { vm.hikeGoals.saveMark(key, 60.151, 30.015, "Мост") }
+        tap("Метки и цели")
+        tap("Мост")
+        val stale = checkNotNull(compose.onNodeWithText("Выбрать целью").performScrollTo()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        recreate()
+        compose.runOnIdle { stale() }
+        advance()
+        assertTrue("A disposed button changed navigation", vm.hikeGoals.plan.value.goals.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+    }
+
+    @Test fun replacingAMarkWithTheSameIdNeverRedirectsAChoice() {
+        val vm = start()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        val old = compose.runOnIdle { checkNotNull(vm.hikeGoals.saveMark(key, 60.151, 30.015, "Мост")) }
+        tap("Метки и цели")
+        tap("Мост")
+        compose.runOnIdle {
+            vm.hikeGoals.deleteMark(key, old)
+            val replacement = checkNotNull(vm.hikeGoals.saveMark(key, 60.151, 30.025, "Мост"))
+            assertEquals(old.id, replacement.id)
+        }
+        recreate()
+        compose.onNodeWithText("Мост").assertIsOff()
+        assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+    }
 }

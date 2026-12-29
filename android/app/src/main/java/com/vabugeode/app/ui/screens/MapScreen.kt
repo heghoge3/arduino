@@ -240,6 +240,24 @@ private fun draftSaver(device: String, start: Long?) = listSaver<GoalDraft?, Any
     },
 )
 
+// A removed phone mark can be replaced with the same ID. Restore only identical entries,
+// in tap order. Keep the saved instance small even for an exceptionally long selection.
+private fun selectionSaver(key: HikeGoalKey?, marks: List<Mark>) = listSaver<List<Mark>, String>(
+    save = { selected ->
+        if (key == null || selected.isEmpty() || selected.size > 256) emptyList()
+        else (listOf(key.preferenceKey) + selected.map { it.selectionKey() })
+            .takeIf { rows -> rows.sumOf { it.length.toLong() } <= 24_000L }.orEmpty()
+    },
+    restore = { rows ->
+        if (rows.firstOrNull() != key?.preferenceKey) null else {
+            val current = marks.associateBy { it.selectionKey() }
+            rows.drop(1).mapNotNull(current::get)
+        }
+    },
+)
+
+private fun Mark.selectionKey() = "$recordKey/${type.name}/$lat/$lon/$text"
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun MapScreen(
@@ -273,7 +291,8 @@ internal fun MapScreen(
     var browse by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS || goals.goals.isEmpty()) }
     var creating by remember(goals.key) { mutableStateOf(false) }
     var suggestedName by remember(goals.key) { mutableStateOf("") }
-    var selected by remember(goals.key) { mutableStateOf(emptyList<Mark>()) }
+    val choices = remember(goals.key, marks) { selectionSaver(goals.key, marks) }
+    var selected by rememberSaveable(goals.key, stateSaver = choices) { mutableStateOf(emptyList<Mark>()) }
     val chosen = remember(selected, marks) { selected.filter { it in marks } }
     fun openRoute() {
         selected = emptyList()
@@ -512,6 +531,7 @@ internal fun MapScreen(
     }
 
     if (showGoals && goals.key != null) {
+        val choicesScope = rememberCoroutineScope()
         HikeGoalsSheet(
             goals,
             browse = browse,
@@ -523,7 +543,9 @@ internal fun MapScreen(
                 },
                 submit = { first ->
                     // Only submit the order that was actually shown on this button.
-                    if (showGoals && browse && chosen == selected.filter { it in marks }) submitMarks(chosen, first)
+                    if (choicesScope.isActive && showGoals && browse && chosen == selected.filter { it in marks }) {
+                        submitMarks(chosen, first)
+                    }
                 },
                 delete = { pin ->
                     selected = selected - pin
