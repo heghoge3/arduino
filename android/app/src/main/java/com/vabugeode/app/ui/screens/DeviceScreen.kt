@@ -47,7 +47,10 @@ import kotlinx.coroutines.delay
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.model.DeviceInfo
 import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.model.GpsFix
@@ -459,18 +462,27 @@ private fun CheckRow(c: SelfCheck, showAddress: Boolean = true) {
 private fun WherePanel(vm: AppViewModel) {
     val row by vm.where.collectAsStateWithLifecycle()
     val r = row ?: return
+    BeaconPanel(r)
+}
+
+@Composable
+internal fun BeaconPanel(r: com.vabugeode.app.store.GadgetRow, now: () -> Long = System::currentTimeMillis) {
     if (r.beaconMs <= 0) return
     val ctx = androidx.compose.ui.platform.LocalContext.current
     val beacon = r.beacon?.let { com.vabugeode.app.protocol.Codec.decodeBeacon(it) }
     Panel {
         SectionLabel("Телефон при последнем приёме")
         var age by remember(r.device, r.beaconMs) {
-            mutableLongStateOf(System.currentTimeMillis() - r.beaconMs)
+            mutableLongStateOf(now() - r.beaconMs)
         }
-        LaunchedEffect(r.device, r.beaconMs) {
-            while (true) {
-                delay(60_000)
-                age = System.currentTimeMillis() - r.beaconMs
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(lifecycle, r.device, r.beaconMs, now) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    // Align the label to the reception time, including on resume.
+                    age = now() - r.beaconMs
+                    delay(60_000L - Math.floorMod(age, 60_000L))
+                }
             }
         }
         Spacer(Modifier.height(6.dp))
