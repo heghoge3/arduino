@@ -734,7 +734,11 @@ internal fun TrackMap(
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan, marks)
                     reviewOverlay()
-                    if (reviewReadings != null) {
+                    if (!cursor.liveMap) {
+                        // Exercise the same controls as the native map in the offline JVM preview.
+                        MapFooter(with(LocalDensity.current) { bottomOverlayPx.toDp() }, reviewReadings,
+                            offline = true, unreadable = false, mode = BaseMap.SCHEME, archive = true, hasScheme = false)
+                    } else if (reviewReadings != null) {
                         Box(Modifier.align(Alignment.BottomCenter)) { reviewReadings() }
                     }
                 }
@@ -839,11 +843,6 @@ internal fun TrackMap(
     val offline = mapNeedsTrackOnly(context, mode, hasScheme)
     val noScheme = !hasScheme || schemeState is OfflineMap.State.None
     var unreadable by remember(mode, scheme, satellite) { mutableStateOf(false) }
-    var chooseFile by remember { mutableStateOf(false) }
-    if (chooseFile) HikeConfirmationSheet({ chooseFile = false }) {
-        OfflineMapsPanel()
-        TextButton(onClick = { chooseFile = false }, modifier = Modifier.fillMaxWidth()) { Text("К карте") }
-    }
     LaunchedEffect(map, mode, reviewing, liveMap, gradientIndices.size, scheme, satellite, offline, noScheme) {
         val m = map ?: return@LaunchedEffect
         style = null
@@ -1001,36 +1000,60 @@ internal fun TrackMap(
                     ) { Icon(Icons.Filled.MyLocation, "Следовать") }
                 }
             }
-            Column(
-                Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = controlsBottom),
-            ) {
-                if (reviewReadings != null) {
-                    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { reviewReadings() }
-                }
-                Row(
-                    Modifier.padding(start = 8.dp, end = 72.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (offline || unreadable) {
-                        TextButton(onClick = { chooseFile = true }) {
-                            Text(if (unreadable) "Ошибка слоя · выбрать файл" else "Только трек · выбрать файл",
-                                style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
-                        }
-                    } else Text(
-                        when {
-                            mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
-                            reviewing && !liveMap -> "© OpenStreetMap"
-                            hasScheme -> "© OpenStreetMap · офлайн"
-                            else -> "© OpenStreetMap · онлайн"
-                        },
-                        fontSize = 10.sp, color = Palette.TextDim,
-                    )
-                    val attachedMap = map
-                    if (attachedMap != null && !offline && !unreadable) {
-                        IconButton(onClick = { AttributionDialogManager(context, attachedMap).onClick(mapView) }) {
-                            Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
-                        }
-                    }
+            val attachedMap = map
+            MapFooter(controlsBottom, reviewReadings, offline, unreadable, mode, reviewing && !liveMap, hasScheme,
+                onSources = attachedMap?.let { current ->
+                    { AttributionDialogManager(context, current).onClick(mapView) }
+                },
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.MapFooter(
+    controlsBottom: androidx.compose.ui.unit.Dp,
+    reviewReadings: @Composable (() -> Unit)?,
+    offline: Boolean,
+    unreadable: Boolean,
+    mode: BaseMap,
+    archive: Boolean,
+    hasScheme: Boolean,
+    onSources: (() -> Unit)? = null,
+) {
+    var chooseFile by remember { mutableStateOf(false) }
+    if (chooseFile) HikeConfirmationSheet({ chooseFile = false }) {
+        OfflineMapsPanel()
+        TextButton(onClick = { chooseFile = false }, modifier = Modifier.fillMaxWidth()) { Text("К карте") }
+    }
+    Column(
+        Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = controlsBottom),
+    ) {
+        if (reviewReadings != null) {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { reviewReadings() }
+        }
+        Row(
+            Modifier.padding(start = 8.dp, end = 72.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (offline || unreadable) {
+                CompactHikeButton(
+                    if (unreadable) "Ошибка слоя" else "Файл карты",
+                    Icons.Filled.Layers, if (unreadable) Palette.Warn else Palette.Geo,
+                    enabled = true, narrow = true, modifier = Modifier.padding(bottom = 4.dp),
+                ) { chooseFile = true }
+            } else Text(
+                when {
+                    mode != BaseMap.SCHEME -> "${mode.title} · офлайн"
+                    archive -> "© OpenStreetMap"
+                    hasScheme -> "© OpenStreetMap · офлайн"
+                    else -> "© OpenStreetMap · онлайн"
+                },
+                fontSize = 10.sp, color = Palette.TextDim,
+            )
+            if (onSources != null && !offline && !unreadable) {
+                IconButton(onClick = onSources) {
+                    Icon(Icons.Outlined.Info, "Источники карты", Modifier.size(18.dp), tint = Palette.TextDim)
                 }
             }
         }

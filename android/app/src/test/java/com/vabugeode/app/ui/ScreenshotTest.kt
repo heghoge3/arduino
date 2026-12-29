@@ -2817,7 +2817,13 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Весь трек").assertDoesNotExist()
         compose.onNodeWithContentDescription("Развернуть карту").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(500)
+        val file = compose.onNode(hasAnyAncestor(androidx.compose.ui.test.isDialog()) and
+            androidx.compose.ui.test.hasText("Файл карты")).assertIsDisplayed()
         capture("review-fit-narrow", withDialog = true)
+        file.performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("К карте").performScrollTo().assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(600)
         compose.onNode(hasContentDescription("Весь трек") or androidx.compose.ui.test.hasText("Весь трек"))
             .assertIsDisplayed().performClick()
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
