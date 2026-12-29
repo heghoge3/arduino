@@ -45,11 +45,22 @@ static void epochBoundary() {
   TEST_ASSERT_UINT32_WITHIN(120,4102379357u,t);
 }
 
+static void sameDisplayedMinuteAsAndroid() {
+  // SunCalc timestamps end in 59.5..59.999 s. Rounding to the nearest
+  // second would advance the HH:mm label to the next minute.
+  uint32_t t;
+  TEST_ASSERT_TRUE(sun::sunset(1769904000,59.9386,30.3141,t));
+  TEST_ASSERT_EQUAL_UINT32(1769955179u/60,t/60);
+  TEST_ASSERT_TRUE(sun::event(1780444800,35.681,139.76,-0.833,true,t));
+  TEST_ASSERT_EQUAL_UINT32(1780428359u/60,t/60); // previous UTC date
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(polarTransition);
   RUN_TEST(poleAndPolarNight);
   RUN_TEST(invalidInputKeepsOutput);
   RUN_TEST(epochBoundary);
+  RUN_TEST(sameDisplayedMinuteAsAndroid);
   return UNITY_END();
 }

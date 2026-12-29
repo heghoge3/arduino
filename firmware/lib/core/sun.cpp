@@ -102,7 +102,9 @@ bool event(uint32_t dayUtc, double lat, double lon, double altitudeDeg, bool ris
     const double ha = acos(delta / range) / RAD;
     minutes = 720.0 - 4.0 * (lon + (rising ? ha : -ha)) - equationOfTime(t);
   }
-  const int64_t seconds = int64_t(dayStart) + lround(minutes * 60.0);
+  // Как на телефоне, показываем минуту, в которую попало событие. Для восхода
+  // на предыдущих сутках UTC смещение отрицательно, поэтому нужен floor.
+  const int64_t seconds = int64_t(dayStart) + int64_t(floor(minutes * 60.0));
   if (seconds < 0 || seconds > UINT32_MAX) return false;
   out = uint32_t(seconds);
   return true;
