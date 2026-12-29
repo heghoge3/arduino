@@ -156,7 +156,11 @@ internal class ArchiveSession(
         var row = saved?.takeIf { it.copy(received=0, complete=false, acknowledged=false) == entry } ?: entry
         // Never overwrite or authorize cleanup of a different archive reusing an ID.
         if (saved?.complete == true) check(row.complete)
-        if (row.acknowledged) return
+        if (row.complete) check(row.received == row.points + row.marks)
+        if (row.acknowledged) {
+            check(row.complete)
+            return
+        }
         if (!row.complete) {
             // Resume only from a contiguous staged prefix. A stale cursor would otherwise
             // skip missing samples or leave the same hike stuck on every reconnect.
@@ -209,10 +213,26 @@ internal class ArchiveSession(
             cursor = row.hike
         }
 
+        // A recurring inventory can contain thousands of unchanged hikes. Fetch immutable
+        // receipts in batches below SQLite's variable limit. All exceptions still take
+        // the normal path, including any tombstone, pending deletion or changed revision.
+        val settled = mutableSetOf<Long>()
+        if (entries.size > 1) {
+            for (ids in entries.keys.chunked(512)) {
+                for (saved in dao.settledArchives(device, ids)) {
+                    val pair = entries[saved.hike] ?: continue
+                    if (pair.first == 1 && saved.copy(received=0, complete=false, acknowledged=false) == pair.second) {
+                        settled += saved.hike
+                    }
+                }
+            }
+        }
+
         // Absence or automatic eviction is never authority to remove a local copy.
         val downloads = mutableListOf<ArchiveRow>()
         var failed = false
         for ((hike, pair) in entries) {
+            if (hike in settled) continue
             val (kind, row) = pair
             // Keep the ID in the inventory so no legacy fallback targets it.
             if (kind == ArchiveWire.LIST_FAILED) {
@@ -231,7 +251,8 @@ internal class ArchiveSession(
                 if (kind == 2) deleted(hike) else if (!delete(row)) failed = true
             } else if (kind == 1) downloads.add(row)
         }
-        state = state.copy(total=downloads.size, message="Синхронизация походов")
+        state = state.copy(total=downloads.size + settled.size, completed=settled.size,
+            message="Синхронизация походов")
         for (row in downloads.asReversed()) {
             progress(state)
             try {

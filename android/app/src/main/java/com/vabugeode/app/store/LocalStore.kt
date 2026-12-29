@@ -190,6 +190,12 @@ interface StoreDao {
         return true
     }
 
+    // Only immutable receipts without any pending or confirmed deletion can be skipped.
+    @Query("""SELECT a.* FROM archive_sync a WHERE a.device=:device AND a.hike IN (:hikes)
+        AND a.complete=1 AND a.acknowledged=1 AND a.received=a.points+a.marks
+        AND NOT EXISTS (SELECT 1 FROM archive_deletes d WHERE d.device=a.device AND d.hike=a.hike)""")
+    suspend fun settledArchives(device: String, hikes: List<Long>): List<ArchiveRow>
+
     @Query("SELECT * FROM archive_sync WHERE device=:device AND hike=:hike")
     suspend fun archive(device: String, hike: Long): ArchiveRow?
 
