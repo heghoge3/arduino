@@ -75,7 +75,8 @@ REQUIRES = {
     "F114": {"F46", "F60"},  # Recovery and GPS both exercise recording.
     "F119": {"F60", "F65"},  # Charge accumulator in GPS and sleep fixtures.
     "F120": {"F60"},  # Runtime estimates in the GPS status packet tests.
-    "F123": {"F90", "F106"},  # The shared point writer and the GPS test sequence.
+    "F123": {"F07", "F90", "F106"},  # START command, shared point writer and GPS test sequence.
+    "F144": {"F03"},  # Adjacent command numbers in proto.h.
     "F134": {"F83"},  # Both revise the INFO payload table.
     "F141": {"F82"},  # Compass recovery extends the independent BME rescan.
     "F153": {"F55"},  # Satellite count now follows the GPS power transition.
