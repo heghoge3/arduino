@@ -168,7 +168,9 @@ fun ChartsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Spacer(Modifier.height(4.dp))
-        ChartsBody(track, start, sun, "Сводка похода", selected, onSelect)
+        ChartsBody(track, start, sun, "Сводка похода", selected,
+            countdown = { schedule, sampleMs -> LiveSunCountdown(vm, schedule, sampleMs) },
+            onSelect = onSelect)
         Spacer(Modifier.height(8.dp))
     }
 }
@@ -178,7 +180,9 @@ fun ChartsScreen(
 @Composable
 internal fun ChartsBody(
     track: List<TrackPoint>, start: Long?, sun: SunSchedule?, summaryTitle: String,
-    selected: Metric, onSelect: (Metric) -> Unit,
+    selected: Metric,
+    countdown: @Composable (SunSchedule, Long) -> Unit = { _, _ -> },
+    onSelect: (Metric) -> Unit,
 ) {
     val startPressure = remember(track, start) { hikeStartPressure(track, start) }
     val bands = remember(track) { chartBands(track) }
@@ -220,7 +224,7 @@ internal fun ChartsBody(
             }
         }
     }
-    SunsetSummary(track, start, sun, summaryTitle, series.getValue(Metric.TEMP), bands)
+    SunsetSummary(track, start, sun, summaryTitle, series.getValue(Metric.TEMP), bands, countdown)
 
 }
 
@@ -236,6 +240,7 @@ private fun seriesOf(track: List<TrackPoint>, f: (TrackPoint) -> Double) =
 private fun SunsetSummary(
     track: List<TrackPoint>, start: Long?, sun: SunSchedule?, title: String,
     temperatures: List<Pair<Long, Double>>, bands: List<ChartBand>,
+    countdown: @Composable (SunSchedule, Long) -> Unit,
 ) {
     val last = track.last()
     val now = last.tsUtcMs
@@ -276,14 +281,38 @@ private fun SunsetSummary(
             }
             if (rise != null && rise.timeMs <= now) KeyValue("Восход", Fmt.time(rise.timeMs), Palette.Sunrise)
         }
-        Spacer(Modifier.height(6.dp))
-        val nextSet = sun.next(SunSchedule.Kind.SUNSET, now)
-        val nextRise = sun.next(SunSchedule.Kind.SUNRISE, now)
-        when {
-            nextSet != null && (nextRise == null || nextSet.timeMs < nextRise.timeMs) ->
-                KeyValue("До заката", "${Fmt.duration(nextSet.timeMs - now)} | в ${Fmt.time(nextSet.timeMs)}", Palette.SunsetSun)
-            nextRise != null -> KeyValue("До восхода", "${Fmt.duration(nextRise.timeMs - now)} | в ${Fmt.time(nextRise.timeMs)}", Palette.Sunrise)
-        }
+        countdown(sun, now)
+    }
+}
+
+// История и курсор остаются на времени записанных точек. Только эта строка
+// следит за часами прибора, в том числе если измерения временно на паузе.
+@Composable
+private fun LiveSunCountdown(vm: AppViewModel, sun: SunSchedule, sampleMs: Long) {
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val link by vm.repo.link.collectAsStateWithLifecycle()
+    val status by vm.repo.status.collectAsStateWithLifecycle()
+    val hike by vm.repo.lifecycle.collectAsStateWithLifecycle()
+    val known by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
+    val st = status ?: return
+    val live = fresh && link == LinkState.CONNECTED && st.timeSynced != false &&
+        (known || hike == null) && !st.gps.spoof && !st.gps.recovering
+    val event = nextLiveSun(sun, sampleMs, st.timeUtcMs, live, hike?.phase, st.recording) ?: return
+    val rising = event.kind == SunSchedule.Kind.SUNRISE
+    val left = event.timeMs - st.timeUtcMs
+    val remaining = if (left < 60_000L) "< 1 мин" else Fmt.duration(left)
+    Spacer(Modifier.height(6.dp))
+    KeyValue(if (rising) "До восхода" else "До заката", "$remaining | в ${Fmt.time(event.timeMs)}",
+        if (rising) Palette.Sunrise else Palette.SunsetSun)
+}
+
+internal fun nextLiveSun(
+    sun: SunSchedule, sampleMs: Long, nowMs: Long, live: Boolean, phase: Int?, recording: Boolean,
+): SunSchedule.Event? {
+    val active = if (phase == null) recording else phase == HikeStateMsg.ACTIVE
+    if (!active || !live || nowMs <= 0L || nowMs < sampleMs) return null
+    return sun.events.firstOrNull {
+        it.timeMs > nowMs && (it.kind == SunSchedule.Kind.SUNRISE || it.kind == SunSchedule.Kind.SUNSET)
     }
 }
 
