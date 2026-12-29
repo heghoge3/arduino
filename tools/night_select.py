@@ -10,6 +10,7 @@ import tempfile
 BASE = "56593dd3f1497d1ae5c730fdc7da1d7d015a27b4"
 # Each dependency is a prerequisite of the named change.
 NEEDS = {
+    "A22": {"A10"},
     "A02": {"A01"},
     "A03": {"A02", "G01", "A03a"},
     "A03a": {"A03"},
