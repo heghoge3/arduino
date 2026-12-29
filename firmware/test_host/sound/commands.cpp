@@ -27,9 +27,14 @@ uint64_t esp_rtc_get_time_us(){ return rtcBaseUs+uint64_t(board.ms)*1000; }
 constexpr int OUTPUT=1,HIGH=1,LOW=0;
 void pinMode(int,int){}
 void digitalWrite(int pin,int level){assert(pin==PIN_BUZZER);board.tone=level;}
-void ledcSetup(int,int,int){}
+uint32_t ledcSetup(int,int hz,int){return board.failure==3 ? 0u : unsigned(hz);}
 void ledcAttachPin(int,int){}
-void ledcWriteTone(int,int hz){board.tone=hz!=0;}
+uint32_t ledcWriteTone(int,int hz){
+  // The Arduino HAL leaves the previous duty untouched on timer failure.
+  if(hz && board.failure>=3) return 0;
+  board.tone=hz!=0;
+  return hz;
+}
 void neopixelWrite(int pin,uint8_t r,uint8_t g,uint8_t b){
   assert(pin==PIN_RGB);
   board.rgb=(r<<16)|(g<<8)|b;
@@ -116,18 +121,63 @@ void cooldown(){
   assert(command<5>(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
   ui::stopSound();
 }
+void timerFaults(){
+#if !BUZZER_ACTIVE
+  if(board.failure==3){
+    assert(ui::soundReady()); // the LED and the task remain available
+    const auto got=command(proto::CMD_FIND);
+    if(got!=proto::ACK_BUSY)
+      std::fprintf(stderr,"unavailable PWM timer: FIND returned ACK=%u\n",got);
+    assert(got==proto::ACK_BUSY && !ui::busy() && !board.tone);
+    ui::play(ui::Sound::Sd);
+    assert(ui::busy() && board.rgb && !board.tone);
+    assert(command(proto::CMD_FIND)==proto::ACK_BUSY);
+    board.failure=0;
+    ui::stopSound();
+    assert(command(proto::CMD_FIND)==proto::ACK_OK && board.tone);
+    ui::stopSound();
+  }
+
+  const uint8_t mode=S.sound;
+  S.sound=0;
+  ui::play(ui::Sound::Next);
+  assert(board.tone);
+  board.failure=4;
+  const auto got=command(proto::CMD_FIND);
+  if(got!=proto::ACK_BUSY || board.tone)
+    std::fprintf(stderr,"failed tone: FIND returned ACK=%u, previous PWM still on=%u\n",got,board.tone);
+  assert(got==proto::ACK_BUSY && !board.tone && !ui::busy());
+  assert(command(proto::CMD_ACHIEVEMENT)==proto::ACK_BUSY);
+  assert(!g_achievementUntilUs && !board.tone && !ui::busy());
+  S.sound=mode;
+  if(mode){
+    // A deliberate LED-only award is still valid.
+    assert(command(proto::CMD_ACHIEVEMENT)==proto::ACK_OK && board.rgb && !board.tone);
+    ui::stopSound();
+    g_achievementUntilUs=0;
+  }
+  ui::play(ui::Sound::Critical);
+  assert(board.rgb && !board.tone && ui::busy());
+  ui::stopSound();
+  board.failure=0;
+  assert(command(proto::CMD_FIND)==proto::ACK_OK && board.tone);
+  ui::stopSound();
+  assert(!board.tone && !board.rgb && !board.held);
+#endif
+}
 int main(int argc,char** argv){
   assert(argc==3);
   board.failure=std::atoi(argv[1]);
   S.sound=std::atoi(argv[2]);
   ui::beginSound();
-  if (board.failure) {
+  if (board.failure==1 || board.failure==2) {
     assert(command(proto::CMD_FIND)==proto::ACK_BUSY);
     assert(command(proto::CMD_ACHIEVEMENT)==proto::ACK_BUSY);
     assert(!ui::busy() && !board.mutex && !board.notified && !board.rgb && !board.tone);
     board.failure=0;
     ui::beginSound();
   }
+  timerFaults();
   assert(command(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
   assert(board.rgb && board.tone==(S.sound==0));
   ui::stopSound();

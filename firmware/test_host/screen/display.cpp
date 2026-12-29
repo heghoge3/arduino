@@ -91,7 +91,7 @@ bool navigationTargetPrepared(){return false;}
 namespace ui {
 void beginSound(){}
 void stopSound(){}
-void play(Sound id){if(id!=Sound::None)board.sounds.push_back(id);}
+bool play(Sound id){if(id!=Sound::None)board.sounds.push_back(id); return id!=Sound::None;}
 namespace {
 U8G2 oled;
 struct LcdBackend {

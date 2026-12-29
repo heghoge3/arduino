@@ -13,8 +13,21 @@ polimer_sounds::Player player;
 SemaphoreHandle_t lock=nullptr;
 TaskHandle_t worker=nullptr;
 
+#if !BUZZER_ACTIVE
+bool pwmReady=false;
+bool prepareToneTimer() {
+  if (pwmReady) return true;
+  if (!ledcSetup(0,BUZZER_TONE_HZ,8)) return false;
+  ledcAttachPin(PIN_BUZZER,0);
+  ledcWriteTone(0,0);
+  pwmReady=true;
+  return true;
+}
+#endif
+
 // Serialize hardware writes with stopSound, including immediately before sleep.
-void output() {
+bool output() {
+  bool applied=true;
   static uint16_t lastHz=0;
   static uint32_t lastRgb=0;
   const uint16_t hz=player.hz();
@@ -22,15 +35,19 @@ void output() {
 #if BUZZER_ACTIVE
     digitalWrite(PIN_BUZZER,hz ? HIGH : LOW);
 #else
-    ledcWriteTone(0,hz);
+    // A failed timer change leaves the old duty in place. Explicitly
+    // silence it, and do not cache the requested frequency as successful.
+    if (hz) applied=prepareToneTimer() && ledcWriteTone(0,hz)!=0;
+    if (pwmReady && (!hz || !applied)) ledcWriteTone(0,0);
 #endif
-    lastHz=hz;
+    lastHz=applied ? hz : 0;
   }
   const uint32_t rgb=player.rgb();
   if (lastRgb!=rgb) {
     neopixelWrite(PIN_RGB,uint8_t(rgb>>16),uint8_t(rgb>>8),uint8_t(rgb));
     lastRgb=rgb;
   }
+  return applied;
 }
 
 void run(void*) {
@@ -51,9 +68,11 @@ void beginSound() {
   pinMode(PIN_BUZZER,OUTPUT);
   digitalWrite(PIN_BUZZER,LOW);
 #else
-  ledcSetup(0,BUZZER_TONE_HZ,8);
-  ledcAttachPin(PIN_BUZZER,0);
-  ledcWriteTone(0,0);
+  if (!prepareToneTimer()) {
+    // Preserve the light signals. Retry on demand without an idle poll.
+    pinMode(PIN_BUZZER,OUTPUT);
+    digitalWrite(PIN_BUZZER,LOW);
+  }
 #endif
   neopixelWrite(PIN_RGB,0,0,0);
   lock=xSemaphoreCreateMutex();
@@ -66,13 +85,27 @@ void beginSound() {
 
 bool soundReady() { return worker!=nullptr; }
 
-void play(Sound id) {
-  if (!worker || id==Sound::None) return;
+bool play(Sound id) {
+  if (!worker || id==Sound::None) return false;
   xSemaphoreTake(lock,portMAX_DELAY);
+#if !BUZZER_ACTIVE
+  if (id==Sound::Find && !prepareToneTimer()) {
+    xSemaphoreGive(lock);
+    return false;
+  }
+#endif
   player.request(id,S.sound,millis());
-  output();
+  const bool applied=output();
+  const bool deferred=id==Sound::Find && polimer_sounds::alarm(player.active());
+  const bool started=player.active()==id && applied;
+  if (!applied && player.active()==id && (id==Sound::Find || id==Sound::Award)) {
+    // A rejected phone command must not start later on a worker retry.
+    player.stop();
+    output();
+  }
   xSemaphoreGive(lock);
   xTaskNotifyGive(worker);
+  return started || deferred;
 }
 
 void stopSound() {

@@ -24,7 +24,7 @@ uint8_t buttonMask();
 
 void beginSound();
 bool soundReady();  // Обработчик запущен, независимо от режима звука
-void play(Sound s);
+bool play(Sound s);  // Начат сигнал или поиск принят в очередь после тревоги
 void stopSound();
 bool busy();  // играет звук или горит светодиод
 

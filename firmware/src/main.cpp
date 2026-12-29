@@ -1578,8 +1578,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       else res = proto::ACK_BUSY;
       break;
     case proto::CMD_FIND:
-      if (!ui::soundReady()) { res=proto::ACK_BUSY; break; }
-      ui::play(ui::Sound::Find);
+      if (!ui::play(ui::Sound::Find)) res=proto::ACK_BUSY;
       break;
     case proto::CMD_ACHIEVEMENT: {
       // millis() restarts even after the 30 ms radio parking sleep.
@@ -1588,7 +1587,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       const bool cooling = g_achievementUntilUs > nowUs && g_achievementUntilUs - nowUs <= cooldownUs;
       if (!P.recording || P.power.state() == logic::CRITICAL || !ui::soundReady() || ui::busy() ||
           cooling) { res = proto::ACK_BUSY; break; }
-      ui::play(ui::Sound::Award);
+      if (!ui::play(ui::Sound::Award)) { res=proto::ACK_BUSY; break; }
       g_achievementUntilUs = nowUs + cooldownUs;
       break;
     }

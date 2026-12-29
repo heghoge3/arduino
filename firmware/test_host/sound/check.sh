@@ -13,8 +13,9 @@ for active in 0 1; do
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -O1 -DV2_SLIDER_BENCH=1 \
     -DBUZZER_ACTIVE="$active" -Iinclude -Isrc -Ilib/core -I"$d" \
     test_host/sound/commands.cpp -o "$d/test" "$@"
-  for failure in 0 1 2; do
+  for failure in 0 1 2 3; do
+    if [[ "$failure" == 3 && "$active" == 1 ]]; then continue; fi
     for mode in 0 1 2; do "$d/test" "$failure" "$mode"; done
   done
 done
-echo "PASS: both buzzers, three policies, task and mutex failures, alarms, cooldown"
+echo "PASS: both buzzers, three policies, task, mutex and PWM failures, alarms, cooldown"
