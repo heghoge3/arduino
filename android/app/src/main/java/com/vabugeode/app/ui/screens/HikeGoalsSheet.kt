@@ -77,6 +77,7 @@ internal class GoalActions(
 internal fun GoalDirection.description(): String {
     val distance = if (metres < 1000) "${metres.roundToInt()} м" else "${Fmt.num(metres / 1000.0, 2)} км"
     return when {
+        nearbyOctant != null -> "Рядом · ${metres.roundToInt()}\u00a0м\u00a0${Fmt.compass(nearbyOctant * 45.0)}"
         metres <= GOAL_RADIUS_M -> "Рядом · $distance"
         trueBearing != null -> "$distance · $trueBearing° ${Fmt.compass(trueBearing.toDouble())}"
         else -> distance

@@ -41,7 +41,10 @@ internal data class HikeGoalPlan(
     val activeId get() = activeGoal?.id
 }
 
-internal data class GoalFix(val timeMs: Long, val lat: Double, val lon: Double, val sequence: Int? = null)
+internal data class GoalFix(
+    val timeMs: Long, val lat: Double, val lon: Double, val sequence: Int? = null,
+    val nearbyGuide: Boolean = false,
+)
 
 /** Local waypoints for a single recording. All edits and fixes arrive on the main thread. */
 internal class HikeGoals(private val prefs: SharedPreferences) {
