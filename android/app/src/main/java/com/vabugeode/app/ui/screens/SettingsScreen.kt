@@ -16,6 +16,8 @@ import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.ui.platform.testTag
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.Icon
 import androidx.compose.material3.AlertDialog
@@ -109,34 +111,9 @@ internal fun SettingsScreen(
 @Composable
 private fun GpsSettings(vm: AppViewModel, source: Source) {
     val blacklist by vm.repo.blacklist.collectAsStateWithLifecycle()
+    val identified by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
     var editIndex by rememberSaveable { mutableStateOf<Int?>(null) }
     var diameter by rememberSaveable { mutableStateOf("") }
-    editIndex?.let { index ->
-        val point = blacklist.getOrNull(index)
-        if (point != null) {
-            val radius = blockingRadiusFromDiameterKm(diameter)
-            AlertDialog(
-                onDismissRequest = { editIndex = null },
-                title = { Text("Диаметр области наблюдения") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(point.note)
-                        OutlinedTextField(value = diameter, onValueChange = { diameter = it },
-                            label = { Text("Диаметр, км") }, singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            isError = radius == null,
-                            supportingText = { Text("От 0,2 до 100 км. Радиус — половина диаметра.") })
-                        Text("С версии 0.1.25 прибор помечает координаты в этой области для проверки. Старые прошивки их блокируют.")
-                    }
-                },
-                confirmButton = { TextButton(enabled = radius != null, onClick = {
-                    radius?.let { vm.setBlacklistRadius(index, it) }
-                    editIndex = null
-                }) { Text("Сохранить") } },
-                dismissButton = { TextButton(onClick = { editIndex = null }) { Text("Отмена") } },
-            )
-        }
-    }
     if (source == Source.GADGET) CompassPanel(vm)
     if (source == Source.GADGET) RecordingIntervals(vm)
 
@@ -146,7 +123,11 @@ private fun GpsSettings(vm: AppViewModel, source: Source) {
         if (!showAreas) return@Panel
         Spacer(Modifier.height(4.dp))
         Text(
-            "В этих областях прибор проверяет координаты на возможную подмену.",
+            when {
+                !identified -> "Здесь прибор проверяет GPS на подмену. До версии 0.1.25 координаты в зоне блокируются."
+                vm.repo.supportsGpsPolicy2() -> "Здесь прибор проверяет GPS на подмену."
+                else -> "Эта прошивка блокирует координаты внутри зоны."
+            },
             style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
         )
         Spacer(Modifier.height(6.dp))
@@ -154,15 +135,41 @@ private fun GpsSettings(vm: AppViewModel, source: Source) {
             if (i > 0) HorizontalDivider(color = Palette.Outline)
             Column(Modifier.padding(vertical = 8.dp)) {
                 Text(b.note, color = Palette.Text, style = MaterialTheme.typography.bodyLarge)
-                Row {
-                    Text(Fmt.coord(b.lat, b.lon), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Palette.TextDim)
-                    Spacer(Modifier.weight(1f))
-                    Text("диаметр ${Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')} км", fontSize = 12.sp, color = Palette.TextDim)
+                Text(Fmt.coord(b.lat, b.lon), fontFamily = FontFamily.Monospace, fontSize = 12.sp, color = Palette.TextDim)
+                val km = Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')
+                Disclosure("Диаметр · $km км", editIndex == i) {
+                    if (editIndex == i) editIndex = null
+                    else {
+                        diameter = km
+                        editIndex = i
+                    }
                 }
-                OutlinedButton(onClick = {
-                    diameter = Fmt.num(b.radiusM / 500.0, 3).trimEnd('0').trimEnd(',')
-                    editIndex = i
-                }) { Text("Изменить диаметр") }
+                if (editIndex == i) {
+                    val radius = blockingRadiusFromDiameterKm(diameter)
+                    OutlinedTextField(
+                        value = diameter, onValueChange = { diameter = it.trim() },
+                        label = { Text("Диаметр, км") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true, isError = radius == null,
+                        modifier = Modifier.fillMaxWidth().testTag("area-diameter"),
+                    )
+                    Text(
+                        if (radius == null) "От 0,2 до 100 км"
+                        else "Радиус · " + Fmt.num(radius / 1000.0, 3).trimEnd('0').trimEnd(',') + " км",
+                        color = if (radius == null) Palette.Bad else Palette.TextDim,
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Spacer(Modifier.height(6.dp))
+                    HikeActionButton(
+                        "Сохранить", Icons.Filled.Check, Palette.Good,
+                        radius != null && radius != b.radiusM, Modifier.fillMaxWidth().testTag("area-save"),
+                    ) {
+                        if (radius != null) {
+                            vm.setBlacklistRadius(i, radius)
+                            editIndex = null
+                        }
+                    }
+                }
             }
         }
         Text("Изменения сохраняются в телефоне и передаются прибору при подключении.", style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint)

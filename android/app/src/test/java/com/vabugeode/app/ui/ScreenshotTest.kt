@@ -3967,4 +3967,66 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun gpsSettingsIntervalsAtDoubleScale() = editRecordingIntervals("large", 2f)
+
+    /** Bound every gesture so a bad scroll target reports a test failure instead of hanging. */
+    private fun revealSetting(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
+        repeat(10) {
+            val item = node.fetchSemanticsNode()
+            if (item.boundsInRoot.height >= item.size.height - 1 && item.size.height > 0) {
+                node.assertIsDisplayed()
+                return
+            }
+            compose.onRoot().performTouchInput {
+                swipeUp(startY = height * .78f, endY = height * .49f, durationMillis = 600)
+            }
+            compose.mainClock.advanceTimeBy(700)
+        }
+        node.assertIsDisplayed()
+    }
+
+    private fun editObservationArea(label: String, scale: Float) {
+        val vm = startGpsSettings(scale)
+        val before = vm.repo.blacklist.value.toList()
+        org.junit.Assert.assertTrue(before.size >= 2)
+        val first = before[0]
+        val second = before[1]
+        fun title(meters: Int) = "Диаметр · " + Fmt.num(meters / 500.0, 3).trimEnd('0').trimEnd(',') + " км"
+        revealSetting(compose.onAllNodesWithText(title(first.radiusM))[0])
+        compose.mainClock.advanceTimeBy(300)
+        capture("gps-areas-$label")
+        compose.onAllNodesWithText(title(first.radiusM))[0].performClick()
+        compose.mainClock.advanceTimeBy(300)
+        revealSetting(compose.onNodeWithTag("area-save"))
+        compose.onNodeWithTag("area-save").assertIsNotEnabled()
+        compose.onNodeWithTag("area-diameter").performTextReplacement("0,1")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("area-save").assertIsNotEnabled()
+        compose.onNodeWithText("От 0,2 до 100 км").assertExists()
+        compose.onNodeWithTag("area-diameter").performTextReplacement("2,5")
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithText("Радиус · 1,25 км").assertExists()
+        capture("gps-diameter-$label")
+        compose.onNodeWithTag("area-save").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText(title(1250)).assertExists()
+        org.junit.Assert.assertEquals(1250, vm.repo.blacklist.value.first().radiusM)
+        org.junit.Assert.assertEquals(second, vm.repo.blacklist.value[1])
+        revealSetting(compose.onAllNodesWithText(title(second.radiusM))[0])
+        compose.onAllNodesWithText(title(second.radiusM))[0].performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("area-diameter").performTextReplacement("3")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onAllNodesWithText(title(second.radiusM))[0].performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("area-diameter").assertDoesNotExist()
+        org.junit.Assert.assertEquals(second, vm.repo.blacklist.value[1])
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun gpsSettingsAreas() = editObservationArea("normal", 1f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun gpsSettingsAreasAtDoubleScale() = editObservationArea("large", 2f)
 }
