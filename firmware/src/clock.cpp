@@ -62,6 +62,15 @@ bool writeClock(uint32_t utc) {
   uint32_t sod = utc % 86400;
 
   if(y<2000||y>2099)return false;
+  // If the trusted clock already agrees to the second, preserve its phase
+  // and avoid two persistent trust writes. Do not skip oscillator repair.
+  if (g_savedTrust) {
+    uint8_t currentControl;
+    uint32_t current;
+    bool stopped;
+    if (readClock(current,stopped) && !stopped && current==utc &&
+        readBytes(0x0E,&currentControl,1) && !(currentControl & 0x80)) return true;
+  }
   // Invalidate durable trust before changing registers: interruption must not validate a partial write.
   g_savedTrust=false;
   if(!g_prefsReady||g_clockPrefs.putBool("trusted",false)!=1)return false;

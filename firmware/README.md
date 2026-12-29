@@ -216,6 +216,16 @@ pio test -e native
 ```
 
 Календарные проверки DS3231 входят в набор `native:test_v2`.
+Для проверки настоящего драйвера с моделью I²C и памяти настроек выполните из каталога прошивки
+
+```bash
+mkdir -p /tmp/vabugeode-tests
+g++ -std=gnu++17 -Wall -Wextra -Werror -Itest_host/rtc -Itest_host -Isrc -Iinclude -Ilib/core test_host/rtc/clock_ds3231_test.cpp src/clock.cpp lib/core/nmea.cpp -Wl,--wrap=time,--wrap=settimeofday -o /tmp/vabugeode-tests/clock_ds3231
+/tmp/vabugeode-tests/clock_ds3231
+```
+
+Проверяются повторная синхронизация, бит остановки генератора, отказ записи и пробуждение. Время компьютера не меняется.
+
 Проверка энергосбережения без платы:
 
 ```

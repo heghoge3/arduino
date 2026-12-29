@@ -18,7 +18,7 @@ inline bool decode(const uint8_t* r,uint32_t& utc) {
   const unsigned sec=bin(r[0]),min=bin(r[1]),day=bin(r[4]),mon=bin(r[5]),year=2000+bin(r[6]);
   if(sec>59||min>59||hour>23||r[3]<1||r[3]>7||mon<1||mon>12||day<1)return false;
   static const uint8_t days[]={31,28,31,30,31,30,31,31,30,31,30,31};
-  if(day>days[mon-1]+(mon==2&&year%4==0))return false;
+  if(day>unsigned(days[mon-1])+(mon==2&&year%4==0))return false;
   utc=nmea::toUnix(year,mon,day,hour,min,sec);return true;
 }
 }
