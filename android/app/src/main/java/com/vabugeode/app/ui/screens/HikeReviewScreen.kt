@@ -191,7 +191,8 @@ internal fun HikeDetailsReview(
     val edits = markStore?.markEdits?.collectAsStateWithLifecycle()?.value
     val hidden = remember(markKey, edits) { markStore?.hidden(markKey).orEmpty() }
     val allMarks = remember(data, review.startMs, review.endMs, markKey, edits) {
-        val origin = com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs)
+        val origin = com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs,
+            demoStart = data.second.firstOrNull()?.takeIf { hike.demo })
         (listOf(origin) + data.second).filterNot { it.recordKey in hidden } + markStore?.savedMarks(markKey).orEmpty()
     }
     val mapMarks = remember(completed, allMarks, review.startMs, review.endMs) {

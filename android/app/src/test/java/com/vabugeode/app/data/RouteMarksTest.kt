@@ -109,4 +109,41 @@ class RouteMarksTest {
         assertTrue(store().plan.value.savedMarks.isEmpty())
         assertNull(store().plan.value.activeId)
     }
+
+    @Test fun delayedFirstPacketWithStepsCannotStandInForTheActualStart() {
+        val firstReceived = point(150).copy(steps = 84)
+        val start = startMark(100_000, listOf(firstReceived))
+        assertFalse(start.canNavigate)
+        assertFalse(store().useMarks(key, listOf(start), true, GoalIcon.CIRCLE))
+        val trueBeginning = point(100, 59.9)
+        val complete = startMark(100_000, listOf(trueBeginning, firstReceived))
+        assertEquals(59.9, complete.lat!!, 0.0)
+        assertTrue(store().useMarks(key, listOf(complete), true, GoalIcon.CIRCLE))
+    }
+
+    @Test fun aPauseBeforeGpsLockCannotMoveTheStartToTheOtherSideOfATransfer() {
+        val lost = point(100).copy(src = PositionSource.NONE)
+        val pause = point(110).copy(src = PositionSource.PAUSE)
+        val away = point(130, 61.0)
+        assertFalse(startMark(100_000, listOf(lost, pause, away)).canNavigate)
+        assertFalse(startMark(100_000, listOf(lost, away.copy(measurementGap = true), point(140))).canNavigate)
+        assertTrue(startMark(100_000, listOf(lost, point(130))).canNavigate)
+    }
+
+    @Test fun demoHistoryRetainsItsRealStartInsteadOfUsingTheFirstWalkingSample() = kotlinx.coroutines.test.runTest {
+        val demo = com.vabugeode.app.demo.DemoDevice(backgroundScope, autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val (track, pins) = demo.recorded()
+        val actual = pins.first().toMark()
+        val start = demo.hikeStartUtcSec * 1000
+        val route = track.map { it.toTrackPoint() }
+        assertTrue(route.first().steps > 0)
+        assertFalse(startMark(start, route).canNavigate)
+        val mark = startMark(start, route, demoStart = actual)
+        assertTrue(mark.canNavigate)
+        assertEquals(actual.lat, mark.lat)
+        assertEquals(actual.lon, mark.lon)
+        assertFalse(startMark(start, route, demoStart = actual.copy(tsUtcMs = start + 1000)).canNavigate)
+        assertFalse(startMark(start, route, demoStart = actual.copy(id = 2)).canNavigate)
+    }
 }

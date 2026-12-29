@@ -242,8 +242,9 @@ internal fun MapScreen(
     val goals = goalPlan.takeIf { it.key?.device == selectedDevice.key && it.key?.hike == start?.div(1000) } ?: HikeGoalPlan()
     val markEdits by vm.hikeGoals.markEdits.collectAsStateWithLifecycle()
     val hidden = remember(goals.key, markEdits) { goals.key?.let(vm.hikeGoals::hidden).orEmpty() }
-    val startPin = remember(goals.key, track, hidden) {
-        goals.key?.let { startMark(it.hike * 1000, track) }?.takeUnless { it.recordKey in hidden }
+    val demoStart = recordedMarks.firstOrNull()?.takeIf { selectedDevice.key == com.vabugeode.app.transport.VIRTUAL_ID }
+    val startPin = remember(goals.key, track, hidden, demoStart) {
+        goals.key?.let { startMark(it.hike * 1000, track, demoStart = demoStart) }?.takeUnless { it.recordKey in hidden }
     }
     val marks = remember(recordedMarks, goals.savedMarks, startPin, hidden) {
         listOfNotNull(startPin) + recordedMarks.filterNot { it.recordKey in hidden } + goals.savedMarks
