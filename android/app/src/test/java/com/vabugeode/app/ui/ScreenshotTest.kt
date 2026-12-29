@@ -3444,8 +3444,17 @@ class ScreenshotTest {
         val device = "review-gadget"
         val note = com.vabugeode.app.ui.screens.HikeNote(app, device, start)
         note.save("Тропа у ручья")
+        val photo = android.net.Uri.parse("content://test/images/37")
+        val photoBytes = java.io.ByteArrayOutputStream().use { out ->
+            val image = Bitmap.createBitmap(96, 64, Bitmap.Config.ARGB_8888)
+            image.eraseColor(android.graphics.Color.rgb(40, 82, 102))
+            check(image.compress(Bitmap.CompressFormat.JPEG, 95, out))
+            image.recycle()
+            out.toByteArray()
+        }
+        Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(photo) { photoBytes.inputStream() }
         app.getSharedPreferences("journal-photos", 0).edit()
-            .putString("$device/$start", "content://test/images/37").commit()
+            .putString("$device/$start", photo.toString()).commit()
         val dao = StoreDb.get(app).dao()
         runBlocking(Dispatchers.IO) {
             dao.putPoints((0..180).map { minute ->
@@ -3547,8 +3556,13 @@ class ScreenshotTest {
         compose.onNodeWithText("Отмена").performClick()
         compose.mainClock.advanceTimeBy(400)
         compose.onNodeWithContentDescription("Фото похода").performScrollTo().performClick()
-        compose.mainClock.advanceTimeBy(400)
-        compose.onNodeWithText("Открыть оригинал").assertIsDisplayed()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper()
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodes(hasContentDescription("Снимок")).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Снимок").assertIsDisplayed()
+        compose.onNodeWithText("Открыть оригинал").assertIsEnabled().assertIsDisplayed()
         compose.onNodeWithText("Закрыть").performClick()
         compose.mainClock.advanceTimeBy(400)
         compose.mainClock.autoAdvance = true
