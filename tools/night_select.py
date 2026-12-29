@@ -25,6 +25,8 @@ NEEDS = {
     "A67": {"A66"},
     "A68": {"A67"},
     "A69": {"G09"},
+    "A77": {"A71"},  # Delivery warning and stride share the same ACK fixture.
+    "A87": {"A15"},  # Backoff wakes on the failed-snapshot signal.
     "A07": {"A05"},
     "A08": {"A06", "A07", "M12", "A08a"},
     "A08a": {"A08"},
