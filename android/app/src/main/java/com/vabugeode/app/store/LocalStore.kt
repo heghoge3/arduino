@@ -222,10 +222,11 @@ interface StoreDao {
     @Query("SELECT COUNT(*) FROM archive_stage WHERE device=:device AND hike=:hike")
     suspend fun stagedCount(device: String, hike: Long): Int
 
-    // seq is unique per (device, hike). The count and bounds prove a gapless prefix.
-    @Query("""SELECT COUNT(*) = :received AND MIN(seq) = 0 AND MAX(seq) = :received - 1
-        FROM archive_stage WHERE device=:device AND hike=:hike""")
-    suspend fun hasStagedPrefix(device: String, hike: Long, received: Int): Boolean
+    // Keyset paging keeps the working set bounded, including malformed oversized blobs.
+    @Query("""SELECT device,hike,seq,kind,recordKey,anchor,
+        CASE WHEN length(data)<=512 THEN data ELSE X'' END AS data FROM archive_stage
+        WHERE device=:device AND hike=:hike AND seq>=:first ORDER BY seq LIMIT :pageSize""")
+    suspend fun stagedPackets(device: String, hike: Long, first: Int, pageSize: Int): List<ArchiveRecord>
 
     @Query("SELECT COUNT(DISTINCT recordKey) FROM archive_stage WHERE device=:device AND hike=:hike AND kind=1")
     suspend fun stagedMarks(device: String, hike: Long): Int

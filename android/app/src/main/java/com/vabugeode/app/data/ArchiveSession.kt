@@ -123,6 +123,34 @@ internal class ArchiveSession(
             records
         }
 
+    // PAGE CRC covers the transfer. On a subsequent session also check that the
+    // stored bytes still decode to the exact keys and roles used for publication.
+    private suspend fun validPrefix(row: ArchiveRow): Boolean {
+        var next = 0
+        val batchSize = 256
+        while (true) {
+            val first = if (next == 0) Int.MIN_VALUE else next
+            val records = dao.stagedPackets(device, row.hike, first, batchSize)
+            for (record in records) {
+                if (next >= row.received || record.seq != next) return false
+                val msg = try {
+                    Codec.decodeMsg(record.data)
+                } catch (_: ProtocolException) {
+                    return false
+                }
+                if (next < row.points) {
+                    if (record.kind != 0 || msg !is PointMsg || record.recordKey != msg.timeUtc ||
+                        record.anchor != msg.startAnchor) return false
+                } else {
+                    if (record.kind != 1 || msg !is MarkMsg || record.recordKey != msg.id.toLong() ||
+                        record.anchor) return false
+                }
+                next++
+            }
+            if (records.size < batchSize) return next == row.received
+        }
+    }
+
     private suspend fun download(entry: ArchiveRow) {
         val saved = dao.archive(device, entry.hike)
         var row = saved?.takeIf { it.copy(received=0, complete=false, acknowledged=false) == entry } ?: entry
@@ -133,7 +161,7 @@ internal class ArchiveSession(
             // Resume only from a contiguous staged prefix. A stale cursor would otherwise
             // skip missing samples or leave the same hike stuck on every reconnect.
             if (row.received != 0 && (row.received !in 1..(row.points + row.marks) ||
-                    !dao.hasStagedPrefix(device, row.hike, row.received))) {
+                    !validPrefix(row))) {
                 row = entry
             }
             // savePage replaces the previous staging area atomically on its first page.
