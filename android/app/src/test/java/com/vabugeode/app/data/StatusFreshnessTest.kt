@@ -33,6 +33,10 @@ class StatusFreshnessTest {
             sent += Codec.decodeCmd(data)
             return true
         }
+        override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+            gate?.await()
+            return super<Transport>.sendOnce(data, allowed, submitted)
+        }
         private var nextSequence = 0
         suspend fun packet(name: String, receivedAtMs: Long? = null, sequence: Int? = null, utc: Long? = null) {
             val json = File("../../docs/protocol_vectors.json").readText()
@@ -372,6 +376,49 @@ class StatusFreshnessTest {
         assertFalse(g.sent.contains(Cmd.Bye))
         assertTrue(g.sent.filterIsInstance<Cmd.Session>().all { it.live })
         assertEquals(LinkState.CONNECTED, g.state.value)
+    }
+
+    @Test fun foregroundReturnAfterEnteringTransportCanStillPreventBye() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect(); runCurrent()
+        r.foreground = false
+        r.setLive(false); runCurrent()
+        val gate = CompletableDeferred<Unit>()
+        g.gate = gate
+        r.bye(); runCurrent()
+        r.foreground = true
+        r.setLive(true)
+        gate.complete(Unit)
+        advanceTimeBy(500); runCurrent()
+        assertFalse(g.sent.contains(Cmd.Bye))
+        assertTrue(g.sent.filterIsInstance<Cmd.Session>().last().live)
+        assertEquals(LinkState.CONNECTED, g.state.value)
+    }
+
+    @Test fun onlyAnUnsubmittedBusyByeIsRetriedWhileStillInBackground() = runTest {
+        val g = Gadget()
+        var attempts = 0
+        val busy = object : Transport by g {
+            override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+                if (Codec.decodeCmd(data) != Cmd.Bye) return g.sendOnce(data, allowed, submitted)
+                attempts++
+                if (attempts == 1) return false
+                g.sendOnce(data, allowed, submitted)
+                // Accepted, but GATT reported a failure later. Never repeat such a write.
+                return false
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, busy, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect(); runCurrent()
+        r.foreground = false
+        r.setLive(false); r.bye(); runCurrent()
+        advanceTimeBy(149)
+        assertEquals(1, attempts)
+        advanceTimeBy(302)
+        assertEquals(2, attempts)
+        assertEquals(1, g.sent.count { it == Cmd.Bye })
+        assertEquals(LinkState.DISCONNECTED, g.state.value)
     }
 
     @Test fun returnDuringByeGracePeriodDoesNotCloseLiveGatt() = runTest {

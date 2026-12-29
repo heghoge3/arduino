@@ -718,8 +718,15 @@ class ProtocolDeviceRepository(
         if (!stillInBackground()) return
         scope.launch {
             sendLock.withLock {
-                if (!stillInBackground()) return@launch
-                target.send(Codec.encode(Cmd.Bye))
+                val bye = Codec.encode(Cmd.Bye)
+                // BYE itself tears down the link. A late retry after returning to the app
+                // would close the live session. Retry only an unsubmitted write on a busy stack.
+                var submitted = false
+                for (attempt in 0..3) {
+                    if (attempt > 0) delay(150L * attempt)
+                    if (!stillInBackground()) return@launch
+                    if (target.sendOnce(bye, ::stillInBackground) { submitted = true } || submitted) break
+                }
             }
             delay(300)
             if (stillInBackground()) target.disconnect()
