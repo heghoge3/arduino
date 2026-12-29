@@ -28,7 +28,7 @@ import com.vabugeode.app.ui.theme.Palette
 internal class MarkSelection(
     val entries: List<Mark>,
     val selected: List<Mark>,
-    val update: (List<Mark>) -> Unit,
+    val toggle: (Mark) -> Unit,
     val submit: (Boolean) -> Unit,
     val delete: (Mark) -> Unit,
     val create: () -> Unit,
@@ -104,7 +104,7 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(Modifier.weight(1f).testTag("pick-mark-${mark.id}")
                     .toggleable(selected, enabled = canChoose, role = Role.Checkbox) {
-                        picker.update(if (selected) chosen - mark else chosen + mark)
+                        picker.toggle(mark)
                     }.heightIn(min = 60.dp).padding(start = 6.dp, end = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     MarkCheck(canChoose, if (selected) order + 1 else null, color)

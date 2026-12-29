@@ -1113,6 +1113,63 @@ class ScreenshotTest {
         androidx.compose.ui.test.hasText("Метки и цели") and SemanticsMatcher.keyIsDefined(SemanticsProperties.Heading)
     )
 
+    // Dispatch to the actual actions twice before Compose can publish the next frame.
+    private fun clickBeforeRedraw(text: String) = checkNotNull(
+        compose.onNodeWithText(text).performScrollTo().fetchSemanticsNode()
+            .config[androidx.compose.ui.semantics.SemanticsActions.OnClick].action
+    )
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun aRepeatedConfirmationConsumesOneMarkDraft() {
+        val vm = startedMap()
+        for (text in listOf("Метки и цели", "Новая метка", "Ввести координаты")) {
+            compose.onNodeWithText(text).performScrollTo().performClick()
+            compose.mainClock.advanceTimeBy(600)
+        }
+        compose.onNodeWithText("Широта").performTextReplacement("59,95; 30,32")
+        compose.mainClock.advanceTimeBy(500)
+        val save = clickBeforeRedraw("Сохранить на телефоне")
+        compose.runOnIdle { save(); save() }
+        org.junit.Assert.assertEquals(1, vm.hikeGoals.plan.value.savedMarks.size)
+        org.junit.Assert.assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun fastSelectionsKeepOrderAndStaleSubmitCannotChangeTheDestination() {
+        val vm = startedMap()
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        compose.runOnIdle {
+            vm.hikeGoals.saveMark(key, 60.151, 30.015, "Мост")
+            vm.hikeGoals.saveMark(key, 60.151, 30.015, "Родник")
+        }
+        compose.onNodeWithText("Метки и цели").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(650)
+        val bridge = clickBeforeRedraw("Мост")
+        val spring = clickBeforeRedraw("Родник")
+        compose.runOnIdle { bridge(); spring() }
+        compose.mainClock.advanceTimeBy(350)
+        compose.onNodeWithText("Мост").assertIsOn().assert(hasContentDescription("Порядок выбора: 1"))
+        compose.onNodeWithText("Родник").assertIsOn().assert(hasContentDescription("Порядок выбора: 2"))
+        val submit = clickBeforeRedraw("В цели · 2")
+        val toggle = clickBeforeRedraw("Мост")
+        compose.runOnIdle { toggle(); submit() }
+        compose.mainClock.advanceTimeBy(350)
+        org.junit.Assert.assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
+        compose.onNodeWithText("Мост").assertIsOff()
+        val second = clickBeforeRedraw("Родник")
+        compose.runOnIdle { second(); second() }
+        compose.mainClock.advanceTimeBy(350)
+        compose.onNodeWithText("Родник").assertIsOn()
+        compose.onNodeWithText("Мост").performClick()
+        compose.onNodeWithText("В цели · 2").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(350)
+        org.junit.Assert.assertEquals(listOf("Родник", "Мост"), vm.hikeGoals.plan.value.goals.map { it.name })
+        waitForMap { vm.demo.hikeTarget == 60.151 to 30.015 && !vm.repo.settingBusy.value }
+    }
+
     private fun startedMap(): AppViewModel {
         compose.mainClock.autoAdvance = false
         val app = RuntimeEnvironment.getApplication()
@@ -1150,7 +1207,9 @@ class ScreenshotTest {
                         onMove = { _, _ -> }, onChangeIcon = { _, _ -> }, onRemove = {},
                         addedGoal = null, onUndo = {}, onClose = {}, browse = true,
                         picker = com.vabugeode.app.ui.screens.MarkSelection(
-                            marks, selection.value, update = { selection.value = it },
+                            marks, selection.value, toggle = {
+                                selection.value = if (it in selection.value) selection.value - it else selection.value + it
+                            },
                             submit = {}, delete = {}, create = {},
                         ),
                     )

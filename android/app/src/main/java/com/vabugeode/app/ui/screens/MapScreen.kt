@@ -310,7 +310,8 @@ internal fun MapScreen(
             HikeTargetForm(
                 editor.lat, editor.lon, available,
                 onConfirm = { lat, lon ->
-                    if (editor.local == vm.hikeGoals.plan.value.key && vm.repo.currentTransport === selectedDevice) {
+                    if (draft === editor && !picking && editor.local == vm.hikeGoals.plan.value.key &&
+                        vm.repo.currentTransport === selectedDevice) {
                         val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
                         if (pin != null) {
                             selected = chosen + pin
@@ -494,10 +495,16 @@ internal fun MapScreen(
             browse = browse,
             onBrowse = { browse = it; addedGoal = null },
             picker = MarkSelection(marks, chosen,
-                update = { selected = it },
-                submit = { first -> submitMarks(chosen, first) },
+                toggle = { pin ->
+                    // Two actions can arrive before the list has recomposed.
+                    if (showGoals && browse) selected = if (pin in selected) selected - pin else selected + pin
+                },
+                submit = { first ->
+                    // Only submit the order that was actually shown on this button.
+                    if (showGoals && browse && chosen == selected.filter { it in marks }) submitMarks(chosen, first)
+                },
                 delete = { pin ->
-                    selected = chosen - pin
+                    selected = selected - pin
                     vm.hikeGoals.deleteMark(goals.key, pin)
                 },
                 restore = if (hidden.isEmpty()) null else ({ vm.hikeGoals.restoreMarks(goals.key) }),
