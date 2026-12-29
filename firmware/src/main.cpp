@@ -80,6 +80,7 @@ campsleep::Cadence g_cadence;
 bool g_lightFailed = false;
 bool keyTest = false;
 bool g_sampleWithRadio = false;
+bool g_sampleWithGps = false;
 bool g_firstPowerTick = true;
 uint32_t g_timerSampleMs = 0;
 RTC_DATA_ATTR uint32_t g_tick = 0;
@@ -483,13 +484,15 @@ void updatePressureTrend() {
   N.trend3h = N.env.ok ? P.pressHist.observe(N.now, N.env.pressHpa, P.pressHistAt) : NAN;
 }
 
-void readEnvAndPower() {
+void readEnvAndPower(bool environment = true) {
   // Read the rolling shunt conversion before waking the BME280.
   g_sampleWithRadio = radio::state() != radio::State::OFF;
+  g_sampleWithGps = gps::isOn();
   N.pwr = sensors::readPower(P.batteryLevel);
+  if (!N.pwr.ok && sensors::presence().ina) dlog::counters().powerFail++;
+  if (!environment) return;
   N.env = sensors::readEnv();
   if (!N.env.ok && sensors::presence().bme) dlog::counters().envFail++;
-  if (!N.pwr.ok && sensors::presence().ina) dlog::counters().powerFail++;
   updatePressureTrend();
 }
 
@@ -1816,14 +1819,18 @@ void secondTick(uint32_t elapsedMs) {
     return;
   }
 
-  // Датчики: в пути раз в 5 с, иначе каждое пробуждение
-  bool moving = P.power.state() == logic::MOVING;
-  const bool readEnvironment = !moving || g_sampleWithRadio != (radio::state() != radio::State::OFF) || ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0;
-  if (readEnvironment) {
-    g_lastEnvMs = ms;
-    const bool reuse = g_firstPowerTick && sensors::reusableWakeSample(ms, g_timerSampleMs,
-        g_sampleWithRadio || radio::state() != radio::State::OFF || ui::screenActive(), N.pwr, N.env);
-    if (!reuse) readEnvAndPower();
+  // Датчики в пути опрашиваются раз в 5 с, на стоянке при каждом пробуждении.
+  const bool moving = P.power.state() == logic::MOVING;
+  const bool readEnvironment = !moving || g_sampleWithRadio != (radio::state() != radio::State::OFF) ||
+      ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0;
+  // A short GPS pulse can start and finish entirely between regular
+  // samples. Refresh only the INA219 on the next tick after a load change.
+  const bool gpsChanged = g_sampleWithGps != gps::isOn();
+  if (readEnvironment || gpsChanged) {
+    if (readEnvironment) g_lastEnvMs = ms;
+    const bool reuse = g_firstPowerTick && !gpsChanged && sensors::reusableWakeSample(ms, g_timerSampleMs,
+        g_sampleWithRadio || radio::state() != radio::State::OFF || ui::screenActive() || gps::isOn(), N.pwr, N.env);
+    if (!reuse) readEnvAndPower(readEnvironment);
   }
   // setup() schedules an immediate first tick even after a short wake.
   if (g_firstPowerTick && ms < elapsedMs) elapsedMs = ms;

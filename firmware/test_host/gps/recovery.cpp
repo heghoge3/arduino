@@ -33,6 +33,11 @@ int32_t resync() { return 0; }
 int32_t rejectedResync() { return 0; }
 }
 namespace sensors {
+unsigned envReads=0,powerReads=0;
+bool overridePower=false;
+Power input;
+Env readEnv() { ++envReads; return N.env; }
+Power readPower(battery::Level&) { ++powerReads; return overridePower ? input : N.pwr; }
 void begin(bool) {}
 void pauseMeasurements() {}
 const Presence& presence() { static Presence ok{true,true,true,true,true,true,0,0,0}; return ok; }
@@ -57,7 +62,7 @@ bool altitudePackets() { return false; }
 namespace dlog {
 void flush() {}
 bool urgent() { return false; }
-struct Counts { unsigned sdFail=0; };
+struct Counts { unsigned sdFail=0,powerFail=0,envFail=0; };
 Counts& counters() { static Counts c; return c; }
 }
 namespace ota { bool exclusive() { return false; } }
@@ -74,7 +79,7 @@ struct {
 } g_prefs;
 struct { void append(const proto::Point&) {} } g_navigationTrack;
 uint32_t g_navigationHike,g_lastEnvMs,g_lastResyncS,g_lastSelftestMs,g_altitudeGpsTime,g_tick,g_timerSampleMs;
-bool g_gpsDiagnostic,g_fixAnnounced,g_sdError,g_sampleWithRadio,g_firstPowerTick;
+bool g_gpsDiagnostic,g_fixAnnounced,g_sdError,g_sampleWithRadio,g_sampleWithGps,g_firstPowerTick;
 GpsOverride g_consoleGps;
 campsleep::Motion g_campMotion;
 campsleep::Cadence g_cadence;
@@ -89,7 +94,7 @@ void updateSun() {}
 bool altitudeMpuQuiet(uint32_t) { return false; }
 bool saveAltitudeCheckpoint() { return true; }
 void updateAlerts(uint8_t) {}
-void readEnvAndPower() {}
+void updatePressureTrend() {}
 void saveLoadProfile() {}
 bool sdFault() { return g_sdError; }
 void flushLog() {}
@@ -128,6 +133,10 @@ void start(uint16_t period=60,uint16_t interval=10,uint8_t pct=80,bool altitude=
   powered=t=0;
   (void)point; // The shared storage fixture also offers sample POINTs.
   setup(altitude);
+  sensors::envReads=sensors::powerReads=0;
+  sensors::overridePower=false;
+  g_sampleWithGps=g_sampleWithRadio=false;
+  g_lastEnvMs=0;
   P=Persist();
   H={};
   H.id=hikeId;
@@ -568,6 +577,73 @@ void preservePulseRecovery() {
 }
 }
 
+namespace {
+// Synthetic loads make the amount attributable to each GPS/BLE second exact.
+// The GPS driver, scheduler, SD writes and accounting run unmodified.
+void powerSchedule() {
+  for (unsigned period : {0,15,30,60,600}) for (bool window : {false,true}) {
+    start(period);
+    sensors::overridePower=true;
+    double expected=0;
+    unsigned previous=0;
+    while (t<3600) {
+      const bool ble=window && t%30<2;
+      radio::current=ble ? radio::State::WINDOW : radio::State::OFF;
+      const float ma=45+(gps::isOn()?36:0)+(ble?32:0);
+      sensors::input={true,3.90f,ma,70,false};
+      expected+=ma/3600.0;
+      tick();
+      if (sensors::powerReads!=previous) {
+        assert(sensors::powerReads==previous+1);
+        ++previous;
+      }
+      assert(N.pwr.currentMa==ma && g_sampleWithRadio==ble);
+      const auto status=makeStatus();
+      assert(!(status.flags&proto::F_CHARGING));
+      if (t>=60) assert(status.forecast==uint8_t(battery::Forecast::Ready));
+    }
+    assert(std::abs(P.usedMah-expected)<.01);
+    if (!window) {
+      assert(sensors::envReads==720);
+      assert(sensors::powerReads>=720 && sensors::powerReads<=1200);
+    }
+    records();
+  }
+}
+
+void powerChanges() {
+  start(30);
+  sensors::overridePower=true;
+  sensors::input={true,3.90f,45,70,false};
+  tick();
+  assert(gps::isOn());
+  const float before=P.usedMah;
+  sensors::input={false,NAN,NAN,100,false};
+  for (unsigned i=0;i<4;++i) {
+    tick();
+    assert(P.usedMah==before && !N.pwr.batteryKnown());
+    assert(makeStatus().forecast==uint8_t(battery::Forecast::Missing));
+  }
+  assert(sensors::powerReads==2 && sensors::envReads==1);
+  sensors::input={true,3.90f,81,70,false};
+  tick();
+  assert(P.usedMah>before && N.pwr.currentMa==81);
+  assert(commitMeasurementRecording(false)==proto::ACK_OK);
+  const auto samples=sensors::powerReads;
+  const auto used=P.usedMah;
+  while (t<75) tick(Silence,false);
+  assert(!gps::isOn() && sensors::powerReads==samples && P.usedMah==used);
+  assert(commitMeasurementRecording(true)==proto::ACK_OK);
+  sensors::input={true,3.90f,45,70,false};
+  tick();
+  assert(sensors::powerReads==samples+1 && N.pwr.currentMa==45 && gps::isOn());
+  sensors::input={true,3.90f,81,70,false};
+  tick();
+  assert(sensors::powerReads==samples+2 && N.pwr.currentMa==81);
+  records();
+}
+}
+
 int main() {
   if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
   if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
@@ -585,6 +661,8 @@ int main() {
   economy();
   pauseDuringJump();
   preservePulseRecovery();
+  powerSchedule();
+  powerChanges();
   puts("PASS: pulses, timeout, lost signals, pause, frequency, camp, wake, tunnel, jumps");
   return 0;
 }
