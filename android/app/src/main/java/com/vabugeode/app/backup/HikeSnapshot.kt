@@ -25,6 +25,22 @@ private const val MAX_MARKS = 65_536
 private const val MAX_PHOTO = 32 * 1024 * 1024
 private const val PHOTO_FOLDER = "restored-photos"
 
+internal class TooManyHikePoints(restoring: Boolean) : IllegalArgumentException() {
+    val explanation: String
+    init {
+        val maximum = String.format(java.util.Locale.US, "%,d", MAX_POINTS).replace(',', '\u00a0')
+        val problem = "В одном походе больше $maximum точек."
+        explanation = if (restoring) "Восстановление отменено. $problem Данные на телефоне сохранены."
+            else "Копия не создана. $problem Прежние копии сохранены."
+    }
+}
+
+internal fun backupPointCount(count: Int, restoring: Boolean): Int {
+    require(count >= 0)
+    if (count > MAX_POINTS) throw TooManyHikePoints(restoring)
+    return count
+}
+
 internal class HikeSnapshot(private val context: Context, private val db: StoreDb) {
     private val dao = db.dao()
     private val notes = context.getSharedPreferences("hike-notes", 0)
@@ -194,7 +210,8 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     writeBoolean(entry.selected)
                     writePacket(entry.ended ?: byteArrayOf())
                     val points = entry.key.n + (other?.let { dao.extraPoints(device, it, hike) } ?: 0)
-                    require(points in 0..MAX_POINTS && (points > 0 || entry.ended != null))
+                    backupPointCount(points, restoring = false)
+                    require(points > 0 || entry.ended != null)
                     writeRecords(points, { after, n ->
                         backupPage(device, other, n, PointRow::ts,
                             { dao.backupPoints(it, null, hike, after, n) }) { p, q -> if (q.completes(p)) q else p }
@@ -270,7 +287,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                         val end = if (state.isEmpty()) null else (Codec.decodeMsg(state) as HikeStateMsg).also {
                             require(it.phase == HikeStateMsg.ENDED && it.hike == hike)
                         }
-                        val count = bounded(MAX_POINTS)
+                        val count = backupPointCount(readInt(), restoring = true)
                         require(count > 0 || end != null)
                         val local = present[device to hike]
                         val source = present[original to hike]

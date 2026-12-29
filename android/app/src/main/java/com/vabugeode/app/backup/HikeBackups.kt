@@ -80,6 +80,8 @@ object HikeBackups {
             message.value = operation(HikeSnapshot(context, StoreDb.get(context)))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: TooManyHikePoints) {
+            message.value = e.explanation
         } catch (_: Exception) {
             message.value = "Не удалось обработать копию. Проверьте файл, доступ и свободное место. Лимит 512 МБ."
         } finally {
