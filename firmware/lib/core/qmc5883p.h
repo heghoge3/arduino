@@ -50,28 +50,32 @@ template<class Bus> Result read(Bus& bus, float m[3]) {
 
 // Write the inactive slot, read it back, then switch the active key. The
 // single legacy calibration remains untouched on the first successful save.
-template<class Store> uint8_t activeSlot(Store& store) {
-  return store.isKey("active") ? store.getUChar("active", 0xff) : 0;
-}
-template<class Store> bool load(Store& store, compass::Calibration& cal) {
-  const uint8_t slot = activeSlot(store);
+template<class Store> bool readSlot(Store& store, uint8_t slot, compass::Calibration& cal) {
   const char* key = slot == 1 ? "calA" : slot == 2 ? "calB" : "cal";
   compass::Calibration tmp{};
-  if (slot > 2 || !store.isKey(key) || store.getBytesLength(key) != sizeof(tmp) ||
-      store.getBytes(key, &tmp, sizeof(tmp)) != sizeof(tmp) || !compass::valid(tmp)) return false;
+  if (slot > 2 || store.getBytes(key, &tmp, sizeof(tmp)) != sizeof(tmp) ||
+      !compass::valid(tmp)) return false;
   cal = tmp;
   return true;
 }
+template<class Store> bool load(Store& store, compass::Calibration& cal) {
+  const uint8_t slot=store.activeSlot();
+  // An empty legacy namespace is normal. Preferences::getBytes logs
+  // a missing key as an error. This probe never selects a write slot.
+  return (slot!=0 || store.isKey("cal")) && readSlot(store, slot, cal);
+}
 template<class Store> bool save(Store& store, const compass::Calibration& cal) {
   if (!compass::valid(cal)) return false;
-  const uint8_t current = activeSlot(store);
+  const uint8_t current = store.activeSlot();
   if (current > 2) return false;
+  // A retry after a lost final acknowledgement need not switch slots again.
+  compass::Calibration tmp{};
+  if (current && readSlot(store, current, tmp) && !memcmp(&tmp, &cal, sizeof(cal))) return true;
   const uint8_t slot = current == 1 ? 2 : 1;
   const char* key = slot == 1 ? "calA" : "calB";
-  compass::Calibration tmp{};
   return store.putBytes(key, &cal, sizeof(cal)) == sizeof(cal) &&
-         store.getBytes(key, &tmp, sizeof(tmp)) == sizeof(tmp) &&
-         !memcmp(&tmp, &cal, sizeof(tmp)) && store.putUChar("active", slot) == 1;
+         readSlot(store, slot, tmp) && !memcmp(&tmp, &cal, sizeof(cal)) &&
+         store.putUChar("active", slot) == 1 && store.activeSlot() == slot;
 }
 
 enum class Mode { Idle, Preview, Calibration, Display };

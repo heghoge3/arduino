@@ -155,10 +155,9 @@ struct Store {
   bool corrupt = false, failCommit = false, failWrite = false;
   uint8_t active = 0;
   bool badSelector = false;
-  uint8_t getUChar(const char*,uint8_t def) { return badSelector ? def : active; }
+  bool isKey(const char* key) { return !strcmp(key,"cal") && legacy.magic; }
+  uint8_t activeSlot() { return badSelector ? 0xff : active; }
   size_t putUChar(const char*,uint8_t v) { if (failCommit) return 0; active=v; return 1; }
-  bool isKey(const char* key) { return strcmp(key, "active") || active != 0; }
-  size_t getBytesLength(const char*) { return sizeof(a); }
   compass::Calibration& slot(const char* k) {
     return !strcmp(k,"calA") ? a : !strcmp(k,"calB") ? b : legacy;
   }

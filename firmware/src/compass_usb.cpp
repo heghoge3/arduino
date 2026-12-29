@@ -1,6 +1,7 @@
 #include "compass_usb.h"
 #include <Arduino.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include <Wire.h>
 #include "qmc5883p.h"
 #include "sensors.h"
@@ -8,6 +9,17 @@
 
 namespace compassusb {
 namespace {
+// Preferences::isKey cannot distinguish an absent selector from an I/O
+// failure. Only NOT_FOUND denotes the legacy single-slot calibration.
+struct CalibrationStore : Preferences {
+  uint8_t activeSlot() const {
+    uint8_t value=0xff;
+    const auto rc=nvs_get_u8(_handle,"active",&value);
+    if (rc==ESP_ERR_NVS_NOT_FOUND) return 0;
+    return rc==ESP_OK && (value==1 || value==2) ? value:0xff;
+  }
+};
+
 struct Bus {
   bool read(uint8_t reg, uint8_t* dst, uint8_t count) {
     Wire.beginTransmission(qmc::Address);
@@ -74,12 +86,12 @@ bool save(uint32_t now) {
     Serial.printf("COMPASS %s\n", hint(result));
     return false;
   }
-  Preferences prefs;
+  CalibrationStore prefs;
   const bool saved = prefs.begin("compass", false) && qmc::save(prefs, candidate);
   prefs.end();
   saveError = !saved;
   if (!saved) {
-    Serial.println("COMPASS SAVE_ERROR — прежняя калибровка сохранена");
+    Serial.println("COMPASS SAVE_ERROR — запись не подтверждена, повтори compass save");
     return false;
   }
   cal = candidate;
@@ -92,7 +104,7 @@ bool save(uint32_t now) {
 }
 
 void loadCalibration() {
-  Preferences prefs;
+  CalibrationStore prefs;
   // Opening the empty namespace on first boot avoids a spurious NOT_FOUND.
   if (prefs.begin("compass", false)) {
     qmc::load(prefs, cal);
