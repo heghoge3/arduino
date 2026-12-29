@@ -653,10 +653,28 @@ class ProtocolDeviceRepository(
         // принудительная, при ошибке её нужно повторить даже без нового соединения.
         if (store != null) scope.launch {
             val writing = combine(link, storeRetryNeeded) { state, retry -> state == LinkState.CONNECTED || retry }
+            var interval = 1_000L
             while (isActive) {
                 if (link.value != LinkState.CONNECTED && !storeRetryNeeded.value) writing.first { it }
-                delay(1_000)
-                if (link.value == LinkState.CONNECTED || storeRetryNeeded.value) flushPending()
+                // Retry a full disk less often. A new connection or a successful forced
+                // flush resets the delay. Explicit saves never wait for this timer.
+                if (interval > 1_000L && storeRetryNeeded.value) {
+                    val epoch = connectionEpoch
+                    val reset = withTimeoutOrNull(interval) {
+                        combine(link, storeRetryNeeded) { state, retry ->
+                            !retry || (state == LinkState.CONNECTED && epoch != connectionEpoch)
+                        }.first { it }
+                    }
+                    if (reset == true) {
+                        interval = 1_000L
+                        continue
+                    }
+                } else delay(1_000)
+                val connected = link.value == LinkState.CONNECTED
+                if (connected || storeRetryNeeded.value) {
+                    interval = if (flushPending()) 1_000L else
+                        minOf(interval * 2, if (connected) 5_000L else 30_000L)
+                } else interval = 1_000L
             }
         }
         scope.launch {
