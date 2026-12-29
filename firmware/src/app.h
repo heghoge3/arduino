@@ -108,7 +108,6 @@ struct Snapshot {
   uint8_t spoofMask;
   uint8_t src;          // 0 нет, 1 GPS, 2 PDR
   float trend3h;        // гПа за 3 ч, NAN — мало данных
-  uint32_t sunsetUtc;   // 0 — не известно
 };
 
 extern Persist P;

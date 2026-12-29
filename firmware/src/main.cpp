@@ -43,7 +43,6 @@
 #include "spoof.h"
 #include "gps_diagnostic.h"
 #include "storage.h"
-#include "sun.h"
 #include "ui.h"
 #include "sound_events.h"
 
@@ -522,12 +521,6 @@ void updateAltitude(uint32_t ms) {
       (!isfinite(prior.gpsDatumM) && isfinite(updated.gpsDatumM))) saveAltitudeCheckpoint();
 }
 
-void updateSun() {
-  if (!N.haveLat) return;
-  uint32_t t;
-  N.sunsetUtc = sun::sunset(N.now, N.lat, N.lon, t) ? t : 0;
-}
-
 bool saveCalibration(int16_t dm) {
   auto sample=N.env;
   if (measurementsPaused() || !sensors::calibrateAltitude(dm/10.0f,sample)) return false;
@@ -837,7 +830,6 @@ void onFix() {
     if (!g_fixAnnounced) {
       g_fixAnnounced = true;
       ui::play(ui::Sound::Gps);
-      updateSun();
     }
   }
 }
@@ -2111,9 +2103,7 @@ void secondTick(uint32_t elapsedMs) {
     N.lat = P.goodLat;
     N.lon = P.goodLon;
     N.haveLat = true;
-    updateSun();
   }
-  if (g_tick % 600 == 0) updateSun();
   if (readEnvironment) updateAltitude(ms);
 
   // В экономии ждём координаты только для очередной записи.

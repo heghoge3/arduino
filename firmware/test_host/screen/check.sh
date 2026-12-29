@@ -14,6 +14,6 @@ test -s "$d/ui.inc"
 "${CXX:-g++}" -std=gnu++17 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-format \
   -Wno-sign-compare -O1 -DV2_SLIDER_BENCH=1 -Isrc -Iinclude -Ilib/core \
   -I.pio/libdeps/s3/U8g2/src -I"$d" -Wl,--gc-sections test_host/screen/display.cpp \
-  .pio/lcd-preview/*.o lib/core/{logic,spoof,steps,walk_distance,hike_navigation,body_navigation,geomagnetic}.cpp \
+  .pio/lcd-preview/*.o lib/core/{logic,spoof,steps,walk_distance,hike_navigation,body_navigation,geomagnetic,sun}.cpp \
   -o "$d/test" "$@"
 "$d/test"

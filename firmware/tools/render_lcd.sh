@@ -22,7 +22,7 @@ for unit in u8g2_{box,buffer,circle,d_memory,d_setup,font,fonts,hvline,intersect
   objects+=("$unit.o")
 done
 g++ -std=gnu++17 "${flags[@]}" -Wl,--gc-sections "$root/tools/lcd_frames.cpp" \
-    "${objects[@]}" "$root"/lib/core/{logic,spoof,steps,walk_distance,hike_navigation,body_navigation,geomagnetic}.cpp \
+    "${objects[@]}" "$root"/lib/core/{logic,spoof,steps,walk_distance,hike_navigation,body_navigation,geomagnetic,sun}.cpp \
     -o capture
 ./capture > night-lcd.pgm
 convert night-lcd.pgm -strip night-lcd.png

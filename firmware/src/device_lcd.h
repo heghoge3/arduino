@@ -12,6 +12,7 @@
 #include "hike_menu.h"
 #include "hike_marks.h"
 #include "lcd_widgets.h"
+#include "local_sunset.h"
 #include "navigation_lcd.h"
 #include "radio.h"
 
@@ -337,16 +338,19 @@ inline void altitude(U8G2& d) {
 
 inline void sunset(U8G2& d) {
   head(d,"ЗАКАТ");
-  if (!clockx::trusted() || !N.sunsetUtc || !N.haveLat || N.spoof || N.recovering) {
+  static sun::LocalSunset cache;
+  const uint32_t sunsetUtc = clockx::trusted() && N.haveLat && !N.spoof && !N.recovering ?
+      cache.at(N.now, N.lat, N.lon, S.tzMin) : 0;
+  if (!sunsetUtc) {
     normal(d); center(d,32,!clockx::trusted() ? "Проверь часы" : "Нет расчёта заката"); return;
   }
   char b[36];
-  localTime(N.sunsetUtc,b,sizeof(b)); big(d,b,"");
+  localTime(sunsetUtc,b,sizeof(b)); big(d,b,"");
   d.drawCircle(105,32,12); d.setDrawColor(0); d.drawBox(92,32,27,14); d.setDrawColor(1);
   d.drawHLine(85,32,41); d.drawHLine(93,35,25); d.drawHLine(99,38,13);
   for (int i=-1; i<=1; ++i) d.drawLine(105+i*14,18+(i ? 6 : 0),105+i*17,15+(i ? 7 : 0));
-  const bool before=N.sunsetUtc>N.now;
-  const unsigned mins=(before ? N.sunsetUtc-N.now : N.now-N.sunsetUtc)/60;
+  const bool before=sunsetUtc>N.now;
+  const unsigned mins=(before ? sunsetUtc-N.now : N.now-sunsetUtc)/60;
   snprintf(b,sizeof(b),"%s %u ч %02u мин",before ? "Через" : "Прошло",mins/60,mins%60);
   small(d); lcd::text(d,0,46,b);
 }
