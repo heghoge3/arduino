@@ -128,7 +128,9 @@ class BleTransport(
             Proto.CHAR_EVENT -> Channel.EVENT
             else -> return
         }
-        if (!incoming.tryEmit(Packet(ch, value.copyOf()))) {
+        // Archive reads and Room restore can stall the consumer for longer than a live fix lasts.
+        val received = if (ch == Channel.STATUS) android.os.SystemClock.elapsedRealtime() else null
+        if (!incoming.tryEmit(Packet(ch, value.copyOf(), received))) {
             // Продолжение с пропущенным пакетом могло бы подтвердить неполную выдачу.
             fail(g, "Переполнен буфер Bluetooth. Нужна повторная синхронизация.")
         }

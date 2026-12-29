@@ -1443,8 +1443,11 @@ class ProtocolDeviceRepository(
                 }
             }
             is StatusMsg -> {
+                val now = elapsedMs()
+                val received = p.receivedAtMs ?: now
+                if (now - received !in 0 until STATUS_FRESH_MS) return
                 lastStatusBytes = p.data
-                onStatus(msg)
+                onStatus(msg, received)
             }
             is SatsMsg -> {
                 lastSats = msg
@@ -1583,7 +1586,7 @@ class ProtocolDeviceRepository(
         } else requestLog()
     }
 
-    private fun onStatus(m: StatusMsg) {
+    private fun onStatus(m: StatusMsg, received: Long) {
         val prev = stats.value.lastSeq
         if (prev != null) {
             val gap = ((m.seq - prev) and 0xFFFF) - 1
@@ -1594,10 +1597,9 @@ class ProtocolDeviceRepository(
         // ACK_ALERT подавил бы повторный сигнал самого прибора.
         val st = m.toStatus(lastSats)
         status.value = st
-        val now = elapsedMs()
-        statusReceivedAt = now
-        nextRecoveryAt = now + STATUS_FRESH_MS
-        accelerometer.status(now)
+        statusReceivedAt = received
+        nextRecoveryAt = received + STATUS_FRESH_MS
+        accelerometer.status(received)
         refreshChecks()
         _statusFresh.value = hasFreshStatus()
     }

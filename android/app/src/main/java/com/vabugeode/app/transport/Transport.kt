@@ -9,7 +9,12 @@ import kotlinx.coroutines.flow.StateFlow
 /** Из какой характеристики пришёл пакет. */
 enum class Channel { STATUS, EVENT }
 
-class Packet(val channel: Channel, val data: ByteArray)
+class Packet(
+    val channel: Channel,
+    val data: ByteArray,
+    /** elapsedRealtime at the BLE callback. Virtual transports may omit it. */
+    val receivedAtMs: Long? = null,
+)
 
 /**
  * Канал байтов до устройства. Протокол поверх него одинаковый,

@@ -33,11 +33,11 @@ class StatusFreshnessTest {
             sent += Codec.decodeCmd(data)
             return true
         }
-        suspend fun packet(name: String) {
+        suspend fun packet(name: String, receivedAtMs: Long? = null) {
             val json = File("../../docs/protocol_vectors.json").readText()
             val hex = Regex("\"$name\": \"([0-9a-f]+)\"").find(json)!!.groupValues[1]
             incoming.emit(Packet(if (name.startsWith("status")) Channel.STATUS else Channel.EVENT,
-                hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
+                hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), receivedAtMs))
         }
         fun controls() = sent.filter { it is Cmd.Record || it is Cmd.Mark || it == Cmd.Clap }
     }
@@ -148,6 +148,32 @@ class StatusFreshnessTest {
         assertEquals(1, r.marks.value.size)
         advanceTimeBy(1_000)
         assertEquals(10_001, r.track.value.size)
+    }
+
+    @Test fun processingAnOldBleQueueDoesNotGiveItsReadingsAnotherFiveSeconds() = runTest {
+        val g = Gadget()
+        var now = 15_000L
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { now })
+        runCurrent(); r.connect(); runCurrent()
+        g.packet("info"); runCurrent()
+        g.packet("status", receivedAtMs = 10_000); runCurrent()
+        assertFalse(r.statusFresh.value)
+        r.clap(); r.addMark(MarkType.FOUND, "в очереди"); runCurrent()
+        assertTrue(g.controls().isEmpty())
+
+        g.packet("status", receivedAtMs = 10_001); runCurrent()
+        assertTrue(r.statusFresh.value)
+        r.clap(); runCurrent()
+        assertEquals(1, g.controls().size)
+        now++ // The guard must work before the coroutine polling once per second wakes up.
+        r.clap(); r.addMark(MarkType.FOUND, "устарело"); runCurrent()
+        assertEquals(1, g.controls().size)
+        advanceTimeBy(1_000); runCurrent()
+        assertFalse(r.statusFresh.value)
+        g.packet("status", receivedAtMs = now + 1); runCurrent()
+        assertFalse(r.statusFresh.value)
+        g.packet("status", receivedAtMs = now); runCurrent()
+        assertTrue(r.statusFresh.value)
     }
 
     @Test fun connectionAndHistoryCannotMakeCachedStatusLive() = runTest {
