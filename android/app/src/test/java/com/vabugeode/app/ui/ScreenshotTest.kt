@@ -2980,6 +2980,17 @@ class ScreenshotTest {
         compose.onNodeWithText("Пропустить").assertDoesNotExist()
         compose.onNodeWithTag("finish-imprint", useUnmergedTree = true).assertDoesNotExist()
         val detailStamp = compose.onNodeWithContentDescription("Открыть отпечаток похода")
+        // A new detail screen builds full-size art on Dispatchers.Default.
+        // Advancing Compose time alone doesn't wait for that worker. Check
+        // motion only once the real stamp, rather than its placeholder, is ready.
+        val readyStamp = androidx.compose.ui.test.hasContentDescription("Открыть отпечаток похода") and
+            androidx.compose.ui.test.isEnabled()
+        compose.waitUntil(10_000) {
+            compose.mainClock.advanceTimeBy(50)
+            ShadowLooper.idleMainLooper()
+            compose.onAllNodes(readyStamp).fetchSemanticsNodes().isNotEmpty() && detailStamp.isDisplayed()
+        }
+        compose.mainClock.advanceTimeBy(150)
         val small = nodePixels(detailStamp)
         compose.mainClock.advanceTimeBy(1400)
         org.junit.Assert.assertFalse("Small header stamp should move", small.sameAs(nodePixels(detailStamp)))
