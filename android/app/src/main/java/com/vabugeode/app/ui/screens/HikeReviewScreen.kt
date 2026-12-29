@@ -618,10 +618,13 @@ private fun ReviewMap(
     // Large text makes the overlaid readings taller. Keep enough space
     // between them and the scale without growing the regular-size map.
     val extra = (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1.25f)
+    // Keep the embedded camera and its gesture state under the fullscreen dialog.
+    // Send scrub frames only to the visible map, then publish the final position on close.
+    val inlineCursor = if (expanded) remember(route, completed) { cursor } else cursor
     Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
         TrackMap(
             emptyList(), marks, Modifier.fillMaxWidth().height(354.dp + 160.dp * extra),
-            cursor = cursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
+            cursor = inlineCursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
             sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
         )
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
