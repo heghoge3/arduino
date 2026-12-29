@@ -402,6 +402,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         else h.contentRevision == 0L && dao.hasHikeState(h.device, h.hike)
     }
 
+    internal fun pastMarkSources(current: HikeGoalKey) =
+        dao.pastPinSources(current.device, current.hike)
+            .combine(hikeGoals.markEdits) { rows, _ ->
+                com.vabugeode.app.data.previousHikes(rows, current, hikeGoals::hasSavedMarks, hikeNumbers::existing)
+            }
+            .distinctUntilChanged().flowOn(Dispatchers.IO)
+
+    // This picker only needs the selected hike's pins, never its entire track.
+    internal suspend fun pastMarks(key: HikeGoalKey): List<Mark> = withContext(Dispatchers.IO) {
+        val hidden = hikeGoals.hidden(key)
+        val recorded = com.vabugeode.app.data.excludeBlacklistedMarks(
+            dao.loadMarks(key.device, key.hike), repo.blacklist.value)
+        com.vabugeode.app.data.reusableMarks(recorded, hikeGoals.savedMarks(key), hidden)
+    }
+
     suspend fun loadHike(device: String, hike: Long): Pair<List<TrackPoint>, List<Mark>> = withContext(Dispatchers.IO) {
         com.vabugeode.app.data.excludeBlacklisted(dao.loadTrack(device, hike),repo.blacklist.value) to com.vabugeode.app.data.excludeBlacklistedMarks(dao.loadMarks(device, hike),repo.blacklist.value)
     }

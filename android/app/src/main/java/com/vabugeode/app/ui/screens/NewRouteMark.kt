@@ -23,15 +23,17 @@ import com.vabugeode.app.ui.components.*
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.roundToInt
 
-private enum class NewMarkStep { SOURCE, BASE, BEARING, TRACK }
+private enum class NewMarkStep { SOURCE, BASE, BEARING, TRACK, HISTORY }
 
 @Composable
 internal fun NewRouteMark(
     marks: List<Mark>, goals: List<HikeGoal>, fix: GoalFix?, track: List<TrackPoint>,
     here: (() -> Unit)?, cancel: () -> Unit, map: () -> Unit, coordinates: () -> Unit,
+    history: (@Composable (Long?, (Long?) -> Unit) -> Unit)? = null,
     preview: (Double, Double, String) -> Unit,
 ) {
     var requested by rememberSaveable { mutableStateOf(NewMarkStep.SOURCE) }
+    var selectedHike by rememberSaveable { mutableStateOf<Long?>(null) }
     val originSaver = remember {
         listSaver<HikeGoal?, Any>(
             save = { point -> if (point == null) emptyList() else listOf(point.lat, point.lon, point.name) },
@@ -60,6 +62,7 @@ internal fun NewRouteMark(
     }
     var sample by rememberSaveable(stateSaver = pointSaver) { mutableStateOf<Int?>(null) }
     val step = when {
+        requested == NewMarkStep.HISTORY && history == null -> NewMarkStep.SOURCE
         requested == NewMarkStep.TRACK && sample == null -> NewMarkStep.SOURCE
         requested == NewMarkStep.BEARING && origin == null -> NewMarkStep.BASE
         else -> requested
@@ -68,6 +71,7 @@ internal fun NewRouteMark(
     fun back() {
         when (step) {
             NewMarkStep.SOURCE -> cancel()
+            NewMarkStep.HISTORY -> if (selectedHike != null) selectedHike = null else requested = NewMarkStep.SOURCE
             NewMarkStep.BEARING -> requested = NewMarkStep.BASE
             else -> requested = NewMarkStep.SOURCE
         }
@@ -83,15 +87,24 @@ internal fun NewRouteMark(
     HikeConfirmationSheet(onDismiss = ::back) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = ::back) {
-                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к меткам", tint = Palette.Geo)
+                val description = when {
+                    step != NewMarkStep.HISTORY -> "Назад к меткам"
+                    selectedHike == null -> "Назад к созданию метки"
+                    else -> "Назад к выбору похода"
+                }
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, description, tint = Palette.Geo)
             }
             Text(when (step) {
                 NewMarkStep.BASE -> "Откуда отложить"
                 NewMarkStep.TRACK -> "Точка трека"
+                NewMarkStep.HISTORY -> if (selectedHike == null) "Выберите поход" else "Выберите метку"
                 else -> "Новая метка"
             }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
         }
         when (step) {
+            NewMarkStep.HISTORY -> fields.SaveableStateProvider("history") {
+                history?.invoke(selectedHike) { selectedHike = it }
+            }
             NewMarkStep.SOURCE -> {
                 Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {
                     if (here != null) {
@@ -107,6 +120,10 @@ internal fun NewRouteMark(
                     if (here == null && fix != null) {
                         HorizontalDivider(color = Palette.Outline)
                         GoalLink("Моя позиция GPS", Icons.Filled.GpsFixed) { preview(fix.lat, fix.lon, "") }
+                    }
+                    if (history != null) {
+                        HorizontalDivider(color = Palette.Outline)
+                        GoalLink("Из прошлых походов", Icons.Filled.History) { requested = NewMarkStep.HISTORY }
                     }
                     if (recorded.isNotEmpty()) {
                         HorizontalDivider(color = Palette.Outline)

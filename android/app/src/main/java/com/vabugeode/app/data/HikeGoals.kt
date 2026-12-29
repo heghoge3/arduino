@@ -98,6 +98,9 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         edits.value++
     }
 
+    fun hasSavedMarks(key: HikeGoalKey) =
+        runCatching { prefs.getString(key.markKey, null) }.getOrNull()?.let { it.isNotBlank() && it != "[]" } == true
+
     fun savedMarks(key: HikeGoalKey) = prefs.readRouteMarks(key)
 
     fun saveMark(key: HikeGoalKey, lat: Double, lon: Double, name: String, timeMs: Long = 0): Mark? {

@@ -507,12 +507,22 @@ internal fun MapScreen(
         }
     }
 
-    if (creating && goals.key != null) {
+    val creatingFor = goals.key
+    if (creating && creatingFor != null) {
         NewRouteMark(marks, goals.goals, fix?.takeUnless { current?.gps?.uncertain == true }, track,
             cancel = { creationName = null; showGoals = !showMarks },
             here = if (showMarks) null else ({ creationName = null; showMarks = true }),
             map = { localDraft(pick = true) },
             coordinates = { localDraft() },
+            history = { selected, choose ->
+                val key = creatingFor
+                PastMarkHistory(vm, key, selected, choose) { mark ->
+                    if (vm.hikeGoals.plan.value.key == key && vm.repo.currentTransport.key == key.device &&
+                        vm.repo.hikeStartMs.value?.div(1000L) == key.hike) {
+                        localDraft(mark.lat, mark.lon, mark.text.ifBlank { mark.type.title })
+                    }
+                }
+            },
             preview = { lat, lon, name -> localDraft(lat, lon, name) })
     }
 

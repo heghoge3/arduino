@@ -75,6 +75,8 @@ class AppLogRow(
     val text: String,
 )
 
+data class PastPinSource(val hike: Long, val name: String?, val state: ByteArray?, val revision: Long, val recorded: Boolean)
+
 /** Поход в базе: сколько точек и за какое время (ts — Unix-с) */
 data class HikeKey(val device: String, val hike: Long, val n: Int, val first: Long, val last: Long, val remoteDeleted: Boolean = false, val revision: Long = 0)
 
@@ -422,6 +424,17 @@ interface StoreDao {
             UNION SELECT device,hike FROM hike_states WHERE hike>0) k
         LEFT JOIN hike_content c ON c.device=k.device AND c.hike=k.hike ORDER BY k.hike DESC""")
     fun hikeKeys(): kotlinx.coroutines.flow.Flow<List<HikeKey>>
+
+    // Header only. Reading a saved pin must not materialize old point arrays or compute hike totals.
+    @Query("""SELECT k.hike, h.name, s.data AS state, COALESCE(c.revision,0) AS revision,
+        EXISTS(SELECT 1 FROM marks m WHERE m.device=:device AND m.hike=k.hike) AS recorded
+        FROM (SELECT hike FROM hike_content WHERE device=:device AND hike>0 AND hike<:before
+              UNION SELECT hike FROM hike_states WHERE device=:device AND hike>0 AND hike<:before) k
+        LEFT JOIN hikes h ON h.device=:device AND h.hike=k.hike
+        LEFT JOIN hike_states s ON s.device=:device AND s.hike=k.hike
+        LEFT JOIN hike_content c ON c.device=:device AND c.hike=k.hike
+        ORDER BY k.hike DESC""")
+    fun pastPinSources(device: String, before: Long): kotlinx.coroutines.flow.Flow<List<PastPinSource>>
 
     @Query("SELECT * FROM hikes")
     fun hikeNames(): kotlinx.coroutines.flow.Flow<List<HikeRow>>

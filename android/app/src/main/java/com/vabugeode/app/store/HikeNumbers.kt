@@ -5,6 +5,9 @@ import com.vabugeode.app.transport.VIRTUAL_ID
 
 /** Номер по умолчанию закрепляется за походом при первом появлении в истории. */
 internal class HikeNumbers(private val prefs: SharedPreferences) {
+    fun existing(device: String, hike: Long) =
+        prefs.getInt(key(device, hike), 0).takeIf { it > 0 }
+
     fun assign(keys: List<HikeKey>): Map<Pair<String, Long>, Int> = synchronized(prefs) {
         val result = HashMap<Pair<String, Long>, Int>(keys.size)
         val unnumbered = mutableListOf<HikeKey>()
