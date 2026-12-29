@@ -814,19 +814,29 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   p.steps = P.stepDet.count();
   p.heading10 = (uint16_t)lroundf(N.courseDeg * 10);
   p.speed10 = haveGps ? (uint16_t)lroundf(N.speedKmh * 10) : 0;
-  P.lastPointTime = p.time;
 
   bool camp = !startAnchor && (paused || P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
               (P.power.state() == logic::ECONOMY && !P.power.moving()));
   if (camp) {
     // На стоянке копим в RTC-памяти — SD не трогаем на каждой записи
     if (P.campN>=CAMP_BUF) flushCamp();
-    if (P.campN>=CAMP_BUF) { g_sdError=true; return; }
-    proto::encodePoint(p, P.campBuf[P.campN++], proto::POINT_ALT_SIZE, true);
+    if (P.campN>=CAMP_BUF ||
+        proto::encodePoint(p, P.campBuf[P.campN], proto::POINT_ALT_SIZE, true) != proto::POINT_ALT_SIZE) {
+      // The beacon must keep the actual last sample time. The next
+      // accepted packet will tell the app there was a measurement gap.
+      g_sdError=true;
+      P.measurementGapPending=true;
+      P.gpsBreakPending=true;
+      P.distance.breakGeometry();
+      return;
+    }
+    ++P.campN;
+    P.lastPointTime = p.time;
     if (P.campN >= CAMP_BUF || N.now - P.lastFlushAt >= SD_FLUSH_S) flushCamp();
   } else {
     flushCamp();
     ensureStorage();
+    P.lastPointTime = p.time;
     if (!storage::appendImmediatePoint(p, storage::CsvExtra{N.courseDeg, N.pwr.currentMa})) {
       if (!g_sdError) LOGE(M_SD, "запись точки на SD не удалась — пишу только в память");
       g_sdError = true;
