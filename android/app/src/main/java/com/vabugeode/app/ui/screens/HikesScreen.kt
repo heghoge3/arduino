@@ -748,10 +748,17 @@ internal fun RenameHikeDialog(
     }
     AlertDialog(
         onDismissRequest = { if (!pending) onDismiss() },
-        title = { Text("Название похода") },
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.widthIn(max = 416.dp).fillMaxWidth().padding(horizontal = 12.dp)
+            .border(1.dp, Palette.Outline, RoundedCornerShape(10.dp)),
+        shape = RoundedCornerShape(10.dp),
+        containerColor = Palette.Surface,
+        tonalElevation = 0.dp,
+        title = { Text("Название похода", color = Palette.Text, style = MaterialTheme.typography.titleLarge) },
         text = {
             OutlinedTextField(
-                draft, { draft = it; failed = false }, placeholder = { Text(h.defaultTitle()) }, singleLine = true,
+                draft, { draft = it; failed = false }, modifier = Modifier.fillMaxWidth(),
+                placeholder = { Text(h.defaultTitle()) }, singleLine = true,
                 readOnly = pending, isError = tooLong || failed,
                 supportingText = when {
                     tooLong -> { { Text("Сократите название до $limit символов") } }
