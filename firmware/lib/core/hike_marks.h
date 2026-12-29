@@ -78,17 +78,46 @@ bool appendRecord(Open open, uint32_t count, const uint8_t (&record)[RECORD]) {
   const uint32_t offset = count * RECORD;
   auto writer = open(true);
   if (!writer) return false;
-  const bool written = writer.size() == offset && writer.write(record, RECORD) == RECORD;
+  if (writer.size() != offset) {
+    writer.close();
+    return false;
+  }
+  writer.write(record, RECORD);
   writer.flush();
   writer.close();
-  if (!written) return false;
-  auto reader = open(false);
-  if (!reader) return false;
-  uint8_t check[RECORD];
-  const bool verified = reader.size() == offset + RECORD && reader.seek(offset) &&
-    reader.read(check, RECORD) == RECORD && !memcmp(record, check, RECORD);
-  reader.close();
-  return verified;
+
+  // A return length alone cannot confirm a buffered write. Inspect the
+  // closed file, allowing only one retry and only for this exact append.
+  for (unsigned pass = 0; pass < 2; ++pass) {
+    auto reader = open(false);
+    if (!reader) continue;
+    const size_t end = reader.size();
+    if (end < offset || end > offset + RECORD) {
+      reader.close();
+      return false;
+    }
+    const size_t have = end - offset;
+    uint8_t check[RECORD];
+    const bool read = !have || (reader.seek(offset) && reader.read(check, have) == have);
+    reader.close();
+    if (!read) continue;
+    if (have && memcmp(record, check, have)) return false;
+    if (have == RECORD) return true;
+    if (pass) break;
+
+    // Pre-existing tails were rejected before the first write. Resume
+    // only the missing suffix and check the whole row on the next pass.
+    auto tail = open(true);
+    if (!tail) return false;
+    if (tail.size() != end) {
+      tail.close();
+      return false;
+    }
+    tail.write(record + have, RECORD - have);
+    tail.flush();
+    tail.close();
+  }
+  return false;
 }
 
 inline size_t csvLine(const proto::Mark& m, const char* utc, char* out, size_t cap) {
