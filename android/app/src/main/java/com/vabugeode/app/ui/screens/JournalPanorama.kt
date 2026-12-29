@@ -19,6 +19,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.data.restartSeparator
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.theme.Palette
 import java.time.Instant
@@ -66,7 +67,7 @@ internal fun journalLandscape(hike: HikeSummary, track: List<TrackPoint>): Bitma
     val time = Instant.ofEpochMilli(hike.startMs).atZone(ZoneId.systemDefault())
     val profile = if (track.isEmpty()) emptyList() else List(25) { i ->
         val point = track[(track.lastIndex.toLong() * i / 24).toInt()]
-        (point.relativeAltitudeM ?: point.altBaro).takeIf(Double::isFinite)
+        if (point.restartSeparator) null else (point.relativeAltitudeM ?: point.altBaro).takeIf(Double::isFinite)
     }
     val colors = journalPixels(hike.startMs xor (hike.completedAtMs ?: hike.endMs).rotateLeft(17), time.hour, hike.tempMin < 0, profile)
     return Bitmap.createBitmap(colors, W, H, Bitmap.Config.ARGB_8888)

@@ -1,6 +1,5 @@
 package com.vabugeode.app.data
 
-import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import java.time.Instant
 import java.time.ZoneId
@@ -251,8 +250,8 @@ internal fun reviewAltitude(
     }
     for ((i, point) in track.withIndex()) {
         if (point.tsUtcMs !in startMs..endMs) continue
-        val altitude = point.relativeAltitudeM ?: altitudeFromStart(point.pressureHpa, pressure)
-        val gap = i > 0 && (point.measurementGap || point.src == PositionSource.PAUSE && point.breakBefore ||
+        val altitude = point.hikeAltitude(pressure)
+        val gap = i > 0 && (point.measurementGap ||
             point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)
         if (gap || !altitude.isFinite()) endSegment()
         if (!altitude.isFinite()) continue

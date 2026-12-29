@@ -49,7 +49,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.HikeStateMsg
-import com.vabugeode.app.data.altitudeFromStart
+import com.vabugeode.app.data.hikeAltitude
 import com.vabugeode.app.data.chartInsight
 import com.vabugeode.app.data.hikeStartPressure
 import com.vabugeode.app.ui.AppViewModel
@@ -82,7 +82,7 @@ enum class Metric(
     PRESSURE("Давление", "гПа", 1, Palette.Pressure, { point, _ -> point.pressureHpa }),
     HUMIDITY("Влажность", "%", 0, Palette.Humidity, { point, _ -> point.humidity }),
     ALTITUDE("Высота от старта", "м", 0, Palette.Altitude, { point, startPressure ->
-        point.relativeAltitudeM ?: altitudeFromStart(point.pressureHpa, startPressure)
+        point.hikeAltitude(startPressure)
     }),
     BATTERY("Заряд", "%", 0, Palette.Battery, { point, _ ->
         if (point.battPercent in 0..100 && point.battV in 0.5..6.0) point.battPercent.toDouble() else Double.NaN

@@ -22,6 +22,44 @@ class HikeReviewTest {
     }
 
     @Test
+    fun restartDoesNotTurnTheOldAltitudeIntoAnOfflineClimb() {
+        for (oldHeight in listOf(20.0, null, Double.NaN)) {
+            val separator = point(120, 10).copy(
+                src = PositionSource.PAUSE, breakBefore = true, relativeAltitudeM = oldHeight,
+            )
+            val track = listOf(
+                point(0, 0).copy(relativeAltitudeM = 0.0),
+                point(60, 10).copy(relativeAltitudeM = 20.0),
+                separator,
+                point(180, 10).copy(relativeAltitudeM = 62.0),
+                point(240, 20).copy(relativeAltitudeM = 55.0),
+            )
+            for (samples in listOf(true, false)) {
+                val review = reviewAltitude(track, 0, 240_000, includeSamples = samples)
+                assertEquals(20.0, review.ascentM!!, .001)
+                assertEquals(7.0, review.descentM!!, .001)
+                if (samples) {
+                    assertEquals(setOf(180_000L), review.breaks)
+                    assertEquals(listOf(0.0, 20.0, 62.0, 55.0), review.samples.map { it.second })
+                }
+            }
+            assertTrue(com.vabugeode.app.ui.screens.Metric.ALTITUDE.value(separator, 1000.0).isNaN())
+        }
+    }
+
+    @Test
+    fun actualReadingAfterMeasurementGapStillAnchorsTheNextClimb() {
+        val first = point(60, 10).copy(src = PositionSource.PAUSE, breakBefore = true,
+            measurementGap = true, relativeAltitudeM = 20.0)
+        val track = listOf(point(0, 0).copy(relativeAltitudeM = 0.0), first,
+            point(120, 20).copy(relativeAltitudeM = 28.0))
+        val review = reviewAltitude(track, 0, 120_000)
+        assertEquals(8.0, review.ascentM!!, .001)
+        assertEquals(setOf(60_000L), review.breaks)
+        assertEquals(20.0, com.vabugeode.app.ui.screens.Metric.ALTITUDE.value(first, 1000.0), .001)
+    }
+
+    @Test
     fun longestAscentUsesTimestampOfSummitAndIgnoresMissingInterval() {
         val track = listOf(0, 4, 8, 3, 10).mapIndexed { i, h -> point(i * 60, i * 10).copy(relativeAltitudeM = h.toDouble()) }
         val climb = reviewAltitude(track, 0, 240000).longestClimb!!
