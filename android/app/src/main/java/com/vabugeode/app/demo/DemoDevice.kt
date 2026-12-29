@@ -502,8 +502,6 @@ class DemoDevice(
         val resting = isResting()
         val spoof = spoofTarget()
         val indoor = isIndoor()
-        logEvents(resting, spoof, indoor)
-
         // Движение
         if (!resting) {
             heading += rnd.nextGaussian() * 6.0 * sqrt(dt / 5.0)
@@ -559,6 +557,7 @@ class DemoDevice(
         sinceLastPointMs = if (sinceLastPointMs == Long.MAX_VALUE) Long.MAX_VALUE else sinceLastPointMs + dtMs
         val interval = if (resting) idleIntervalMs else movingIntervalMs
         if (sinceLastPointMs >= interval) appendPointIfNew(resting, spoof, indoor)
+        logEvents(resting, spoof, indoor)
     }
 
     private fun appendPointIfNew(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) {
@@ -967,7 +966,7 @@ class DemoDevice(
         logs.add(LogMsg(++logSeq, simMs / 1000, (simMs - startMs) / 1000, level, timeSynced, module, text))
     }
 
-    /** Переходы состояний и снимок раз в 10 мин (в отладке — раз в минуту), как в прошивке */
+    /** Как в прошивке, в подробном режиме на стоянке пишем снимок реже. */
     private fun logEvents(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) {
         if (resting != logResting) {
             logLine(2, 1, if (resting) "режим в пути -> стоянка" else "режим стоянка -> в пути")
@@ -984,13 +983,26 @@ class DemoDevice(
             logLine(if (indoor) 1 else 2, 2, if (indoor) "фикс потерян, спутн 3 — в здании?" else "фикс за 35 с: 9 спутн, HDOP 0.9")
             logIndoor = indoor
         }
-        val every = if (debug) 60_000L else 600_000L
+        val every = when {
+            !debug -> 600_000L
+            resting -> 300_000L
+            else -> 60_000L
+        }
         if (simMs - lastBeatMs >= every) {
             lastBeatMs = simMs
-            current?.let { st ->
-                logLine(3, 0, "ST mode=${st.mode.ordinal} rec=${if (recording) 1 else 0} gps=${if (st.gps.fix == GpsFix.OFF) 0 else 1} sats=${st.gps.satsUsed}/${st.gps.satsInView} bt=0")
-                logLine(3, 4, "ENV T=%.1f P=%.1f H=%.0f U=%.2f I=%.0f %d%%".format(java.util.Locale.US, st.env.tempCorr, st.env.pressureHpa, st.env.humidity, st.power.voltage, st.power.currentMa, st.power.percent))
-            }
+            // Firmware heartbeats are INFO even with debug off. During a history
+            // replay current still refers to the previous hike. Do not sample GPS
+            // again here: consuming its random stream would change the track.
+            val mode = if (resting) PowerMode.CAMP else PowerMode.MOVING
+            val sats = points.lastOrNull()?.takeIf { it.tsUtcMs == simMs }?.sats
+            val env = envNow(resting)
+            val power = powerNow()
+            logLine(2, 0, "ST mode=${mode.ordinal} rec=1 gps=${if (resting) 0 else 1}" +
+                (sats?.let { " sats=$it" } ?: "") + " bt=0")
+            logLine(2, 4, "ENV T=%.1f P=%.1f H=%.0f U=%.2f I=%.0f %d%%".format(
+                java.util.Locale.US, env.tempCorr, env.pressureHpa, env.humidity,
+                power.voltage, power.currentMa, power.percent,
+            ))
         }
     }
 
