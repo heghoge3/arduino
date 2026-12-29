@@ -11,7 +11,7 @@
 // Deterministic host clock and BLE/RTOS stand-ins. No connection or RF output.
 struct Host {
   uint32_t now=0;
-  bool active=false,linked=false;
+  bool active=false,linked=false,queueOk=true;
   unsigned starts=0,stops=0,packets=0,disconnects=0,updates=0;
   int minInterval=0,maxInterval=0,mtu=247;
   std::string payload;
@@ -32,6 +32,7 @@ struct Queue {
 using QueueHandle_t=Queue*;
 constexpr int pdTRUE=1;
 QueueHandle_t xQueueCreate(size_t n,size_t size){
+  if (!host.queueOk) return nullptr;
   queue={n,size,{}};
   return &queue;
 }
@@ -49,6 +50,7 @@ int xQueueReceive(QueueHandle_t q,void* p,int){
   q->items.pop_front();
   return pdTRUE;
 }
+int xQueueReset(QueueHandle_t q){assert(q);q->items.clear();return pdTRUE;}
 size_t uxQueueMessagesWaiting(QueueHandle_t q){assert(q);return q->items.size();}
 struct ble_gap_conn_desc {
   int conn_handle=7,peer_id_addr=0;

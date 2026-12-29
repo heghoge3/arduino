@@ -55,6 +55,9 @@ class ServerCB : public NimBLEServerCallbacks {
     if (g_pairing && int32_t(millis()-g_pairUntilMs)>=0) g_pairing=false;
     g_conn = desc->conn_handle;
     g_clientEpoch++;
+    // Commands left by the previous client are already invalid by epoch.
+    // Free their slots before accepting writes for this connection.
+    if (g_queue && uxQueueMessagesWaiting(g_queue)) xQueueReset(g_queue);
     g_state = State::CONNECTED;
     g_live = false;
     g_statusOnly = false;
@@ -126,9 +129,13 @@ void buildAdv(const proto::Beacon& b) {
   adv->setScanResponseData(sr);
 }
 
-void ensureInit() {
-  if (g_init) return;
+bool ensureInit() {
+  if (g_init) return true;
   if (!g_queue) g_queue = xQueueCreate(8, sizeof(CmdItem));
+  if (!g_queue) {
+    LOGW(M_BLE, "Нет памяти для очереди BLE");
+    return false;
+  }
   NimBLEDevice::init("vabuGEOde");
   NimBLEDevice::setPower(ESP_PWR_LVL_P3);
   NimBLEDevice::setMTU(247);
@@ -149,6 +156,7 @@ void ensureInit() {
   g_event = svc->createCharacteristic(proto::CHAR_EVENT_UUID, NIMBLE_PROPERTY::NOTIFY);
   svc->start();
   g_init = true;
+  return true;
 }
 
 void startAdv(uint16_t intervalMs) {
@@ -186,7 +194,7 @@ bool pairingOpen() {
 
 void beacon(const proto::Beacon& b) {
   if (g_state == State::CONNECTED || g_state == State::WINDOW) return;
-  ensureInit();
+  if (!ensureInit()) return;
   g_lastBeacon = b;
   buildAdv(b);
   startAdv(BEACON_ADV_INTERVAL_MS);
@@ -203,7 +211,7 @@ void openWindow(const proto::Beacon& b, bool pairing) {
     updateBeacon(b);
     return;
   }
-  ensureInit();
+  if (!ensureInit()) return;
   g_lastBeacon = b;
   g_lastBeacon.flags |= proto::B_WINDOW;
   buildAdv(g_lastBeacon);
