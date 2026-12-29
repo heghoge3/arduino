@@ -43,6 +43,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.Weather
 import com.vabugeode.app.ui.components.Panel
@@ -143,11 +144,16 @@ internal fun homeGlass(
 ): Modifier {
     if (climate != null) return chamberGlass(climate)
     val effects = rememberEffects()
-    var phoneTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(forecast) {
-        while (true) {
-            phoneTime = System.currentTimeMillis()
-            delay(60_000)
+    var phoneTime by remember(forecast) { mutableLongStateOf(System.currentTimeMillis()) }
+    if (forecast?.current != null && forecast.locationMs != null) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(forecast, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    phoneTime = System.currentTimeMillis()
+                    delay(60_000)
+                }
+            }
         }
     }
     val scene = glassScene(sun, deviceTime, temperature, live, forecast, phoneTime)
@@ -207,20 +213,23 @@ private fun layerOpacity(
     target: Float, motion: Boolean, instant: Boolean, rise: Long, fall: Long, hold: Long = 0,
 ): State<Float> {
     val value = remember { mutableFloatStateOf(if (instant) target else 0f) }
-    LaunchedEffect(target, motion, instant) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, target, motion, instant) {
         if (instant) {
             value.floatValue = target
             return@LaunchedEffect
         }
         if (!motion || value.floatValue == target) return@LaunchedEffect
-        if (target == 0f && hold > 0) delay(hold)
-        var previous = SystemClock.elapsedRealtime()
-        while (value.floatValue != target) {
-            delay(50)
-            val now = SystemClock.elapsedRealtime()
-            val old = value.floatValue
-            value.floatValue = approachGlass(old, target, now - previous, if (target > old) rise else fall)
-            previous = now
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (target == 0f && hold > 0) delay(hold)
+            var previous = SystemClock.elapsedRealtime()
+            while (value.floatValue != target) {
+                delay(50)
+                val now = SystemClock.elapsedRealtime()
+                val old = value.floatValue
+                value.floatValue = approachGlass(old, target, now - previous, if (target > old) rise else fall)
+                previous = now
+            }
         }
     }
     return value
@@ -262,9 +271,10 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
         else -> air.rain
     }
     if (effects.none { it != Effect.STATIC }) return Modifier
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by lifecycle.currentStateAsState()
     var visible by remember { mutableStateOf(false) }
-    val active = visible && lifecycle == Lifecycle.State.RESUMED && Effect.STATIC !in effects
+    val active = visible && state == Lifecycle.State.RESUMED && Effect.STATIC !in effects
     val saving = powerSaving(active)
     val motion = active && !saving && ValueAnimator.areAnimatorsEnabled()
     val tilt = rememberTilt(motion && Effect.TILT in effects)
@@ -290,15 +300,19 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
     } }
     val wipeable by remember { derivedStateOf { ice.value + dew.value + fog.value > 0f } }
     val trail = rememberWipe(wipeable, motion)
-    LaunchedEffect(animated, motion) {
+    // Handler delays can still fire after the frame clock has stopped and
+    // before Compose has recomposed the new visibility state.
+    LaunchedEffect(lifecycle, animated, motion) {
         if (!motion || !animated) return@LaunchedEffect
-        val start = SystemClock.elapsedRealtime() - (clock.floatValue * 1000).toLong()
-        while (true) {
-            delay(50)
-            val next = (SystemClock.elapsedRealtime() - start) / 1000f
-            // Integrate velocity so a change in rain strength cannot teleport drops.
-            if (rain.value > 0f) rainTime.floatValue += (next - clock.floatValue) * (.55f + rain.value)
-            clock.floatValue = next
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val start = SystemClock.elapsedRealtime() - (clock.floatValue * 1000).toLong()
+            while (true) {
+                delay(50)
+                val next = (SystemClock.elapsedRealtime() - start) / 1000f
+                // Integrate velocity so a change in rain strength cannot teleport drops.
+                if (rain.value > 0f) rainTime.floatValue += (next - clock.floatValue) * (.55f + rain.value)
+                clock.floatValue = next
+            }
         }
     }
     return Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
