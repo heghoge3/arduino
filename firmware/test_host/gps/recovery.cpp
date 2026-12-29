@@ -676,6 +676,78 @@ void powerChanges() {
 }
 }
 
+namespace {
+std::string consoleCommand(const char* line) {
+  struct {
+    std::string answer;
+    void println(const char* s) { answer=s; }
+  } Serial;
+  if (false) {
+#include "diagnostic.inc"
+  }
+  assert(!Serial.answer.empty());
+  return Serial.answer;
+}
+
+void diagnosticGps() {
+  start();
+  assert(commitMeasurementRecording(false)==proto::ACK_OK);
+  const auto samples=sensors::powerReads;
+  const auto answer=consoleCommand("gps on");
+  // No UART processing or battery monitoring is performed on manual pause.
+  for(t=0;t<=3600;++t) secondTick(1000);
+  printf("manual pause, gps on after 1 h: pin=%u UART=%u reads=%u\n",
+         powerPin,Serial1.running,sensors::powerReads-samples);
+  fflush(stdout);
+  assert(!powerPin && !Serial1.running && !gps::isOn() && !N.gpsOn);
+  assert(!Serial1.starts && !sensors::envReads && sensors::powerReads==samples);
+  assert(answer.find("Пауза")!=std::string::npos && !storage::pointCount());
+
+  start();
+  H.phase=hike::IDLE;
+  P.recording=false;
+  baseMs=UINT32_MAX-400000;
+  consoleCommand("gps on");
+  for(unsigned i=0;i<600;++i) {
+    tick(Silence,false);
+    assert(gps::isOn());
+  }
+  tick(Silence,false);
+  assert(!gps::isOn() && powered==600);
+  consoleCommand("gps on");
+  tick(Silence,false);
+  consoleCommand("gps auto");
+  tick(Silence,false);
+  assert(!gps::isOn());
+  consoleCommand("gps on");
+  tick(Silence,false);
+  consoleCommand("gps off");
+  assert(!gps::isOn() && !Serial1.running);
+
+  // The console override lives in ordinary RAM. Only Persist is carried
+  // across a reset. A critical transition cancels a forced ON for good.
+  GpsOverride request;
+  for(uint32_t time : {0u, UINT32_MAX-1}) {
+    request.set(true,time);
+    assert(request.wanted(false,false,time+599999));
+    assert(!request.wanted(false,false,time+600000));
+    request.set(true,time);
+    assert(!request.wanted(false,false,time+0x90000000u));
+    request.set(true,time);
+    assert(!request.wanted(false,true,time+1));
+    assert(request.wanted(true,true,time+2));
+    assert(!request.wanted(false,false,time+3));
+    request.set(false,time);
+    assert(!request.wanted(true,false,time+599999));
+    assert(request.wanted(true,false,time+600000));
+    request.set(true,time);
+    request=GpsOverride{};
+    assert(!request.wanted(false,false,1));
+  }
+  puts("PASS: GPS diagnostic pause, timeout, auto, OFF, critical, restart and wrap");
+}
+}
+
 #include "start_anchor.inc"
 
 int main() {
@@ -687,6 +759,7 @@ int main() {
   if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
   if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
   if(std::getenv("GPS_PAUSE_ONLY")) { pauseDuringJump(); return 0; }
+  diagnosticGps();
   profile();
   fflush(stdout);
   if(std::getenv("GPS_PROFILE_ONLY")) return 0;

@@ -2620,7 +2620,11 @@ void console() {
         if (sensors::i2cProbe(a)) Serial.printf("I2C 0x%02X\n", a);
       }
     } else if (!strcmp(line, "gps on")) {
-      if (P.power.critical()) {
+      if (measurementsPaused()) {
+        // The pause stops both UART processing and the battery monitor.
+        g_consoleGps.clear();
+        Serial.println("Пауза измерений: GPS выключен");
+      } else if (P.power.critical()) {
         g_consoleGps.clear();
         Serial.println("Критический заряд: GPS включается автоматически для записи точки");
       } else {
@@ -2737,6 +2741,7 @@ bool serviceSliderOff(uint32_t ms){
     compassusb::stop();
     g_archive.cancel();
     g_sync.active=false;for(auto& job:g_syncWait)job.active=false;
+    g_consoleGps.clear(); // OFF can return to ON without resetting RAM on USB
     radio::disconnect();radio::shutdown();
     ui::splash("Сохранение перед OFF");
   }

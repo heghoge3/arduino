@@ -3,9 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 d="$(mktemp -d)"
-trap 'rm -f "$d/start-command.inc" "$d/tick.inc" "$d/gps"; rmdir "$d"' EXIT
+trap 'rm -f "$d/diagnostic.inc" "$d/start-command.inc" "$d/tick.inc" "$d/gps"; rmdir "$d"' EXIT
 sed -n '/^    case proto::CMD_SET_START:/,/^      break;$/p' src/main.cpp > "$d/start-command.inc"
 test -s "$d/start-command.inc"
+sed -n '/^    } else if (!strcmp(line, "gps on")) {/,/^    } else if (!strcmp(line, "gps echo")) {/p' src/main.cpp | sed '$d' > "$d/diagnostic.inc"
+test -s "$d/diagnostic.inc"
 sed -n '
   /^int16_t s16(/,/^int32_t c7(/p
   /^proto::Status makeStatus() {/,/^}/p

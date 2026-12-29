@@ -1,4 +1,5 @@
 #include "power_off.h"
+#include "../../src/gps_override.h"
 #include <cassert>
 #include <cstdio>
 namespace {
@@ -27,7 +28,8 @@ poweroff::Slider g_sliderOff;
 struct { void cancel() {} } g_archive;
 struct { bool active; } g_sync,g_syncWait[2];
 struct { void flush() {} void println(const char*) {} } Serial;
-void console() {}
+GpsOverride g_consoleGps;
+void console() { assert(!g_consoleGps.wanted(false,false,1)); }
 void delay(uint32_t) {}
 int makeBeacon() { return 0; }
 namespace compassusb { void stop() {} }
@@ -81,6 +83,7 @@ void run(unsigned fault,bool wrap) {
   const uint32_t start=wrap?UINT32_MAX-40:10;
   state=State{};
   state.fail=fault;
+  g_consoleGps.set(true,0);
   P.recording=N.gpsOn=true;
   g_sliderQuiesced=g_sliderHoldReleased=false;
   g_sliderOff=poweroff::Slider{};
