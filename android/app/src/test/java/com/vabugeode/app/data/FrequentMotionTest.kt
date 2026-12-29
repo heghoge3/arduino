@@ -75,4 +75,12 @@ class FrequentMotionTest {
         assertEquals(600_000L, summary.stoppedMs)
         assertTrue(summary.movingMs in 10_000L..20_000L)
     }
+
+    @Test fun frequentFixesDoNotStartAnIdleClockDuringAWalk() {
+        val track = (0..900).map { point(it, it.toDouble()) }
+        assertEquals(0L, stoppedDurationMs(track, 0, 900_000L))
+        val resting = track + (901..1800).map { point(it, 900.0, speed = 0.0) }
+        assertEquals(900_000L, stoppedDurationMs(resting, 0, 1_800_000L))
+        assertEquals(0L, stoppedDurationMs(resting, 0, 500_000L))
+    }
 }

@@ -35,10 +35,11 @@ internal fun stoppedDurationMs(track: List<TrackPoint>, steps: Int, nowMs: Long)
     val lastIndex = track.indexOfLast { it.tsUtcMs <= nowMs }
     val last = track.getOrNull(lastIndex) ?: return null
     if (steps < 0 || last.steps != steps || nowMs - last.tsUtcMs > MAX_SAMPLE_GAP_MS || last.src == PositionSource.PAUSE) return null
+    val motion = MotionCursor(track, 0.0, reverse = true, fixedCounter = true)
     var first = last
     for (index in lastIndex - 1 downTo 0) {
         val previous = track[index]
-        if (previous.steps != steps || !continuousForPace(previous, first) || gpsMotionDistance(previous, first) != null) break
+        if (previous.steps != steps || !continuousForPace(previous, first) || motion.meters(index + 1) > 0.0) break
         first = previous
     }
     return nowMs - first.tsUtcMs
@@ -76,6 +77,7 @@ internal class MotionCursor(
     private val track: List<TrackPoint>,
     private val stride: Double,
     private val reverse: Boolean = false,
+    private val fixedCounter: Boolean = false,
 ) {
     private var first = 1
     private var last = 0
@@ -98,7 +100,7 @@ internal class MotionCursor(
         while (i in 1 until track.size) {
             val from = track[i - 1]
             val to = track[i]
-            if (!continuousForPace(from, to) || stepsOnly(from, to) ||
+            if ((fixedCounter && from.steps != to.steps) || !continuousForPace(from, to) || stepsOnly(from, to) ||
                 from.src != PositionSource.GPS || to.src != PositionSource.GPS ||
                 from.hdop !in 0.0..25.4 || to.hdop !in 0.0..25.4 ||
                 (to.steps == from.steps && !(from.speedKmh >= 1.0 && to.speedKmh >= 1.0))
@@ -144,16 +146,6 @@ internal class MotionCursor(
     }
 }
 
-
-private fun gpsMotionDistance(from: TrackPoint, to: TrackPoint): Double? =
-    if (from.speedKmh >= 1.0 && to.speedKmh >= 1.0) gpsDistance(from, to) else null
-
-private fun gpsDistance(from: TrackPoint, to: TrackPoint): Double? {
-    if (from.src != PositionSource.GPS || to.src != PositionSource.GPS || stepsOnly(from, to)) return null
-    val hdop = maxOf(from.hdop, to.hdop)
-    val meters = distanceM(from.lat, from.lon, to.lat, to.lon)
-    return meters.takeIf { hdop in 0.0..25.4 && it > maxOf(5.0, hdop * 3) }
-}
 
 /**
  * Нулевой счётчик без GPS подтверждает стоянку только если дальше на том же
