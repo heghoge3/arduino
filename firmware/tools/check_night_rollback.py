@@ -75,6 +75,7 @@ REQUIRES = {
     "F114": {"F46", "F60"},  # Recovery and GPS both exercise recording.
     "F119": {"F60", "F65"},  # Charge accumulator in GPS and sleep fixtures.
     "F120": {"F60"},  # Runtime estimates in the GPS status packet tests.
+    "F123": {"F90", "F106"},  # The shared point writer and the GPS test sequence.
 }
 def git(*args, env=None, data=None):
     return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
