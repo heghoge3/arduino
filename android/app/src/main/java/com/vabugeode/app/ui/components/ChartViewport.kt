@@ -39,6 +39,16 @@ private fun pointIndex(points: List<Pair<Long, Double>>, time: Long, afterEqual:
     return lo
 }
 
+/** Готовая серия температур упорядочена по времени и не содержит пустых значений.
+ * Обе границы входят в ночь. subList не копирует измерения и сохраняет первый минимум. */
+internal fun nightMinimumTemperature(
+    samples: List<Pair<Long, Double>>, sunset: Long, sunrise: Long?,
+): Pair<Long, Double>? {
+    val from = pointIndex(samples, sunset)
+    val until = sunrise?.let { pointIndex(samples, it, afterEqual = true) } ?: samples.size
+    return if (from >= until) null else samples.subList(from, until).minByOrNull { it.second }
+}
+
 internal fun chartHasGap(start: Long, end: Long, restarts: List<Long>): Boolean {
     if (end - start > CHART_GAP_MS) return true
     val index = restarts.binarySearch(start + 1).let { if (it >= 0) it else -it - 1 }

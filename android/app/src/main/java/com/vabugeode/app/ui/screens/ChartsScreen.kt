@@ -64,6 +64,7 @@ import com.vabugeode.app.ui.components.LineChart
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.chartPointAt
+import com.vabugeode.app.ui.components.nightMinimumTemperature
 import com.vabugeode.app.ui.components.SectionLabel
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.astro.SunSchedule
@@ -263,8 +264,7 @@ private fun SunsetSummary(
         (if (expanded) sunsets else sunsets.takeLast(1)).forEach { ss ->
             val atSunset = chartPointAt(temperatures, ss.timeMs, restarts)?.second
             val rise = sun.next(SunSchedule.Kind.SUNRISE, ss.timeMs)
-            val night = track.filter { it.tsUtcMs >= ss.timeMs && (rise == null || it.tsUtcMs <= rise.timeMs) && it.tempRaw.isFinite() }
-            val min = night.minByOrNull { it.tempRaw }
+            val min = nightMinimumTemperature(temperatures, ss.timeMs, rise?.timeMs)
             Spacer(Modifier.height(6.dp))
             Text(
                 "Закат ${Fmt.dayMonth(ss.timeMs)}, ${Fmt.time(ss.timeMs)}",
@@ -274,8 +274,8 @@ private fun SunsetSummary(
             if (min != null) {
                 KeyValue(
                     "Минимум ночи",
-                    "${Fmt.num(min.tempRaw)}° в ${Fmt.time(min.tsUtcMs)}" +
-                        (atSunset?.let { " (${Fmt.signed(min.tempRaw - it)}°)" } ?: ""),
+                    "${Fmt.num(min.second)}° в ${Fmt.time(min.first)}" +
+                        (atSunset?.let { " (${Fmt.signed(min.second - it)}°)" } ?: ""),
                     Palette.Cold,
                 )
             }
