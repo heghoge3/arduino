@@ -99,7 +99,10 @@ struct MpuBus {
   bool probe(uint8_t addr) { return i2cProbe(addr); }
   bool select(uint8_t reg, bool stop, uint8_t count) {
     Wire.beginTransmission(ADDR_MPU);
-    Wire.write(reg);
+    if (Wire.write(reg) != 1) {
+      Wire.endTransmission();
+      return false;
+    }
     if (Wire.endTransmission(stop) != 0) return false;
     if (stop) delay(1);
     return Wire.requestFrom(ADDR_MPU, count) == count;
@@ -120,12 +123,14 @@ struct MpuBus {
   }
   bool axes(mpu::Axes& a) {
     if (!select(0x3b, false, 6)) return false;
-    auto axis = []() -> int16_t {
-      const uint8_t hi = Wire.read();
-      const uint8_t lo = Wire.read();
-      return int16_t((uint16_t(hi) << 8) | lo);
-    };
-    a = {axis(), axis(), axis()};
+    int16_t values[3];
+    for (auto& value : values) {
+      const int hi = Wire.read();
+      const int lo = Wire.read();
+      if (hi < 0 || lo < 0) return false;
+      value = int16_t((uint16_t(hi) << 8) | uint8_t(lo));
+    }
+    a = {values[0], values[1], values[2]};
     return true;
   }
 } mpuBus;
@@ -482,7 +487,9 @@ bool readAccel(float& ax, float& ay, float& az) {
 #else
   if (!g_pres.mpu) return false;
   mpu::Axes sample;
-  if (!mpuBus.axes(sample) || (g_accel72.ready() && !sample.valid())) return false;
+  // A complete transfer of six 00 or FF bytes is not a gravity sample.
+  // Feeding repeated empty frames can start a false walking burst.
+  if (!mpuBus.axes(sample) || !sample.valid()) return false;
   const float scale = g_accel72.ready() ? g_accel72.scale() : 16384.0f;
   ax = sample.x / scale;
   ay = sample.y / scale;
