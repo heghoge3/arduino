@@ -400,6 +400,17 @@ void shutdown() {
   g_live = g_statusOnly = g_powerPackets = g_altitudePackets = g_secured = g_pairing = false;
 }
 
+size_t satelliteCapacity() {
+  const uint32_t epoch=g_clientEpoch;
+  const uint16_t handle=g_conn;
+  if (!secured() || handle==0xffff) return 0;
+  const uint16_t mtu=g_server->getPeerMTU(handle);
+  // Three ATT header bytes, three SATS header bytes, four per satellite.
+  if (mtu<10 || epoch!=g_clientEpoch || !secured()) return 0;
+  const size_t count=(mtu-6)/4;
+  return count<proto::MAX_SATS ? count : proto::MAX_SATS;
+}
+
 bool sendStatus(const uint8_t* data, size_t len) {
   if (!secured() || !g_status) return false;
   g_status->setValue(data, len);

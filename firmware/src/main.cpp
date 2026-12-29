@@ -667,12 +667,24 @@ void sendInfo(bool requestOptions = false) {
 }
 
 void sendSats() {
+  const size_t limit=radio::satelliteCapacity();
+  if (!limit) return;
   const nmea::Parser& p = gps::parser();
   proto::Sat sats[proto::MAX_SATS];
-  size_t n = p.satCount() > proto::MAX_SATS ? proto::MAX_SATS : p.satCount();
-  for (size_t i = 0; i < n; i++) {
+  // Keep the receiver's order, reserving room for used satellites even
+  // if a later constellation would otherwise be cut off by the MTU.
+  size_t spare=limit;
+  if (p.satCount()>limit) {
+    for (size_t i=0; i<p.satCount() && spare; ++i) if (p.sat(i).used) --spare;
+  }
+  size_t n=0;
+  for (size_t i=0; i<p.satCount() && n<limit; ++i) {
     const nmea::SatInfo& s = p.sat(i);
-    sats[i] = proto::Sat{s.system, s.prn, s.snr, (uint8_t)(s.used ? 1 : 0)};
+    if (!s.used) {
+      if (!spare) continue;
+      --spare;
+    }
+    sats[n++] = proto::Sat{s.system, s.prn, s.snr, (uint8_t)(s.used ? 1 : 0)};
   }
   uint8_t b[proto::MAX_PACKET];
   size_t len = proto::encodeSats(sats, n, b, sizeof(b));

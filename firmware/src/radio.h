@@ -55,6 +55,8 @@ void disconnect();      // BYE
 bool pauseAdvertising(); // manual INT test only, no connected client
 void shutdown();        // перед глубоким сном
 
+size_t satelliteCapacity();  // Number of complete SATS entries for this connection.
+
 // Отправить пакет на характеристику Status / Event. false — нет связи
 bool sendStatus(const uint8_t* data, size_t len);
 bool sendEvent(const uint8_t* data, size_t len);
