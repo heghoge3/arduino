@@ -140,7 +140,9 @@ internal fun ConnectionIntro(
                     Icon(Icons.Outlined.FolderOpen, "Походы и копии без прибора", tint = Palette.TextDim)
                 }
             }
-            key(power, title, step) {
+            // Connecting can change the heading between touch down and up.
+            // Replacing the whole column then drops the pending Cancel gesture.
+            key(power, if (inProgress) null else title, step) {
                 Column(
                     Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(footer)
                         .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp),
