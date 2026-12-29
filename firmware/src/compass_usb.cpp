@@ -42,6 +42,8 @@ struct Bus {
 } bus;
 qmc::Session session;
 navigation::BearingFilter navFilter;
+float sampledOffset;
+bool sampledInverted;
 compass::Calibration cal;
 uint32_t polledAt, reportedAt, lastAccelAt;
 bool failedRead=false;
@@ -298,6 +300,15 @@ void poll(float offset, bool inverted) {
     Serial.println(!detected() ? "COMPASS LOST" : calibrating() ? "COMPASS CAL TIMEOUT" : "COMPASS END");
     stop();
     return;
+  }
+  // A mounting change is a new coordinate frame, not a physical turn.
+  // Hide the old bearing even between samples, without losing calibration.
+  if (!calibrating() && (sampledOffset!=offset || sampledInverted!=inverted)) {
+    sampledOffset=offset;
+    sampledInverted=inverted;
+    session.invalidate();
+    navFilter.reset();
+    haveSample=false;
   }
 
   if (now - polledAt < (failedRead ? 120u : 40u)) return;
