@@ -91,4 +91,43 @@ class JournalReadBudgetTest {
 
     @Test fun cancelKeepsOnlyTheCurrentImportedPreviewUntilTheDialogCloses() = count(true)
     @Test fun cancellingRemovalOfAnExternalPhotoStillRefreshesTheProvider() = count(false)
+
+    @Test fun revokedGalleryAccessNeverShowsTheLastPreviewOrRemovesTheLink() {
+        val app = RuntimeEnvironment.getApplication()
+        val uri = Uri.parse("content://gallery/tour/463")
+        val bytes = ByteArrayOutputStream().use { out ->
+            val image = Bitmap.createBitmap(96, 64, Bitmap.Config.ARGB_8888)
+            image.eraseColor(Color.rgb(38, 89, 106))
+            assertTrue(image.compress(Bitmap.CompressFormat.JPEG, 98, out))
+            image.recycle()
+            out.toByteArray()
+        }
+        val resolver = shadowOf(app.contentResolver)
+        resolver.registerInputStreamSupplier(uri) { bytes.inputStream() }
+        app.getSharedPreferences("journal-photos", 0).edit().putString("public/463", uri.toString()).commit()
+        val store = JournalPhoto(app, "public", 463)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { JournalPhotoButton(store, uri) { fail("Unexpected mutation") } } }
+        fun open() = compose.onNodeWithContentDescription("Фото похода").performClick()
+        fun close() {
+            compose.onNodeWithText("Закрыть").performClick()
+            waitFor { compose.onAllNodesWithText("Закрыть").fetchSemanticsNodes().isEmpty() }
+        }
+        open()
+        preview()
+        close()
+        resolver.registerInputStreamSupplier(uri) { throw SecurityException() }
+        open()
+        waitFor { compose.onAllNodesWithText("Не удалось показать фото").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithContentDescription("Снимок").assertDoesNotExist()
+        compose.onNodeWithText("Открыть оригинал").assertIsEnabled()
+        assertEquals(uri, store.read())
+        close()
+        resolver.registerInputStreamSupplier(uri) { bytes.inputStream() }
+        open()
+        preview()
+        compose.onNodeWithText("Не удалось показать фото").assertDoesNotExist()
+        close()
+        assertEquals(uri, store.read())
+    }
 }

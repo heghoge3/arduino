@@ -176,6 +176,7 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
     val externalConfirmation = confirming && !store.isImported(current)
     var preview by remember(current, externalConfirmation) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var metadata by remember(current, externalConfirmation) { mutableStateOf<JournalExif?>(null) }
+    var previewFailed by remember(current, externalConfirmation) { mutableStateOf(false) }
     if (confirming) {
         fun cancel() { confirmPhoto = null; replaceLast = false }
         AlertDialog(
@@ -203,12 +204,14 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
     }
     LaunchedEffect(current) {
         if (preview != null) return@LaunchedEffect
+        previewFailed = false
         val resolver = context.contentResolver
         val exif = withContext(Dispatchers.IO) { resolver.journalExif(current) }
         metadata = exif
         preview = withContext(Dispatchers.IO) {
             resolver.journalThumbnail(current, provider = !store.isImported(current), metadata = exif)
         }
+        previewFailed = preview == null
     }
     // Read the latest state in the owner composition. The dialog has its own composition.
     val image = preview
@@ -220,6 +223,9 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 image?.let {
                     Image(it.asImageBitmap(), "Снимок", Modifier.fillMaxWidth().height(160.dp))
+                }
+                if (previewFailed && error == null && !changing) {
+                    Text("Не удалось показать фото", color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
                 }
                 if (details?.coordinates == true) PhotoLocationNotice()
                 if (changing) LinearProgressIndicator(Modifier.fillMaxWidth())
