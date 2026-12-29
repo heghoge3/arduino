@@ -91,6 +91,7 @@ class Parser {
   bool inSentence_ = false;
 
   uint32_t rmcEpoch_=UINT32_MAX,ggaEpoch_=UINT32_MAX;
+  double ggaLat_=0, ggaLon_=0;
   uint32_t fixMsOfDay_=UINT32_MAX,fixReceivedMs_=0;
   uint32_t receivedMs_=0, stamps_[4]{};
   bool seen_[4]{};

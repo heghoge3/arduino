@@ -162,6 +162,7 @@ void Parser::reset() {
   fix_ = Fix();
   haveVerticalQuality_ = false;
   rmcEpoch_=ggaEpoch_=fixMsOfDay_=UINT32_MAX;
+  ggaLat_=ggaLon_=0;
   for(unsigned i=0;i<4;i++){stamps_[i]=0;seen_[i]=false;}
   validFixes_ = 0;
   for (auto& s : sys_) s = SysSats();
@@ -304,6 +305,10 @@ void Parser::onGga(char** f, int n) {
     fix_.valid=false;
     return;
   }
+  if (!parseCoord(f[2],f[3],2,ggaLat_) || !parseCoord(f[4],f[5],3,ggaLon_)) {
+    ggaEpoch_=UINT32_MAX;
+    return;
+  }
   fix_.altValid=n>=11 && !strcmp(f[10],"M") && decimal(f[9],fix_.altM,true);
 }
 
@@ -383,7 +388,19 @@ bool Parser::qualityFresh(uint32_t nowMs) const {
   if(fixAgeMs(nowMs)>=FIX_LIFETIME_MS||messageAge(1,nowMs)>2500||
      rmcEpoch_==UINT32_MAX||ggaEpoch_==UINT32_MAX||fix_.quality==0||fix_.quality>5)return false;
   uint32_t delta=rmcEpoch_>ggaEpoch_?rmcEpoch_-ggaEpoch_:ggaEpoch_-rmcEpoch_;
-  return delta<=1||delta==86399; // normal RMC/GGA order, including midnight
+  if (delta>1 && delta!=86399) return false; // Either order, including midnight.
+
+  // A matching timestamp cannot assign quality to a remote RMC. Adjacent
+  // whole seconds span less than 2 s including fractions. Allow the same
+  // transport margin as policy 2. Most pairs need no trigonometry.
+  constexpr double maxM=200+2*55, radiusM=6371000, radians=M_PI/180;
+  const double dLat=(fix_.lat-ggaLat_)*radians;
+  const double dLon=(fix_.lon-ggaLon_)*radians;
+  if ((fabs(dLat)+fabs(dLon))*radiusM<=maxM) return true;
+  if (fabs(dLat)*radiusM>maxM) return false;
+  // Haversine without the inverse, also valid near the poles and 180°.
+  const double lat=sin(dLat/2), lon=sin(dLon/2), limit=sin(maxM/(2*radiusM));
+  return lat*lat+cos(fix_.lat*radians)*cos(ggaLat_*radians)*lon*lon<=limit*limit;
 }
 bool Parser::snrFresh(uint8_t system,uint32_t nowMs) const {
   if(system>=4)return false;
