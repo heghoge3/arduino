@@ -10,6 +10,8 @@ bool g_storageReady=true,g_hikeUntrusted=false,g_sdError=false,g_fixAnnounced=fa
 uint32_t g_lastEnvMs,g_shiftFromPoint,g_shiftFromMark,g_altitudeGpsTime;
 constexpr unsigned NO_SHIFT=UINT32_MAX;
 unsigned prepare,gaps,paused,resumed;
+uint32_t preparedId;
+bool readRecovers=false;
 SyncJob g_sync,g_syncWait[3];
 campsleep::Motion g_campMotion;
 campsleep::Cadence g_cadence;
@@ -21,7 +23,12 @@ namespace storage {
 bool altitudeTrack() { return false; }
 bool ensureArchiveReserve() { return true; }
 bool saveCompletion(uint32_t,const void*,size_t) { return true; }
-bool prepareHike(uint32_t) { ++prepare; return true; }
+bool prepareHike(uint32_t id) {
+  ++prepare;
+  preparedId=id;
+  if (readRecovers) g_prefs.denyRead.clear();
+  return true;
+}
 void openHike(uint32_t) {}
 bool sdOk() { return true; }
 bool verifyClosedCheckpoint() { return true; }
@@ -72,7 +79,34 @@ void restart() {
   g_prefs.restart();
   loadLifecycle();
 }
+void previousIdFailure() {
+  reset(hike::START);
+  const uint32_t previous=clockx::now()+500;
+  g_prefs.putULong("hike",previous);
+  g_prefs.restart();
+  readRecovers=true;
+  g_prefs.denyRead="hike";
+  const auto status=issue(hike::START);
+  printf("unreadable previous hike: ACK=%u prepared=%u committed=%u active=%u\n",
+         status,preparedId,H.id,P.hikeStart);
+  fflush(stdout);
+  assert(status==proto::ACK_BUSY && prepare==0 && !P.recording && g_prefs.writes.empty());
+  assert(H.id==id && H.phase==hike::ENDED);
+  g_prefs.restart();
+  readRecovers=false;
+  assert(issue(hike::START)==proto::ACK_OK);
+  assert(H.id==previous+1 && H.id==P.hikeStart && H.id==preparedId && prepare==1);
+  assert(g_prefs.getULong("hike",0)==H.id);
+  reset(hike::START);
+  g_prefs.putULong("hike",UINT32_MAX);
+  assert(issue(hike::START)==proto::ACK_BUSY && !prepare);
+  reset(hike::START);
+  g_prefs.putUChar("hike",1);
+  assert(issue(hike::START)==proto::ACK_BUSY && !prepare);
+  assert(opens==closes);
+}
 int main() {
+  previousIdFailure();
   for (auto action:{hike::START,hike::RESUME}) {
     reset(action);
     g_prefs.denyWrite="rec";

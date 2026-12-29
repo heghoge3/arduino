@@ -243,12 +243,12 @@ bool saveLifecycle(const hike::State& candidate) {
 
 // Preferences::isKey cannot distinguish an I/O failure from a missing
 // key. Only NVS_NOT_FOUND permits migration of a pre-lifecycle installation.
-bool readLegacyHike(uint32_t& id) {
-  if (g_prefs.isKey("life")) return false;
+bool readLegacyHike(uint32_t& id,bool migration) {
+  if (migration && g_prefs.isKey("life")) return false;
   nvs_handle_t handle;
   if (nvs_open("vabu",NVS_READONLY,&handle)!=ESP_OK) return false;
   size_t len=0;
-  bool ok=nvs_get_blob(handle,"life",nullptr,&len)==ESP_ERR_NVS_NOT_FOUND;
+  bool ok=!migration || nvs_get_blob(handle,"life",nullptr,&len)==ESP_ERR_NVS_NOT_FOUND;
   if (ok) {
     const auto rc=nvs_get_u32(handle,"hike",&id);
     if (rc==ESP_ERR_NVS_NOT_FOUND) id=0;
@@ -264,7 +264,7 @@ void loadLifecycle() {
   if (n==sizeof(saved) && hike::valid(saved)) H=saved;
   else {
     H=hike::State{};
-    if (n || !readLegacyHike(H.id)) {
+    if (n || !readLegacyHike(H.id,true)) {
       H.phase=hike::ERROR;
       P.recording=false;
       return;
@@ -361,10 +361,7 @@ void onClockJump(int32_t d) {
 void newHike(uint32_t start) {
   g_campMotion.reset();
   g_cadence.sampled();
-  // Без проверенных часов каждое включение стартует с одного времени (сборки) — номер повторил бы
-  // прошлый поход, и на SD точки дописались бы в его файлы. Номер нового всегда больше прошлого
-  uint32_t prev = g_prefs.getULong("hike", 0);
-  if (start <= prev) start = prev + 1;
+  // SD and life already committed this ID. Never derive a second ID here.
   g_fixAnnounced=false;
   P.hikeStart = start;
   P.altitudeEnabled = storage::altitudeTrack();
@@ -1164,8 +1161,9 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
   if (hike::replay(H,action,expectedId,revision,operation)) return proto::ACK_OK;
   uint32_t newId=0;
   if (action==hike::START) {
-    uint32_t previous=g_prefs.getULong("hike",0);
-    if (previous==UINT32_MAX || H.id==UINT32_MAX) return proto::ACK_BUSY;
+    uint32_t previous=0;
+    if (!readLegacyHike(previous,false) || previous==UINT32_MAX || H.id==UINT32_MAX)
+      return proto::ACK_BUSY;
     newId=max(N.now,max(H.id,previous)+1);
   }
   hike::State next;
