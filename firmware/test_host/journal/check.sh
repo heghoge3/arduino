@@ -3,9 +3,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 d="$(mktemp -d)"
-trap 'rm -f "$d/test" "$d/rotation.inc" "$d/pump.inc"; rmdir "$d"' EXIT
+trap 'rm -f "$d/test" "$d/rotation.inc" "$d/pump.inc" "$d/start.inc"; rmdir "$d"' EXIT
 sed -n '/^void discardStaleTransfers() {/,/^}/p; /^void serviceLogRotation() {/,/^}/p' src/main.cpp > "$d/rotation.inc"
 test -s "$d/rotation.inc"
+sed -n '/^int syncSlot(/p; /^void startSync(/,/^}/p' src/main.cpp > "$d/start.inc"
+test -s "$d/start.inc"
 sed -n '/^void pumpSync() {/,/^}/p' src/main.cpp > "$d/pump.inc"
 test -s "$d/pump.inc"
 for case in test_host/journal/*_test.cpp; do
