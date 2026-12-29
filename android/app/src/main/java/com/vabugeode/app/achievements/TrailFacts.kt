@@ -103,18 +103,19 @@ object TrailAnalyzer {
             val age=ref?.let{(p.tsUtcMs-it.tsUtcMs)/1000.0}
             val good=gps(p) && (ref==null || age==null || age>180 ||
                 distanceM(ref.lat,ref.lon,p.lat,p.lon)<=age*15+10)
+            var fromFirst = Double.POSITIVE_INFINITY
             if(good){
                 acceptedGps+=p.tsUtcMs
                 geographicAnchor=p
                 if(firstGps==null) firstGps=p
                 val a=firstGps!!
-                peak("excursionKm",distanceM(a.lat,a.lon,p.lat,p.lon)/1000)
+                fromFirst = distanceM(a.lat, a.lon, p.lat, p.lon)
+                peak("excursionKm",fromFirst/1000)
                 // Сетка ограничивает рост памяти; эллипсоидные клетки одинаковы по площади лишь приближённо.
                 val row=floor((p.lat+90)*111.195/5).toInt()
                 val bandLat=(row+.5)*5/111.195-90
                 val col=floor((p.lon+180)*111.195*max(.01,cos(Math.toRadians(bandLat)))/5).toInt()
                 collect("cells","$row:$col")
-                if((v["km"]?:0.0)>=2 && distanceM(a.lat,a.lon,p.lat,p.lon)<=100)flag("loop")
             }
             if(temp(p)){
                 val d=days[date]?:DayFacts();days[date]=d.copy(low=min(d.low,p.tempCorr),high=max(d.high,p.tempCorr))
@@ -159,6 +160,9 @@ object TrailAnalyzer {
                 if(sun.sunriseUtcMs?.let{abs(p.tsUtcMs-it)<=300_000}==true)collect("sunrises",date.toString())
                 if(sun.sunsetUtcMs?.let{abs(p.tsUtcMs-it)<=300_000}==true)collect("sunsets",date.toString())
             }
+            // Для возвращения нужен выход за пределы стартового круга.
+            // Проверяем после прибавления последнего отрезка пути.
+            if (fromFirst <= 100 && (v["excursionKm"] ?: 0.0) > .1 && (v["km"] ?: 0.0) >= 2.0) flag("loop")
             if(validPair){
                 gpsRun+=gpsMeters/1000;peak("gpsRunKm",gpsRun)
                 if(lost>=300 && lostSteps>=50)add("recoveries",1.0)
