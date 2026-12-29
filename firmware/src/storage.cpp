@@ -690,14 +690,28 @@ bool shiftFile(const char* path, size_t recSize, uint32_t from, uint32_t count,
   if (from >= count) return true;
   File f = SD.open(path, "r+");
   if (!f) return false;
-  uint8_t buf[MARK_REC > proto::POINT_ALT_SIZE ? MARK_REC : proto::POINT_ALT_SIZE];
-  bool ok = f.size() == uint64_t(count) * recSize;
-  for (uint32_t i = from; ok && i < count; ++i) {
-    // After read the cursor points at the NEXT record. Never write unless
-    // repositioning succeeded, and stop at the first uncertain operation.
-    const size_t at = i * recSize;
-    ok = f.seek(at) && f.read(buf, recSize) == recSize && fix(buf, recSize, d) &&
-         f.seek(at) && f.write(buf, recSize) == recSize;
+  // Four POINTs or three MARKs fit in a bounded stack buffer. Verify each
+  // block before changing the next. A successful write can still lose data.
+  constexpr size_t capacity = 240;
+  static_assert(MARK_REC <= capacity && proto::POINT_ALT_SIZE <= capacity);
+  uint8_t buf[capacity], check[capacity];
+  const size_t records = capacity / recSize;
+  const uint64_t expected = uint64_t(count) * recSize;
+  bool ok = records && expected <= UINT32_MAX && f.size() == expected;
+  for (uint32_t i = from; ok && i < count; ) {
+    const size_t n = count - i < records ? count - i : records;
+    const size_t at = i * recSize, bytes = n * recSize;
+    ok = f.seek(at) && f.read(buf, bytes) == bytes;
+    for (size_t j = 0; ok && j < n; ++j) ok = fix(buf + j*recSize, recSize, d);
+    // A read leaves the cursor just past this range.
+    ok = ok && f.seek(at) && f.write(buf, bytes) == bytes;
+    i += n;
+    if (ok && i == count) {
+      f.close();
+      f = SD.open(path, FILE_READ);
+      ok = f && f.size() == expected;
+    }
+    ok = ok && f.seek(at) && f.read(check, bytes) == bytes && !memcmp(buf, check, bytes);
   }
   f.close();
   return ok;

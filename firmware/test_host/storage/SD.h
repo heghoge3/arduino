@@ -22,7 +22,7 @@ struct FakeSD {
   bool loseWrite=false;
   String missOnce;
   size_t partial=0;
-  unsigned reads=0, attempts=0;
+  unsigned reads=0, attempts=0, seeks=0, dropOnWrite=0;
   bool refuseFurtherWrites=false, underreport=false;
   bool begin(int,int,int) { return true; }
   int cardType() { return 1; }
@@ -41,6 +41,7 @@ struct FakeSD {
     explicit operator bool() const { return bytes; }
     size_t size() const { return bytes?bytes->size():0; }
     bool seek(size_t at) {
+      ++sd.seeks;
       if (sd.failSeek && !--sd.failSeek) return false;
       pos=at; return true;
     }
@@ -54,6 +55,7 @@ struct FakeSD {
     }
     size_t write(const uint8_t* src,size_t n) {
       ++sd.attempts;
+      if (sd.dropOnWrite && !--sd.dropOnWrite) return n;
       if (sd.refuseFurtherWrites) return 0;
       if (sd.loseWrite) { sd.loseWrite=false; return n; }
       if (sd.shortWrite && !--sd.shortWrite) return 0;
