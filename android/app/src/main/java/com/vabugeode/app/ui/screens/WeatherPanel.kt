@@ -53,6 +53,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -157,34 +158,44 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
                     expanded = !expanded
                     revealOnTap = expanded
                 }
-            Row(action.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(9.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Icon(iconOf(day?.code ?: -1), null, Modifier.size(22.dp), tint = day?.let { colorOf(it.code) } ?: Palette.TextDim)
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    val title = when {
-                        f == null -> if (busy) "Обновляем прогноз" else "Погода"
-                        day == null -> "Прогноз устарел"
-                        !f.hasRecentLocation(now) -> "Прогноз для последнего места"
-                        now - f.fetchedMs !in 0..3_600_000L -> "Сохранённый прогноз"
-                        expanded -> "Прогноз"
-                        else -> Weather.describe(day.code).replaceFirstChar { it.uppercase() }
-                    }
-                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(title, Modifier.padding(end = 5.dp), color = if (day == null && f != null) Palette.Warn else Palette.Text,
-                            style = MaterialTheme.typography.titleMedium)
-                        if (day != null && !expanded) {
-                            Text(temperatureRange(day), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
-                        }
-                    }
-                    if (f != null) {
-                        Text(f.place ?: "Место прогноза не определено", color = Palette.TextDim,
-                            style = MaterialTheme.typography.labelMedium)
-                    }
-                    if (hint != null) Text(hint, color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
+            // With large fonts, give the location and any warning the space
+            // under both icons too. Keep this line inside the expand action.
+            val wideDetails = LocalDensity.current.fontScale > 1.3f
+            val details: @Composable () -> Unit = {
+                if (f != null) {
+                    Text(f.place ?: "Место прогноза не определено", color = Palette.TextDim,
+                        style = MaterialTheme.typography.labelMedium)
                 }
-                if (f != null) Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                    null, Modifier.size(18.dp), tint = Palette.Geo)
+                if (hint != null) Text(hint, color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
+            }
+            Column(action.padding(vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(9.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Icon(iconOf(day?.code ?: -1), null, Modifier.size(22.dp), tint = day?.let { colorOf(it.code) } ?: Palette.TextDim)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        val title = when {
+                            f == null -> if (busy) "Обновляем прогноз" else "Погода"
+                            day == null -> "Прогноз устарел"
+                            !f.hasRecentLocation(now) -> "Прогноз для последнего места"
+                            now - f.fetchedMs !in 0..3_600_000L -> "Сохранённый прогноз"
+                            expanded -> "Прогноз"
+                            else -> Weather.describe(day.code).replaceFirstChar { it.uppercase() }
+                        }
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(title, Modifier.padding(end = 5.dp), color = if (day == null && f != null) Palette.Warn else Palette.Text,
+                                style = MaterialTheme.typography.titleMedium)
+                            if (day != null && !expanded) {
+                                Text(temperatureRange(day), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+                            }
+                        }
+                        if (!wideDetails) details()
+                    }
+                    if (f != null) Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        null, Modifier.size(18.dp), tint = Palette.Geo)
+                }
+                if (wideDetails) details()
             }
             IconButton(onClick = refresh, enabled = !busy, modifier = Modifier.size(48.dp)) {
                 if (busy) CircularProgressIndicator(Modifier.size(16.dp), color = Palette.Geo, strokeWidth = 2.dp)

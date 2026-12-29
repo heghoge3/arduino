@@ -311,6 +311,31 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+    fun cityUsesFullCardWidthAtDoubleScale() {
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f)
+            ) {
+                VabuTheme { Column(Modifier.fillMaxSize().padding(16.dp)) { WeatherPanel(vm) } }
+            }
+        }
+        val place = compose.onNodeWithText("Санкт-Петербург", useUnmergedTree = true).assertIsDisplayed()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        place.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        capture("weather-city-narrow")
+        val layout = layouts.single()
+        org.junit.Assert.assertEquals(1, layout.lineCount)
+        org.junit.Assert.assertEquals("Санкт-Петербург".length, layout.getLineEnd(0, visibleEnd = true))
+        org.junit.Assert.assertFalse(layout.isLineEllipsized(0))
+        compose.onNodeWithTag("home-forecast").performClick()
+        compose.onNodeWithText("Дождь").assertIsDisplayed()
+        place.assertIsDisplayed()
+    }
+
+    @Test
     @Config(qualifiers = "w320dp-h720dp-xhdpi")
     fun narrowForecastKeepsFourDaysAndLongPlaceVisible() {
         val vm = AppViewModel(RuntimeEnvironment.getApplication())
