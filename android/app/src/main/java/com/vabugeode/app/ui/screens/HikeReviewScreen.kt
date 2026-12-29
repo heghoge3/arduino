@@ -578,7 +578,7 @@ private fun ReviewMap(
                 if (selectedMs >= review.endMs) player.time = review.startMs
                 player.playing = !player.playing
             }) {
-                player.seek(if (it >= 1f) null else review.startMs + (it.toDouble() * review.durationMs).roundToLong())
+                player.seek(review.replaySeekTime(it))
             }
         }
     }
@@ -683,6 +683,18 @@ internal fun ReviewSpeedScale(modifier: Modifier, wideTitle: Boolean = false) {
             for (speed in listOf("2", "4", "6")) Text(speed, style = style, color = Palette.TextDim)
         }
     }
+}
+
+// The recorder timestamps points and marks to seconds. A Float slider can put
+// 90% of a 9 h recording 1 ms early. Prefer an exact second only if it maps
+// back to the very same slider value. Neighbouring positions stay distinct.
+internal fun HikeReview.replaySeekTime(fraction: Float): Long? {
+    if (fraction >= 1f) return null
+    if (!(fraction > 0f) || durationMs <= 0L) return startMs
+    val time = startMs + (fraction.toDouble() * durationMs).roundToLong()
+    val second = (time / 1000.0).roundToLong() * 1000L
+    return if (second in startMs..endMs && ((second - startMs).toDouble() / durationMs).toFloat() == fraction)
+        second else time
 }
 
 private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
