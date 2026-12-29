@@ -895,7 +895,8 @@ internal fun TrackMap(
             offline || unreadable -> Style.Builder().fromJson(TRACK_ONLY_STYLE)
             else -> Style.Builder().fromUri(STYLE_URL)
         }
-        m.setStyle(builder) { s ->
+        publishMapStyle({ callback -> m.setStyle(builder, callback) }) { s ->
+            if (m.style !== s) return@publishMapStyle
             if (reviewing && mode == BaseMap.SCHEME) applyReviewBasemap(s)
             setupLayers(s, reviewing, gradientIndices.size, liveMap)
             style = s
@@ -926,7 +927,8 @@ internal fun TrackMap(
         if (routeFitPoints.isNotEmpty()) fittedRoute = true
     }
     LaunchedEffect(style, cursor?.route) {
-        val source = style?.getSourceAs<GeoJsonSource>("track") ?: return@LaunchedEffect
+        val layerStyle = style ?: return@LaunchedEffect
+        val source = layerStyle.getSourceAs<GeoJsonSource>("track") ?: return@LaunchedEffect
         val route = cursor?.route ?: return@LaunchedEffect
         val features = withContext(Dispatchers.Default) {
             route.lines.map { line ->
@@ -935,7 +937,7 @@ internal fun TrackMap(
                     if (line.source == PositionSource.GPS) "gps" else "pdr")
             }
         }
-        source.setGeoJson(FeatureCollection.fromFeatures(features))
+        if (style === layerStyle && layerStyle.isFullyLoaded) source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
     LaunchedEffect(style, cursor?.route, marks, gradientIndices, completed, liveMap) {
         val s = style ?: return@LaunchedEffect
@@ -1224,6 +1226,17 @@ private fun markFeatures(marks: List<Mark>) = marks.mapNotNull { m ->
     }
 }
 
+// Keep the request inside LaunchedEffect. MapLibre can still call the old listener
+// while the replacement JSON is read on a worker or when this view is leaving.
+internal suspend fun publishMapStyle(load: (Style.OnStyleLoaded) -> Unit, publish: (Style) -> Unit) {
+    val result = kotlinx.coroutines.suspendCancellableCoroutine<Style> { continuation ->
+        load { loaded ->
+            if (continuation.isActive) continuation.resumeWith(Result.success(loaded))
+        }
+    }
+    if (result.isFullyLoaded) publish(result)
+}
+
 private fun applyReviewBasemap(style: Style) {
     style.getLayerAs<BackgroundLayer>("background")?.setProperties(PropertyFactory.backgroundColor(hex(reviewMapGround)))
     for (id in listOf("earth", "landuse_residential")) {
@@ -1481,6 +1494,8 @@ private suspend fun updateReviewLayers(
         val visibleMarks = if (changes.marks) markFeatures(marks.filter { it.tsUtcMs <= cursor.timeMs }) else null
         ReviewLayers(gradients, overflow, pins, visibleMarks)
     }
+    // setStyle clears the previous Style even while its final frame is in flight.
+    if (!s.isFullyLoaded) return
     for ((i, gradient) in layers.gradients) {
         val id = "review-gradient-$i"
         if (gradient != null) s.getLayerAs<LineLayer>(id)?.setProperties(
