@@ -2573,11 +2573,14 @@ void setup() {
 
   // Start the LCD rail early. Loading settings counts towards the 500 ms POR.
   // Only the explicit diagnostic wakes the LCD on EXT0 or timeout.
-  const uint64_t displayWakeMask = (1ULL<<PIN_BTN_A) | (1ULL<<PIN_BTN_B);
+  // EXT1 is shared by the two buttons and the OFF slider. Sample once
+  // so LCD, key gestures and diagnostics agree about the actual source.
+  const uint64_t wakeMask=wake==ESP_SLEEP_WAKEUP_EXT1 ? esp_sleep_get_ext1_wakeup_status() : 0;
+  const int wakePin=(wakeMask & (1ULL<<PIN_BTN_A)) ? PIN_BTN_A :
+                    (wakeMask & (1ULL<<PIN_BTN_B)) ? PIN_BTN_B : -1;
   const bool probeWake = !cold && sensors::trial().sleeping();
   const uint64_t wakeUs=probeWake ? esp_rtc_get_time_us() : 0;
-  const bool displayWake = cold || probeWake || (wake==ESP_SLEEP_WAKEUP_EXT1 &&
-      (esp_sleep_get_ext1_wakeup_status() & displayWakeMask));
+  const bool displayWake = cold || probeWake || wakePin>=0;
   if (displayWake && powergate::switchOn()) backlight::set(true);
   loadSettings();
   applySettings();
@@ -2616,11 +2619,13 @@ void setup() {
     P.deepRemainderMs %= 1000;
     dlog::Counters& c = dlog::counters();
     if (wake == ESP_SLEEP_WAKEUP_TIMER) c.wakeTimer++;
-    else if (wake == ESP_SLEEP_WAKEUP_EXT1) c.wakeButton++;
+    else if (wakePin>=0) c.wakeButton++;
     else if (wake == ESP_SLEEP_WAKEUP_EXT0) c.wakeMotion++;
     if (!rtcOk) LOGW(M_RTC, "DS3231 не ответил после сна — время по внутренним часам");
     if (wake != ESP_SLEEP_WAKEUP_TIMER) {
-      LOGD(M_PWR, "проснулся: %s", wake == ESP_SLEEP_WAKEUP_EXT1 ? "кнопка" : (wake == ESP_SLEEP_WAKEUP_EXT0 ? "движение" : "?"));
+      LOGD(M_PWR, "проснулся: %s", wakePin>=0 ? "кнопка" :
+           (wakeMask & powergate::sliderWakeMask()) ? "ползунок" :
+           wake==ESP_SLEEP_WAKEUP_EXT0 ? "движение" : "?");
     }
   }
   loadLifecycle();
@@ -2650,11 +2655,6 @@ void setup() {
     g_awake.extend(millis(), 30000);  // считаем шаги 30 с: вдруг пошли
   }
   gps::begin();
-  int wakePin = -1;
-  if (wake == ESP_SLEEP_WAKEUP_EXT1) {
-    uint64_t st = esp_sleep_get_ext1_wakeup_status();
-    wakePin = (st & (1ULL << PIN_BTN_A)) ? PIN_BTN_A : ((st & (1ULL << PIN_BTN_B)) ? PIN_BTN_B : -1);
-  }
   ui::begin(cold, wakePin, probeWake && powergate::switchOn());
 
   if (cold) {
@@ -2701,7 +2701,7 @@ void setup() {
     // После включения 2 мин окно подключения (без сопряжения новых) и не спим
     g_awake.extend(millis(), 120000);
     radio::openWindow(makeBeacon(), false);
-  } else if (wake == ESP_SLEEP_WAKEUP_EXT1) {
+  } else if (wakePin>=0) {
     g_awake.extend(millis(), 3000);  // дать кнопке отработать
   }
   if (!cold && !bootPaused) {
