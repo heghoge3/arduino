@@ -34,7 +34,7 @@ internal fun hiddenCatalog(): List<Achievement> {
     )
 }
 internal fun updateHiddenFacts(v:MutableMap<String,Double>,p:TrackPoint,a:TrackPoint,dt:Double,km:Double,moving:Boolean,
-    lost:Double,envOk:Boolean,date:LocalDate,hour:Int,minute:Int) {
+    lost:Double,envOk:Boolean,date:LocalDate,hour:Int,minute:Int,acceptedGps:Boolean,validPair:Boolean) {
     fun peak(k:String,n:Double){v[k]=max(v[k]?:0.0,n)}
     fun add(k:String,n:Double){v[k]=(v[k]?:0.0)+n}
     fun run(k:String,on:Boolean){v["run:$k"]=if(on)(v["run:$k"]?:0.0)+dt/3600 else 0.0;peak(k,v["run:$k"]!!)}
@@ -44,9 +44,9 @@ internal fun updateHiddenFacts(v:MutableMap<String,Double>,p:TrackPoint,a:TrackP
     if(date.monthValue==12&&date.dayOfMonth in 21..22)add("xWinterKm",km)
     if(date.monthValue==6&&date.dayOfMonth in 20..21)add("xSummerKm",km)
     if(moving&&date.monthValue==1&&date.dayOfMonth==1&&hour==0&&minute<5)peak("xNewYear",1.0)
-    if(moving&&TrailAnalyzer.gps(p)&&p.lat>=59&&hour<3&&
+    if(moving&&acceptedGps&&p.lat>=59&&hour<3&&
         ((date.monthValue==6&&date.dayOfMonth>=11)||(date.monthValue==7&&date.dayOfMonth<=2)))peak("xWhiteNight",1.0)
-    if(TrailAnalyzer.gps(p)&&TrailAnalyzer.gps(a)&&com.vabugeode.app.data.distanceM(a.lat,a.lon,p.lat,p.lon)<=dt*15+10){
+    if(validPair){
         if(a.lon*p.lon<0&&abs(a.lon-p.lon)<1)peak("xGreenwich",1.0)
         if(a.lat*p.lat<0&&abs(a.lat-p.lat)<1)peak("xEquator",1.0)
     }

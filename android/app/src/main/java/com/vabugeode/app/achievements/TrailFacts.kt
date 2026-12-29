@@ -42,7 +42,7 @@ object TrailAnalyzer {
         ExpeditionAnalyzer.aggregate(out,days,sets)
         return out
     }
-    fun gps(p: TrackPoint) = p.src==PositionSource.GPS && !p.spoof && p.sats>=4 && p.hdop in .1..5.0 &&
+    fun gps(p: TrackPoint) = p.src==PositionSource.GPS && !p.spoof && !p.uncertain && p.sats>=4 && p.hdop in .1..5.0 &&
         p.lat.isFinite()&&p.lon.isFinite()&&p.lat in -90.0..90.0&&p.lon in -180.0..180.0
 
     fun analyze(input: List<TrackPoint>, marks: List<Mark>, hikeMs: Long, zone: ZoneId, stride: Double=.75,
@@ -101,7 +101,9 @@ object TrailAnalyzer {
                 return@forEachIndexed
             }
             add("steps",ds)
-            val pair=good&&gps(a)&&!p.breakBefore
+            // Пара может начаться только с принятой точки. Одних спутников
+            // и HDOP недостаточно, если предыдущая позиция была скачком.
+            val pair=good && a.tsUtcMs in acceptedGps && !p.breakBefore
             val d=if(pair) distanceM(a.lat,a.lon,p.lat,p.lon) else 0.0
             val validPair=pair && d<=dt*15+10
             val gpsMeters=if(validPair && (ds>0 || a.speedKmh>=1.5 || p.speedKmh>=1.5) && d>=max(5.0,max(p.hdop,a.hdop)*3))d else 0.0
@@ -132,9 +134,12 @@ object TrailAnalyzer {
                 if(lost>=300 && lostSteps>=50)add("recoveries",1.0)
                 lost=0.0;lostSteps=0.0
                 if((a.lat<60 && p.lat>=60)||(a.lat>60&&p.lat<=60))flag("cross60")
-                if((a.lon<30 && p.lon>=30)||(a.lon>30&&p.lon<=30))flag("cross30")
+                val wraps=abs(p.lon-a.lon)>180
+                if(!wraps && ((a.lon<30 && p.lon>=30)||(a.lon>30&&p.lon<=30)))flag("cross30")
                 if(gpsMeters>0){
-                    val dy=p.lat-a.lat;val dx=(p.lon-a.lon)*cos(Math.toRadians(p.lat))
+                    val dy=p.lat-a.lat
+                    val deltaLon=if(wraps) (p.lon-a.lon+540)%360-180 else p.lon-a.lon
+                    val dx=deltaLon*cos(Math.toRadians(p.lat))
                     val bearing=(Math.toDegrees(atan2(dx,dy))+360)%360
                     add("dir${((bearing+22.5)/45).toInt()%8}",gpsMeters/1000)
                 }
@@ -156,7 +161,7 @@ object TrailAnalyzer {
                 if(span in 3_600_000..10_800_000){peak("pressureFall",start.pressureHpa-p.pressureHpa);peak("pressureRise",p.pressureHpa-start.pressureHpa)}
                 if(span>=10_800_000)pressureStart=p
             }else pressureStart=null
-            updateHiddenFacts(v,p,a,dt,km,moving,lost,envOk,date,middle.hour,middle.minute)
+            updateHiddenFacts(v,p,a,dt,km,moving,lost,envOk,date,middle.hour,middle.minute,good,validPair)
             if(envOk){
                 if(stableStart==null){stableStart=a;stableLow=a.tempCorr;stableHigh=a.tempCorr}
                 stableLow=min(stableLow,p.tempCorr);stableHigh=max(stableHigh,p.tempCorr)
