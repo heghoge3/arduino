@@ -113,7 +113,9 @@ def register_new_blocks():
 
 
 register_new_blocks()
-FEATURES = tuple(k for k in COMMITS if not k.endswith("a"))
+# F177 supplies the PlatformIO header for F171. Keep the two in one option,
+# like the original a-suffixed native-test followups.
+FEATURES = tuple(k for k in COMMITS if not k.endswith("a") and k != "F177")
 
 
 def plan(requested):
