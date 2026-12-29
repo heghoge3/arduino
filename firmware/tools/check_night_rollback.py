@@ -66,6 +66,32 @@ REQUIRES = {
     "F35": {"F01", "F34"},
     "F36": {"F01", "F34"},
 }
+def git(*args, env=None, data=None):
+    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
+
+
+def register_new_blocks():
+    # Keep the original table, including its associated LCD reference images.
+    # Discover later firmware patches at HEAD, excluding changes to this tool itself.
+    previous = "56c9288e46de5f82d05bd19bc5ad6f284e0d5e3c"
+    git("merge-base", "--is-ancestor", previous, "HEAD")
+    fmt = "--format=%H %s%x00%(trailers:key=Polimer-Needs,valueonly,separator=%x20)"
+    lines = git("log", "--reverse", fmt, previous + "..HEAD", "--", "firmware",
+                ":(exclude)firmware/tools/check_night_rollback.py").decode().splitlines()
+    for line in lines:
+        summary, trailers = line.split("\0", 1)
+        sha, tag, _ = summary.split(" ", 2)
+        required = set(trailers.split())
+        if not (tag.startswith("F") and tag[1:].isdigit()) or tag in COMMITS:
+            raise SystemExit(f"Ожидался уникальный код блока прошивки для {sha}")
+        if len(git("rev-list", "--parents", "-1", sha).split()) != 2 or not required <= COMMITS.keys():
+            raise SystemExit(f"Проверьте зависимости и линейную историю блока {tag}")
+        COMMITS[tag] = sha
+        if required:
+            REQUIRES[tag] = required
+
+
+register_new_blocks()
 FEATURES = tuple(k for k in COMMITS if not k.endswith("a"))
 
 
@@ -75,10 +101,6 @@ def plan(requested):
         if remove.intersection(REQUIRES.get(name, ())):
             remove.add(name)
     return tuple(name for name in reversed(COMMITS) if name in remove)
-
-
-def git(*args, env=None, data=None):
-    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
 
 
 @lru_cache(maxsize=None)
