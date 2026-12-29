@@ -623,9 +623,13 @@ object Codec {
                     } else null,
                 ).let {
                     val source = it.src and 0x0f
-                    // Each axis can be zero. A missing pair is still missing, except
-                    // for an explicit manual anchor which permits the origin.
-                    if (source == 4 || (source in 1..2 && (it.lat != null || it.lon != null)))
+                    // With GPS off or searching, firmware retains the last accepted pair
+                    // with source NONE. Reconstruct the zero axis without promoting it to a fix.
+                    val retained = (it.src == 0 || it.src == 0x80) && it.fix <= 1 &&
+                        !it.has(Proto.F_SPOOF) && it.spoofMask == 0 &&
+                        (it.lat ?: 0.0) in -90.0..90.0 && (it.lon ?: 0.0) in -180.0..180.0
+                    // Only an explicit manual anchor permits the origin.
+                    if (source == 4 || ((source in 1..2 || retained) && (it.lat != null || it.lon != null)))
                         it.copy(lat = it.lat ?: 0.0, lon = it.lon ?: 0.0)
                     else it
                 }
