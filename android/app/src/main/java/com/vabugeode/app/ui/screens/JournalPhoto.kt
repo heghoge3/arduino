@@ -23,6 +23,7 @@ import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.CancellationException
 
 /** Gallery references belong to the user. Imported copies belong to the app. */
@@ -47,52 +48,111 @@ internal class JournalPhoto(context: Context, device: String, hike: Long) {
         else -> PhotoRemoval.LAST_COPY
     }
 
-    // Serialized on the main thread. Acquire first so that a failed replacement leaves the old link intact.
-    fun replace(uri: Uri?): Boolean {
-        val old = read()
+    fun replace(uri: Uri?): Boolean = change(read(), uri) == PhotoChange.SAVED
+
+    fun change(expected: Uri?, uri: Uri?, active: () -> Boolean = { true }): PhotoChange {
+        if (read() != expected) return PhotoChange.CHANGED
+        if (uri == expected) return PhotoChange.SAVED
         if (uri != null) {
-            if (uri.scheme != "content") return false
-            try {
-                resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: RuntimeException) {
-                return false
-            }
+            if (uri.scheme != "content" || uri.authority.isNullOrEmpty() || uri.authority == "$contextPackage.files")
+                return PhotoChange.UNREADABLE
+            // A persistable URI grant does not guarantee that the document is a readable image.
+            val thumbnail = resolver.decodeJournalSample(uri) ?: return PhotoChange.UNREADABLE
+            thumbnail.recycle()
         }
-        prefs.edit().putString(key, uri?.toString()).apply()
-        if (old != null && old != uri && old.toString() !in prefs.all.values) {
-            if (isImported(old)) {
-                runCatching { resolver.delete(old, null, null) }
-                return true
+        return synchronized(changes) {
+            if (!active() || read() != expected) return@synchronized PhotoChange.CHANGED
+            val held = if (uri != null) {
+                try {
+                    val previous = resolver.persistedUriPermissions.any { it.uri == uri && it.isReadPermission }
+                    resolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    previous
+                } catch (_: RuntimeException) {
+                    return@synchronized PhotoChange.ACCESS
+                }
+            } else false
+
+            if (!prefs.commitJournalValue(key, expected?.toString(), uri?.toString())) {
+                if (uri != null && !held && uri.toString() !in prefs.all.values) release(uri)
+                return@synchronized PhotoChange.STORAGE
             }
-            try {
-                resolver.releasePersistableUriPermission(old, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            } catch (_: SecurityException) {
-                // A deleted document can already have its grant revoked.
+            if (expected != null && expected.toString() !in prefs.all.values) {
+                if (isImported(expected)) runCatching { resolver.delete(expected, null, null) }
+                else release(expected)
             }
+            PhotoChange.SAVED
         }
-        return true
     }
+
+    private fun release(uri: Uri) {
+        try {
+            resolver.releasePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: RuntimeException) {
+            // The provider may already have revoked its grant.
+        }
+    }
+
+    fun settled() = synchronized(changes) { read() }
+
+    private companion object { val changes = Any() }
+}
+
+internal enum class PhotoChange(val warning: String?) {
+    SAVED(null),
+    UNREADABLE("Не удалось открыть выбранное фото. Прежнее фото сохранено."),
+    ACCESS("Не удалось сохранить доступ. Выберите фото из памяти телефона."),
+    STORAGE("Не удалось сохранить изменение. Проверьте свободное место."),
+    CHANGED("Фото уже изменилось. Откройте его снова."),
 }
 
 @Composable
 internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (Uri?) -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var opened by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var pending by rememberSaveable { mutableStateOf<Uri?>(null) }
+    var changing by remember { mutableStateOf(false) }
+    LaunchedEffect(store) {
+        // A previous instance of this screen may have finished writing during rotation.
+        val actual = withContext(Dispatchers.IO) { store.settled() }
+        if (!changing && actual != current) onChanged(actual)
+    }
+    fun update(expected: Uri, uri: Uri?) {
+        if (changing) return
+        changing = true
+        error = null
+        scope.launch {
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val change = store.change(expected, uri) { isActive }
+                    if (change == PhotoChange.SAVED) com.vabugeode.app.backup.HikeBackups.schedule(context)
+                    change
+                }
+                error = result.warning
+                if (result == PhotoChange.SAVED) {
+                    if (uri == null) opened = false
+                    onChanged(uri)
+                } else if (result == PhotoChange.CHANGED) onChanged(store.read())
+            } finally {
+                changing = false
+            }
+        }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) {
+        val expected = pending
+        pending = null
+        if (uri != null && expected != null) {
             opened = true
-            if (store.replace(uri)) {
-                com.vabugeode.app.backup.HikeBackups.schedule(context)
-                onChanged(uri)
-                error = null
-            } else error = "Не удалось сохранить доступ. Выберите фото из памяти телефона."
+            update(expected, uri)
         }
     }
     fun choose() {
         try {
+            pending = current
             picker.launch(arrayOf("image/*"))
-        } catch (_: android.content.ActivityNotFoundException) {
+        } catch (_: RuntimeException) {
+            pending = null
             opened = true
             error = "На телефоне нет приложения для выбора файлов."
         }
@@ -118,10 +178,7 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
                         choose()
                     } else {
                         cancel()
-                        store.replace(null)
-                        com.vabugeode.app.backup.HikeBackups.schedule(context)
-                        onChanged(null)
-                        close()
+                        update(current, null)
                     }
                 }) { Text(if (replaceLast) "Выбрать другое" else "Убрать", color = Palette.BadText) }
             },
@@ -150,6 +207,7 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
                 preview?.let {
                     Image(it.asImageBitmap(), "Снимок", Modifier.fillMaxWidth().height(160.dp))
                 }
+                if (changing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = Palette.Warn) }
                 TextButton(onClick = {
                     try {
@@ -161,11 +219,11 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
                         error = "Фото недоступно или нет приложения для просмотра."
                     }
                 }) { Text(if (store.isImported(current)) "Открыть фото" else "Открыть оригинал") }
-                TextButton(onClick = { detach = true }) { Text("Убрать фото", color = Palette.BadText) }
+                TextButton(enabled = !changing, onClick = { detach = true }) { Text("Убрать фото", color = Palette.BadText) }
             }
         },
         confirmButton = {
-            TextButton(onClick = {
+            TextButton(enabled = !changing, onClick = {
                 if (store.removalEffect(current) == PhotoRemoval.LAST_COPY) replaceLast = true
                 else choose()
             }) { Text("Заменить") }
