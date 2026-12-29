@@ -15,7 +15,8 @@ import kotlin.coroutines.resume
 import androidx.core.content.ContextCompat
 import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.model.BlacklistPoint
-import kotlin.math.roundToInt
+import androidx.core.location.LocationCompat
+import kotlin.math.ceil
 
 /**
  * Последняя известная позиция телефона — без включения GPS, почти бесплатно.
@@ -29,9 +30,7 @@ object PhoneLocation {
 
     /** Разовый запрос сетевой позиции для начала PDR, без постоянного GPS телефона. */
     suspend fun refresh(ctx: Context, blacklist: List<BlacklistPoint>): Fix? {
-        last(ctx, blacklist, maxAgeMs = 30_000)?.takeIf { fix ->
-            fix.accuracyM <= 1000
-        }?.let { return it }
+        last(ctx, blacklist, maxAgeMs = 30_000, maxAccuracyM = 1000f)?.let { return it }
         return networkFix(ctx, blacklist, 1000f)
     }
 
@@ -49,29 +48,48 @@ object PhoneLocation {
     internal suspend fun networkFix(ctx: Context, blacklist: List<BlacklistPoint>, maxAccuracyM: Float): Fix? {
         if (!permitted(ctx)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
-        return withTimeoutOrNull(10_000) {
-            suspendCancellableCoroutine { continuation ->
-                val listener = object : LocationListener {
-                    override fun onLocationChanged(l: Location) {
-                        if (!continuation.isActive) return
-                        val acceptable = selectCached(listOf(LocationManager.NETWORK_PROVIDER to l),
-                            blacklist, 30_000, maxAccuracyM) != null
-                        continuation.resume(if (acceptable) Fix(l.latitude, l.longitude,
-                            l.accuracy.roundToInt().coerceAtLeast(1),
-                            (SystemClock.elapsedRealtimeNanos() - l.elapsedRealtimeNanos) / 1_000_000, 1) else null)
+        val source = LocationManager.NETWORK_PROVIDER
+        var active: LocationListener? = null
+        return try {
+            if (!lm.isProviderEnabled(source)) return null
+            withTimeoutOrNull(10_000) {
+                suspendCancellableCoroutine { result ->
+                    val listener = object : LocationListener {
+                        override fun onLocationChanged(location: Location) {
+                            if (!result.isActive) return
+                            val accepted = permitted(ctx) && selectCached(
+                                listOf(source to location), blacklist, 30_000, maxAccuracyM,
+                            ) != null
+                            result.resume(if (accepted) location.asFix(source) else null)
+                        }
+
+                        override fun onProviderDisabled(provider: String) {
+                            if (provider == source && result.isActive) result.resume(null)
+                        }
+
+                        override fun onProviderEnabled(provider: String) {}
+                        override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
                     }
-                    override fun onProviderEnabled(provider: String) {}
-                    override fun onProviderDisabled(provider: String) {}
-                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    active = listener
+                    lm.requestSingleUpdate(source, listener, Looper.getMainLooper())
                 }
-                continuation.invokeOnCancellation { try { lm.removeUpdates(listener) } catch (_: SecurityException) {} }
-                try {
-                    if (!lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) continuation.resume(null)
-                    else lm.requestSingleUpdate(LocationManager.NETWORK_PROVIDER, listener, Looper.getMainLooper())
-                } catch (_: SecurityException) { if (continuation.isActive) continuation.resume(null) }
-                catch (_: IllegalArgumentException) { if (continuation.isActive) continuation.resume(null) }
             }
+        } catch (_: SecurityException) { null }
+        catch (_: IllegalArgumentException) { null }
+        finally { active?.let { runCatching { lm.removeUpdates(it) } } }
+    }
+
+    private fun Location.asFix(source: String): Fix {
+        // The firmware only accepts network evidence up to 100 m. Rounding
+        // 100.4 down to 100 would incorrectly allow a disputed GPS segment.
+        val meters = ceil(accuracy).toInt().coerceIn(1, 65535)
+        val age = (SystemClock.elapsedRealtimeNanos() - elapsedRealtimeNanos) / 1_000_000
+        val code = when (source) {
+            LocationManager.NETWORK_PROVIDER -> 1
+            LocationManager.GPS_PROVIDER -> 2
+            else -> 3
         }
+        return Fix(latitude, longitude, meters, age, code)
     }
 
     /** Монотонное время фикса не позволяет смене часов «омолодить» старый кэш. */
@@ -83,8 +101,12 @@ object PhoneLocation {
         nowNanos: Long = SystemClock.elapsedRealtimeNanos(),
         newest: Boolean = false,
     ): Pair<String, Location>? {
-        val fresh = locations.filter { (_, l) ->
-            l.elapsedRealtimeNanos > 0 && l.elapsedRealtimeNanos <= nowNanos &&
+        val fresh = locations.filter { (source, l) ->
+            // The provider requested from Android alone is not evidence that
+            // this is an independent network fix. Passive fixes stay passive.
+            !LocationCompat.isMock(l) &&
+                (source != LocationManager.NETWORK_PROVIDER || l.provider == source) &&
+                l.elapsedRealtimeNanos > 0 && l.elapsedRealtimeNanos <= nowNanos &&
                 (nowNanos - l.elapsedRealtimeNanos) / 1_000_000 < maxAgeMs &&
                 l.hasAccuracy() && l.accuracy.isFinite() && l.accuracy > 0 && l.accuracy <= maxAccuracyM &&
                 l.latitude.isFinite() && l.latitude in -90.0..90.0 &&
@@ -110,8 +132,8 @@ object PhoneLocation {
             AppLog.d("LOC", "нет пригодной позиции: провайдеров ${locations.size}, возраст <${maxAgeMs / 1000} с")
             return null
         }
-        val ageS = (SystemClock.elapsedRealtimeNanos() - loc.elapsedRealtimeNanos) / 1_000_000_000
-        AppLog.d("LOC", "позиция $provider: возраст ${ageS} с, точность +/- ${loc.accuracy.roundToInt()} м")
-        return Fix(loc.latitude, loc.longitude, loc.accuracy.roundToInt().coerceIn(1, 65535),(SystemClock.elapsedRealtimeNanos()-loc.elapsedRealtimeNanos)/1_000_000,if(provider==LocationManager.NETWORK_PROVIDER)1 else if(provider==LocationManager.GPS_PROVIDER)2 else 3)
+        val fix = loc.asFix(provider)
+        AppLog.d("LOC", "позиция $provider: возраст ${fix.ageMs / 1000} с, точность +/- ${fix.accuracyM} м")
+        return fix
     }
 }
