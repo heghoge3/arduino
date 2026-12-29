@@ -1981,10 +1981,19 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   // live NimBLE host and reinitializing its controller in the same boot.
   // A slow flush can make the last sample stale. Recheck at 25 Hz
   // before trying again, keeping prior rest only if the axes still match.
-  if (parkRadio && !sdFault()) g_campMotion.serviced(millis()-serviceStart);
-  if (parkRadio && (sdFault() || !inputsReleased() || !g_campMotion.quiet(millis()) ||
-                   !radio::settledForSleep(millis()))) return;
-  const auto timer = esp_sleep_enable_timer_wakeup(parkRadio ? campsleep::RadioSleepUs : (uint64_t)sleepS * 1000000ULL);
+  const uint32_t serviceMs=millis()-serviceStart;
+  if (parkRadio && !sdFault()) g_campMotion.serviced(serviceMs);
+  if (!inputsReleased() || (forceS<=0 && radio::state()!=radio::State::OFF)) return;
+  if (parkRadio && (sdFault() || !g_campMotion.quiet(millis()) || !radio::settledForSleep(millis()))) return;
+  // A slow SD flush is part of the wait until the measurement/beacon.
+  // Never start a full new wait if that deadline is already imminent.
+  uint32_t plannedMs=parkRadio ? 0u : uint32_t(sleepS)*1000;
+  if (!parkRadio && forceS<=0) {
+    if (serviceMs>=plannedMs) return;
+    plannedMs-=serviceMs;
+    if (plannedMs<1000) { g_awake.extend(millis(),plannedMs); return; }
+  }
+  const auto timer = esp_sleep_enable_timer_wakeup(parkRadio ? campsleep::RadioSleepUs : uint64_t(plannedMs)*1000);
   // Кнопки (замыкают на GND) и прерывание движения MPU6050 (активный HIGH)
   const auto pullHigh=[](int pin) {
     return rtc_gpio_pullup_en(gpio_num_t(pin))==ESP_OK &&
@@ -2060,8 +2069,8 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   memcpy(g_rtcBlob, &P, sizeof(P));
   g_parkingRadio=parkRadio;
   if (parkRadio) ++g_campStats.parks;
-  dlog::beforeSleep(parkRadio ? 0 : (uint32_t)sleepS);
-  g_deepCycle.plannedMs = parkRadio ? 0 : uint32_t(sleepS) * 1000;
+  dlog::beforeSleep(plannedMs/1000);
+  g_deepCycle.plannedMs = plannedMs;
   // No logging, peripheral shutdown or flash writes after triggering the ADC.
   g_deepCycle.armed = metering.trigger && sensors::triggerSleepPower();
   g_deepCycle.startUs = esp_rtc_get_time_us();
