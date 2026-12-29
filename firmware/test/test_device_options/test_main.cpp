@@ -78,6 +78,29 @@ void invalid_or_failed_save_never_changes_live_value() {
   TEST_ASSERT_EQUAL(0,v.gpsMode);
 }
 
+void retry_lost_lcd_confirmation_without_rewriting_nvs() {
+  for (uint8_t row=0;row<uint8_t(Item::Back);++row) {
+    const auto item=Item(row);
+    Store store;
+    Values v;
+    const auto old=get(v,item);
+    auto c=choices(item);
+    const auto target=c.values[old==c.values[0]?1:0];
+    store.wrongRead=true;
+    TEST_ASSERT_FALSE(save(store,v,item,target));
+    TEST_ASSERT_EQUAL(old,get(v,item));
+    TEST_ASSERT_EQUAL(1,store.writes);
+    store.wrongRead=false;
+    // Once the key reads back exactly, a retry does not need another write.
+    store.fail=true;
+    TEST_ASSERT_TRUE(save(store,v,item,target));
+    TEST_ASSERT_EQUAL(target,get(v,item));
+    TEST_ASSERT_EQUAL(1,store.writes);
+    for (unsigned n=0;n<1000;++n) TEST_ASSERT_TRUE(save(store,v,item,target));
+    TEST_ASSERT_EQUAL(1,store.writes);
+  }
+}
+
 void editor_keeps_custom_ble_intervals_and_detects_conflicts() {
   Values v;
   v.logMovingS=42;
@@ -224,6 +247,7 @@ void zoom_cycle_and_map_clipping() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(defaults_and_roundtrip);
+  RUN_TEST(retry_lost_lcd_confirmation_without_rewriting_nvs);
   RUN_TEST(invalid_or_failed_save_never_changes_live_value);
   RUN_TEST(editor_keeps_custom_ble_intervals_and_detects_conflicts);
   RUN_TEST(sound_and_unit_choices_are_local);

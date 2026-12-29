@@ -1,6 +1,7 @@
 #pragma once
 #include <stdint.h>
 #include "screen_input.h"
+#include "setting_store.h"
 #include "config.h"
 
 namespace options {
@@ -118,11 +119,11 @@ template<class Store>
 bool save(Store& store,Values& v,Item item,uint16_t value) {
   if (!choices(item).contains(value)) return false;
   auto save8=[&](const char* key,uint8_t& field) {
-    if (store.putUChar(key,uint8_t(value))!=1 || store.getUChar(key,255)!=value) return false;
+    if (!settingstore::write8(store,key,uint8_t(value))) return false;
     field=uint8_t(value); return true;
   };
   auto save16=[&](const char* key,uint16_t& field) {
-    if (store.putUShort(key,value)!=2 || store.getUShort(key,65535)!=value) return false;
+    if (!settingstore::write16(store,key,value)) return false;
     field=value; return true;
   };
   switch (item) {
