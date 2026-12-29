@@ -36,6 +36,7 @@ uint32_t g_pairUntilMs = 0;
 volatile bool g_disconnected = false;
 volatile uint32_t g_clientEpoch=0;
 volatile bool g_dropSecured = false;  // оборвалась связь с сопряжённым телефоном
+uint32_t g_selfEpoch = 0;
 bool g_selfDisconnect = false;        // рвём сами (BYE, тайм-аут) — окно потом не нужно
 
 NimBLEServer* g_server = nullptr;
@@ -224,17 +225,20 @@ void poll() {
   uint32_t now = millis();
   if (g_disconnected) {
     g_disconnected = false;
-    bool reopen = g_dropSecured && !g_selfDisconnect;
+    const uint32_t epoch=g_clientEpoch;
+    const bool reopen=g_dropSecured && !(g_selfDisconnect && epoch==g_selfEpoch+1u);
     g_dropSecured = false;
-    g_selfDisconnect = false;
+    if (epoch!=g_selfEpoch) g_selfDisconnect = false;
     g_idleSince = now;
-    g_state = State::OFF;
-    g_pairing = false;
-    if (reopen) {
-      // Телефон ушёл из зоны: 2 мин окно, чтобы он переподключился сам, как только вернётся.
-      // Короткого маячка недостаточно для быстрого восстановления уже оборванного сеанса
-      LOGI(M_BLE, "связь оборвалась — окно переподключения");
-      openWindow(g_lastBeacon, false);
+    // USB can keep the CPU alive during OFF → ON. A late disconnect must
+    // not orphan a newer advertising window or overwrite a new client.
+    if (g_state==State::CONNECTED && g_conn==0xffff) {
+      g_state = State::OFF;
+      g_pairing = false;
+      if (reopen) {
+        LOGI(M_BLE, "связь оборвалась — окно переподключения");
+        openWindow(g_lastBeacon, false);
+      }
     }
   }
   switch (g_state) {
@@ -313,6 +317,7 @@ void touch() { g_lastRxMs = millis(); }
 
 void disconnect() {
   if (!connected() || g_conn == 0xFFFF) return;
+  g_selfEpoch = g_clientEpoch;
   g_selfDisconnect = true;
   g_server->disconnect(g_conn);
 }
