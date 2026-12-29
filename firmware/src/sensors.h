@@ -2,6 +2,7 @@
 // В сборке FAKE_SENSORS все значения эмулируются — для платы без датчиков.
 #pragma once
 #include <stdint.h>
+#include <cmath>
 #include "battery_forecast.h"
 #include "mpu_accel.h"
 #include "motion_probe.h"
@@ -46,6 +47,18 @@ struct Power {
   }
   uint8_t controlPercent() const { return batteryKnown() ? pct : 100; }
 };
+
+// A timer wake reads both sensors during setup. Only the immediately
+// following tick may reuse that reading, while the load is unchanged.
+// Retry suspect conversions immediately, just as on a normal boot.
+inline bool reusableWakeSample(uint32_t nowMs, uint32_t startedMs, bool active,
+                               const Power& p, const Env& e) {
+  return startedMs && nowMs - startedMs < 250 && !active &&
+      p.batteryKnown() && p.voltage >= 3.0f && p.voltage <= 4.5f &&
+      p.pct > 0 && p.pct <= 100 && p.currentMa >= 1 && p.currentMa < 400 &&
+      e.ok && std::isfinite(e.tempRaw) && std::isfinite(e.tempCorr) &&
+      std::isfinite(e.hum) && std::isfinite(e.pressHpa) && std::isfinite(e.altBaro);
+}
 
 struct Presence {
   bool bme, bmeIdOk, ina, mpu, display, compass;

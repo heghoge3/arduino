@@ -154,6 +154,39 @@ void profile_survives_power_cycle_without_seeding_a_voltage() {
   TEST_ASSERT_FALSE(cold.restore(bad));
 }
 
+void timer_wake_reuses_only_a_fresh_complete_idle_sample() {
+  const sensors::Power good{true, 3.9f, 85.0f, 70, false};
+  const sensors::Env air{true, 18, 17, 72, 998, 125, 31};
+  using sensors::reusableWakeSample;
+  TEST_ASSERT_TRUE(reusableWakeSample(210, 180, false, good, air));
+  TEST_ASSERT_TRUE(reusableWakeSample(429, 180, false, good, air));
+  TEST_ASSERT_FALSE(reusableWakeSample(430, 180, false, good, air));
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 0, false, good, air)); // cold/button wake
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 180, true, good, air)); // display or BLE
+  TEST_ASSERT_FALSE(reusableWakeSample(170, 180, false, good, air));
+  TEST_ASSERT_TRUE(reusableWakeSample(10, UINT32_MAX-40, false, good, air));
+  auto p=good;
+  p.ok=false;
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 180, false, p, air));
+  p=good;
+  p.usbUncertain=true;
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 180, false, p, air));
+  p=good;
+  p.pct=0;
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 180, false, p, air));
+  p=good;
+  for (float current : {NAN, -5.0f, 0.0f, 400.0f}) {
+    p.currentMa=current;
+    TEST_ASSERT_FALSE(reusableWakeSample(210, 180, false, p, air));
+  }
+  auto e=air;
+  e.ok=false;
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 180, false, good, e));
+  e=air;
+  e.pressHpa=NAN;
+  TEST_ASSERT_FALSE(reusableWakeSample(210, 180, false, good, e));
+}
+
 void sleep_result_requires_matching_trigger_and_complete_conversion() {
   constexpr uint16_t cfg = 0x01FB;
   constexpr uint16_t ready = (1000u << 3) | 2u;  // 4 V
@@ -250,6 +283,7 @@ int main() {
   RUN_TEST(installed_capacity_sets_hours_and_rate);
   RUN_TEST(charging_step_hides_time_but_keeps_load);
   RUN_TEST(profile_survives_power_cycle_without_seeding_a_voltage);
+  RUN_TEST(timer_wake_reuses_only_a_fresh_complete_idle_sample);
   RUN_TEST(sleep_result_requires_matching_trigger_and_complete_conversion);
   RUN_TEST(rtc_sleep_uses_the_elapsed_interval_and_rejects_bad_time);
   RUN_TEST(measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time);

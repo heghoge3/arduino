@@ -82,6 +82,7 @@ bool g_lightFailed = false;
 bool keyTest = false;
 bool g_sampleWithRadio = false;
 bool g_firstPowerTick = true;
+uint32_t g_timerSampleMs = 0;
 RTC_DATA_ATTR uint32_t g_tick = 0;
 uint32_t g_altitudeAccelAt = 0;
 uint8_t g_altitudeQuietSamples = 0;
@@ -1678,7 +1679,9 @@ void secondTick(uint32_t elapsedMs) {
   const bool readEnvironment = !moving || g_sampleWithRadio != (radio::state() != radio::State::OFF) || ms - g_lastEnvMs >= 5000 || g_lastEnvMs == 0;
   if (readEnvironment) {
     g_lastEnvMs = ms;
-    readEnvAndPower();
+    const bool reuse = g_firstPowerTick && sensors::reusableWakeSample(ms, g_timerSampleMs,
+        g_sampleWithRadio || radio::state() != radio::State::OFF || ui::screenActive(), N.pwr, N.env);
+    if (!reuse) readEnvAndPower();
   }
   // setup() schedules an immediate first tick even after a short wake.
   if (g_firstPowerTick && ms < elapsedMs) elapsedMs = ms;
@@ -2603,7 +2606,10 @@ void setup() {
   } else if (wake == ESP_SLEEP_WAKEUP_EXT1) {
     g_awakeUntil = millis() + 3000;  // дать кнопке отработать
   }
-  if (!cold && !bootPaused) readEnvAndPower();
+  if (!cold && !bootPaused) {
+    if (wake == ESP_SLEEP_WAKEUP_TIMER && !probeWake) g_timerSampleMs = millis();
+    readEnvAndPower();
+  }
   if (probeWake && powergate::switchOn()) {
     logMotionTest();
     openButtonReconnectWindow();
