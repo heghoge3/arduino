@@ -24,6 +24,8 @@ sed -n '
   /^    case proto::CMD_PDR_SETTINGS:/,/^      break;$/p
 ' src/main.cpp > "$d/group.inc"
 test -s "$d/group.inc"
+sed -n '/^    case proto::CMD_SET_STRIDE:/,/^      break;$/p' src/main.cpp > "$d/stride.inc"
+test -s "$d/stride.inc"
 sed -n '/^bool saveCalibration(/,/^}/p' src/main.cpp > "$d/altitude.inc"
 test -s "$d/altitude.inc"
 sed -n '

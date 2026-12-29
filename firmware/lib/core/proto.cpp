@@ -316,6 +316,10 @@ uint8_t decodeCommand(const uint8_t* in, size_t len, Command& c) {
       c.time=r.u32(); c.lat7=r.i32(); c.lon7=r.i32();
       if (r.atEnd()&&(c.lat7 < -900000000 || c.lat7 > 900000000 || c.lon7 < -1800000000 || c.lon7 > 1800000000 || !c.time)) return ACK_BAD_ARGS;
       break;
+    case CMD_SET_STRIDE:
+      c.a = r.u16();
+      if (c.a < 30 || c.a > 150) return ACK_BAD_ARGS;
+      break;
     case CMD_PDR_SETTINGS:
       c.a = r.u16(); c.altDm = r.i16(); c.flag = r.u8();
       if (r.atEnd() && (c.a < 30 || c.a > 150 || c.altDm < -1800 || c.altDm > 1800 || c.flag > 1)) return ACK_BAD_ARGS;

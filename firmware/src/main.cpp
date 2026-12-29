@@ -1473,7 +1473,7 @@ void handleCommand(const uint8_t* data, size_t len) {
     return;
   }
   if(g_clientEpoch!=radio::clientEpoch()) {g_clientEpoch=radio::clientEpoch();g_clientSettings=false;}
-  if(c.code==proto::CMD_BLACKLIST_V2 || c.code==proto::CMD_TEMP_OFFSET || c.code==proto::CMD_SET_START) g_clientSettings=true;
+  if(c.code==proto::CMD_BLACKLIST_V2 || c.code==proto::CMD_SET_STRIDE || c.code==proto::CMD_TEMP_OFFSET || c.code==proto::CMD_SET_START) g_clientSettings=true;
   // SESSION приходит каждые 20 с — в журнал не пишем, иначе он им забьётся
   if (c.code != proto::CMD_SESSION && c.code != proto::CMD_SYNC_LOG && c.code != proto::CMD_GET_INFO) {
     LOGD(M_CMD, "команда 0x%02X", c.code);
@@ -1595,6 +1595,12 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_SET_START:
       res=commitStart(c);
       break;
+    case proto::CMD_SET_STRIDE:
+      // Do not round-trip compass mounting through a cached phone report.
+      if (!settingstore::commit(g_prefs,{
+          settingstore::Edit::real("stride",S.strideM,c.a/100.0f)})) res=proto::ACK_BUSY;
+      else S.strideM=c.a/100.0f;
+      break;
     case proto::CMD_PDR_SETTINGS:
       if (!settingstore::commit(g_prefs,{
           settingstore::Edit::real("stride",S.strideM,c.a/100.0f),
@@ -1685,7 +1691,8 @@ void handleCommand(const uint8_t* data, size_t len) {
   else sendPacketEvent(b, proto::encodeAck(code, res, b, sizeof(b)));
   if (c.code == proto::CMD_GET_INFO) sendInfo(c.flag==proto::REQUEST_DEVICE_OPTIONS);
   else if (c.code == proto::CMD_NEW_HIKE || c.code == proto::CMD_CALIB_COMPASS ||
-           c.code==proto::CMD_TEMP_OFFSET || c.code==proto::CMD_PDR_SETTINGS || c.code==proto::CMD_SET_START) sendInfo();
+           c.code==proto::CMD_TEMP_OFFSET || c.code==proto::CMD_PDR_SETTINGS || c.code==proto::CMD_SET_START ||
+           c.code==proto::CMD_SET_STRIDE) sendInfo();
   if (c.code == proto::CMD_BYE) radio::disconnect();
 }
 

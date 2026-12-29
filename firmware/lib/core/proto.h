@@ -68,6 +68,7 @@ enum CmdCode : uint8_t {
   CMD_HIKE_TARGET=0x1F,
   CMD_ARCHIVE = 0x20,  // archive_sync.h handles the tokenized request before decodeCommand
   CMD_ACTIVE_TARGET=0x21,
+  CMD_SET_STRIDE=0x22,
 };
 
 enum AckResult : uint8_t {
