@@ -2,8 +2,11 @@
 #include "../../src/gps_override.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
+#include <initializer_list>
 namespace {
 struct State {
+  unsigned errorOn=0;
   unsigned fail=0, saves=0, pauses=0, cuts=0, polls=0, reconnects=0;
   unsigned restarts=0, reads=0, resets=0;
   uint32_t ms=0, saveMs=0;
@@ -59,7 +62,10 @@ namespace ota { poweroff::OtaPhase offPhase() { return poweroff::OtaPhase::Recei
 namespace ui {
 bool screenActive() { return state.screen; }
 void stopSound() {}
-void splash(const char*) { state.screen=true; }
+void splash(const char* line) {
+  state.screen=true;
+  if (state.on && !std::strcmp(line,"Ошибка сохранения")) ++state.errorOn;
+}
 void sleep() { state.screen=false; }
 void poll(bool blocked) {
   assert(blocked);
@@ -117,6 +123,31 @@ void run(unsigned fault,bool wrap) {
   }
 }
 
+void failedReturn(bool paused,unsigned fault,bool wrap) {
+  const uint32_t start=wrap?UINT32_MAX-75:10;
+  state=State{};
+  state.fail=fault;
+  state.screen=false;
+  state.sensors=P.recording=N.gpsOn=!paused;
+  g_sliderQuiesced=g_sliderHoldReleased=false;
+  g_sliderOff=poweroff::Slider{};
+  g_sliderOff.begin(false,start);
+  auto poll=[](uint32_t t){state.ms=t; return serviceSliderOff(t);};
+  assert(poll(start));
+  assert(state.saves==1 && !state.errorOn && !P.recording);
+  state.on=true; assert(poll(start+10)); assert(poll(start+59));
+  state.on=false; assert(poll(start+60)); // bounce, no stable ON
+  assert(!state.errorOn);
+  state.on=true;
+  assert(poll(start+70)); assert(poll(start+119)); assert(!state.errorOn);
+  assert(poll(start+120)==bool(fault));
+  assert(state.errorOn==unsigned(bool(fault)));
+  assert(poll(start+900)==bool(fault));
+  assert(!P.recording && state.saves==1 && state.errorOn==unsigned(bool(fault)));
+  assert(state.cuts==(fault?0u:2u)); // raw OFF after a bounce releases HOLD again
+  assert(state.reconnects==(fault?0u:1u));
+}
+
 void backfeed(bool paused,bool flip,bool bounce) {
   state=State{};
   state.flip=flip;
@@ -160,8 +191,9 @@ void backfeed(bool paused,bool flip,bool bounce) {
 int main() {
   for(unsigned i=0;i<8;i++) backfeed(i&1,i&2,i&4);
   for(unsigned f=0;f<=4;++f) {
+    for (bool paused : {false,true}) for (bool wrap : {false,true}) failedReturn(paused,f,wrap);
     run(f,false);
     run(f,true);
   }
-  puts("PASS: 18 OFF sequences, including 120000 polls, USB, pause, slow save, ON bounce and millis wrap");
+  puts("PASS: 38 OFF sequences, including 120000 polls, USB, pause, slow save, ON bounce and millis wrap");
 }

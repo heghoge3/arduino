@@ -2791,6 +2791,7 @@ bool serviceSliderOff(uint32_t ms){
   static uint32_t releasedMs=0;
   const bool on=powergate::switchOn();
   if(on && g_sliderHoldReleased){powergate::restoreSliderHold();g_sliderHoldReleased=false;}
+  const bool wasOn=g_sliderOff.on();
   g_sliderOff.observe(on,ms);
   if(!g_sliderOff.busy()){
     if(g_sliderQuiesced){
@@ -2842,6 +2843,9 @@ bool serviceSliderOff(uint32_t ms){
   if(g_sliderOff.state()==poweroff::State::Released && !on && !g_sliderHoldReleased)
     g_sliderHoldReleased=powergate::releaseSliderHold();
   if(g_sliderOff.state()==poweroff::State::Failed){
+    // A dark LCD must not power up during OFF. Its first error splash
+    // may therefore be pending or time out without a single frame.
+    if(!wasOn && g_sliderOff.on()) ui::splash("Ошибка сохранения");
     const bool visible=ui::screenActive();
     ui::poll(true); // Keep the configured timer and wake; no hike/menu commands in OFF.
     if(!visible&&ui::screenActive())ui::splash("Ошибка сохранения");
