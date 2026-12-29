@@ -202,7 +202,29 @@ fun gapSegments(track: List<TrackPoint>): List<RouteSegment> {
 /** Оценка по сохранённым точкам и шагам между достоверными участками. */
 fun trackKm(track: List<TrackPoint>, strideM: Double = .75): Double = trackKm(track, routeSegments(track), strideM)
 
+/**
+ * A brief burst of GPS can end before displacement exceeds receiver noise.
+ * Only real steps since the last confirmed span can fill this small remainder.
+ * A following NONE sample ends the fix, so a later position cannot also use it.
+ */
+internal fun stepsBeforeSignalLoss(
+    anchor: TrackPoint, last: TrackPoint, next: TrackPoint?, stride: Double,
+): Double {
+    if (next?.src != PositionSource.NONE || next.spoof || next.uncertain ||
+        (next.gpsPolicy < 2 && com.vabugeode.app.model.GpsEvidence.recoveryOnly(next.spoofMask)) ||
+        !continuousForPace(last, next) ||
+        last.steps <= anchor.steps || anchor.steps < 0 ||
+        last.tsUtcMs - anchor.tsUtcMs !in 1..MAX_ROUTE_FIX_INTERVAL_MS ||
+        !plausibleSteps(anchor, last)) return 0.0
+    val walked = (last.steps - anchor.steps) * stride
+    val hdop = last.hdop.takeIf { it in 0.0..25.4 } ?: 0.0
+    // Allow 10 micrometres at the fixed point HDOP boundary, as in the firmware.
+    return walked.takeIf { it <= maxOf(5.0, hdop * 3) + stride + 1e-5 } ?: 0.0
+}
+
 private fun trackKm(track: List<TrackPoint>, segments: List<RouteSegment>, strideM: Double): Double {
+    val stride = validStride(strideM)
+    var at = 0
     var meters=0.0
     for (segment in segments) {
         if (segment.source != PositionSource.GPS && segment.source != PositionSource.PDR) continue
@@ -222,8 +244,13 @@ private fun trackKm(track: List<TrackPoint>, segments: List<RouteSegment>, strid
                 prev = p
             }
         }
+        val last = segment.points.last()
+        if (segment.source == PositionSource.GPS && last.steps > prev.steps && last !== track.last()) {
+            // GPS samples are shared with the source in chronological order.
+            while (at < track.size && track[at] != last) at++
+            meters += stepsBeforeSignalLoss(prev, last, track.getOrNull(at + 1), stride)
+        }
     }
-    val stride = validStride(strideM)
     for (i in 1 until track.size) {
         val a = track[i - 1]
         val b = track[i]

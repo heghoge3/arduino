@@ -2,6 +2,7 @@ package com.vabugeode.app.achievements
 
 import com.vabugeode.app.astro.SunCalc
 import com.vabugeode.app.data.distanceM
+import com.vabugeode.app.data.stepsBeforeSignalLoss
 import com.vabugeode.app.model.*
 import java.time.Instant
 import java.time.LocalDate
@@ -181,7 +182,11 @@ object TrailAnalyzer {
             val noise = max(5.0, maxOf(origin.hdop, a.hdop, p.hdop) * 3)
             val gpsMeters = if (gpsMotion && span > noise) span else 0.0
             distanceAnchor = if (gpsMotion && gpsMeters == 0.0) origin else null
-            val km=if(validPair)gpsMeters/1000 else ds*stepM/1000
+            // Count an interrupted short burst as steps only. It must not extend
+            // confirmed GPS kilometres, directional records or a clean GPS run.
+            val tail = if (distanceAnchor != null)
+                stepsBeforeSignalLoss(origin, p, track.getOrNull(i + 1), stepM) else 0.0
+            val km=if(validPair)(gpsMeters + tail)/1000 else ds*stepM/1000
             val moving = ds > 0 || validPair && p.speedKmh >= 1.5 &&
                 (gpsMeters > 0 || a.speedKmh >= 1.5 && motionProof.ahead(i, origin))
             add("km",km);add("recordedHours",dt/3600)
@@ -190,7 +195,7 @@ object TrailAnalyzer {
             if(!pair)add("offlineKm",ds*stepM/1000)
             // GPS подтверждает путь от опоры сразу за несколько замеров.
             // Часы и шаги уже разобраны по парам, делим заново только расстояние.
-            val splitDistance = gpsMeters > 0.0 && origin !== a &&
+            val splitDistance = (gpsMeters > 0.0 || tail > 0.0) && origin !== a &&
                 Instant.ofEpochMilli(origin.tsUtcMs).atZone(zone).let { it.hour != localEnd.hour || it.toLocalDate() != date }
             eachLocalHour(a.tsUtcMs, p.tsUtcMs, localEnd) { local, ms ->
                 val day = local.toLocalDate()
