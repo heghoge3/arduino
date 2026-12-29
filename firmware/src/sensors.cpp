@@ -561,10 +561,17 @@ void setTemperatureOffset(int16_t hundredths) { g_temperatureOffset=hundredths/1
 void setSeaLevel(float hpa) { g_seaLevel = hpa; }
 float seaLevel() { return g_seaLevel; }
 
-void calibrateAltitude(float knownAltM) {
+bool calibrateAltitude(float knownAltM, Env& sample) {
   Env e = readEnv();
-  if (!e.ok) return;
-  g_seaLevel = e.pressHpa / powf(1.0f - knownAltM / 44330.0f, 5.255f);
+  if (!e.ok || !(e.pressHpa >= 300.0f && e.pressHpa <= 1100.0f)) return false;
+  const float sea = e.pressHpa / powf(1.0f - knownAltM / 44330.0f, 5.255f);
+  if (!isfinite(sea) || sea <= 0) return false;
+  // The next GPS check must see the calibrated altitude, even if the
+  // next periodic environmental reading is still several seconds away.
+  g_seaLevel = sea;
+  sample = e;
+  sample.altBaro = knownAltM;
+  return true;
 }
 
 }  // namespace sensors

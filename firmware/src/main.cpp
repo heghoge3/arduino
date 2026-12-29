@@ -130,6 +130,10 @@ void loadSettings() {
   S.tzMin = g_prefs.getShort("tz", 180);
   S.seaLevelHpa = g_prefs.getFloat("sl", DEF_SEA_LEVEL_HPA);
   S.baroCalibrated = g_prefs.getBool("bc", false);
+  if (!isfinite(S.seaLevelHpa) || S.seaLevelHpa <= 0) {
+    S.seaLevelHpa = DEF_SEA_LEVEL_HPA;
+    S.baroCalibrated = false;
+  }
   S.debug = g_prefs.getBool("dbg", true);
   S.tempOffset100=g_prefs.getShort("tempOff",0);
   if (S.tempOffset100 < -2000 || S.tempOffset100 > 2000) S.tempOffset100=0;
@@ -1342,8 +1346,11 @@ void handleCommand(const uint8_t* data, size_t len) {
       limitRecordingDeadlines();
       break;
     case proto::CMD_CALIB_ALT:
-      if (measurementsPaused()) { res=proto::ACK_BUSY; break; }
-      sensors::calibrateAltitude(c.altDm / 10.0f);
+      if (measurementsPaused() || !sensors::calibrateAltitude(c.altDm / 10.0f, N.env)) {
+        res=proto::ACK_BUSY;
+        break;
+      }
+      updatePressureTrend();
       S.seaLevelHpa = sensors::seaLevel();
       S.baroCalibrated = true;
       saveSettings();

@@ -94,7 +94,7 @@ bool prepareSleep();
 void clearMotion();
 
 // Калибровка высоты по известной точке; давление на уровне моря хранится в NVS
-void calibrateAltitude(float knownAltM);
+bool calibrateAltitude(float knownAltM, Env& sample);
 void setSeaLevel(float hpa);
 void setTemperatureOffset(int16_t hundredths);
 float seaLevel();
