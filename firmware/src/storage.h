@@ -27,6 +27,10 @@ bool readFreeMb(uint32_t& mb);
 
 // Открыть (или продолжить) поход с этим временем старта
 void openHike(uint32_t hikeStart);
+// Only the RTC queue head that attempted an SD write before planned sleep.
+enum class CampReplay { None, Saved, Blocked };
+void retainCampHead(const uint8_t* head);
+CampReplay restoreCampHead(const uint8_t* head);
 uint32_t hikeStart();
 bool altitudeTrack();
 bool prepareHike(uint32_t id);

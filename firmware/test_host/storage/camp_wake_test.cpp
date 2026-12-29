@@ -1,0 +1,130 @@
+#include "fixture.h"
+namespace {
+struct State {
+  uint32_t hikeStart=hikeId,lastFlushAt=0;
+  uint8_t campN=0;
+  uint8_t campBuf[3][proto::POINT_ALT_SIZE];
+} P;
+struct { uint32_t now=hikeId+4; } N;
+bool g_storageReady, g_sdError;
+void saveRecordCheckpoint() {}
+namespace dlog { void flush() {} void attachStorage() {} }
+#define LOGW(...) ((void)0)
+#include "ensure.inc"
+#include "flush.inc"
+void wake() {
+  g_storageReady=g_sdError=false;
+  ensureStorage();
+}
+
+void prepare(bool altitude,size_t cut) {
+  g_storageReady=true;
+  g_sdError=false;
+  P=State{};
+  storage::restoreCampHead(nullptr); // No pending queue from any other test.
+  setup(altitude);
+  assert(storage::appendPoint(point(1),{}));
+  P.campN=2;
+  for(unsigned i=0;i<2;++i)
+    assert(proto::encodePoint(point(i+2),P.campBuf[i],proto::POINT_ALT_SIZE,true)==proto::POINT_ALT_SIZE);
+  auto width=SD.data[track].size();
+  if (cut==width+1) { SD.shortCsv=1; SD.shortRead=1; }
+  else if (cut==width) SD.underreport=true;
+  else if (cut) SD.partial=cut;
+  else SD.shortWrite=1;
+  flushCamp();
+  assert(g_sdError && P.campN==2);
+  assert(SD.data[track].size()==width+std::min(cut,width));
+}
+
+void complete(size_t width) {
+  flushCamp();
+  const auto size=SD.data[track].size();
+  if (size!=3*width || P.campN)
+    fprintf(stderr,"after deep: %zu bytes, expected %zu, queued=%u\n",size,3*width,P.campN);
+  assert(!P.campN && size==3*width && storage::pointCount()==3);
+  assert(storage::verifyClosedCheckpoint());
+  for (unsigned i=0;i<3;i++) {
+    proto::Point p{};
+    assert(storage::readPoint(i,p) && p.steps==i+1);
+  }
+  wake();
+  assert(!P.campN && !g_sdError && storage::verifyClosedCheckpoint());
+}
+
+void exercise(bool altitude,size_t cut) {
+  prepare(altitude,cut);
+  const auto old=SD.data;
+  wake();
+  assert(!g_sdError && old==SD.data);
+  // A second deep sleep can happen before the next flush.
+  wake();
+  assert(!g_sdError && old==SD.data);
+  complete(altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE);
+}
+void firstRow(bool altitude,size_t cut) {
+  g_storageReady=true;
+  g_sdError=false;
+  P=State{};
+  storage::restoreCampHead(nullptr);
+  setup(altitude);
+  P.campN=1;
+  assert(proto::encodePoint(point(1),P.campBuf[0],proto::POINT_ALT_SIZE,true)==proto::POINT_ALT_SIZE);
+  const size_t width=altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE;
+  if (cut==width) SD.underreport=true;
+  else if (cut) SD.partial=cut;
+  else SD.shortWrite=1;
+  flushCamp();
+  assert(g_sdError && P.campN==1);
+  wake();
+  assert(!g_sdError);
+  flushCamp();
+  assert(!g_sdError && !P.campN && SD.data[track].size()==width);
+  assert(storage::pointCount()==1 && storage::verifyClosedCheckpoint());
+}
+void conflict(bool altitude,size_t cut,int fault) {
+  prepare(altitude,cut);
+  const auto original=SD.data;
+  if (fault==0) SD.data[track].back()^=1;
+  if (fault==1) SD.data[track].resize(3*(altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE));
+  if (fault==2) SD.shortRead=1;
+  if (fault==3) SD.failSeek=1;
+  if (fault==4) SD.data.erase(track);
+  if (fault==6) SD.data[track][0]^=1; // Replacement prefix, same length and matching attempted row.
+  if (fault==7 || fault==8) {
+    char second[40];
+    if (altitude) hikefiles::pathsForHike(hikeId,csv,second,marksCsv,markFile);
+    else hikefiles::altitudeTrackPath(hikeId,second);
+    SD.data[second].clear();
+    if (fault==8) SD.data.erase(track);
+  }
+  if (fault==5) P.campBuf[0][2]^=1;
+  const auto old=SD.data;
+  g_storageReady=g_sdError=false;
+  ensureStorage();
+  if (!g_sdError) fprintf(stderr,"unexpected success for fault=%d, cut=%zu\n",fault,cut);
+  assert(g_sdError);
+  flushCamp();
+  assert(old==SD.data && P.campN==2);
+  if (fault==5) P.campBuf[0][2]^=1;
+  SD.data=original;
+  wake();
+  assert(!g_sdError);
+  complete(altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE);
+}
+}
+int main() {
+  for(bool psram : {false,true}) for(bool altitude : {false,true}) {
+    fakePsram=psram;
+    const size_t width=altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE;
+    exercise(altitude,width);
+    exercise(altitude,width+1);
+    for(size_t cut=0;cut<width;++cut) exercise(altitude,cut);
+    for(size_t cut=0;cut<=width;++cut) firstRow(altitude,cut);
+    for(int fault=0;fault<9;++fault) {
+      conflict(altitude,width,fault);
+      conflict(altitude,17,fault);
+    }
+  }
+  puts("PASS: 528 deep wake camp cases, retries, full/partial conflicts and SD read failures");
+}

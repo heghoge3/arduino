@@ -24,6 +24,16 @@ constexpr uint32_t RAM_MARKS = 200;
 bool g_sd = false;
 bool g_altitudeTrack = false;
 bool g_trackReady = false;
+bool g_partialTrack = false;
+
+// Only set after a camp append failed. PSRAM and ordinary globals
+// disappear on wake, while the camp queue itself lives in RTC.
+struct CampAttempt {
+  uint32_t hike, index;
+  uint8_t packet[proto::POINT_ALT_SIZE], previous[proto::POINT_ALT_SIZE];
+  bool altitude, anchored;
+};
+RTC_DATA_ATTR CampAttempt g_campAttempt{};
 uint32_t g_hike = 0;
 char g_trackCsv[40], g_trackBin[40], g_markCsv[40], g_markBin[40];
 
@@ -113,13 +123,14 @@ bool startFile(const char* path,const char* header=nullptr,bool prepared=false) 
   return ok;
 }
 
-bool fileRecords(const char* path, size_t rec, uint32_t& count) {
+bool fileRecords(const char* path, size_t rec, uint32_t& count, bool& partial) {
   File f = SD.open(path, FILE_READ);
   if (!f) return false;
   const size_t size=f.size();
   count=size/rec; // Complete prefix remains readable after a torn append.
   f.close();
-  return size%rec==0;
+  partial = size%rec != 0;
+  return !partial;
 }
 
 // Число из пакета → текст CSV; «нет данных» → пусто
@@ -164,6 +175,7 @@ void openHike(uint32_t hikeStart) {
   g_pointTail = Tail::Clean;
   g_marks = marks::Journal{};
   g_trackReady = false;
+  g_partialTrack = false;
   if (!hikeStart) return;
   fileNames(hikeStart);
   if (g_sd) {
@@ -174,7 +186,7 @@ void openHike(uint32_t hikeStart) {
     g_altitudeTrack = !missing(altitude);
     const bool legacy = !missing(g_trackBin);
     if (g_altitudeTrack) strcpy(g_trackBin,altitude);
-    g_trackReady = g_altitudeTrack!=legacy && fileRecords(g_trackBin,pointWidth(),g_sdPointCount);
+    g_trackReady = g_altitudeTrack!=legacy && fileRecords(g_trackBin,pointWidth(),g_sdPointCount,g_partialTrack);
     if (g_trackReady) {
       ensureHeader(g_trackCsv, g_altitudeTrack ? altitudeHeader : legacyHeader);
       ensureHeader(g_markCsv, markHeader);
@@ -200,6 +212,79 @@ void openHike(uint32_t hikeStart) {
     }
     g_ramPointBase = g_ramPointCount = g_sdPointCount;
   }
+}
+
+void retainCampHead(const uint8_t* head) {
+  // An unresolved read failure must survive another wake. Never turn
+  // an unknown file or an unattempted queue entry into a write intent.
+  if (!head || g_campAttempt.hike || g_pointTail != Tail::Attempted ||
+      g_sdPointCount >= g_ramPointCount || firstRamPoint() > g_sdPointCount ||
+      memcmp(pointSlot(g_sdPointCount), head, proto::POINT_ALT_SIZE)) return;
+  g_campAttempt.hike = g_hike;
+  g_campAttempt.index = g_sdPointCount;
+  g_campAttempt.altitude = g_altitudeTrack;
+  memcpy(g_campAttempt.packet, head, proto::POINT_ALT_SIZE);
+  g_campAttempt.anchored = !g_sdPointCount;
+  if (g_sdPointCount) {
+    // Match the preceding record, particularly when only one byte of
+    // this packet made it to the card. No extra reads on healthy writes.
+    const uint32_t previous = g_sdPointCount - 1;
+    const size_t width = pointWidth();
+    if (previous >= firstRamPoint()) {
+      memcpy(g_campAttempt.previous, pointSlot(previous), width);
+      g_campAttempt.anchored = true;
+    } else if (g_sd) {
+      for (unsigned attempt = 0; attempt < 2 && !g_campAttempt.anchored; ++attempt) {
+        File f = SD.open(g_trackBin, FILE_READ);
+        g_campAttempt.anchored = f && f.seek(previous * width) &&
+            f.read(g_campAttempt.previous, width) == width;
+        f.close();
+      }
+    }
+  }
+}
+
+CampReplay restoreCampHead(const uint8_t* head) {
+  if (!head) { g_campAttempt.hike = 0; return CampReplay::None; }
+  if (!g_campAttempt.hike) return CampReplay::None;
+
+  // Allow the same retry that was possible before a planned sleep. A
+  // conflict vetoes even ordinary appends until a later verified reopen.
+  const bool known = g_trackReady || g_partialTrack;
+  g_trackReady = false;
+  const uint32_t index = g_campAttempt.index;
+  const size_t width = pointWidth();
+  const uint64_t offset = uint64_t(index) * width;
+  if (!g_sd || !known || g_hike != g_campAttempt.hike || g_altitudeTrack != g_campAttempt.altitude ||
+      memcmp(head, g_campAttempt.packet, proto::POINT_ALT_SIZE) || offset + width > UINT32_MAX)
+    return CampReplay::Blocked;
+
+  File f = SD.open(g_trackBin, FILE_READ);
+  if (!f) return CampReplay::Blocked;
+  const size_t end = f.size();
+  const bool range = end >= offset && end <= offset + width && end / width == g_sdPointCount;
+  const size_t used = range ? end - offset : 0;
+  uint8_t check[proto::POINT_ALT_SIZE];
+  const bool samePrefix = !index || (g_campAttempt.anchored &&
+      f.seek(uint32_t(offset - width)) && f.read(check, width) == width &&
+      !memcmp(check, g_campAttempt.previous, width));
+  const bool exact = range && samePrefix && (!used || (f.seek(uint32_t(offset)) &&
+      f.read(check, used) == used && !memcmp(check, head, used)));
+  f.close();
+  if (!exact) return CampReplay::Blocked;
+
+  g_trackReady = true;
+  g_partialTrack = false;
+  if (used == width) {
+    g_campAttempt.hike = 0;
+    return CampReplay::Saved;
+  }
+  // Do not write during open. appendPoint will recheck the closed
+  // prefix before appending any missing bytes and then verify the row.
+  memcpy(pointSlot(index), head, proto::POINT_ALT_SIZE);
+  g_ramPointCount = index + 1;
+  g_pointTail = Tail::Attempted;
+  return CampReplay::None;
 }
 
 uint32_t hikeStart() { return g_hike; }
@@ -382,6 +467,8 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
     if (!verified(width)) return false;
     *verifiedOnError = true;
   }
+  if (g_campAttempt.hike == g_hike && g_campAttempt.index == g_sdPointCount)
+    g_campAttempt.hike = 0;
   ++g_sdPointCount;
   g_pointTail = Tail::Clean;
   return copied;

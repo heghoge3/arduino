@@ -3,13 +3,15 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 d="$(mktemp -d)"
-trap 'rm -f "$d/recover.inc" "$d/restore.inc" "$d/flush.inc" "$d/storage_test"; rmdir "$d"' EXIT
+trap 'rm -f "$d/recover.inc" "$d/restore.inc" "$d/flush.inc" "$d/ensure.inc" "$d/storage_test"; rmdir "$d"' EXIT
 sed -n '/^void recoverColdBoot() {/,/^}/p' src/main.cpp > "$d/recover.inc"
 sed -n '/^bool restoreSavedTrack(bool retry) {/,/^}/p' src/main.cpp > "$d/restore.inc"
 test -s "$d/recover.inc"
 test -s "$d/restore.inc"
 sed -n '/^void flushCamp() {/,/^}/p' src/main.cpp > "$d/flush.inc"
 test -s "$d/flush.inc"
+sed -n '/^void ensureStorage() {/,/^}/p' src/main.cpp > "$d/ensure.inc"
+test -s "$d/ensure.inc"
 for case in test_host/storage/*_test.cpp; do
   core=()
   if [[ "$case" == */recovery_test.cpp ]]; then core=(lib/core/{walk_distance,altitude_filter,spoof}.cpp); fi

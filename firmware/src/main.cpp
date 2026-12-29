@@ -249,7 +249,18 @@ void loadLifecycle() {
 void ensureStorage() {
   if (g_storageReady) return;
   storage::begin();
-  if (P.hikeStart) storage::openHike(P.hikeStart);
+  if (P.hikeStart) {
+    storage::openHike(P.hikeStart);
+    const auto replay = storage::restoreCampHead(P.campN ? P.campBuf[0] : nullptr);
+    if (replay == storage::CampReplay::Saved) {
+      --P.campN;
+      memmove(P.campBuf, P.campBuf+1, P.campN*proto::POINT_ALT_SIZE);
+      saveRecordCheckpoint();
+      LOGW(M_SD, "Точка уже на SD после сна, CSV не проверен");
+    } else if (replay == storage::CampReplay::Blocked) {
+      g_sdError = true;
+    }
+  }
   g_storageReady = true;
   dlog::attachStorage();
 }
@@ -730,7 +741,10 @@ void flushCamp() {
         !storage::appendPoint(p,storage::CsvExtra{0,NAN}, &verifiedOnError)) {
       // A failed CSV copy must not enqueue a second copy of a verified POINT.
       g_sdError=true;
-      if (!verifiedOnError) break;
+      if (!verifiedOnError) {
+        storage::retainCampHead(P.campBuf[saved]);
+        break;
+      }
     }
     saved++;
   }
