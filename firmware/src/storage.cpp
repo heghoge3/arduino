@@ -332,7 +332,7 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
     g_pointTail = Tail::Attempted;
     const bool written = b.write(pkt, width) == width;
     b.close();
-    if (!written) return false;
+    if (!written || (retry && !verified(width))) return false;
   } else {
     b.close();
     // Only resume our own interrupted append in this session. A pre-existing
@@ -385,6 +385,13 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
   ++g_sdPointCount;
   g_pointTail = Tail::Clean;
   return copied;
+}
+
+bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra) {
+  if (appendPoint(p, extra)) return true;
+  // A hike in progress has no camp queue to retry this sample after a
+  // transient failure. Never retry a committed binary row after a CSV error.
+  return g_sd && g_trackReady && g_pointTail != Tail::Clean && appendPoint(p, extra);
 }
 
 uint32_t pointCount() { return useRamPoints() ? g_ramPointCount : g_sdPointCount; }

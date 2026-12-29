@@ -58,6 +58,8 @@ void renameHike(uint32_t newStart);
 // false — запись на SD не удалась (тревога «ошибка SD»); в PSRAM запись есть в любом случае
 // On failure a camp flush may discard the item only after a binary read-back.
 bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError=nullptr);
+// Outside the RTC camp queue, retry an interrupted binary append exactly once.
+bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra);
 uint32_t pointCount();
 bool readPoint(uint32_t index, proto::Point& out);
 // firstPointSince / firstMarkSince: UINT32_MAX означает ошибку чтения.

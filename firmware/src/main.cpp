@@ -813,7 +813,7 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   } else {
     flushCamp();
     ensureStorage();
-    if (!storage::appendPoint(p, storage::CsvExtra{N.courseDeg, N.pwr.currentMa})) {
+    if (!storage::appendImmediatePoint(p, storage::CsvExtra{N.courseDeg, N.pwr.currentMa})) {
       if (!g_sdError) LOGE(M_SD, "запись точки на SD не удалась — пишу только в память");
       g_sdError = true;
       dlog::counters().sdFail++;

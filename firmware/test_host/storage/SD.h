@@ -22,7 +22,8 @@ struct FakeSD {
   bool loseWrite=false;
   String missOnce;
   size_t partial=0;
-  unsigned reads=0;
+  unsigned reads=0, attempts=0;
+  bool refuseFurtherWrites=false, underreport=false;
   bool begin(int,int,int) { return true; }
   int cardType() { return 1; }
   uint64_t totalBytes() { return 1024u*1024*1024; }
@@ -52,12 +53,16 @@ struct FakeSD {
       pos+=n; return int(n);
     }
     size_t write(const uint8_t* src,size_t n) {
+      ++sd.attempts;
+      if (sd.refuseFurtherWrites) return 0;
       if (sd.loseWrite) { sd.loseWrite=false; return n; }
       if (sd.shortWrite && !--sd.shortWrite) return 0;
       if (sd.partial) { n=sd.partial; sd.partial=0; }
       if (pos+n>size()) bytes->resize(pos+n);
       memcpy(bytes->data()+pos,src,n);
-      pos+=n; return n;
+      pos+=n;
+      if (sd.underreport && n) { sd.underreport=false; return n-1; }
+      return n;
     }
     size_t println(const char* line="") {
       if (sd.shortCsv) { --sd.shortCsv; return 0; }
