@@ -14,12 +14,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.coroutineScope
 import com.vabugeode.app.data.*
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.ceil
+import kotlinx.coroutines.launch
 
 @Composable
 internal fun PhoneMarkAction(
@@ -28,7 +31,7 @@ internal fun PhoneMarkAction(
     locate: suspend () -> Location?,
 ) {
     val context = LocalContext.current
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
     var request by remember { mutableStateOf(false) }
     var result by remember { mutableStateOf<Location?>(null) }
     var error by remember { mutableStateOf<String?>(null) }
@@ -36,14 +39,21 @@ internal fun PhoneMarkAction(
         if (context.hasPreciseLocation()) request = true
         else error = "Для этой метки разрешите точное местоположение телефона."
     }
-    LaunchedEffect(request, lifecycle) {
-        if (lifecycle < Lifecycle.State.STARTED) {
-            request = false
-            result = null
-        } else if (request && lifecycle == Lifecycle.State.RESUMED) {
-            result = locate()
-            if (result == null) error = "Нет точной позиции. Проверьте GPS телефона или выберите точку на карте."
-            request = false
+    // ON_STOP may be followed by ON_RESUME without a Compose frame in between.
+    // Cancel the system listener on pause and discard pending confirmation on stop.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) {
+        request = false
+        result = null
+    }
+    if (request) {
+        LifecycleResumeEffect(Unit) {
+            val lookup = lifecycle.coroutineScope.launch {
+                if (!request) return@launch // A stop can invalidate the request before disposal.
+                result = locate()
+                if (result == null) error = "Нет точной позиции. Проверьте GPS телефона или выберите точку на карте."
+                request = false
+            }
+            onPauseOrDispose { lookup.cancel() }
         }
     }
     CompactHikeButton(if (request) "Поиск GPS · отменить" else "Взять GPS телефона",
