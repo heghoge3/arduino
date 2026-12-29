@@ -2491,18 +2491,21 @@ struct SliderSaveActions {
     return !g_sdError && !P.campN && storage::verifyClosedCheckpoint() && saveAltitudeCheckpoint();
   }
   bool saveSession(){
-    saveLoadProfile(true);
     hike::State saved;
     if(!poweroff::sessionForOff(H,saved) || !saveLifecycle(saved))return false;
     const uint32_t last=P.lastPointTime;
     const EnergyCheckpoint energy{P.hikeStart,P.usedMah};
     EnergyCheckpoint check{};
-    return g_prefs.putULong("last",last)==sizeof(last) &&
+    const bool ok = g_prefs.putULong("last",last)==sizeof(last) &&
       g_prefs.getULong("last",UINT32_MAX)==last &&
       g_prefs.putBytes("energy",&energy,sizeof(energy))==sizeof(energy) &&
       g_prefs.getBytes("energy",&check,sizeof(check))==sizeof(check) &&
       !memcmp(&energy,&check,sizeof(energy)) &&
       g_prefs.putBool("rec",false)==1 && !g_prefs.getBool("rec",true);
+    // Load history is optional. Give the verified hike checkpoint priority
+    // if NVS runs out of space or starts refusing writes during shutdown.
+    if (ok) saveLoadProfile(true);
+    return ok;
   }
   bool flushLogs(){return dlog::flushForShutdown();}
 };
