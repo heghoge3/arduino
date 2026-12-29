@@ -1704,6 +1704,16 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithTag("review-glass").assertIsDisplayed()
         compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+        // The archive can start another exchange while its first row loads. Advance
+        // both clocks until the same recording is confirmed and the control is ready.
+        val finish = hasContentDescription("Завершить поход") and androidx.compose.ui.test.isEnabled()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            vm.repo.lifecycle.value?.hike == hike && vm.repo.lifecycle.value?.phase == HikeStateMsg.ACTIVE &&
+                vm.repo.statusFresh.value && vm.repo.lifecycleFresh.value && !vm.repo.stats.value.syncing &&
+                compose.onAllNodes(finish).fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithContentDescription("Завершить поход").assertIsEnabled()
         capture("active-hike-controls")
         compose.mainClock.advanceTimeBy(5_000) // Не закрываем табло уведомлением предыдущего действия на снимке.
