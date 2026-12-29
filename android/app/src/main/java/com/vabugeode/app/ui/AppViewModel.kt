@@ -516,7 +516,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         .distinctUntilChanged { a, b -> a === b || (a != null && b != null && a.covers(b)) }
         .map { it?.calculate() }
         .flowOn(Dispatchers.Default)
-        .stateIn(viewModelScope, SharingStarted.Eagerly, null)
+        // Общее расписание нужно только видимым экранам. Оставляем его при переходе
+        // между вкладками, но после остановки не повторяем вчерашний расчёт при возврате.
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000, replayExpirationMillis = 0), null)
 }
 
 // Unknown legacy values must not silently recreate demo hikes removed by the user.
