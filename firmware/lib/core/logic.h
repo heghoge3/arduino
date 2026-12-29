@@ -53,13 +53,22 @@ class PowerLogic {
   bool gpsForScheduledLog() const;
 
   PowerConfig& config() { return cfg_; }
-  void shiftTime(int32_t d) { logic::shiftTime(burstStart_, d); logic::shiftTime(lastStepTime_, d); }
+  void shiftTime(int32_t d) {
+    if (init_) lastStepTime_ += uint32_t(d);
+    if (wideBurst_) burstStart_ += uint32_t(d);
+  }
+  // The detector may have counted steps between the last tick and a pause.
+  void resumeSteps(uint32_t steps) { burstCount_ = 0; wideBurst_ = false; lastSteps_ = steps; }
 
  private:
   PowerConfig cfg_;
   Power state_ = CAMP;
   bool moving_ = false, low_ = false, crit_ = false;
   bool init_ = false;
+  // Nine previous steps are sufficient for the ten-step device setting.
+  // Ages are relative to the most recent step and survive clock adjustments.
+  uint8_t burstAge_[9] = {}, burstCount_ = 0;
+  bool wideBurst_ = false;
   uint32_t burstStart_ = 0, burstSteps_ = 0;
   uint32_t lastSteps_ = 0, lastStepTime_ = 0;
 };

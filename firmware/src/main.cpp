@@ -885,6 +885,7 @@ void resumeRecording(bool routeEnabled) {
   P.altitudeFilter.resetTiming();
   g_altitudeGpsTime=0;
   P.recording=routeEnabled;
+  P.power.resumeSteps(P.stepDet.count());  // не объединять серию шагов через ручную паузу
   P.stepDet.resume();
   P.distance.breakGeometry();
   P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);

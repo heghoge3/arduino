@@ -3,11 +3,10 @@
 namespace logic {
 
 Power PowerLogic::update(uint32_t now, uint8_t battPct, uint32_t steps) {
-  if (!init_) {
+  if (!init_ || steps < lastSteps_) {
     init_ = true;
-    burstStart_ = now;
-    burstSteps_ = steps;
-    lastSteps_ = steps;
+    moving_ = false;
+    resumeSteps(steps);
     lastStepTime_ = now;
   }
 
@@ -17,22 +16,41 @@ Power PowerLogic::update(uint32_t now, uint8_t battPct, uint32_t steps) {
   if (!low_ && battPct < cfg_.lowPct) low_ = true;
   else if (low_ && battPct > cfg_.lowExitPct) low_ = false;
 
-  // Движение по шагам
+  // Check a rolling window on each increment. A series can straddle the
+  // former periodic boundary, including the first steps after a long stop.
   if (steps != lastSteps_) {
+    if (!moving_ && (cfg_.stepsToMove > sizeof(burstAge_) + 1 || cfg_.moveWindowS > UINT8_MAX)) {
+      // Preserve a bounded, fixed window for custom firmware policies whose
+      // threshold or age cannot be represented in the compact device window.
+      if (!wideBurst_ || now - burstStart_ > cfg_.moveWindowS) {
+        burstStart_ = now;
+        burstSteps_ = lastSteps_;
+      }
+      burstCount_ = 0;
+      moving_ = steps - burstSteps_ >= cfg_.stepsToMove;
+      wideBurst_ = !moving_;
+    } else if (!moving_) {
+      wideBurst_ = false;
+      const uint32_t elapsed = now - lastStepTime_;
+      const uint32_t added = steps - lastSteps_;
+      uint8_t kept = 0;
+      if (elapsed <= cfg_.moveWindowS && burstCount_ <= sizeof(burstAge_)) {
+        for (uint8_t i = 0; i < burstCount_; ++i) {
+          if (burstAge_[i] <= cfg_.moveWindowS - elapsed)
+            burstAge_[kept++] = uint8_t(burstAge_[i] + elapsed);
+        }
+      }
+      moving_ = kept >= cfg_.stepsToMove || added >= cfg_.stepsToMove - kept;
+      burstCount_ = moving_ ? 0 : kept;
+      if (!moving_) {
+        // kept + added is strictly below the threshold and fits the array.
+        for (uint32_t i = 0; i < added; ++i) burstAge_[burstCount_++] = 0;
+      }
+    }
     lastSteps_ = steps;
     lastStepTime_ = now;
-  }
-  if (!moving_) {
-    if (now - burstStart_ > cfg_.moveWindowS) {
-      burstStart_ = now;
-      burstSteps_ = steps;
-    } else if (steps - burstSteps_ >= cfg_.stepsToMove) {
-      moving_ = true;
-    }
-  } else if (now - lastStepTime_ >= cfg_.campAfterS) {
+  } else if (moving_ && now - lastStepTime_ >= cfg_.campAfterS) {
     moving_ = false;
-    burstStart_ = now;
-    burstSteps_ = steps;
   }
 
   if (crit_) state_ = CRITICAL;
