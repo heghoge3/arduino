@@ -107,28 +107,12 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         return current.copy(startAnchor = true, lat = manual.lat, lon = manual.lon, altitude = height) == manual
     }
 
-    private fun PointRow.withoutPosition(): Boolean {
-        val p = Codec.decodeMsg(data) as PointMsg
-        return p.src == 0 && !p.startAnchor && p.lat == null && p.lon == null
-    }
-
     // With a smaller MTU the same measurement arrives without its nine-byte
     // altitude extension. Never splice samples or replace a conflicting value.
     private fun PointRow.completes(short: PointRow): Boolean {
         if (short.data.size != Proto.POINT_SIZE || data.size != Proto.POINT_ALT_SIZE) return completesStart(short)
         if (!short.data.indices.all { short.data[it] == data[it] }) return completesStart(short)
         return (Codec.decodeMsg(data) as PointMsg).altitude?.relativeM != null
-    }
-
-    private suspend fun exportPoints(
-        device: String, other: String?, hike: Long, after: Long, size: Int,
-    ): List<PointRow> {
-        val page = dao.backupPoints(device, other, hike, after, size)
-        if (other == null) return page
-        val candidates = page.filter { it.device == device && (it.data.size == Proto.POINT_SIZE || it.withoutPosition()) }
-        if (candidates.isEmpty()) return page
-        val local = dao.pointBatch(other, hike, candidates.map { it.ts }).associateBy { it.ts }
-        return page.map { row -> local[row.ts]?.takeIf { it.completes(row) } ?: row }
     }
 
     private suspend fun completePointKeys(device: String, hike: Long, rows: List<PointRow>): List<Long> {
@@ -138,6 +122,30 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         return rows.mapNotNull { incoming ->
             val saved = current[incoming.ts] ?: return@mapNotNull null
             saved.ts.takeUnless { incoming.completes(saved) }
+        }
+    }
+
+    // A paged anti-join scans the unconsumed local tail again on each page
+    // when both tracks have the same keys. Each input now reads at most N rows
+    // after the last emitted key. Their first N distinct keys form this page.
+    private suspend fun <T : Any> backupPage(
+        device: String, other: String?, size: Int, key: (T) -> Long,
+        page: suspend (String) -> List<T>, choose: (T, T) -> T,
+    ): List<T> {
+        val primary = page(device)
+        if (other == null) return primary
+        val local = page(other)
+        var a = 0
+        var b = 0
+        return List(size) {
+            val left = primary.getOrNull(a)
+            val right = local.getOrNull(b)
+            when {
+                left == null -> local[b++]
+                right == null || key(left) < key(right) -> primary[a++]
+                key(right) < key(left) -> local[b++]
+                else -> choose(primary[a++], local[b++])
+            }
         }
     }
 
@@ -187,12 +195,16 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     writePacket(entry.ended ?: byteArrayOf())
                     val points = entry.key.n + (other?.let { dao.extraPoints(device, it, hike) } ?: 0)
                     require(points in 0..MAX_POINTS && (points > 0 || entry.ended != null))
-                    writeRecords(points, { after, n -> exportPoints(device, other, hike, after, n) },
-                        PointRow::ts, PointRow::data) { (Codec.decodeMsg(it) as PointMsg).timeUtc }
+                    writeRecords(points, { after, n ->
+                        backupPage(device, other, n, PointRow::ts,
+                            { dao.backupPoints(it, null, hike, after, n) }) { p, q -> if (q.completes(p)) q else p }
+                    }, PointRow::ts, PointRow::data) { (Codec.decodeMsg(it) as PointMsg).timeUtc }
                     val marks = dao.markCount(device, hike) + (other?.let { dao.extraMarks(device, it, hike) } ?: 0)
                     require(marks in 0..MAX_MARKS)
-                    writeRecords(marks, { after, n -> dao.backupMarks(device, other, hike, after, n) },
-                        { it.id.toLong() }, MarkRow::data) { (Codec.decodeMsg(it) as MarkMsg).id.toLong() }
+                    writeRecords(marks, { after, n ->
+                        backupPage(device, other, n, { it.id.toLong() },
+                            { dao.backupMarks(it, null, hike, after, n) }) { m, _ -> m }
+                    }, { it.id.toLong() }, MarkRow::data) { (Codec.decodeMsg(it) as MarkMsg).id.toLong() }
                 }
                 val unlocks = dao.achievementUnlocks()
                 require(unlocks.size <= 1024)

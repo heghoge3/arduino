@@ -17,15 +17,13 @@ import org.robolectric.annotation.Config
 class SnapshotExportTest {
     private val context get() = RuntimeEnvironment.getApplication()
     private var monitor = false
-    private val lookupSizes = mutableListOf<Int>()
     private val pageSizes = mutableListOf<Int>()
     private val db by lazy {
         Room.inMemoryDatabaseBuilder(context, StoreDb::class.java).allowMainThreadQueries()
             .setQueryCallback({ sql, args ->
                 val query = sql.lowercase().trimStart()
                 if (monitor && (query.startsWith("select * from points ") || query.startsWith("select * from marks "))) {
-                    if (" ts in (" in query) lookupSizes += args.size - 2
-                    else pageSizes += if (" limit " in query) (args.last() as Number).toInt() else Int.MAX_VALUE
+                    pageSizes += if (" limit " in query) (args.last() as Number).toInt() else Int.MAX_VALUE
                 }
             }, { it.run() }).build()
     }
@@ -47,7 +45,7 @@ class SnapshotExportTest {
     private fun mark(i: Int, id: String = source, text: String = "Точка") =
         MarkRow(id, start, i, Codec.encode(MarkMsg(i, start + i, 1, null, null, text)))
 
-    private suspend fun roundTrip(lookups: List<Int> = emptyList()) {
+    private suspend fun roundTrip(merged: Boolean = false) {
         monitor = true
         assertEquals(1, snapshot.save(file).hikes)
         monitor = false
@@ -59,8 +57,8 @@ class SnapshotExportTest {
         assertEquals(513, marks.size)
         rows.forEachIndexed { i, row -> assertArrayEquals(point(i).data, row.data) }
         marks.forEachIndexed { i, row -> assertArrayEquals(mark(i).data, row.data) }
-        assertEquals(listOf(512, 512, 1, 512, 1), pageSizes)
-        assertEquals(lookups, lookupSizes)
+        val sizes = listOf(512, 512, 1, 512, 1)
+        assertEquals(if (merged) sizes.flatMap { listOf(it, it) } else sizes, pageSizes)
     }
 
     @Test fun ordinaryExportBoundsEachRoomRead() = runBlocking {
@@ -74,7 +72,7 @@ class SnapshotExportTest {
         dao.putMarks(List(257) { mark(it * 2) })
         dao.putPoints(List(512) { point(it * 2 + 1, local) } + point(512, local, 13.0))
         dao.putMarks(List(256) { mark(it * 2 + 1, local) } + mark(512, local, "Локальная"))
-        roundTrip(listOf(256, 256, 1))
+        roundTrip(merged = true)
     }
 
     @Test fun malformedPacketCannotReplaceAValidAutomaticCopy() = runBlocking {
