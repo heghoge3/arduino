@@ -167,6 +167,11 @@ object OfflineMap {
             val head = ByteArray(127)
             input.readFully(head)
             val header = ByteBuffer.wrap(head).order(ByteOrder.LITTLE_ENDIAN)
+            val minZoom = head[100].toInt() and 0xff
+            val maxZoom = head[101].toInt() and 0xff
+            require(minZoom <= maxZoom && maxZoom <= 31)
+            // PMTiles v3 assigns 4^z consecutive tile IDs to each level starting at z=0.
+            val idLimit = (0..maxZoom).sumOf { 1L shl (2 * it) }
             val size = input.length()
             val sections = (0..3).map { i ->
                 val start = header.getLong(8 + i * 16)
@@ -200,9 +205,22 @@ object OfflineMap {
                     error("Invalid directory entry")
                 }
                 val count = number().also { require(it in 1..1_000_000L) }.toInt()
-                repeat(count) { number() } // tile ID deltas
-                val leaves = BooleanArray(count) { number() == 0L }
-                val lengths = LongArray(count) { number() }
+                if (head[97].toInt() == 1) require(count <= bytes.size / 4)
+                var previous = 0L
+                val ids = LongArray(count) { i ->
+                    val delta = number()
+                    require((i == 0 || delta > 0) && delta < idLimit - previous)
+                    previous += delta
+                    previous
+                }
+                val leaves = BooleanArray(count) { i ->
+                    val run = number()
+                    val next = if (i + 1 < count) ids[i + 1] else idLimit
+                    require(run <= next - ids[i])
+                    run == 0L
+                }
+                val lengths = ids // IDs are no longer needed. Reuse the directory buffer.
+                repeat(count) { lengths[it] = number() }
                 var end = 0L
                 repeat(count) { i ->
                     val encoded = number()
