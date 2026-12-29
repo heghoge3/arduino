@@ -119,6 +119,85 @@ uint32_t seqAt(uint32_t idx) {
   return l.seq;
 }
 
+// At the rotation boundary, check the exact length and both ends of a
+// generation before retiring anything. Only a missing file is empty.
+struct Generation {
+  bool present=false;
+  uint32_t count=0, first=0, last=0;
+  bool same(const Generation& other) const {
+    return present==other.present && count==other.count && first==other.first && last==other.last;
+  }
+};
+
+bool inspectGeneration(const char* path, Generation& out) {
+  out = {};
+  File f = SD.open(path, FILE_READ);
+  if (!f) {
+    char full[32];
+    snprintf(full, sizeof(full), "/sd%s", path);
+    struct stat info{};
+    return !SD.exists(path) && stat(full, &info) != 0 && errno == ENOENT;
+  }
+  out.present = true;
+  const size_t size = f.size();
+  out.count = size / REC;
+  auto readSequence = [&](uint32_t index, uint32_t& number) {
+    uint8_t bytes[REC];
+    proto::LogLine row{};
+    if (!f.seek(index*REC) || f.read(bytes,REC)!=REC || !bytes[0] || bytes[0]>=REC ||
+        !proto::decodeLog(bytes+1,bytes[0],row) || row.seq==logbuf::NO_SEQ) return false;
+    number = row.seq;
+    return true;
+  };
+  bool ok = !f.isDirectory() && size%REC==0;
+  if (ok && out.count) {
+    ok = readSequence(0,out.first);
+    out.last = out.first;
+    if (ok && out.count>1)
+      ok = readSequence(out.count-1,out.last) && out.last>out.first;
+  }
+  f.close();
+  return ok;
+}
+
+bool rotate(uint32_t expectedLast) {
+  Generation current, previous;
+  if (!inspectGeneration(LOG_BIN,current) || !current.count || current.count!=g_nAll ||
+      current.last!=expectedLast || !inspectGeneration(LOG_OLD,previous) ||
+      previous.count!=g_nOld || (previous.count && previous.last>=current.first)) return false;
+
+  if (previous.present) {
+    const bool removed = SD.remove(LOG_OLD);
+    Generation remaining;
+    if (!inspectGeneration(LOG_OLD,remaining) && !inspectGeneration(LOG_OLD,remaining)) {
+      g_attached = false;
+      return false;
+    }
+    if (remaining.present) {
+      if (!remaining.same(previous)) g_attached = false;
+      return false;
+    }
+    g_nOld = 0;  // A later rename failure must still leave all.bin readable.
+    if (!removed) return false;
+  }
+
+  const bool renamed = SD.rename(LOG_BIN,LOG_OLD);
+  Generation dest, source;
+  for (unsigned attempt=0;attempt<2;++attempt) {
+    if (!inspectGeneration(LOG_OLD,dest) || !inspectGeneration(LOG_BIN,source)) continue;
+    if (!source.present && dest.same(current)) {
+      g_nOld = current.count;
+      g_nAll = 0;
+      return renamed;  // A lost acknowledgement still counts as a reported SD error.
+    }
+    if (!dest.present && source.same(current)) return false;
+    break;
+  }
+  // An ambiguous result must be re-indexed before appending again.
+  g_attached = false;
+  return false;
+}
+
 // Удалить дневные журналы старше 30 дней — раз в сутки, только при проверенном времени
 void cleanup() {
   if (!clockx::trusted()) return;
@@ -324,11 +403,12 @@ void flush() {
   portEXIT_CRITICAL(&g_mux);
   if (done < n) g_cnt.sdFail++;
   else g_errPending = false;
-  if (done == n && g_nAll * REC > ROTATE_BYTES) {
-    SD.remove(LOG_OLD);
-    SD.rename(LOG_BIN, LOG_OLD);
-    g_nOld = g_nAll;
-    g_nAll = 0;
+  if (done == n && uint64_t(g_nAll) * REC > ROTATE_BYTES) {
+    portENTER_CRITICAL(&g_mux);
+    const uint32_t expected = g_ring.flushed && g_ring.flushed==start+done
+        ? g_ring.recs[(g_ring.flushed-1)%logbuf::RING_N].seq : logbuf::NO_SEQ;
+    portEXIT_CRITICAL(&g_mux);
+    if (expected!=logbuf::NO_SEQ && !rotate(expected)) ++g_cnt.sdFail;
   }
 }
 

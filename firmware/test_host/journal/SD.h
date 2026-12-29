@@ -12,12 +12,14 @@ using Bytes=std::vector<uint8_t>;
 inline size_t partial=0;
 inline unsigned writes=0;
 inline std::string refuseOpen;
+enum class Effect { Normal, Refuse, LostAck, NoChange };
 inline bool underreport=false, refuseWrite=false, refuseRead=false, refuseSeek=false;
 constexpr int SeekEnd=2;
 struct File {
   Bytes* data=nullptr;
   size_t pos=0;
   explicit operator bool() const { return data!=nullptr; }
+  bool isDirectory() const { return false; }
   const char* name() const { return ""; }
   File openNextFile() { return {}; }
   size_t size() const { return data?data->size():0; }
@@ -43,15 +45,33 @@ struct File {
 };
 struct TestSD {
   std::map<std::string,Bytes> records;
+  Effect removeEffect=Effect::Normal, renameEffect=Effect::Normal;
+  unsigned removes=0, renames=0, failReads=0;
+  bool failAfterRename=false, failAfterRemove=false;
+  std::string denyRead;
   bool exists(const char* path) { return records.count(path); }
   bool mkdir(const char*) { return true; }
   bool rename(const char* from,const char* to) {
-    if (!exists(from)) return false;
-    records[to]=records[from]; records.erase(from);
-    return true;
+    ++renames;
+    // FatFs will not move a file over an existing destination.
+    if (!exists(from) || exists(to) || renameEffect==Effect::Refuse) return false;
+    if (renameEffect!=Effect::NoChange) {
+      records[to]=records[from];
+      records.erase(from);
+    }
+    if (failAfterRename) failReads=1;
+    return renameEffect!=Effect::LostAck;
   }
-  bool remove(const char* path) { return records.erase(path)!=0; }
+  bool remove(const char* path) {
+    ++removes;
+    if (!exists(path) || removeEffect==Effect::Refuse) return false;
+    if (removeEffect!=Effect::NoChange) records.erase(path);
+    if (failAfterRemove) failReads=1;
+    return removeEffect!=Effect::LostAck;
+  }
   File open(const char* path,const char* mode=FILE_READ) {
+    if (mode[0]=='r' && denyRead==path) return {};
+    if (mode[0]=='r' && failReads) { --failReads; return {}; }
     if (refuseOpen==path || (mode[0]=='r' && !exists(path))) return {};
     return {&records[path],0};
   }
