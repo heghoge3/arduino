@@ -138,12 +138,7 @@ private fun GpsSettings(vm: AppViewModel, source: Source) {
         }
     }
     if (source == Source.GADGET) CompassPanel(vm)
-    if (source == Source.GADGET) Panel {
-        SectionLabel("Запись")
-        Spacer(Modifier.height(6.dp))
-        KeyValue("Интервал в движении", "10 с")
-        KeyValue("Интервал на стоянке", "60 с")
-    }
+    if (source == Source.GADGET) RecordingIntervals(vm)
 
     Panel {
         var showAreas by rememberSaveable { mutableStateOf(true) }

@@ -3901,4 +3901,70 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun gpsSettingsChangeStepWithLargeText() = editStepInGpsSettings("large", 2f)
+
+    private fun editRecordingIntervals(label: String, scale: Float) {
+        val vm = startGpsSettings(scale)
+        compose.onNodeWithText("17 с").assertExists()
+        compose.onNodeWithText("129 с").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Интервалы записи").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("interval-save").assertIsNotEnabled()
+        compose.onNodeWithTag("interval-moving").performScrollTo().performTextReplacement("0")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("От 1 до 3600 секунд").assertExists()
+        compose.onNodeWithTag("interval-save").assertIsNotEnabled()
+        compose.onNodeWithTag("interval-moving").performTextReplacement("5")
+        // Let the disappearing validation row settle before scrolling again.
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithTag("interval-camp").performTextReplacement("3601")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("interval-save").assertIsNotEnabled()
+        compose.onNodeWithTag("interval-camp").performTextReplacement("300")
+        compose.mainClock.advanceTimeBy(300)
+        // Scroll the actual page. A focused TextField has its own scroll
+        // semantics, which may compete with a synchronous performScrollTo.
+        if (scale > 1f) {
+            compose.onRoot().performTouchInput {
+                swipeUp(startY = height * .74f, endY = height * .44f, durationMillis = 600)
+            }
+            compose.mainClock.advanceTimeBy(700)
+        }
+        compose.onNodeWithTag("interval-save").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(300)
+        capture("recording-edit-$label")
+        compose.onNodeWithTag("interval-save").performClick()
+        compose.waitUntil(10_000) {
+            ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+            compose.mainClock.advanceTimeBy(100)
+            vm.repo.deviceOptions.value?.campSec == 300 && !vm.repo.settingBusy.value
+        }
+        compose.mainClock.advanceTimeBy(300)
+        val actual = vm.demo.infoMsg(withOptions = true).options!!
+        org.junit.Assert.assertEquals(5, actual.movingSec)
+        org.junit.Assert.assertEquals(300, actual.campSec)
+        org.junit.Assert.assertEquals(-120, actual.headingOffset10)
+        compose.onNodeWithText("5 с").assertExists()
+        compose.onNodeWithText("300 с").performScrollTo().assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(300)
+        capture("recording-saved-$label")
+        compose.onNodeWithText("Интервалы записи").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("interval-moving").performTextReplacement("3")
+        compose.onNodeWithText("Интервалы записи").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("5 с").assertExists()
+        compose.runOnIdle { vm.repo.disconnect() }
+        shot("recording-offline-$label")
+        compose.onNodeWithText("Интервалы записи").assertDoesNotExist()
+        compose.onNodeWithText("10 с").assertDoesNotExist()
+        compose.onNodeWithText("60 с").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun gpsSettingsIntervalsRoundTrip() = editRecordingIntervals("normal", 1f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun gpsSettingsIntervalsAtDoubleScale() = editRecordingIntervals("large", 2f)
 }
