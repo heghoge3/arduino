@@ -132,6 +132,28 @@ def combinations(choices):
     return results
 
 
+def count_plans(actions):
+    """Count nonempty, dependency-closed selections without building their power set."""
+    # Each action is the complete closure of removing one selectable feature.
+    # Associated, non-selectable patches are already determined by this choice.
+    names = frozenset(actions)
+    removed = {key: names & values for key, values in actions.items()}
+    kept = {key: frozenset(other for other in names if key in removed[other]) for key in names}
+
+    @lru_cache(maxsize=None)
+    def count(remaining):
+        if not remaining:
+            return 1
+        # Branch on the feature that settles the most other choices. Because
+        # both relations are transitive, the remaining set is a sufficient key.
+        key = max(remaining, key=lambda item: len(remaining & (removed[item] | kept[item])))
+        if len(remaining & (removed[key] | kept[key])) == 1:
+            return 1 << len(remaining)
+        return count(remaining - removed[key]) + count(remaining - kept[key])
+
+    return count(names) - 1
+
+
 def representatives():
     # A patch can conflict only with changes to the same file. For each file
     # run one full, dependency-closed plan for every distinct sequence of edits
@@ -148,11 +170,7 @@ def representatives():
         projected = {action & changed for action in actions}
         for seq in combinations(projected) - {frozenset()}:
             checks.add(plan(seq))
-    # Count independent choices without materialising their Cartesian product.
-    shared = set().union(*(action for action in actions if len(action)>1))
-    independent = [action for action in actions if not action & shared]
-    linked = [action for action in actions if action & shared]
-    return (len(combinations(linked)) << len(independent)) - 1, checks
+    return count_plans(dict(zip(FEATURES, actions))), checks
 
 
 def check_many(checks):
