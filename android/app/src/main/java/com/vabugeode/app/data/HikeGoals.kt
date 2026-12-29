@@ -78,7 +78,9 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     private val edits = MutableStateFlow(0)
     val markEdits = edits.asStateFlow()
 
-    fun hidden(key: HikeGoalKey) = prefs.getStringSet("hidden/" + key.preferenceKey, null).orEmpty().toSet()
+    fun hidden(key: HikeGoalKey) = prefs.readRouteField("hidden/" + key.preferenceKey, emptySet<String>()) {
+        prefs.getStringSet(it, null).orEmpty().toSet()
+    }
 
     fun restoreMarks(key: HikeGoalKey) {
         prefs.edit().remove("hidden/" + key.preferenceKey).apply()
@@ -168,6 +170,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey).remove(key.reviewKey)
             .remove("hidden/" + key.preferenceKey)
             .remove("clear/" + key.preferenceKey)
+            .remove("recovery/hidden/" + key.preferenceKey).remove("recovery/clear/" + key.preferenceKey)
             .remove(key.markKey).remove("recovery/" + key.markKey).apply()
     }
 
@@ -236,8 +239,8 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     }
 
     private fun read(key: HikeGoalKey): HikeGoalPlan {
-        val raw = prefs.getString(key.preferenceKey, null) ?: return HikeGoalPlan(key)
-        val rows = runCatching { JSONArray(raw) }.getOrNull()
+        val raw = prefs.routeText(key.preferenceKey) ?: return HikeGoalPlan(key)
+        val rows = routeRows(raw)
         val ids = mutableSetOf<Int>()
         var recovered = rows == null || prefs.contains(key.reviewKey)
         val goals = buildList {
@@ -245,14 +248,20 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             for (i in 0 until rows.length()) {
                 val point = runCatching {
                     val row = rows.getJSONObject(i)
-                    val id = row.getLong("id")
-                    val lat = row.getDouble("lat")
-                    val lon = row.getDouble("lon")
+                    val id = requireNotNull(row.routeLong("id"))
+                    val lat = requireNotNull(row.routeCoordinate("lat"))
+                    val lon = requireNotNull(row.routeCoordinate("lon"))
+                    require(!row.has("reached") || row.opt("reached") is Boolean)
+                    val mark = if (row.has("mark")) {
+                        val value = requireNotNull(row.routeLong("mark"))
+                        require(value in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong())
+                        value.toInt()
+                    } else null
                     require(id in 1L until Int.MAX_VALUE.toLong() && lat in -90.0..90.0 && lon in -180.0..180.0)
                     val icon = GoalIcon.entries.firstOrNull { it.name == row.optString("icon") }
                     if (icon == null) recovered = true
                     HikeGoal(id.toInt(), lat, lon, icon ?: GoalIcon.CIRCLE, row.optBoolean("reached"),
-                        goalName(row.optString("name")), if (row.has("mark")) row.getInt("mark") else null)
+                        goalName(row.optString("name")), mark)
                 }.getOrNull()
                 if (point != null && ids.add(point.id)) add(point) else recovered = true
             }
@@ -262,6 +271,8 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             prefs.edit().putString(key.recoveryKey, raw).apply()
         }
         return HikeGoalPlan(key, goals, recovered, clearPending = !recovered &&
-            goals.none { !it.reached } && prefs.getBoolean("clear/" + key.preferenceKey, false))
+            goals.none { !it.reached } && prefs.readRouteField("clear/" + key.preferenceKey, false) {
+                prefs.getBoolean(it, false)
+            })
     }
 }

@@ -37,16 +37,17 @@ internal fun startMark(start: Long, track: List<TrackPoint>, end: Long = Long.MA
 internal val HikeGoalKey.markKey get() = "pins/$preferenceKey"
 
 internal fun SharedPreferences.readRouteMarks(key: HikeGoalKey): List<Mark> {
-    val raw = getString(key.markKey, null) ?: return emptyList()
-    val array = runCatching { JSONArray(raw) }.getOrNull()
+    val raw = routeText(key.markKey) ?: return emptyList()
+    val array = routeRows(raw)
     val seen = mutableSetOf<Int>()
     val pins = buildList {
         if (array != null) for (i in 0 until array.length()) {
             val row = array.optJSONObject(i) ?: continue
-            val id = row.optLong("id")
-            if (id !in (Int.MIN_VALUE.toLong() + 1)..-1L) continue
-            val mark = Mark(id.toInt(), row.optLong("time", 0), MarkType.TEXT, goalName(row.optString("name")),
-                row.optDouble("lat"), row.optDouble("lon"))
+            val id = row.routeLong("id") ?: continue
+            val time = if (row.has("time")) row.routeLong("time") ?: continue else 0L
+            if (id !in (Int.MIN_VALUE.toLong() + 1)..-1L || time < 0) continue
+            val mark = Mark(id.toInt(), time, MarkType.TEXT, goalName(row.optString("name")),
+                row.routeCoordinate("lat"), row.routeCoordinate("lon"))
             if (mark.canNavigate && seen.add(mark.id)) add(mark)
         }
     }
