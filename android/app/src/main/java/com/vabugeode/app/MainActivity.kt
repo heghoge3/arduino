@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -432,7 +433,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     tab == Tab.DEVICE && !settings && !achievements && link != LinkState.CONNECTED -> null
                     else -> display.title
                 }
-                val indicator = if (phase == null) Modifier else Modifier.height(48.dp).quietClick("Ход обмена с устройством") {
+                val indicator = if (phase == null) Modifier else Modifier.heightIn(min = 48.dp).quietClick("Ход обмена с устройством") {
                     settings = false
                     achievements = false
                     gadgetRequest++

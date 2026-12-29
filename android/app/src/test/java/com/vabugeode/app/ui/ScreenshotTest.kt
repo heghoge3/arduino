@@ -2164,6 +2164,43 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+    fun transferHeaderKeepsProgressReadableAtDoubleScale() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
+            .putString("gadget", "AA:BB:CC:DD:EE:01").commit()
+        val vm = AppViewModel(app)
+        vm.repo.use(com.vabugeode.app.transport.NoTransport)
+        compose.setContent {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f)
+            ) { VabuTheme { App(vm) } }
+        }
+        compose.runOnIdle {
+            vm.repo.link.value = LinkState.CONNECTED
+            val progress = vm.repo.transfer as kotlinx.coroutines.flow.MutableStateFlow
+            progress.value = com.vabugeode.app.data.TransferProgress(com.vabugeode.app.data.TransferStage.TRACK, 7L)
+        }
+        compose.mainClock.advanceTimeBy(300)
+        val label = compose.onNodeWithText("Трек · 7", useUnmergedTree = true).assertIsDisplayed()
+        val layouts = mutableListOf<androidx.compose.ui.text.TextLayoutResult>()
+        label.performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(layouts) }
+        capture("transfer-header-narrow")
+        val layout = layouts.single()
+        val bounds = label.fetchSemanticsNode().boundsInRoot
+        // A non-wrapping paragraph can be wider than its visible line.
+        org.junit.Assert.assertEquals(1, layout.lineCount)
+        org.junit.Assert.assertEquals("Трек · 7".length, layout.getLineEnd(0, visibleEnd = true))
+        org.junit.Assert.assertFalse(layout.isLineEllipsized(0))
+        org.junit.Assert.assertTrue(layout.getLineRight(0) <= bounds.width + 1f)
+        org.junit.Assert.assertTrue("Clipped progress label", layout.getLineBottom(0) <= bounds.height + 1f)
+        label.performClick()
+        compose.mainClock.advanceTimeBy(420)
+        compose.onNodeWithText("Устройство").assertIsSelected()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
     fun deviceHeaderFitsOnNarrowPhone() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
