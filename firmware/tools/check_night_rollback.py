@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check inverse patches with a temporary Git index. Never run revert or switch."""
 from functools import lru_cache
+import itertools
 import json
 import os
 from pathlib import Path
@@ -127,11 +128,44 @@ def check(names):
 
 
 def combinations(choices):
-    """The closure of a union is the union of the individual closures."""
-    results = {frozenset()}
-    for choice in choices:
-        results |= {previous | choice for previous in results}
-    return results
+    """Stream distinct non-empty unions without materializing a power set."""
+    def visit(available, required):
+        largest = frozenset().union(*available)
+        if not required <= largest:
+            return  # a required change cannot be selected without a forbidden one
+        if required == largest:
+            if required:
+                yield required
+            return
+        key = max(largest - required, key=order.get)
+        yield from visit(available, required | {key})
+        yield from visit(tuple(c for c in available if key not in c), required)
+
+    order = {name: i for i, name in enumerate(COMMITS)}
+    yield from visit(tuple(choices), frozenset())
+
+
+def distinct_checks(actions, touched):
+    initial = {plan(FEATURES), *(plan([name]) for name in FEATURES)}
+    yield from sorted(initial)
+    previous = []
+    # Start with the largest path. Different projected unions on that path
+    # produce different closed plans. For smaller paths check whether one
+    # of the earlier paths can generate exactly the same plan.
+    for changed in sorted(touched, key=lambda group: (-len(group), sorted(group))):
+        choices = {action & changed for action in actions} - {frozenset()}
+        for seq in combinations(choices):
+            group = plan(seq)
+            if group in initial:
+                continue
+            allowed = frozenset(group)
+            # If any subset can generate this group, then the union of ALL
+            # admissible edits does too (monotonicity and idempotence).
+            if any(plan(frozenset().union(*(c for c in prior if c <= allowed))) == group
+                   for prior in previous):
+                continue
+            yield group
+        previous.append(choices)
 
 
 def count_plans(actions):
@@ -167,12 +201,8 @@ def representatives():
             if path:
                 paths.setdefault(path, set()).add(name)
     actions = [frozenset(plan([name])) for name in FEATURES]
-    checks = {plan(FEATURES), *(plan([name]) for name in FEATURES)}
-    for changed in {frozenset(names) for names in paths.values()}:
-        projected = {action & changed for action in actions}
-        for seq in combinations(projected) - {frozenset()}:
-            checks.add(plan(seq))
-    return count_plans(dict(zip(FEATURES, actions))), checks
+    touched = {frozenset(names) for names in paths.values()}
+    return count_plans(dict(zip(FEATURES, actions))), distinct_checks(actions, touched)
 
 
 def check_many(checks):
@@ -186,8 +216,15 @@ def check_many(checks):
         for name in names:
             node = node.setdefault(name, {})
     with tempfile.TemporaryDirectory(prefix="polimer-rollback-") as temp:
+        # A three-way application writes new blobs. Keep them out of the
+        # shared repository and release them at the end of each batch.
+        objects = Path(temp) / "objects"
+        objects.mkdir()
+        alternate = git("rev-parse", "--path-format=absolute", "--git-path", "objects").decode().strip()
+        env_base = dict(os.environ, GIT_OBJECT_DIRECTORY=str(objects),
+                        GIT_ALTERNATE_OBJECT_DIRECTORIES=alternate)
         start = Path(temp) / "index"
-        git("read-tree", "HEAD", env=dict(os.environ, GIT_INDEX_FILE=str(start)))
+        git("read-tree", "HEAD", env=dict(env_base, GIT_INDEX_FILE=str(start)))
 
         def visit(children, parent, prefix):
             for i, (name, more) in enumerate(children.items()):
@@ -195,7 +232,7 @@ def check_many(checks):
                 if i + 1 < len(children):
                     index = Path(temp) / f"level-{len(prefix)}"
                     shutil.copyfile(parent, index)
-                env = dict(os.environ, GIT_INDEX_FILE=str(index))
+                env = dict(env_base, GIT_INDEX_FILE=str(index))
                 names = prefix + (name,)
                 try:
                     git("apply", "-R", "--cached", "--3way", "--quiet", "-",
@@ -211,15 +248,36 @@ def check_many(checks):
         visit(root, start, ())
 
 
+def check_batches(checks):
+    count = 0
+    iterator = iter(checks)
+    while True:
+        batch = list(itertools.islice(iterator, 256))
+        if not batch:
+            return count
+        check_many(batch)
+        count += len(batch)
+        if count % 4096 == 0:
+            print(f"Проверено наборов: {count}", file=sys.stderr, flush=True)
+
+
 def main(args):
     if args == ["--check-all"]:
         count, checks = representatives()
-        check_many(sorted(checks))
-        print(json.dumps({"inverse_patch_plans": count, "tested_representatives": len(checks),
+        tested = check_batches(checks)
+        print(json.dumps({"inverse_patch_plans": count, "tested_representatives": tested,
+                          "firmware_back_to_base": True}))
+        return
+    if args == ["--check-pairs"]:
+        checks = {plan(FEATURES)}
+        for n in (1, 2):
+            checks.update(plan(keys) for keys in itertools.combinations(FEATURES, n))
+        tested = check_batches(sorted(checks))
+        print(json.dumps({"tested_distinct_plans": tested, "selection": "singles_pairs_and_full",
                           "firmware_back_to_base": True}))
         return
     if not args or any(key not in FEATURES for key in args):
-        sys.exit("Укажите блоки через пробел (" + ", ".join(FEATURES) + ") или --check-all")
+        sys.exit("Укажите блоки через пробел (" + ", ".join(FEATURES) + ") или --check-pairs / --check-all")
     names = plan(args)
     check(names)
     print("Проверены обратные патчи", " ".join(names))
