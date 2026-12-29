@@ -206,7 +206,10 @@ internal fun SettingsDirectory(
     val watch by vm.watchState.collectAsStateWithLifecycle()
     val device by vm.link.selectedId.collectAsStateWithLifecycle()
     val connection = linkDisplay(link, fresh, transfer != null || archive.active)
-    val pages = remember(source, query) { matchingSettings(source, query) }
+    val tips = remember(query) { findFieldTips(query) }
+    val pages = remember(source, query) {
+        if (tips == FieldTip.entries) emptyList() else matchingSettings(source, query)
+    }
     val tools = remember(query) { requestedMapTools(query) }
     OutlinedTextField(
         value = query, onValueChange = { onQuery(it.take(80)) },
@@ -295,6 +298,10 @@ internal fun SettingsDirectory(
         }
     }
     if (pages.isEmpty() && tools.isEmpty()) {
+        if (tips.isNotEmpty()) {
+            FieldTips(tips)
+            return
+        }
         Text("Нет подходящих настроек", color = Palette.Text)
         val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
         val otherMode = matchingSettings(other, query).isNotEmpty()

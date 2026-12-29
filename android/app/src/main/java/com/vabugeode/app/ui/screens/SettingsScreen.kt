@@ -101,7 +101,10 @@ internal fun SettingsScreen(
                 SettingsPage.MAPS -> OfflineMapsPanel()
                 SettingsPage.BACKUPS -> BackupPanel(initiallyExpanded = true)
                 SettingsPage.LOOK -> ExpeditionSettings(vm)
-                SettingsPage.ABOUT -> AboutPanel()
+                SettingsPage.ABOUT -> {
+                    AboutPanel()
+                    FieldTips()
+                }
                 SettingsPage.GUIDE -> Unit
             }
         }
