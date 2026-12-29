@@ -191,6 +191,110 @@ class StoreTest {
     }
 
     @Test
+    fun duplicatePointCannotHideAGapEvenWhenThePacketCountMatches() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget().apply { holdTrack = true; times = emptyList() }
+        val h = gadget.hike
+        dao.saveTrackSync(listOf(PointRow(gadget.key, h, h, Codec.encode(gadget.point(h)))),
+            TrackSyncRow(gadget.key, h, h))
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        repo.connect()
+        advanceTimeBy(300)
+        // Missing h+1, the duplicate is not adjacent to the first copy.
+        for (t in listOf(h, h+2, h+3, h+2)) gadget.emit(gadget.point(t))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 4))
+        advanceTimeBy(300)
+        assertEquals(h, dao.trackSyncThrough(gadget.key, h))
+        assertEquals(listOf(h, h), gadget.requests)
+        for (t in h..h+3) gadget.emit(gadget.point(t))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 4))
+        advanceTimeBy(300)
+        assertEquals(h + 3, dao.trackSyncThrough(gadget.key, h))
+        assertEquals((h..h+3).toList(), dao.points(gadget.key, h).map { it.ts })
+        assertTrue(!repo.stats.value.syncing)
+    }
+
+    @Test
+    fun conflictingReplaysDoNotAdvanceAndReconnectFetchesTheMissingMiddle() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget().apply { holdTrack = true; times = emptyList() }
+        val h = gadget.hike
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        repo.connect()
+        advanceTimeBy(300)
+        for (t in listOf(h + 2, h + 3)) {
+            for (time in listOf(h, t, t)) gadget.emit(gadget.point(time))
+            gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 3))
+            advanceTimeBy(300)
+        }
+        assertEquals(listOf(0L, 0L), gadget.requests)
+        assertEquals(null, dao.trackSyncThrough(gadget.key, h))
+        assertTrue(!repo.stats.value.syncing)
+        repo.disconnect()
+        advanceTimeBy(100)
+        gadget.holdTrack = false
+        gadget.times = (h..h+3).toList()
+        repo.connect()
+        advanceTimeBy(1500)
+        assertEquals(listOf(0L, 0L, 0L), gadget.requests)
+        assertEquals(gadget.times, dao.points(gadget.key, h).map { it.ts })
+        assertEquals(h+3, dao.trackSyncThrough(gadget.key, h))
+    }
+
+    @Test
+    fun sameSecondStepsAtShutdownAndManualAnchorNeedNoRetry() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget().apply { holdTrack = true; times = emptyList() }
+        val h = gadget.hike
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        repo.connect()
+        advanceTimeBy(300)
+        gadget.emit(gadget.point(h).copy(startAnchor = true, lat = 60.0, lon = 30.0))
+        gadget.emit(gadget.point(h))
+        gadget.emit(gadget.point(h+5).copy(steps = 12))
+        gadget.emit(gadget.point(h+5).copy(steps = 13))
+        gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 4))
+        advanceTimeBy(300)
+        assertEquals(listOf(0L), gadget.requests)
+        assertEquals(h+5, dao.trackSyncThrough(gadget.key, h))
+        val points = dao.points(gadget.key, h)
+        assertEquals(2, points.size)
+        assertTrue((Codec.decodeMsg(points.first().data) as PointMsg).startAnchor)
+        assertEquals(13L, (Codec.decodeMsg(points.last().data) as PointMsg).steps)
+    }
+
+    @Test
+    fun identicalShutdownSampleAndBackwardsClockCanBeConfirmedWithANewTail() = runTest {
+        val dao = db.dao()
+        val gadget = OfflineGadget().apply { holdTrack = true; times = emptyList() }
+        val h = gadget.hike
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), dao)
+        repo.connect()
+        advanceTimeBy(300)
+        val rows = listOf(h, h+5, h+5, h+3)
+        for (batch in listOf(rows, rows + (h+6))) {
+            for (time in batch) gadget.emit(gadget.point(time))
+            gadget.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, batch.size.toLong()))
+            advanceTimeBy(300)
+        }
+        assertEquals(listOf(0L, 0L), gadget.requests)
+        assertEquals(h+6, dao.trackSyncThrough(gadget.key, h))
+        assertEquals(listOf(h, h+3, h+5, h+6), dao.points(gadget.key, h).map { it.ts })
+        assertTrue(!repo.stats.value.syncing)
+    }
+
+    @Test
+    fun unchangedIdenticalShutdownSampleCanBeConfirmedOnLegacyFirmware() = runTest {
+        val gadget = OfflineGadget().apply { times = listOf(hike, hike + 2, hike + 2) }
+        val repo = ProtocolDeviceRepository(backgroundScope, gadget, emptyList(), db.dao())
+        repo.connect()
+        advanceTimeBy(1500)
+        assertEquals(listOf(0L, 0L), gadget.requests)
+        assertEquals(gadget.hike + 2, db.dao().trackSyncThrough(gadget.key, gadget.hike))
+        assertTrue(!repo.stats.value.syncing)
+    }
+
+    @Test
     fun largeHistoryCoalescesPreviewsButSavesAllPointsAndPublishesTheTail() = runTest {
         val gadget = OfflineGadget()
         gadget.holdTrack = true

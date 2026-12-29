@@ -490,13 +490,49 @@ class ProtocolDeviceRepository(
         archiveJob?.start()
     }
 
+    private data class PointReplay(val since: Long, val count: Long, val crc: Long)
+
     private class HistorySync(
         val device: String,
         val hike: Long,
         val since: Long,
         val startedAt: Long,
         val allowFollowUp: Boolean,
+        private val replay: PointReplay?,
     ) {
+        private val crc = java.util.zip.CRC32()
+        private var previous: ByteArray? = null
+        private var paired = false
+        private var ambiguous = false
+        var checkAgain: PointReplay? = null
+            private set
+
+        fun point(utc: Long, raw: ByteArray) {
+            // Different samples in one second are normal (manual anchor, extra steps
+            // at power-off). Equal bytes, three samples or time going backwards need
+            // one check. Even a non-adjacent duplicate crosses one such boundary.
+            previous?.let { last ->
+                val sameSecond = utc == through
+                if (utc < through || (sameSecond && (paired || last.contentEquals(raw)))) ambiguous = true
+                paired = sameSecond
+            }
+            previous = raw
+            through = utc // last in device order, including a confirmed clock correction
+            pointsReceived++
+            crc.update(raw.size)
+            crc.update(raw)
+            // While recording, a valid replay may have acquired a new tail.
+            if (replay != null && pointsReceived == replay.count && crc.value == replay.crc) ambiguous = false
+        }
+
+        fun verifiedCount(sent: Long): Boolean {
+            if (sent != pointsReceived) return false
+            if (!ambiguous) return true
+            // Local comparison only. SYNC_DONE carries no checksum from the device.
+            checkAgain = PointReplay(since, pointsReceived, crc.value)
+            return false
+        }
+
         var activityAt = startedAt
         var lastPreviewAt: Long? = null
         var pointsReceived = 0L
@@ -1306,7 +1342,9 @@ class ProtocolDeviceRepository(
         if (more) nextLogPage()
     }
 
-    private suspend fun startHistorySync(hike: Long, allowFollowUp: Boolean = true) {
+    private suspend fun startHistorySync(
+        hike: Long, allowFollowUp: Boolean = true, replay: PointReplay? = null,
+    ) {
         if (historySync != null || ota.busy) return
         val key = transport.key
         val epoch = connectionEpoch
@@ -1315,11 +1353,11 @@ class ProtocolDeviceRepository(
         _transfer.value = TransferProgress(TransferStage.TRACK)
         stats.value = stats.value.copy(syncing = true)
         val needsAltitudeBackfill = altitudePackets && points.values.any { it.relativeAltitudeM == null }
-        val since = if (needsAltitudeBackfill) 0L else store?.trackSyncThrough(key, hike)
+        val since = replay?.since ?: if (needsAltitudeBackfill) 0L else store?.trackSyncThrough(key, hike)
             ?: inMemoryTrackSync?.takeIf { it.device == key && it.hike == hike }?.throughUtc
             ?: 0L
         if (epoch != connectionEpoch || key != transport.key || hike != hikeStartSec) return
-        val sync = HistorySync(key, hike, since, elapsedMs(), allowFollowUp)
+        val sync = HistorySync(key, hike, since, elapsedMs(), allowFollowUp, replay)
         historySync = sync
         AppLog.i("SYNC", when {
             !allowFollowUp -> "Повторная выгрузка истории"
@@ -1355,7 +1393,7 @@ class ProtocolDeviceRepository(
                 if (sync.trackDone) return
                 sync.trackDone = true
                 _transfer.value = TransferProgress(TransferStage.MARKS, sync.markIds.size.toLong())
-                if (msg.count == sync.pointsReceived) {
+                if (sync.verifiedCount(msg.count)) {
                     // Periodic saves and this final write share one lock. The marker
                     // only advances in the transaction that stores the last batch.
                     try {
@@ -1368,6 +1406,8 @@ class ProtocolDeviceRepository(
                     } catch (e: Exception) {
                         AppLog.e("SYNC", "Не удалось сохранить выгрузку трека: ${e.message}")
                     }
+                } else if (sync.checkAgain != null) {
+                    AppLog.w("SYNC", "Повтор точки или перевод часов. Выгрузка требует сверки")
                 } else {
                     AppLog.w("SYNC", "Устройство отправило ${msg.count} точек, телефон получил ${sync.pointsReceived}")
                 }
@@ -1382,7 +1422,7 @@ class ProtocolDeviceRepository(
         val fetchTail = elapsedMs() - sync.startedAt >= HISTORY_IDLE_TIMEOUT_MS
         if (sync.allowFollowUp && (!sync.trackVerified || !sync.marksVerified || fetchTail)) {
             clearHistorySync(keepSyncing = true)
-            startHistorySync(sync.hike, allowFollowUp = false)
+            startHistorySync(sync.hike, allowFollowUp = false, replay = sync.checkAgain)
         } else {
             clearHistorySync()
             if (!sync.trackVerified || !sync.marksVerified) {
@@ -1515,10 +1555,9 @@ class ProtocolDeviceRepository(
             is PointMsg -> {
                 historySync?.let { sync ->
                     if (!sync.trackDone && msg.timeUtc >= sync.since) {
-                        sync.pointsReceived++
+                        sync.point(msg.timeUtc, p.data)
                         if (sync.pointsReceived == 1L || sync.pointsReceived % 8 == 0L)
                             _transfer.value = TransferProgress(TransferStage.TRACK, sync.pointsReceived)
-                        sync.through = maxOf(sync.through, msg.timeUtc)
                         sync.activityAt = elapsedMs()
                     }
                 }
