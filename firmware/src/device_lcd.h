@@ -309,8 +309,14 @@ inline void weather(U8G2& d) {
     snprintf(b,sizeof(b),"%.0f %s",options::pressure(N.env.pressHpa,S.pressureUnit),S.pressureUnit ? "мм рт.ст." : "гПа");
     d.drawUTF8(0,46,b);
   }
-  if (isfinite(N.trend3h)) snprintf(b,sizeof(b),"%+.1f за 3 ч",options::pressure(N.trend3h,S.pressureUnit));
-  else snprintf(b,sizeof(b),"Коплю тренд");
+  if (isfinite(N.trend3h)) {
+    const float trend=options::pressure(N.trend3h,S.pressureUnit);
+    // Allow room for "757 мм рт.ст." and a separate signed value in 128 px.
+    // Avoid a false direction on changes that round to zero.
+    if (fabsf(trend)<0.05f) snprintf(b,sizeof(b),"0.0 за 3 ч");
+    else if (S.pressureUnit && fabsf(trend)>=99.95f) snprintf(b,sizeof(b),"%+.0f за 3 ч",trend);
+    else snprintf(b,sizeof(b),"%+.1f за 3 ч",trend);
+  } else snprintf(b,sizeof(b),"Коплю тренд");
   right(d,46,b);
 }
 
