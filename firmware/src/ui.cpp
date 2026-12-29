@@ -106,6 +106,12 @@ options::Editor editor;
 RTC_DATA_ATTR hike::ScreenReturn bookmark;
 uint64_t rtcMs() { return esp_rtc_get_time_us()/1000; }
 
+// One SD snapshot per visit to Return. A phone target change also
+// requests a non-periodic draw and must not redirect the next key.
+void loadReturnMarks() {
+  g_menu.recent=H.phase==hike::ACTIVE ? storage::recentMarks(H.id) : marks::Recent{};
+}
+
 void openPageSensors() {
   if (g_menu.navigationPage()) (void)navigationTrack();
   if (g_menu.page==Page::Compass || (g_menu.navigationPage() && H.phase==hike::ACTIVE))
@@ -280,6 +286,7 @@ Button menuButton(Button e) {
   play(polimer_sounds::navigation(before,g_menu,e,command));
   if (usedCompass && !g_menu.usesCompass()) compassusb::closePage();
   if (!usedCompass && g_menu.usesCompass()) openPageSensors();
+  if (page!=Page::Return && g_menu.page==Page::Return) loadReturnMarks();
   if (g_menu.page==Page::Settings) editor.cancel();
   if (command==Button::NONE) draw();
   return command;
@@ -390,11 +397,8 @@ void draw(bool periodic) {
     if (g_menu.navigationPage()) {
       g_compassDrawAt=g_progressAt;
       g_menu.hasTarget=navigationTargetPreview()!=nullptr;
-      if (g_menu.page==Page::Return && (!periodic || firstFrame)) {
-        // Freeze the selected mark through the following page. A new BLE mark
-        // must never redirect a person already following an earlier one.
-        g_menu.recent=H.phase==hike::ACTIVE ? storage::recentMarks(H.id) : marks::Recent{};
-      }
+      // A bookmark restores the page, never a previous set of marks.
+      if (g_menu.page==Page::Return && firstFrame) loadReturnMarks();
     }
     const auto heldMs=g_controls.lowerHeldMs(g_progressAt);
     g_progressVisible=g_menu.confirming() && heldMs;

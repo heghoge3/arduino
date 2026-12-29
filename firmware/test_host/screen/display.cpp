@@ -28,6 +28,10 @@ struct Board {
   unsigned sent=0,opens=0,closes=0,powers=0;
   uint32_t onAt=0,epoch=0;
   bool secured=false,pairing=false;
+  marks::Recent recent{};
+  unsigned scans=0;
+  bool hasTarget=false;
+  navigation::Coordinate target{};
   Frame shown{};
   std::vector<ui::Sound> sounds;
 } board;
@@ -75,7 +79,7 @@ bool windowOpen(){return false;}
 bool live(){return false;}
 }
 namespace storage {
-marks::Recent recentMarks(uint32_t){return {};}
+marks::Recent recentMarks(uint32_t){++board.scans;return board.recent;}
 }
 namespace backlight {
 bool on(){return board.on;}
@@ -84,8 +88,8 @@ bool sleep(){return !board.on;}
 uint8_t buildChecks(proto::Check*){return 0;}
 bool saveDeviceOption(options::Item,uint16_t){return false;}
 const navigation::Track& navigationTrack(){static navigation::Track t;return t;}
-const navigation::Coordinate* navigationTarget(){return nullptr;}
-const navigation::Coordinate* navigationTargetPreview(){return nullptr;}
+const navigation::Coordinate* navigationTarget(){return board.hasTarget?&board.target:nullptr;}
+const navigation::Coordinate* navigationTargetPreview(){return navigationTarget();}
 bool navigationTargetPrepared(){return false;}
 
 namespace ui {
@@ -160,7 +164,58 @@ void stableScreens() {
     assert(board.sounds.empty());
   }
 }
+void enterReturn() {
+  ui::g_menu.page=Page::Track;
+  ui::draw();
+  ui::menuButton(Key::B_SHORT);
+  if (ui::g_menu.page==Page::Target) ui::menuButton(Key::B_SHORT);
+  assert(ui::g_menu.page==Page::Return);
+}
+
+void recentMarksDuringRedraw() {
+  unsigned scans=0,bad=0,total=0;
+  for (bool soft : {false,true}) for (bool startEmpty : {false,true})
+    for (bool thenEmpty : {false,true}) for (bool target : {false,true}) {
+      start(hike::ACTIVE,soft);
+      if (!startEmpty) board.recent.entries[0]={41,{600000000,300000000},marks::Landmark::Water};
+      enterReturn();
+      assert(board.scans==1);
+      const auto original=board.shown;
+      poll(10,false,true); poll(30,false,true);
+      if (thenEmpty) board.recent={}; // no card or a read failure
+      else board.recent.entries[0]={42,{610000000,310000000},marks::Landmark::Camp};
+      board.hasTarget=target;
+      board.target={590000000,290000000};
+      for (int i=0;i<12;++i) {
+        ++board.target.lat7;
+        if (ui::navigationVisible()) ui::draw(); // successful phone target command
+      }
+      scans+=board.scans;
+      ++total;
+      bool unexpected=original!=board.shown || board.scans!=1;
+      assert(poll(20)==Key::NONE && poll(30)==Key::NONE);
+      unexpected|=startEmpty ? ui::g_menu.page!=Page::Path :
+          ui::g_menu.page!=Page::MarkRoute || ui::g_menu.recent.current().id!=41;
+      bad+=unexpected;
+      // A new visit must see the latest verified record, even on a
+      // return from the optional active-target page.
+      const unsigned before=board.scans;
+      enterReturn();
+      assert(board.scans==before+1);
+      assert(ui::g_menu.recent.current().id==(thenEmpty?0:42));
+      // The short wake bookmark keeps the page, never the SD snapshot.
+      assert(poll(15100)==Key::NONE && !board.on);
+      board.recent.entries[0]={43,{620000000,320000000},marks::Landmark::View};
+      poll(10,true); poll(30,true); poll(500,true);
+      assert(board.on && ui::g_menu.page==Page::Return && board.scans==before+2);
+      assert(ui::g_menu.recent.current().id==43);
+    }
+  fprintf(stderr,"recent marks: %u unexpected updates in %u cases, %u scans\n",bad,total,scans);
+  assert(!bad);
+}
+
 void changedPixels() {
+  recentMarksDuringRedraw();
   for (bool soft : {false,true}) {
     start(hike::ACTIVE,soft);
     auto check=[&]() {
