@@ -38,6 +38,12 @@ COMMITS = {
     "F29": "a9dba7a148815734e08795138969e60102f7534f",
     "F30": "4818d0bc225b67bd080ec8b74fefc1fafdf25da5",
     "F31": "b1e368defcc3890424f690ff9b2b9cc95f7ec919",
+    "F33": "f226afb6bd8cdbaeab5f9eb9540c3f13ac3e40bd",
+    "F34": "37a16cf7807e50c2ae2fef32d8bc07ae2f3228ae",
+    "F35": "a90b6d8b7229315c43a83e1dd54d901962984df3",
+    "F36": "28d8961b0061df40f05004b7708fad06f36bf923",
+    "F37": "19c3c1450a76a5d7c952d522a3ef6411d8c1f15a",
+    "F38": "1b164baecaf4198d6707feec86fedf951c1296f2",
 }
 REQUIRES = {
     "F02": {"F01"},
@@ -55,6 +61,8 @@ REQUIRES = {
     "F18": {"F17", "F13"},
     "F21": {"F18", "F12"},
     "F29": {"F06"},
+    "F35": {"F01", "F34"},
+    "F36": {"F01", "F34"},
 }
 FEATURES = tuple(k for k in COMMITS if not k.endswith("a"))
 
