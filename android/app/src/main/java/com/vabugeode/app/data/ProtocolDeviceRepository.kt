@@ -111,7 +111,8 @@ class ProtocolDeviceRepository(
 ) : DeviceRepository {
 
     private var transport: Transport = initialTransport
-    private var transportJobs: List<Job> = emptyList()
+    private var linkJob: Job? = null
+    private var incomingJob: Job? = null
 
     override val link = MutableStateFlow(LinkState.DISCONNECTED)
     val lifecycle = MutableStateFlow<HikeStateMsg?>(null)
@@ -389,6 +390,7 @@ class ProtocolDeviceRepository(
     private var lastInfo: InfoMsg? = null
     private val accelerometer = AccelerometerDiagnostics()
     private var hikeStartSec: Long? = null
+    private var hikeCachePending = false
     private var syncAfterInfo = false
     private var altitudePackets = false
     private var powerPackets = false
@@ -618,7 +620,8 @@ class ProtocolDeviceRepository(
         // Загрузка из базы для прошлого источника могла ещё не закончиться — иначе она допишет
         // его поход (например, эмулятора) в данные нового гаджета
         restoreJob?.cancel()
-        transportJobs.forEach { it.cancel() }
+        linkJob?.cancel()
+        incomingJob?.cancel()
         clearSamples()
         verifiedMarkTime = 0L
         lastSats = null
@@ -629,6 +632,7 @@ class ProtocolDeviceRepository(
         temperatureOffset100.value = null
         settingReply?.second?.complete(null)
         hikeStartSec = null
+        hikeCachePending = false
         hikeStartMs.value = null
         status.value = null
         info.value = null
@@ -827,45 +831,57 @@ class ProtocolDeviceRepository(
         altitudePackets = false
         powerPackets = false
         restoreJob = if (store != null) scope.launch { restore(t.key) } else null
-        transportJobs = listOf(
-            scope.launch { t.incoming.collect {
-                restoreJob?.join()
-                if (t === transport && t.state.value == LinkState.CONNECTED) onPacket(it)
-            } },
-            scope.launch {
-                t.state.collect { st ->
-                    val was = link.value
-                    if (st != was) {
-                        connectionEpoch++
-                        settingReply?.second?.complete(null)
-                        markReply?.complete(null)
-                        _markDelivery.compareAndSet(MarkDelivery.UNKNOWN, MarkDelivery.CHECK_LIST)
-                        resetLogTransfer()
-                        finishLifecycleWait()
-                        stopArchive()
-                        altitudePackets = false
-                        powerPackets = false
-                        lifecycleFresh.value=false
-                        statusReceivedAt = null
-                        nextRecoveryAt = elapsedMs() + STATUS_FRESH_MS
-                        accelerometer.reset(keepConfirmedFailure = true)
-                        _statusFresh.value = false
-                        _firmwareConfirmed.value = false
-                    }
-                    link.value = st
-                    if(st!=was)ota.connection(st==LinkState.CONNECTED)
-                    if (st != was) AppLog.i("BLE", "${t.deviceName}: ${was.title} → ${st.title}")
-                    if (st == LinkState.CONNECTED) onConnected()
-                    if (st == LinkState.DISCONNECTED && was != LinkState.DISCONNECTED) {
-                        historySync?.let {
-                            AppLog.i("SYNC", "Связь закрыта до окончания выгрузки. Получено точек: ${it.pointsReceived}")
-                        }
-                        clearHistorySync()
-                        flushPending(force = true)
-                    }
+        linkJob = scope.launch {
+            t.state.collect { st ->
+                // Notifications have a large buffer and most carry no request ID. Discard
+                // the old subscription, including its queued packets, at a link boundary.
+                incomingJob?.cancel()
+                incomingJob = null
+                val was = link.value
+                if (st != was) {
+                    connectionEpoch++
+                    settingReply?.second?.complete(null)
+                    markReply?.complete(null)
+                    _markDelivery.compareAndSet(MarkDelivery.UNKNOWN, MarkDelivery.CHECK_LIST)
+                    resetLogTransfer()
+                    finishLifecycleWait()
+                    stopArchive()
+                    altitudePackets = false
+                    powerPackets = false
+                    lifecycleFresh.value=false
+                    statusReceivedAt = null
+                    nextRecoveryAt = elapsedMs() + STATUS_FRESH_MS
+                    accelerometer.reset(keepConfirmedFailure = true)
+                    _statusFresh.value = false
+                    _firmwareConfirmed.value = false
                 }
-            },
-        )
+                link.value = st
+                if(st!=was)ota.connection(st==LinkState.CONNECTED)
+                if (st != was) AppLog.i("BLE", "${t.deviceName}: ${was.title} → ${st.title}")
+                if (st == LinkState.CONNECTED) {
+                    val epoch = connectionEpoch
+                    // Subscribe before GET_INFO, even with an immediate transport reply.
+                    incomingJob = scope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                        t.incoming.collect { packet ->
+                            restoreJob?.join()
+                            if (t === transport && epoch == connectionEpoch && t.state.value == LinkState.CONNECTED)
+                                onPacket(packet)
+                        }
+                    }
+                    onConnected(epoch)
+                } else if (was == LinkState.CONNECTED) {
+                    // StateFlow can conflate DISCONNECTED followed by CONNECTING.
+                    historySync?.let {
+                        AppLog.i("SYNC", "Связь закрыта до окончания выгрузки. Получено точек: ${it.pointsReceived}")
+                    }
+                    clearHistorySync()
+                    // Room may still be flushing when the next connection is established.
+                    // Keep the snapshot's owner and serialize writes via persistLock.
+                    val snapshot = stateToSave()
+                    scope.launch { flushPending(force = true, snapshot = snapshot) }
+                }
+            }
+        }
     }
 
     // ---- Команды ----
@@ -1171,7 +1187,7 @@ class ProtocolDeviceRepository(
         if (!stats.value.syncing) send(Cmd.GetInfo, recovering = true)
     }
 
-    private fun onConnected(epoch: Long = connectionEpoch) = scope.launch {
+    private fun onConnected(epoch: Long) = scope.launch {
         // Сначала дочитать базу: тогда догрузим только то, чего в телефоне ещё нет
         restoreJob?.join()
         if (epoch != connectionEpoch || transport.state.value != LinkState.CONNECTED) return@launch
@@ -1562,6 +1578,7 @@ class ProtocolDeviceRepository(
             AppLog.i("SYNC", "поход на устройстве ${m.hikeStartUtc}, в приложении был $hikeStartSec")
             if (supportsLifecycle() && !supportsArchive()) hikeStartSec?.let { send(Cmd.HikeEnd(it)) }
             hikeStartSec = m.hikeStartUtc
+            hikeCachePending = m.hikeStartUtc != null
             hikeStartMs.value = m.hikeStartUtc?.let { it * 1000 }
             if (!firstInfo) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
             clearSamples()
@@ -1572,8 +1589,11 @@ class ProtocolDeviceRepository(
             syncAfterInfo = false
             val key = transport.key
             val hike = m.hikeStartUtc
-            if (newHike && hike != null) loadHike(key, hike)
+            // A disconnect can cancel loadHike after the ID changed. The next connection
+            // still needs the local prefix before it asks the device for the suffix.
+            if (hikeCachePending && hike != null) loadHike(key, hike)
             if (key != transport.key || epoch != connectionEpoch) return
+            hikeCachePending = false
             send(Cmd.SetDebug(debugLog))
             if (hike != null) startHistorySync(hike)
             else sendSession()
