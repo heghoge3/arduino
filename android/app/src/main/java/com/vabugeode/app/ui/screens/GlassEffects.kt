@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.vabugeode.app.astro.SunSchedule
@@ -162,7 +163,10 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
     if (!enabled) return tilt
     val context = LocalContext.current
     val view = LocalView.current
-    DisposableEffect(context, view) {
+    // A rapid pause/resume can pass without any composition frame. Release
+    // directly on pause and ignore any callbacks queued for the old sensor.
+    LifecycleResumeEffect(context, view) {
+        var current = true
         val sensors = context.getSystemService(SensorManager::class.java)
         val sensor = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -170,6 +174,7 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
             private var filtered = Offset.Zero
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             override fun onSensorChanged(event: SensorEvent) {
+                if (!current) return
                 val x = event.values[0] / SensorManager.GRAVITY_EARTH
                 val y = event.values[1] / SensorManager.GRAVITY_EARTH
                 if (!x.isFinite() || !y.isFinite()) return
@@ -184,8 +189,14 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
                 if ((next - tilt.value).getDistance() > .009f) tilt.value = next
             }
         }
-        if (sensor != null) sensors?.registerListener(listener, sensor, 50_000)
-        onDispose { sensors?.unregisterListener(listener) }
+        val saving = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+        if (sensor != null && !saving && ValueAnimator.areAnimatorsEnabled()) {
+            sensors.registerListener(listener, sensor, 50_000)
+        }
+        onPauseOrDispose {
+            current = false
+            sensors?.unregisterListener(listener)
+        }
     }
     return tilt
 }
