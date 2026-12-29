@@ -36,7 +36,6 @@ COMMITS = {
     "F26": "bb10199350c22f669b516b6db179a1b43c1fbf63",
     "F27": "b38e1f156af90c788100aad8a3b15f4dc8320afa",
     "F28": "eaf4dcca46541db746cf486d93fa0584daa4e4cf",
-    "F46": {"F36"},  # visitPoints also uses the pending-append reader from F36.
     "F29": "a9dba7a148815734e08795138969e60102f7534f",
     "F30": "4818d0bc225b67bd080ec8b74fefc1fafdf25da5",
     "F31": "b1e368defcc3890424f690ff9b2b9cc95f7ec919",
@@ -63,6 +62,7 @@ REQUIRES = {
     "F17": {"F16"},
     "F18": {"F17", "F13"},
     "F21": {"F18", "F12"},
+    "F46": {"F36"},  # visitPoints also uses the pending-append reader from F36.
     "F29": {"F06"},
     "F35": {"F01", "F34"},
     "F36": {"F01", "F34"},
