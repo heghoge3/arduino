@@ -189,11 +189,17 @@ internal fun HikeDetailsReview(
     val route = content.route
     val markKey = com.vabugeode.app.data.HikeGoalKey(hike.device, hike.hike)
     val edits = markStore?.markEdits?.collectAsStateWithLifecycle()?.value
-    val hidden = remember(markKey, edits) { markStore?.hidden(markKey).orEmpty() }
-    val allMarks = remember(data, review.startMs, review.endMs, markKey, edits) {
+    val hidden = remember(markStore, markKey, edits) { markStore?.hidden(markKey).orEmpty() }
+    // A new sample changes the track, never the phone's saved pin list.
+    // The active plan publishes additions directly, including ones made without a track update.
+    val current = key(markStore) { markStore?.plan?.collectAsStateWithLifecycle()?.value }
+    val saved = current?.takeIf { it.key == markKey }?.savedMarks ?: remember(markStore, markKey, edits) {
+        markStore?.savedMarks(markKey).orEmpty()
+    }
+    val allMarks = remember(data, review.startMs, review.endMs, markKey, hidden, saved) {
         val origin = com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs,
             demoStart = data.second.firstOrNull()?.takeIf { hike.demo })
-        (listOf(origin) + data.second).filterNot { it.recordKey in hidden } + markStore?.savedMarks(markKey).orEmpty()
+        (listOf(origin) + data.second).filterNot { it.recordKey in hidden } + saved
     }
     val mapMarks = remember(completed, allMarks, review.startMs, review.endMs) {
         if (!completed) allMarks
