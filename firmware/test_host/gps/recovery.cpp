@@ -115,7 +115,7 @@ void watchState() {}
 void publishReadings() {}
 #include "tick.inc"
 
-enum Signal { Sky, Silence, Void, Poor, Jump, Repeat, Mismatch, NearJump };
+enum Signal { Sky, Silence, Void, Poor, Jump, Repeat, Mismatch, NearJump, Walking };
 void fix(Signal signal) {
   if (!gps::isOn()) return;
   if (signal==Silence) {
@@ -132,6 +132,11 @@ void fix(Signal signal) {
   if (testLatitude) lat=testLatitude;
   Serial1.input.clear();
   Serial1.cursor=0;
+  char walkingLatitude[18];
+  if (signal==Walking) {
+    snprintf(walkingLatitude,sizeof(walkingLatitude),"50%09.6f",60*(t+1)*.75/111194.92664);
+    lat=walkingLatitude;
+  }
   snprintf(body,sizeof(body),"GNRMC,%s.000,%c,%s,N,02000.0000,E,2.4,90,210926,,,A",
            epoch,signal==Void?'V':'A',lat);
   assert(nmea::buildCommand(body,line,sizeof(line)));
@@ -468,6 +473,31 @@ void pauseAndFrequencyChange() {
   assert(N.gpsOn);
   while(t<86) tick();
   assert(records()==3);
+}
+
+void pulseDistance() {
+  // A 0.75 m step and a consistent GPS position each second.
+  // begin() resets the UART and the scheduler, not the tested algorithms.
+  for (unsigned period:{15,30,60,120,300,600}) {
+    start(period);
+    P.stepDet.setCount(0);
+    while(t<3600) {
+      tick(Walking);
+      if (N.src==0) assert(P.distM==.75*t);
+      assert(P.distM<=.75*t && makeStatus().distM==uint32_t(P.distM));
+    }
+    assert(P.distM==2700 && makeStatus().steps==3600);
+  }
+  start(15);
+  P.stepDet.setCount(0);
+  while (t<17) tick(Walking);
+  assert(P.distM==12); // second accepted fix, not enough for a GPS span
+  assert(commitMeasurementRecording(false)==proto::ACK_OK);
+  while (t<500) tick(Silence,false);
+  assert(commitMeasurementRecording(true)==proto::ACK_OK);
+  tick(Silence);
+  assert(P.distM==12.75); // no carry across a manual pause
+  puts("PASS: six hour-long pulse profiles, live STATUS, pause and GPS loss");
 }
 
 void campAndWake() {
@@ -856,6 +886,7 @@ int main() {
   longSleepForecasts();
   sameSecondAnchor();
   pauseAndFrequencyChange();
+  pulseDistance();
   campAndWake();
   tunnelAndJump();
   economy();

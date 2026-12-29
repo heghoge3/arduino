@@ -98,6 +98,7 @@ struct Snapshot {
   bool fix;
   uint8_t fixType;
   double lat, lon;      // лучшая оценка позиции
+  walking::GpsTail gpsTail; // unconfirmed steps, ordinary RAM only
   bool haveLat;
   float altGps;
   bool altValid;

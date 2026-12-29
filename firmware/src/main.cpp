@@ -1081,6 +1081,7 @@ bool restoreSavedTrack(bool retry) {
   if (retry && (g_sdError || !storage::pointCount() || !storage::verifyClosedCheckpoint())) return false;
 
   walking::Distance distance;
+  walking::GpsTail gpsTail;
   auto filter=P.altitudeFilter.checkpoint();
   auto estimate=P.altitudeEstimate;
   uint32_t last=0, steps=0, goodTime=0;
@@ -1097,7 +1098,7 @@ bool restoreSavedTrack(bool retry) {
         estimate.correctionM=filter.correctionM;
       }
     }
-    const bool gps=distance.restorePoint(p,S.strideM);
+    const bool gps=distance.restorePoint(p,S.strideM,&gpsTail);
     steps=p.steps;
     if (p.startAnchor) { anchor=true; startLat=p.lat7/1e7; startLon=p.lon7/1e7; }
     if (gps) { haveGood=true; goodLat=p.lat7/1e7; goodLon=p.lon7/1e7; goodTime=p.time; anchor=false; }
@@ -2102,7 +2103,11 @@ void secondTick(uint32_t elapsedMs) {
   const bool finishPulse = pulsed && !wantGps && gps::isOn() && (pulseLog || logDue);
   applyGpsPower(wantGps || finishPulse);
   const bool hasGpsPosition = N.src == 1 && !N.spoof;
-  if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM);
+  if (H.phase==hike::ACTIVE) {
+    const bool lost=N.src==0 && !N.spoof && !N.recovering && !P.measurementGapPending;
+    P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM,
+                      hasGpsPosition || lost ? &N.gpsTail : nullptr);
+  }
   if (H.phase==hike::ACTIVE && P.recording)
     N.rest.observe(P.power,N.now,hasGpsPosition && N.speedKmh>=1 && P.distance.meters()>P.distM);
   const double previousMeters = P.distM;

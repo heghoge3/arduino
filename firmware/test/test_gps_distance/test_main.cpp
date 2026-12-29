@@ -147,6 +147,116 @@ void archive_ignores_impossible_step_jumps_and_reanchors_once() {
   TEST_ASSERT_DOUBLE_WITHIN(.01,11.1195,d.meters());
 }
 
+namespace {
+void short_pulses_use_fractional_steps_only_on_signal_loss() {
+  walking::Distance d;
+  walking::GpsTail tail;
+  uint32_t t=0;
+  for (int n=0;n<1000;++n) {
+    // A GPS span within noise is tentative until a clean loss.
+    const double lat=59+n*.0001;
+    d.update(t,t,true,true,lat,29,1,.75f,&tail);
+    ++t;
+    d.update(t,t,true,true,lat+.00001,29,1,.75f,&tail);
+    TEST_ASSERT_DOUBLE_WITHIN(.0001,(t-1)*.75,d.meters());
+    ++t;
+    d.update(t,t,true,false,0,0,1,.75f,&tail);
+    TEST_ASSERT_DOUBLE_WITHIN(.0001,t*.75,d.meters());
+    ++t;
+    d.update(t,t,true,false,0,0,1,.75f,&tail);
+    TEST_ASSERT_DOUBLE_WITHIN(.0001,t*.75,d.meters());
+    ++t;
+  }
+}
+
+void chord_supersedes_steps_and_return_does_not_repeat_the_gap() {
+  walking::Distance d;
+  walking::GpsTail tail;
+  d.update(100,0,true,true,50,20,1,.75f,&tail);
+  d.update(101,2,true,true,50,20,1,.75f,&tail);
+  d.update(102,4,true,true,50.0001,20,1,.75f,&tail);
+  d.update(103,6,true,false,0,0,1,.75f,&tail);
+  TEST_ASSERT_DOUBLE_WITHIN(.001,11.11949+1.5,d.meters());
+  d.update(104,8,true,true,50.1,20,1,.75f,&tail);
+  TEST_ASSERT_DOUBLE_WITHIN(.001,11.11949+3,d.meters());
+
+  d.update(105,10,true,true,50.1,20,1,.50f,&tail);
+  d.shiftTime(3600);
+  d.update(3706,12,true,true,50.1,20,1,.75f,&tail);
+  d.shiftTime(-3600);
+  d.update(107,14,true,false,0,0,1,1.0f,&tail);
+  // A stride change cannot reprice steps that are already pending.
+  TEST_ASSERT_DOUBLE_WITHIN(.001,11.11949+3+1+1.5+2,d.meters());
+}
+
+void rest_reset_and_interruption_do_not_create_distance() {
+  walking::Distance d;
+  walking::GpsTail tail;
+  for (unsigned t=0;t<3600;++t)
+    d.update(t,0,true,t%15<3,50+(t%2?.00001:0.),20,1,.75f,&tail);
+  TEST_ASSERT_DOUBLE_WITHIN(.001,0,d.meters());
+  for (unsigned i=0;i<5;++i) {
+    d.reset();
+    d.update(1,0,true,true,50,20,1,.75f,&tail);
+    d.update(2,2,true,true,50,20,1,.75f,&tail);
+    if (i==0) d.breakGeometry();
+    if (i==1) d.update(3,2,false,false,0,0,1,.75f);
+    if (i==2) d.reset(2);
+    if (i==3) d.update(3,0,true,true,50,20,1,.75f,&tail);
+    if (i==4) d.update(3,2,true,false,0,0,1,.75f); // rejected fix
+    d.update(4,d.steps(),true,false,0,0,1,.75f,&tail);
+    TEST_ASSERT_DOUBLE_WITHIN(.001,0,d.meters());
+  }
+}
+
+void replay_accepts_a_clean_end_not_pause_spoof_or_recovery() {
+  for (unsigned i=0;i<12;++i) {
+    walking::Distance d;
+    walking::GpsTail tail;
+    d.restorePoint(point(100,0),.75f,&tail);
+    d.restorePoint(point(102,3,100),.75f,&tail);
+    auto next=point(103,4);
+    next.src=0;
+    if (i==1) next.breakBefore=true;
+    if (i==2) next.startAnchor=true;
+    if (i==3) next.spoof=true;
+    if (i==4) next.uncertain=true;
+    if (i==5) { next.policy2=false; next.spoofMask=spoof::R_RECOVERY; }
+    if (i==6) next.src=2;
+    if (i==7) next.src=proto::SRC_PAUSE;
+    if (i==8) next.measurementGap=true;
+    if (i==9) next.steps=0;
+    if (i==10) { next.breakBefore=true; next.steps=3; }
+    if (i==11) next.time=102;
+    d.restorePoint(next,.75f,&tail);
+    TEST_ASSERT_DOUBLE_WITHIN(.0001,i<=1?3:(i<=6?.75:0),d.meters());
+  }
+}
+
+void noise_limit_and_time_bounds_apply_to_the_entire_unconfirmed_span() {
+  for (unsigned i=0;i<9;++i) {
+    const unsigned duration=i==1 ? 121 : 120;
+    const unsigned delay=i==2 ? 331 : 330;
+    const float stride=i==3 ? 1.10f : i==4 ? .55f : .75f;
+    const unsigned steps=i==3 ? 10 : i==4 ? 19 : i==5 ? 8 : i==6 ? 7 : 6;
+    walking::Distance d;
+    walking::GpsTail tail;
+    d.restorePoint(point(100,0),stride,&tail);
+    d.restorePoint(point(160,2),stride,&tail);
+    auto last=point(100+duration,steps,100);
+    if (i==3 || i==4) last.hdop10=33;
+    d.restorePoint(last,stride,&tail);
+    auto next=point(last.time+delay,steps);
+    next.src=0;
+    if (i==7) next.time=last.time;
+    if (i==8) { next.time=last.time+1; next.steps+=13; }
+    d.restorePoint(next,stride,&tail);
+    const bool accepted=i==0 || i==3 || i==4 || i==6;
+    TEST_ASSERT_DOUBLE_WITHIN(.00001,accepted?steps*stride:0,d.meters());
+  }
+}
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(sparse_samples_use_steps_even_if_both_ends_have_gps);
@@ -158,5 +268,10 @@ int main() {
   RUN_TEST(archive_break_keeps_steps_but_gaps_and_resets_do_not);
   RUN_TEST(archive_rejects_non_gps_anchors_and_handles_unknown_hdop);
   RUN_TEST(archive_ignores_impossible_step_jumps_and_reanchors_once);
+  RUN_TEST(short_pulses_use_fractional_steps_only_on_signal_loss);
+  RUN_TEST(chord_supersedes_steps_and_return_does_not_repeat_the_gap);
+  RUN_TEST(rest_reset_and_interruption_do_not_create_distance);
+  RUN_TEST(replay_accepts_a_clean_end_not_pause_spoof_or_recovery);
+  RUN_TEST(noise_limit_and_time_bounds_apply_to_the_entire_unconfirmed_span);
   return UNITY_END();
 }
