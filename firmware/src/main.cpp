@@ -1566,9 +1566,12 @@ void handleCommand(const uint8_t* data, size_t len) {
       ensureStorage();
       if (!storage::deleteHike(c.time)) res = proto::ACK_BUSY;
       break;
-    case proto::CMD_RECORD:
+    case proto::CMD_RECORD: {
+      const bool before=P.recording;
       res=setMeasurementRecording(c.flag);
+      if (before!=P.recording) ui::recordingChanged();
       break;
+    }
     case proto::CMD_MARK:
       if (addMark(c.markType, c.text, c.textLen).stored()) ui::play(ui::Sound::Mark);
       else res = proto::ACK_BUSY;

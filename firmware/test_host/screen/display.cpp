@@ -328,9 +328,71 @@ void pairingChanges() {
 }
 }
 
+namespace {
+void recordFromPhone(bool on,bool accepted=true) {
+  proto::Command c{};
+  c.code=proto::CMD_RECORD;
+  c.flag=on;
+  uint8_t res=proto::ACK_BUSY;
+  auto setMeasurementRecording=[&](bool next) {
+    if (accepted) P.recording=next;
+    return accepted?proto::ACK_OK:proto::ACK_BUSY;
+  };
+  switch (c.code) {
+#include "record.inc"
+    default:assert(false);
+  }
+  assert(res==(accepted?proto::ACK_OK:proto::ACK_BUSY));
+}
+
+void recordDuringHold() {
+  unsigned total=0,bad=0;
+  struct Scenario {Page page; Key action;};
+  for (const auto& test : {Scenario{Page::Finish, Key::HIKE_FINISH},
+                           Scenario{Page::Mark, Key::HIKE_MARK},
+                           Scenario{Page::Hike, Key::HIKE_PAUSE}}) {
+    for (bool soft : {false,true}) for (bool active : {false,true}) {
+      if (!active && test.page==Page::Mark) continue;
+      for (unsigned mode=0;mode<5;++mode) {
+        start(hike::ACTIVE,soft,UINT32_MAX-1600);
+        if (!active) { P.recording=false; poll(20); }
+        const bool pause=test.page==Page::Hike;
+        ui::g_menu.page=test.page;
+        ui::draw();
+        poll(10,pause,!pause);
+        poll(30,pause,!pause);
+        assert(poll(pause?100:1100,pause,!pause)==Key::NONE);
+        if (mode==0) {
+          recordFromPhone(!active);
+          recordFromPhone(active); // same final recording, no poll in between
+        } else if (mode==1) recordFromPhone(!active);
+        else if (mode==2) recordFromPhone(active); // idempotent retry
+        else if (mode==3) recordFromPhone(!active,false); // rejected by storage
+        // Mode 4 is a run without a phone.
+        if (pause) assert(poll(10)==Key::NONE);
+        const auto got=poll(pause?30:410,false,!pause);
+        ++total;
+        if (got!=(mode<2?Key::NONE:test.action)) {
+          ++bad;
+          fprintf(stderr,"mismatch: page %u soft %d active %d mode %u command %u\n",
+                  unsigned(test.page),soft,active,mode,unsigned(got));
+        }
+        assert(poll(1700,false,!pause)==Key::NONE);
+        assert(poll(10)==Key::NONE && poll(30)==Key::NONE);
+        assert(!ui::anyHeld());
+        if (mode<2 && got==Key::NONE) assert(ui::g_menu.page==Page::Home);
+      }
+    }
+  }
+  fprintf(stderr,"recording transitions: %u unexpected commands in %u cases\n",bad,total);
+  assert(!bad);
+}
+}
+
 int main(){
   u8g2_Setup_st7567_jlx12864_f(ui::oled.getU8g2(),U8G2_R0,u8x8_dummy_cb,u8x8_dummy_cb);
   ui::oled.clearBuffer();
+  recordDuringHold();
   confirmInterrupted();
   compassLock();
   confirmLocks();

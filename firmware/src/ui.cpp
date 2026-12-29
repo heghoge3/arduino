@@ -113,6 +113,7 @@ void openPageSensors() {
 }
 uint32_t g_revision=0, g_phase=0, g_progressAt=0;
 bool g_recording=false, g_splashVisible=false, g_progressVisible=false;
+bool g_recordingChanged=false;
 compasspage::View g_compassFrame;
 uint32_t g_compassDrawAt=0;
 uint32_t g_pairEpoch=0;
@@ -155,13 +156,22 @@ void begin(bool coldBoot, int wakePin, bool motionResult) {
   else displayPower.off();
 }
 
+// One radio queue drain can pause and resume before the next button poll.
+// Cancel old selections even when the final state matches the last frame.
+void recordingChanged() {
+  g_recordingChanged=true;
+  bookmark.clear();
+}
+
 Button poll(bool actionsBlocked) {
   if (motionTestVisible() && sensors::trial().active()) g_controls.show(millis());
   if (g_screenOn && g_displayOk && g_menu.page==Page::Compass && compassusb::pageCalibrating())
     g_controls.show(millis()); // bounded by the three-minute calibration timeout
   // BLE may change pause without a new hike revision. Drop the entire pending
   // gesture so an old "resume" can never pause a newly resumed recording.
-  const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
+  const bool changed = g_recordingChanged || g_revision!=H.revision ||
+                       g_phase!=H.phase || g_recording!=P.recording;
+  g_recordingChanged=false;
   // The known phone can reconnect while B is held on "New phone?".
   // Even a connection that came and went during a frame disarms that hold.
   const bool pairChanged=g_menu.page==Page::Pair && (radio::connected() ||

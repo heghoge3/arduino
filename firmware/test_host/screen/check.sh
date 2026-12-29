@@ -3,8 +3,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 d="$(mktemp -d)"
-trap 'rm -f "$d/ui.inc" "$d/test"; rmdir "$d"' EXIT
+trap 'rm -f "$d/ui.inc" "$d/record.inc" "$d/test"; rmdir "$d"' EXIT
 [[ -f .pio/lcd-preview/u8g2_box.o ]] || bash tools/render_lcd.sh
+sed -n '/^    case proto::CMD_RECORD:/,/^    case proto::CMD_MARK:/{
+  /^    case proto::CMD_MARK:/!p
+}' src/main.cpp > "$d/record.inc"
+test -s "$d/record.inc"
 sed -n '/^lcdpower::Controller<LcdBackend> displayPower/,$p' src/ui.cpp > "$d/ui.inc"
 test -s "$d/ui.inc"
 "${CXX:-g++}" -std=gnu++17 -ffunction-sections -fdata-sections -Wall -Wextra -Wno-format \

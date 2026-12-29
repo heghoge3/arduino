@@ -15,6 +15,7 @@ using Sound = polimer_sounds::Id;
 void begin(bool coldBoot, int wakePin = -1, bool motionResult = false);
 // Опрос кнопок (с антидребезгом). Вызывать каждую итерацию
 Button poll(bool actionsBlocked = false);
+void recordingChanged();
 Button menuButton(Button event);
 void hikeResult(bool ok);
 void markResult(marks::Result result);
