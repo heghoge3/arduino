@@ -83,6 +83,7 @@ object TrailAnalyzer {
         val acceptedGps=mutableSetOf<Long>()
         var recordingRun=0.0; var gpsRun=0.0; var lost=0.0;var lostSteps=0.0;var firstGps:TrackPoint?=null
         var geographicAnchor:TrackPoint?=null
+        var distanceAnchor: TrackPoint? = null
         var pressureStart:TrackPoint?=null;var stableStart:TrackPoint?=null;var stableLow=0.0;var stableHigh=0.0
         val stepM=stride.takeIf {it.isFinite()&&it in .3..1.5}?:.75
         val first=track.first();val firstAge=(first.tsUtcMs-hikeMs)/1000.0
@@ -126,6 +127,7 @@ object TrailAnalyzer {
             val continuous=dt in 1.0..180.0 && !paused && p.steps>=a.steps
             val ds=(p.steps.toLong()-a.steps.toLong()).takeIf {!paused && dt>0 && it>=0 && it<=dt*6}?.toDouble()?:0.0
             if(!continuous){
+                distanceAnchor = null
                 runs.clear();recordingRun=0.0;gpsRun=0.0;lost=0.0;lostSteps=0.0;pressureStart=null;stableStart=null
                 v.keys.filter {it.startsWith("run:")}.toList().forEach {v.remove(it)}
                 return@forEachIndexed
@@ -136,7 +138,14 @@ object TrailAnalyzer {
             val pair=good && a.tsUtcMs in acceptedGps && !p.breakBefore
             val d=if(pair) distanceM(a.lat,a.lon,p.lat,p.lon) else 0.0
             val validPair=pair && d<=dt*15+10
-            val gpsMeters=if(validPair && (ds>0 || a.speedKmh>=1.5 || p.speedKmh>=1.5) && d>=max(5.0,max(p.hdop,a.hdop)*3))d else 0.0
+            // При частых записях каждый шаг короче погрешности GPS. Считаем
+            // от последней опоры, проверяя при этом каждую соседнюю пару.
+            val gpsMotion = validPair && (ds > 0 || a.speedKmh >= 1.5 || p.speedKmh >= 1.5)
+            val origin = distanceAnchor ?: a
+            val span = if (gpsMotion && origin !== a) distanceM(origin.lat, origin.lon, p.lat, p.lon) else d
+            val noise = max(5.0, maxOf(origin.hdop, a.hdop, p.hdop) * 3)
+            val gpsMeters = if (gpsMotion && span > noise) span else 0.0
+            distanceAnchor = if (gpsMotion && gpsMeters == 0.0) origin else null
             val km=if(validPair)gpsMeters/1000 else ds*stepM/1000
             val moving=ds>0 || (gpsMeters>0 && p.speedKmh>=1.5)
             add("km",km);add("recordedHours",dt/3600)
@@ -171,8 +180,8 @@ object TrailAnalyzer {
                 val wraps=abs(p.lon-a.lon)>180
                 if(!wraps && ((a.lon<30 && p.lon>=30)||(a.lon>30&&p.lon<=30)))flag("cross30")
                 if(gpsMeters>0){
-                    val dy=p.lat-a.lat
-                    val deltaLon=if(wraps) (p.lon-a.lon+540)%360-180 else p.lon-a.lon
+                    val dy=p.lat-origin.lat
+                    val deltaLon=(p.lon-origin.lon+540)%360-180
                     val dx=deltaLon*cos(Math.toRadians(p.lat))
                     val bearing=(Math.toDegrees(atan2(dx,dy))+360)%360
                     add("dir${((bearing+22.5)/45).toInt()%8}",gpsMeters/1000)
