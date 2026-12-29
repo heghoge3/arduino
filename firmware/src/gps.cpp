@@ -20,7 +20,7 @@ uint32_t g_lastSentenceMs = 0;
 uint32_t g_onSinceMs = 0;
 
 #ifdef FAKE_SENSORS
-// Эмуляция: идём от точки старта, раз в 40 мин 3 минуты «подмены» в известную ложную точку
+// Two minutes of spoofing at the end of each ten-minute simulated walk.
 uint32_t g_fakeLastMs = 0;
 double g_fakeLat = 60.1580, g_fakeLon = 30.5150;
 float g_fakeHeading = 40;
@@ -31,19 +31,30 @@ void fakeTick() {
   if (ms - g_fakeLastMs < 1000) return;
   g_fakeLastMs = ms;
   if (ms - g_onSinceMs < 4000) return;  // «горячий старт»
-  g_fakeHeading += (random(-100, 101) / 100.0f) * 8;
-  double d = 1.2;  // м за секунду
-  g_fakeLat += d * cos(g_fakeHeading * PI / 180) / 111320.0;
-  g_fakeLon += d * sin(g_fakeHeading * PI / 180) / (111320.0 * cos(g_fakeLat * PI / 180));
+  // Keep the 1.2 m step at the poles and across the date line. Rotate the
+  // local up vector towards the requested direction, then recover lat/lon.
+  constexpr double rad = PI / 180.0, step = 1.2 / 6371000.0;
+  g_fakeHeading = fmod(g_fakeHeading + random(-100, 101) * 0.08 + 360.0, 360.0);
+  const double phi = g_fakeLat * rad, bearing = g_fakeHeading * rad;
+  const double north = sin(step) * cos(bearing), east = sin(step) * sin(bearing);
+  const double horizontal = cos(step) * cos(phi) - north * sin(phi);
+  const double vertical = cos(step) * sin(phi) + north * cos(phi);
+  g_fakeLat = atan2(vertical, hypot(horizontal, east)) / rad;
+  g_fakeLon = fmod(g_fakeLon + atan2(east, horizontal) / rad + 540.0, 360.0) - 180.0;
 
   bool spoof = (ms / 1000) % 600 >= 480;  // последние 2 мин каждых 10 мин
   double lat = spoof ? 60.0346 : g_fakeLat;
   double lon = spoof ? 30.5693 : g_fakeLon;
   uint32_t t = clockx::now();
   char body[120], line[140];
-  int dlat = (int)fabs(lat), dlon = (int)fabs(lon);
-  double mlat = (fabs(lat) - dlat) * 60, mlon = (fabs(lon) - dlon) * 60;
-  uint32_t sod = t % 86400;
+  // Round before splitting degrees from minutes; 59.99996' carries to 00.0000'.
+  const unsigned latUnits = lround(fabs(lat) * 600000);
+  const unsigned lonUnits = lround(fabs(lon) * 600000);
+  char coords[40];
+  snprintf(coords, sizeof(coords), "%02u%02u.%04u,%c,%03u%02u.%04u,%c",
+           latUnits / 600000, latUnits / 10000 % 60, latUnits % 10000, lat < 0 ? 'S' : 'N',
+           lonUnits / 600000, lonUnits / 10000 % 60, lonUnits % 10000, lon < 0 ? 'W' : 'E');
+  const unsigned sod = t % 86400;
   // Дата для RMC из Unix-времени
   long z = t / 86400 + 719468, era = z / 146097;
   unsigned doe = z - era * 146097, yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
@@ -51,13 +62,13 @@ void fakeTick() {
   unsigned day = doy - (153 * mp + 2) / 5 + 1, mon = mp < 10 ? mp + 3 : mp - 9;
   int year = yoe + era * 400 + (mon <= 2);
 
-  snprintf(body, sizeof(body), "GNRMC,%02lu%02lu%02lu.000,A,%02d%07.4f,N,%03d%07.4f,E,2.3,%.1f,%02u%02u%02d,,,A",
-           sod / 3600, (sod / 60) % 60, sod % 60, dlat, mlat, dlon, mlon, g_fakeHeading < 0 ? g_fakeHeading + 360 : fmod(g_fakeHeading, 360),
-           day, mon, year % 100);
+  const unsigned course = lround(g_fakeHeading * 10) % 3600;
+  snprintf(body, sizeof(body), "GNRMC,%02u%02u%02u.000,A,%s,2.3,%u.%u,%02u%02u%02d,,,A",
+           sod / 3600, (sod / 60) % 60, sod % 60, coords, course / 10, course % 10, day, mon, year % 100);
   nmea::buildCommand(body, line, sizeof(line));
   g_parser.parseLine(line,ms);
-  snprintf(body, sizeof(body), "GNGGA,%02lu%02lu%02lu.000,%02d%07.4f,N,%03d%07.4f,E,1,%02d,%.1f,%.1f,M,15.0,M,,",
-           sod / 3600, (sod / 60) % 60, sod % 60, dlat, mlat, dlon, mlon, 6, spoof ? 0.7 : 1.1, spoof ? 12.0 : 70.0);
+  snprintf(body, sizeof(body), "GNGGA,%02u%02u%02u.000,%s,1,%02d,%.1f,%.1f,M,15.0,M,,",
+           sod / 3600, (sod / 60) % 60, sod % 60, coords, 6, spoof ? 0.7 : 1.1, spoof ? 12.0 : 70.0);
   nmea::buildCommand(body, line, sizeof(line));
   g_parser.parseLine(line,ms);
   // Спутники: при подмене — подозрительно одинаковый сигнал
@@ -115,7 +126,8 @@ bool isOn() { return g_on; }
 
 #ifdef FAKE_SENSORS
 bool fakeAnchor(double lat, double lon) {
-  if (g_fakeAnchored) return false;
+  if (g_fakeAnchored || !isfinite(lat) || !isfinite(lon) ||
+      fabs(lat) > 90 || fabs(lon) > 180) return false;
   g_fakeAnchored = true;
   g_fakeLat = lat;
   g_fakeLon = lon;

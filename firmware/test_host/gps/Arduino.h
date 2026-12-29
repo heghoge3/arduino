@@ -18,3 +18,8 @@ struct Uart {
   void write(const uint8_t*,size_t) {}
 };
 inline Uart Serial1,Serial;
+
+#ifdef FAKE_SENSORS
+constexpr double PI = 3.141592653589793;
+long random(long, long);
+#endif
