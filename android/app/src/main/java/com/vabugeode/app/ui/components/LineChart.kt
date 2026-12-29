@@ -188,7 +188,7 @@ internal fun LineChart(
     }
     val window = remember(series, t0, t1, restarts, holdLevel) {
         val curves = series.map { it.copy(points = chartWindowPoints(it.points, t0, t1)) }
-        ChartWindow(curves, restarts, holdLevel)
+        ChartWindow(curves, restarts, holdLevel, t0..t1)
     }
     var vMin = window.minimum
     var vMax = window.maximum
@@ -501,10 +501,22 @@ internal fun LineChart(
         val maxPts = max(60, (w / 2.5f).toInt())
         val stepped = recentScale != null
         val edge = if (stepped) 2.dp.toPx() else 0f
+        val threshold = if (showAxes && !stepped && !holdLevel)
+            (vMax - vMin) * 4.dp.toPx() / h else Double.POSITIVE_INFINITY
+        val samples = window.samples(maxPts, threshold)
         clipRect(left = left - edge, top = top, right = left + (w + edge) * reveal.value, bottom = top + h) {
-            window.samples(maxPts).forEach { (s, pts) ->
+            samples.forEach { (s, pts) ->
                 drawSeries(s, pts, ::x, ::y, top + h, compact = !showAxes,
                     stepped = stepped || holdLevel, holdLevel = holdLevel)
+            }
+        }
+        // Точка на первой или последней секунде должна быть видна целиком.
+        if (threshold.isFinite() && samples.size == 1) {
+            val (s, pts) = samples.single()
+            for (p in pts) if (p.peak && x(p.t) <= left + w * reveal.value) {
+                val center = Offset(x(p.t), y(p.v))
+                drawCircle(lerp(s.color, Color.White, .22f), 3.dp.toPx(), center)
+                drawCircle(Palette.Bg, 1.6.dp.toPx(), center)
             }
         }
 
@@ -613,24 +625,33 @@ private fun DrawScope.drawOscilloscopeBackground(left: Float, top: Float, width:
 }
 
 // The cursor and reveal change every frame, but the samples depend only on
-// the visible data, recording breaks, step mode and usable pixel width.
-private class ChartWindow(
+// the visible data, recording breaks, step mode and plot size.
+internal class ChartWindow(
     private val curves: List<ChartSeries>,
     private val restarts: List<Long>,
     private val holdLevel: Boolean,
+    visible: LongRange,
 ) {
-    val minimum = curves.asSequence().flatMap { it.points }.minOfOrNull { it.second } ?: 0.0
-    val maximum = curves.asSequence().flatMap { it.points }.maxOfOrNull { it.second } ?: 1.0
+    private val low = curves.asSequence().flatMap { it.points }.minByOrNull { it.second }
+    private val high = curves.asSequence().flatMap { it.points }.maxByOrNull { it.second }
+    val minimum = low?.second ?: 0.0
+    val maximum = high?.second ?: 1.0
+    // За пределами окна хранится по одной соседней точке для отрисовки краёв.
+    private val extremes = if (curves.size == 1 && minimum < maximum)
+        listOfNotNull(low, high).filter { it.first in visible }.sortedBy { it.first }
+    else emptyList()
+    private var peakThreshold = Double.POSITIVE_INFINITY
     private var limit = -1
     private var cached = emptyList<Pair<ChartSeries, List<ChartPt>>>()
 
-    fun samples(maxPts: Int): List<Pair<ChartSeries, List<ChartPt>>> {
-        if (limit == maxPts) return cached
-        val samples = curves.map { it to downsample(it.points, maxPts, restarts, holdLevel) }
+    fun samples(maxPts: Int, threshold: Double): List<Pair<ChartSeries, List<ChartPt>>> {
+        if (limit == maxPts && threshold == peakThreshold) return cached
+        val samples = curves.map { it to downsample(it.points, maxPts, restarts, holdLevel, extremes, threshold) }
         // Every discontinuity must survive sampling. Draw extreme fragmentation
         // intact without retaining a second copy of the recording.
         if (samples.sumOf { it.second.size } <= 4096) {
             limit = maxPts
+            peakThreshold = threshold
             cached = samples
         }
         return samples
@@ -721,13 +742,17 @@ internal fun DrawScope.drawPixelTrace(path: Path, color: Color, width: Dp = 1.dp
 }
 
 /** Точка после прореживания; breakBefore — перед ней в исходных данных был пропуск. */
-private class ChartPt(val t: Long, val v: Double, val breakBefore: Boolean)
+internal class ChartPt(val t: Long, val v: Double, val breakBefore: Boolean, val peak: Boolean = false)
 
 /**
  * Прореживание по времени: среднее в корзинах одинаковой длительности.
+ * На развёрнутом графике сохраняем крайние точки, если среднее прячет их минимум на 4 dp.
  * Разрыв рисуем только там, где он был в исходных данных (а не из-за редкой записи на стоянке).
  */
-private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>, holdLevel: Boolean): List<ChartPt> {
+private fun downsample(
+    points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>, holdLevel: Boolean,
+    extremes: List<Pair<Long, Double>>, threshold: Double,
+): List<ChartPt> {
     if (points.isEmpty()) return emptyList()
     val t0 = points.first().first
     val span = max(1L, points.last().first - t0)
@@ -747,7 +772,22 @@ private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: 
         if (holdLevel) {
             val (time, value) = points[j - 1]
             out.add(ChartPt(time, value, brk))
-        } else out.add(ChartPt(sumT / n, sumV / n, brk))
+        } else {
+            // Если среднее заметно скрывает минимум или максимум, оставляем
+            // точное время и значение. В одной корзине могут быть обе точки.
+            val mean = sumV / n
+            val before = out.size
+            if (n > 1 && threshold.isFinite() && extremes.isNotEmpty()) {
+                val start = points[i].first
+                val end = points[j - 1].first
+                if (extremes.any { (t, v) -> t in start..end && abs(v - mean) >= threshold }) {
+                    for ((time, value) in extremes) if (time in start..end) {
+                        out.add(ChartPt(time, value, brk && out.size == before, peak = true))
+                    }
+                }
+            }
+            if (out.size == before) out.add(ChartPt(sumT / n, mean, brk))
+        }
         i = j
     }
     return out
