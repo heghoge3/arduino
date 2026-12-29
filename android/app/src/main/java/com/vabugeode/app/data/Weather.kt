@@ -152,12 +152,19 @@ object Weather {
             val parsed = parse(body, now, null)
             if (!parsed.complete(now) || !PhoneLocation.permitted(ctx)) return@withContext null
             val prefs = ctx.getSharedPreferences(PREFS, 0)
-            val place = placeName(ctx, lat, lon) ?: readablePlace(prefs.getString("place", null))
-                .takeIf { prefs.getString("forecast_location", null) == location }
+            // The reverse geocoder may use the network. The same rounded
+            // request point needs only one successful lookup per day.
+            val stored = prefs.all
+            val previous = readablePlace(stored["place"] as? String).takeIf { stored["forecast_location"] == location }
+            val namedAt = (stored["place_at"] as? Long)?.takeIf { previous != null && it > 0 }
+            val fresh = namedAt != null && now - namedAt in 0L until 86_400_000L
+            val resolved = if (fresh) null else placeName(ctx, lat, lon)
+            val place = resolved ?: previous
             val f = parsed.copy(locationMs = locationMs, locationKey = location, place = place)
             currentCoroutineContext().ensureActive()
             if (!PhoneLocation.permitted(ctx)) return@withContext null
             prefs.edit().putString("json", body).putLong("at", now)
+                .putLong("place_at", if (resolved != null) now else namedAt ?: 0L)
                 .putLong("location_at", locationMs).putString("place", place).putString("forecast_location", location).apply()
             AppLog.d("WEATHER", "прогноз обновлён")
             f
