@@ -804,7 +804,7 @@ class DemoDevice(
                 gpsCheck,
                 CheckMsg(8, if (st.power.percent < 20) 1 else 0, if (st.power.percent < 20) 8 else 0, 0),
                 // Часы DS3231: до первой сверки с телефоном время считается непроверенным
-                if (timeSynced) CheckMsg(9, 0, 0, 0) else CheckMsg(9, 1, 11, 0),
+                if (timeSynced) CheckMsg(9, 0, 0, 0x68) else CheckMsg(9, 1, 11, 0x68),
             ),
         )
     }

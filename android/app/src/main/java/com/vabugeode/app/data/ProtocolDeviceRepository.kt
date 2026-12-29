@@ -1864,7 +1864,7 @@ class ProtocolDeviceRepository(
         fun checkText(c: CheckMsg, st: DeviceStatus?, info: InfoMsg): SelfCheck {
             val level = when (c.level) { 0 -> CheckLevel.OK; 1 -> CheckLevel.WARN; else -> CheckLevel.ERROR }
             val name = when (c.id) {
-                1 -> "Экран SSD1306"
+                1 -> "Экран"
                 2 -> "Питание INA219"
                 3 -> "Акселерометр MPU6050"
                 4 -> when (c.addr) {
@@ -1876,7 +1876,7 @@ class ProtocolDeviceRepository(
                 6 -> "Карта SD"
                 7 -> "GPS ATGM336H"
                 8 -> "Аккумулятор"
-                9 -> "Часы DS1302"
+                9 -> if (c.addr == 0x68) "Часы DS3231" else "Часы прибора"
                 10 -> "Приблизительный маршрут"
                 else -> "Узел #${c.id}"
             }
@@ -1933,7 +1933,7 @@ class ProtocolDeviceRepository(
                 12 -> "Напряжение аккумулятора не измеряется — проверьте подключение; возможно питание от USB"
                 else -> "Код ${c.code}"
             }
-            val addr = if (c.addr != 0) "0x%02X".format(c.addr) else when (c.id) { 6 -> "SPI"; 7 -> "UART"; 9 -> "3-wire"; else -> null }
+            val addr = if (c.addr != 0) "0x%02X".format(c.addr) else when (c.id) { 6 -> "SPI"; 7 -> "UART"; else -> null }
             return SelfCheck(name, detail, level, addr, id = c.id, code = c.code)
         }
 
