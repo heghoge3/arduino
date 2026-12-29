@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.foundation.layout.size
@@ -34,6 +32,14 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.readingPanelSurface
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Surface
+import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -129,25 +135,39 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
     }
 
     snapshot?.let { selected ->
-        AlertDialog(
-            onDismissRequest = { snapshot = null },
-            title = { Text("Какие записи передать?") },
-            text = {
-                Column {
-                    val mode = filters[source] + if (problems) " · Только проблемы" else ""
-                    Text("Лента «$mode» содержит ${selected.size} строк. В ней до 3000 записей от каждого выбранного источника.")
-                    Spacer(Modifier.height(8.dp))
-                    Text("Полный журнал включает все сохранённые строки телефона и всех приборов, модель телефона, версии ПО и часовой пояс.")
-                    Spacer(Modifier.height(8.dp))
-                    Text("Записи могут содержать личные данные. Получателя вы выберете в следующем окне.")
+        val close = { snapshot = null }
+        Dialog(onDismissRequest = close) {
+            Surface(shape = RoundedCornerShape(12.dp), color = Palette.Surface) {
+                Column(Modifier.fillMaxWidth().padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Поделиться", Modifier.weight(1f), color = Palette.Text,
+                            style = MaterialTheme.typography.titleMedium)
+                        IconButton(onClick = close) {
+                            Icon(Icons.Default.Close, "Закрыть", tint = Palette.TextDim)
+                        }
+                    }
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
+                        Text("В записях могут быть личные данные.", color = Palette.Warn,
+                            style = MaterialTheme.typography.bodyMedium)
+                        val mode = filters[source] + if (problems) " · Только проблемы" else ""
+                        val limit = if (selected.size >= 3_000) "\nДо 3 000 от каждого источника." else ""
+                        Text("$mode\nСтрок в ленте · ${selected.size}$limit",
+                            style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                        HikeActionButton("Только лента", Icons.AutoMirrored.Filled.List, Palette.Geo,
+                            selected.isNotEmpty(), Modifier.fillMaxWidth()) { share(selected) }
+                        Text("Все записи со всех приборов и телефона, его модель, версии ПО и часовой пояс.",
+                            style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                        HikeActionButton("Полный журнал", Icons.Default.Description, Palette.TextDim,
+                            true, Modifier.fillMaxWidth()) { share(null) }
+                        Text("Получателя выберете на следующем шаге.",
+                            style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    }
                 }
-            },
-            confirmButton = { TextButton(onClick = { share(selected) }, enabled = selected.isNotEmpty()) { Text("Только лента") } },
-            dismissButton = {
-                TextButton(onClick = { snapshot = null }) { Text("Отмена") }
-                TextButton(onClick = { share(null) }) { Text("Полный журнал") }
-            },
-        )
+            }
+        }
     }
     val options by vm.repo.deviceOptions.collectAsStateWithLifecycle()
     val busy by vm.repo.settingBusy.collectAsStateWithLifecycle()

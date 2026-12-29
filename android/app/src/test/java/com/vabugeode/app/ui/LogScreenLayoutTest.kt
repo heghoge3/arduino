@@ -98,12 +98,20 @@ class LogScreenLayoutTest {
         capture("filtered-$label")
         compose.onNodeWithContentDescription("Поделиться журналом").performClick()
         compose.mainClock.advanceTimeBy(500)
-        capture("export-before-$label", withDialog = true)
-        compose.onNodeWithText("Только лента").assertIsDisplayed()
-        compose.onNodeWithText("Полный журнал").assertIsDisplayed()
-        compose.onNodeWithText("Отмена").assertIsDisplayed().performClick()
+        compose.onNodeWithText("В записях могут быть личные данные.").assertIsDisplayed()
+        compose.onNodeWithText("Только лента").assertExists()
+        capture("export-$label", withDialog = true)
+        val full = compose.onNodeWithText("Полный журнал")
+        if (scale > 1f) {
+            compose.onNode(hasScrollAction() and hasAnyAncestor(isDialog())).performTouchInput { swipeUp() }
+            compose.mainClock.advanceTimeBy(500)
+        }
+        full.assertIsDisplayed()
+        compose.onNodeWithText("Получателя выберете", substring = true).assertIsDisplayed()
+        capture("export-end-$label", withDialog = true)
+        compose.onNodeWithContentDescription("Закрыть").assertIsDisplayed().performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Какие записи передать?").assertDoesNotExist()
+        compose.onNodeWithText("Поделиться").assertDoesNotExist()
         compose.onNodeWithContentDescription("Назад к диагностике").assertIsDisplayed().performClick()
         compose.runOnIdle { assertTrue(closed) }
     }
