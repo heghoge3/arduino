@@ -45,7 +45,9 @@ struct Power {
   uint16_t reportedMv() const {
     return batteryKnown() ? uint16_t(voltage * 1000.0f + 0.5f) : 0;
   }
-  uint8_t controlPercent() const { return batteryKnown() ? pct : 100; }
+  // An I2C error provides no evidence that a depleted cell recovered.
+  // Keep the existing service-USB behavior for a measured floating input.
+  uint8_t controlPercent() const { return !ok ? 0xFF : batteryKnown() ? pct : 100; }
 };
 
 // A timer wake reads both sensors during setup. Only the immediately

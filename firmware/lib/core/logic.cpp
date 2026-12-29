@@ -10,11 +10,14 @@ Power PowerLogic::update(uint32_t now, uint8_t battPct, uint32_t steps) {
     lastStepTime_ = now;
   }
 
-  // Заряд с гистерезисом, чтобы не дёргаться на границе
-  if (!crit_ && battPct < cfg_.critPct) crit_ = true;
-  else if (crit_ && battPct > cfg_.critExitPct) crit_ = false;
-  if (!low_ && battPct < cfg_.lowPct) low_ = true;
-  else if (low_ && battPct > cfg_.lowExitPct) low_ = false;
+  // Missing INA219 samples preserve the existing battery mode. A cold
+  // start still begins without battery alerts. Motion processing continues.
+  if (battPct <= 100) {
+    if (!crit_ && battPct < cfg_.critPct) crit_ = true;
+    else if (crit_ && battPct > cfg_.critExitPct) crit_ = false;
+    if (!low_ && battPct < cfg_.lowPct) low_ = true;
+    else if (low_ && battPct > cfg_.lowExitPct) low_ = false;
+  }
 
   // Check a rolling window on each increment. A series can straddle the
   // former periodic boundary, including the first steps after a long stop.
