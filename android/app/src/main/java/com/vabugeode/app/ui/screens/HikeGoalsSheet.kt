@@ -235,6 +235,8 @@ internal fun HikeGoalsSheet(
                     }
                     if (sideArrows && plan.goals.size > 1) Column { ReorderButtons() }
                     Box {
+                        var showCode by remember(plan.key, goal) { mutableStateOf(false) }
+                        if (showCode) PositionQrDialog(goal.lat, goal.lon) { showCode = false }
                         IconButton(onClick = { menuFor = id }) { Icon(Icons.Filled.MoreVert, "Действия с точкой $number") }
                         DropdownMenu(expanded = menuFor == id, onDismissRequest = { menuFor = null }) {
                             if (actions != null) {
@@ -249,6 +251,10 @@ internal fun HikeGoalsSheet(
                             DropdownMenuItem(text = { Text("Скопировать координаты") }, onClick = {
                                 menuFor = null
                                 copyPrivateCoordinates(context, "${goal.lat.goalText()}, ${goal.lon.goalText()}")
+                            })
+                            DropdownMenuItem(text = { Text("Показать QR-код") }, onClick = {
+                                menuFor = null
+                                showCode = true
                             })
                             DropdownMenuItem(text = { Text("Убрать точку $number", color = Palette.Bad) },
                                 onClick = { menuFor = null; pendingRemoval = id })

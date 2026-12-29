@@ -129,6 +129,8 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                     }
                 }
                 key(mark.id) {
+                    var showCode by remember(plan.key, mark) { mutableStateOf(false) }
+                    if (showCode && canChoose) PositionQrDialog(mark.lat!!, mark.lon!!) { showCode = false }
                     var more by remember { mutableStateOf(false) }
                     Box {
                         IconButton({ more = true }) { Icon(Icons.Filled.MoreVert, "Действия с меткой ${mark.text.ifBlank { mark.type.title }}") }
@@ -138,6 +140,8 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                                     more = false
                                     copyPrivateCoordinates(context, Fmt.coord(mark.lat!!, mark.lon!!))
                                 })
+                            if (canChoose) DropdownMenuItem(text = { Text("Показать QR-код") },
+                                onClick = { more = false; showCode = true })
                             DropdownMenuItem(text = { Text("Удалить метку", color = Palette.Bad) },
                                 onClick = { more = false; pending = mark })
                         }
