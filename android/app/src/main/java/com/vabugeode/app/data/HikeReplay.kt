@@ -174,7 +174,7 @@ internal fun hikeReplay(track: List<TrackPoint>, stops: List<HikeStop>, strideMe
     for ((index, point) in track.withIndex()) {
         val previous = track.getOrNull(index - 1)
         if (point.measurementGap || point.src == PositionSource.PAUSE ||
-            previous != null && (point.tsUtcMs <= previous.tsUtcMs || point.steps < previous.steps)
+            previous != null && (point.tsUtcMs <= previous.tsUtcMs || !plausibleSteps(previous, point))
         ) anchor = null
         if (!point.isRoutePoint()) continue
         val from = anchor

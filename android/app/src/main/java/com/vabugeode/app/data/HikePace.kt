@@ -33,7 +33,7 @@ internal fun movingPace(track: List<TrackPoint>, strideMeters: Double): HikePace
 internal fun stoppedDurationMs(track: List<TrackPoint>, steps: Int, nowMs: Long): Long? {
     val lastIndex = track.indexOfLast { it.tsUtcMs <= nowMs }
     val last = track.getOrNull(lastIndex) ?: return null
-    if (last.steps != steps || nowMs - last.tsUtcMs > MAX_SAMPLE_GAP_MS || last.src == PositionSource.PAUSE) return null
+    if (steps < 0 || last.steps != steps || nowMs - last.tsUtcMs > MAX_SAMPLE_GAP_MS || last.src == PositionSource.PAUSE) return null
     var first = last
     for (index in lastIndex - 1 downTo 0) {
         val previous = track[index]
@@ -43,9 +43,18 @@ internal fun stoppedDurationMs(track: List<TrackPoint>, steps: Int, nowMs: Long)
     return nowMs - first.tsUtcMs
 }
 
+// В POINT время указано в целых секундах. Сохраняем запас в одну секунду
+// и консервативный предел 6 шагов/с из статистики достижений. Детектор прибора
+// ждёт не меньше 280 мс и может зачесть первые два шага разом.
+private fun plausibleSteps(from: Int, to: Int, elapsedMs: Long): Boolean =
+    from >= 0 && to >= from && elapsedMs >= 0 && (to - from) * 1000L <= 6 * (elapsedMs + 1000L)
+
+internal fun plausibleSteps(from: TrackPoint, to: TrackPoint): Boolean =
+    plausibleSteps(from.steps, to.steps, to.tsUtcMs - from.tsUtcMs)
+
 internal fun continuousForPace(from: TrackPoint, to: TrackPoint): Boolean =
     !to.measurementGap && from.src != PositionSource.PAUSE && to.src != PositionSource.PAUSE &&
-        to.steps >= from.steps && (!to.breakBefore || to.steps > from.steps) &&
+        plausibleSteps(from, to) && (!to.breakBefore || to.steps > from.steps) &&
         to.tsUtcMs - from.tsUtcMs in 1..MAX_SAMPLE_GAP_MS
 
 // Разрыв линии GPS сам по себе не прерывает счёт шагов. Явная пауза измерений прерывает.
@@ -107,7 +116,7 @@ internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, s
 internal fun cadencePerMinute(track: List<TrackPoint>, start: Long, now: Long, steps: Int): Int? {
     val last = track.lastOrNull() ?: return null
     if (last.tsUtcMs < start || last.src == PositionSource.PAUSE ||
-        now - last.tsUtcMs !in 0L..60_000L || steps < last.steps) return null
+        now - last.tsUtcMs !in 0L..60_000L || !plausibleSteps(last.steps, steps, now - last.tsUtcMs)) return null
     var elapsed = now - last.tsUtcMs
     var count = (steps - last.steps).toDouble()
     for (i in track.lastIndex downTo 1) {

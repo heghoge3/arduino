@@ -78,7 +78,7 @@ private fun routePreview(segments: List<RouteSegment>): List<List<RoutePreviewPo
 internal const val MAX_ROUTE_FIX_INTERVAL_MS = 120_000L
 
 private fun continuous(a: TrackPoint, b: TrackPoint): Boolean {
-    if (b.breakBefore || b.measurementGap || b.steps < a.steps || b.tsUtcMs - a.tsUtcMs !in 0..MAX_ROUTE_FIX_INTERVAL_MS) return false
+    if (b.breakBefore || b.measurementGap || !plausibleSteps(a, b) || b.tsUtcMs - a.tsUtcMs !in 0..MAX_ROUTE_FIX_INTERVAL_MS) return false
     if (a.src == PositionSource.PDR && b.src == PositionSource.PDR) {
         val steps = b.steps - a.steps
         if (steps < 0 || distanceM(a.lat, a.lon, b.lat, b.lon) > steps * 1.6 + 5) return false
@@ -98,7 +98,7 @@ fun correctedRoute(track: List<TrackPoint>): List<TrackPoint> {
             track[i + 1].isRoutePoint() && continuous(track[i], track[i + 1])) i++
         val end = i++
         // После сброса счётчика нельзя трактовать участок как привязанный телефоном.
-        if (start > 0 && track[start].steps < track[start - 1].steps) continue
+        if (start > 0 && !plausibleSteps(track[start - 1], track[start])) continue
         val gps = track.getOrNull(end + 1) ?: continue
         if (gps.src != PositionSource.GPS || !gps.isRoutePoint() || !continuous(track[end], gps)) continue
         val anchor = track.getOrNull(start - 1)?.takeIf {
@@ -164,7 +164,7 @@ fun gapSegments(track: List<TrackPoint>): List<RouteSegment> {
     for (p in track) {
         val prev=previous
         if (p.measurementGap || p.breakBefore || p.src==PositionSource.PAUSE || (prev!=null &&
-            (p.tsUtcMs-prev.tsUtcMs !in 0..180_000 || p.steps<prev.steps))) { anchor=null; missing=false }
+            (p.tsUtcMs-prev.tsUtcMs !in 0..180_000 || !plausibleSteps(prev, p)))) { anchor=null; missing=false }
         previous=p
         if (p.src==PositionSource.START && p.isRoutePoint()) { anchor=p; missing=true; continue }
         if (p.src==PositionSource.GPS && p.isRoutePoint()) {
