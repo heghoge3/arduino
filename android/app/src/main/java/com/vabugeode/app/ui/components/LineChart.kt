@@ -412,24 +412,28 @@ internal fun LineChart(
             // Подпись, которая налезла бы на предыдущую, пропускаем (узкий экран, длинный поход)
             var lastRight = Float.NEGATIVE_INFINITY
             var endLabelX = left + w
+            var shownEndDate: String? = null
             if (timeBounds != null) {
                 val first = Instant.ofEpochMilli(t0).atZone(zone)
                 val last = Instant.ofEpochMilli(t1).atZone(zone)
+                val datesOnly = t1 - t0 >= 172_800_000L
                 val labelFormat = when {
                     first.year != last.year -> dateWithYearAxis
-                    t1 - t0 >= 172_800_000L -> dateAxis
+                    datesOnly -> dateAxis
                     first.toLocalDate() != last.toLocalDate() -> dateTimeAxis
                     t1 - t0 < 60_000L -> secondsAxis
                     else -> timeAxis
                 }
                 val startLabel = measurer.measure(labelFormat.format(first), axisStyle)
-                val endLabel = measurer.measure(labelFormat.format(last), axisStyle)
+                val endText = labelFormat.format(last)
+                val endLabel = measurer.measure(endText, axisStyle)
                 val labelY = top + h + 4.dp.toPx()
                 drawText(startLabel, topLeft = Offset(left, labelY))
                 lastRight = left + startLabel.size.width
                 if (left + w - endLabel.size.width > lastRight + 6.dp.toPx()) {
                     endLabelX = left + w - endLabel.size.width
                     drawText(endLabel, topLeft = Offset(endLabelX, labelY))
+                    if (datesOnly) shownEndDate = endText
                 }
             }
             for (tick in timeTicks) {
@@ -437,6 +441,8 @@ internal fun LineChart(
                 if (xx > left && xx < left + w) {
                     drawLine(grid.copy(alpha = 0.18f), Offset(xx, top), Offset(xx, top + h))
                 }
+                // Keep the midnight grid line. A visible end label already names that day.
+                if (tick.label == shownEndDate) continue
                 val tl = measurer.measure(tick.label, axisStyle)
                 val l = xx - tl.size.width / 2
                 if (l > left && xx + tl.size.width / 2 + 6.dp.toPx() < endLabelX && l > lastRight + 6.dp.toPx()) {
