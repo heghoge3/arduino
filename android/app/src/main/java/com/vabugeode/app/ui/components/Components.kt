@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.layout.Layout
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -115,6 +118,7 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composab
  * Блок-рамка терминала. title — подпись в разрыве верхней линии (как legend у fieldset).
  * accent — цвет рамки и подписи по смыслу блока; fill — заливка (тревога); thick — рамка 2 dp.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
@@ -127,20 +131,43 @@ fun Panel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val line = accent ?: Palette.Outline
-    Box(modifier) {
+    val titled = title != null || titleRight != null
+    @Composable fun Body() {
         Column(
             Modifier
-                .padding(top = if (title != null || titleRight != null) 7.dp else 0.dp)
                 .fillMaxWidth()
                 .background(fill ?: Palette.Bg)
                 .border(if (thick) 2.dp else 1.dp, line)
                 .padding(padding)
-                .padding(top = if (title != null || titleRight != null) 4.dp else 0.dp),
+                .padding(top = if (titled) 4.dp else 0.dp),
             content = content,
         )
-        if (title != null) Legend(title, accent ?: Palette.TextDim, fill = thick && fill != null, Modifier.padding(start = 10.dp))
-        if (titleRight != null) {
-            Legend(titleRight, accent ?: Palette.TextDim, fill = false, Modifier.align(Alignment.TopEnd).padding(end = 10.dp))
+    }
+    if (!titled) {
+        Box(modifier) { Body() }
+        return
+    }
+    // A scaled legend can wrap. Keep it on the border without covering the first reading.
+    Layout(modifier = modifier, content = {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            horizontalArrangement = if (title == null) Arrangement.End else Arrangement.SpaceBetween,
+        ) {
+            if (title != null) Legend(title, accent ?: Palette.TextDim, fill = thick && fill != null, Modifier)
+            if (titleRight != null) Legend(titleRight, accent ?: Palette.TextDim, fill = false, Modifier)
+        }
+        Body()
+    }) { parts, constraints ->
+        val label = parts[0].measure(constraints.copy(minHeight = 0))
+        val top = maxOf(7.dp.roundToPx(), label.height - padding.calculateTopPadding().roundToPx())
+            .coerceAtMost(constraints.maxHeight)
+        val body = parts[1].measure(constraints.copy(
+            minHeight = (constraints.minHeight - top).coerceAtLeast(0),
+            maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight - top else constraints.maxHeight,
+        ))
+        layout(maxOf(label.width, body.width), top + body.height) {
+            body.placeRelative(0, top)
+            label.placeRelative(0, 0)
         }
     }
 }
