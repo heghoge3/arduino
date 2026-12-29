@@ -242,12 +242,24 @@ interface StoreDao {
     suspend fun acknowledgeArchive(device: String, hike: Long, revision: Long, ended: Long,
         points: Int, marks: Int): Int
 
-    // Same-second manual anchors win over ordinary samples.
-    @Query("INSERT OR REPLACE INTO points(device,hike,ts,data) SELECT device,hike,recordKey,data FROM archive_stage WHERE device=:device AND hike=:hike AND kind=0 ORDER BY anchor,seq")
-    suspend fun publishPoints(device: String, hike: Long)
+    // Exclude the losing ordinary sample before comparing bytes, even if the
+    // winning manual anchor already exists. The archive has already passed
+    // duplicate checks for (recordKey,anchor) and for mark IDs.
+    @Query("""INSERT OR REPLACE INTO points(device,hike,ts,data)
+        SELECT s.device,s.hike,s.recordKey,s.data FROM archive_stage s
+        WHERE s.device=:device AND s.hike=:hike AND s.kind=0
+        AND (s.anchor=1 OR s.recordKey NOT IN (SELECT recordKey FROM archive_stage
+            WHERE device=:device AND hike=:hike AND kind=0 AND anchor=1))
+        AND NOT EXISTS (SELECT 1 FROM points p WHERE p.device=s.device AND p.hike=s.hike
+            AND p.ts=s.recordKey AND p.data=s.data)""")
+    suspend fun publishPoints(device: String, hike: Long): Long
 
-    @Query("INSERT OR REPLACE INTO marks(device,hike,id,data) SELECT device,hike,recordKey,data FROM archive_stage WHERE device=:device AND hike=:hike AND kind=1 ORDER BY seq")
-    suspend fun publishMarks(device: String, hike: Long)
+    @Query("""INSERT OR REPLACE INTO marks(device,hike,id,data)
+        SELECT s.device,s.hike,s.recordKey,s.data FROM archive_stage s
+        WHERE s.device=:device AND s.hike=:hike AND s.kind=1
+        AND NOT EXISTS (SELECT 1 FROM marks m WHERE m.device=s.device AND m.hike=s.hike
+            AND m.id=s.recordKey AND m.data=s.data)""")
+    suspend fun publishMarks(device: String, hike: Long): Long
 
     @Query("SELECT COUNT(*) FROM archive_stage WHERE device=:device AND hike=:hike")
     suspend fun stagedCount(device: String, hike: Long): Int
@@ -276,9 +288,10 @@ interface StoreDao {
             clearArchive(row.device, row.hike)
             return false
         }
-        publishPoints(row.device, row.hike)
-        publishMarks(row.device, row.hike)
-        touchHikes(listOf(HikeContent(row.device, row.hike)))
+        // SQLiteStatement.executeInsert returns -1 when no row was inserted.
+        val point = publishPoints(row.device, row.hike)
+        val mark = publishMarks(row.device, row.hike)
+        if (point != -1L || mark != -1L) touchHikes(listOf(HikeContent(row.device, row.hike)))
         putHikeState(state)
         saveArchive(row.copy(complete=true))
         clearStage(row.device, row.hike)
