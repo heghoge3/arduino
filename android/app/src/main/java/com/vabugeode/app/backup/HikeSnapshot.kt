@@ -94,11 +94,29 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         return result
     }
 
+    // Firmware can append a manual start in the same second as a sample
+    // without GPS. Keep all sensor readings and any pre-existing position.
+    private fun PointRow.completesStart(old: PointRow): Boolean {
+        if (data.contentEquals(old.data) || !isAnchor()) return false
+        val current = Codec.decodeMsg(old.data) as? PointMsg ?: return false
+        val manual = Codec.decodeMsg(data) as PointMsg
+        if (current.startAnchor || current.lat != null || current.lon != null || current.src != 0 ||
+            manual.spoof || manual.uncertain ||
+            (manual.lat ?: return false) !in -90.0..90.0 || (manual.lon ?: return false) !in -180.0..180.0) return false
+        val height = current.altitude ?: manual.altitude?.takeIf { it.relativeM != null }
+        return current.copy(startAnchor = true, lat = manual.lat, lon = manual.lon, altitude = height) == manual
+    }
+
+    private fun PointRow.withoutPosition(): Boolean {
+        val p = Codec.decodeMsg(data) as PointMsg
+        return p.src == 0 && !p.startAnchor && p.lat == null && p.lon == null
+    }
+
     // With a smaller MTU the same measurement arrives without its nine-byte
     // altitude extension. Never splice samples or replace a conflicting value.
     private fun PointRow.completes(short: PointRow): Boolean {
-        if (short.data.size != Proto.POINT_SIZE || data.size != Proto.POINT_ALT_SIZE) return false
-        if (!short.data.indices.all { short.data[it] == data[it] }) return false
+        if (short.data.size != Proto.POINT_SIZE || data.size != Proto.POINT_ALT_SIZE) return completesStart(short)
+        if (!short.data.indices.all { short.data[it] == data[it] }) return completesStart(short)
         return (Codec.decodeMsg(data) as PointMsg).altitude?.relativeM != null
     }
 
@@ -107,15 +125,15 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
     ): List<PointRow> {
         val page = dao.backupPoints(device, other, hike, after, size)
         if (other == null) return page
-        val short = page.filter { it.device == device && it.data.size == Proto.POINT_SIZE }
-        if (short.isEmpty()) return page
-        val local = dao.pointBatch(other, hike, short.map { it.ts }).associateBy { it.ts }
+        val candidates = page.filter { it.device == device && (it.data.size == Proto.POINT_SIZE || it.withoutPosition()) }
+        if (candidates.isEmpty()) return page
+        val local = dao.pointBatch(other, hike, candidates.map { it.ts }).associateBy { it.ts }
         return page.map { row -> local[row.ts]?.takeIf { it.completes(row) } ?: row }
     }
 
     private suspend fun completePointKeys(device: String, hike: Long, rows: List<PointRow>): List<Long> {
         val times = rows.map { it.ts }
-        if (rows.none { it.data.size == Proto.POINT_ALT_SIZE }) return dao.existingPointKeys(device, hike, times)
+        if (rows.none { it.data.size == Proto.POINT_ALT_SIZE || it.isAnchor() }) return dao.existingPointKeys(device, hike, times)
         val current = dao.pointBatch(device, hike, times).associateBy { it.ts }
         return rows.mapNotNull { incoming ->
             val saved = current[incoming.ts] ?: return@mapNotNull null
