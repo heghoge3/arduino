@@ -30,6 +30,20 @@ object SunCalc {
         val civilDuskUtcMs: Long?,
     )
 
+    /** Дата журнала задана в зоне похода. Для times берём солнечные сутки,
+     * содержащие местные 12:00. У линии перемены дат разница может составить сутки. */
+    internal fun timesAtLocalNoon(date: LocalDate, lat: Double, lon: Double, zone: java.time.ZoneId): SunTimes {
+        if (lon !in -180.0..180.0 || lat !in -90.0..90.0) return SunTimes(null, null, null)
+        val offset = date.atTime(12, 0).atZone(zone).offset.totalSeconds
+        val solarSeconds = 12 * 3600 - offset + lon * 240.0
+        val solarDate = when {
+            solarSeconds < 0 && date > LocalDate.MIN -> date.minusDays(1)
+            solarSeconds >= 86400 && date < LocalDate.MAX -> date.plusDays(1)
+            else -> date
+        }
+        return times(solarDate, lat, lon)
+    }
+
     fun times(date: LocalDate, lat: Double, lon: Double): SunTimes = SunTimes(
         sunriseUtcMs = eventUtc(date, lat, lon, Event.SUNSET.altitudeDeg, rising = true),
         sunsetUtcMs = eventUtc(date, lat, lon, Event.SUNSET.altitudeDeg, rising = false),

@@ -58,7 +58,7 @@ internal fun analyzeExpeditionHidden(v:MutableMap<String,Double>,sets:MutableMap
     val sides=mutableMapOf<LocalDate,MutableSet<Boolean>>()
     found.forEach{f->
         val date=Instant.ofEpochMilli(f.mark.tsUtcMs).atZone(zone).toLocalDate()
-        val sunset=SunCalc.times(date,f.mark.lat!!,f.mark.lon!!).sunsetUtcMs
+        val sunset=SunCalc.timesAtLocalNoon(date,f.mark.lat!!,f.mark.lon!!,zone).sunsetUtcMs
         if(sunset!=null&&abs(f.mark.tsUtcMs-sunset)<=900_000)sides.getOrPut(date){mutableSetOf()}.add(f.mark.tsUtcMs>=sunset)
     }
     if(sides.values.any{it.size==2})flag(23)

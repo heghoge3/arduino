@@ -214,7 +214,7 @@ object TrailAnalyzer {
             }
             if(moving && good){
                 val sunKey="$date:${(p.lat*10).roundToInt()}:${(p.lon*10).roundToInt()}"
-                val sun=sunCache.getOrPut(sunKey){SunCalc.times(date,p.lat,p.lon)}
+                val sun=sunCache.getOrPut(sunKey){SunCalc.timesAtLocalNoon(date,p.lat,p.lon,zone)}
                 if(sun.sunriseUtcMs?.let{abs(p.tsUtcMs-it)<=300_000}==true)collect("sunrises",date.toString())
                 if(sun.sunsetUtcMs?.let{abs(p.tsUtcMs-it)<=300_000}==true)collect("sunsets",date.toString())
             }

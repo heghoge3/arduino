@@ -50,7 +50,7 @@ internal object ExpeditionAnalyzer {
         fun sun(p:TrackPoint):SunCalc.SunTimes? {
             if(p.tsUtcMs !in goodTimes)return null
             val date=Instant.ofEpochMilli(p.tsUtcMs).atZone(zone).toLocalDate()
-            return sunCache.getOrPut("$date:${(p.lat*10).roundToInt()}:${(p.lon*10).roundToInt()}"){SunCalc.times(date,p.lat,p.lon)}
+            return sunCache.getOrPut("$date:${(p.lat*10).roundToInt()}:${(p.lon*10).roundToInt()}"){SunCalc.timesAtLocalNoon(date,p.lat,p.lon,zone)}
         }
         fun at(time:Long):ExpeditionSample? {
             val i=samples.binarySearchBy(time){it.p.tsUtcMs}
