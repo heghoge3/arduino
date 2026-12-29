@@ -59,6 +59,7 @@ void step(int cut,bool after) {
     dlog::attachStorage();
     LOGI(M_PWR,"on rotation");
     dlog::flush();
+    for (unsigned i=0;i<4;i++) { awakeUs+=40000; dlog::serviceRotation(); }
     _exit(1); // Must have interrupted the selected operation by now.
   }
   int status=0;

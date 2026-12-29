@@ -36,6 +36,13 @@ uint32_t read(unsigned index) {
   assert(n && proto::decodeLog(bytes,n,row));
   return row.seq;
 }
+void drain() {
+  for (unsigned i=0;i<5 && dlog::rotationPending();++i) {
+    awakeUs+=40000;
+    dlog::serviceRotation();
+  }
+  assert(!dlog::rotationPending());
+}
 void exercise(Scenario fault) {
   const unsigned before=fault==BelowThreshold?Rows-1:Rows;
   if (fault!=NoPrevious && fault!=NoMoveNoOld) seed(Old,98,fault==EmptyPrevious?0:3);
@@ -66,6 +73,8 @@ void exercise(Scenario fault) {
     assert(!SD.removes && !SD.renames && dlog::pending()==1);
     dlog::flush();
   }
+  assert(!SD.removes && !SD.renames);
+  drain();
   SD.denyRead.clear();
   assert(!dlog::pending());
   const unsigned physical=count(Old)+count(Active);
@@ -95,6 +104,7 @@ void exercise(Scenario fault) {
   SD.failAfterRename=SD.failAfterRemove=false;
   LOGI(M_PWR,"next flush");
   assert(dlog::flushForShutdown());
+  drain();
   assert(dlog::syncEnd()==count(Old)+count(Active));
   const uint32_t end=dlog::syncEnd();
   assert(read(end-1)==102+before && read(end-2)==101+before);

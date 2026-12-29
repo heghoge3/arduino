@@ -160,13 +160,31 @@ bool inspectGeneration(const char* path, Generation& out) {
   return ok;
 }
 
-bool rotate(uint32_t expectedLast) {
-  Generation current, previous;
-  if (!inspectGeneration(LOG_BIN,current) || !current.count || current.count!=g_nAll ||
-      current.last!=expectedLast || !inspectGeneration(LOG_OLD,previous) ||
-      previous.count!=g_nOld || (previous.count && previous.last>=current.first)) return false;
+enum class Step { Idle, Current, Retire, Move };
+struct Rotation {
+  Step step=Step::Idle;
+  uint32_t expectedLast=logbuf::NO_SEQ, at=0;
+  Generation current;
+} g_rotation;
 
-  if (previous.present) {
+// At most one phase per sensor loop. Never split a name change from
+// its readback: BLE and shutdown always see the same index as storage.
+bool rotateStep() {
+  auto& r = g_rotation;
+  if (r.step==Step::Current) {
+    if (!inspectGeneration(LOG_BIN,r.current) || !r.current.count || r.current.count!=g_nAll ||
+        r.current.last!=r.expectedLast) return false;
+    r.step = Step::Retire;
+    return true;
+  }
+  if (r.step==Step::Retire) {
+    // Check the previous generation immediately before retiring it,
+    // never from a snapshot preceding a possibly long BLE transfer.
+    Generation previous;
+    if (!inspectGeneration(LOG_OLD,previous) || previous.count!=g_nOld ||
+        (previous.count && previous.last>=r.current.first)) return false;
+    r.step = Step::Move;
+    if (!previous.present) return true;
     const bool removed = SD.remove(LOG_OLD);
     Generation remaining;
     if (!inspectGeneration(LOG_OLD,remaining) && !inspectGeneration(LOG_OLD,remaining)) {
@@ -177,20 +195,21 @@ bool rotate(uint32_t expectedLast) {
       if (!remaining.same(previous)) g_attached = false;
       return false;
     }
-    g_nOld = 0;  // A later rename failure must still leave all.bin readable.
-    if (!removed) return false;
+    g_nOld = 0;
+    return removed;
   }
 
   const bool renamed = SD.rename(LOG_BIN,LOG_OLD);
   Generation dest, source;
   for (unsigned attempt=0;attempt<2;++attempt) {
     if (!inspectGeneration(LOG_OLD,dest) || !inspectGeneration(LOG_BIN,source)) continue;
-    if (!source.present && dest.same(current)) {
-      g_nOld = current.count;
+    if (!source.present && dest.same(r.current)) {
+      g_nOld = r.current.count;
       g_nAll = 0;
-      return renamed;  // A lost acknowledgement still counts as a reported SD error.
+      r.step = Step::Idle;
+      return renamed;
     }
-    if (!dest.present && source.same(current)) return false;
+    if (!dest.present && source.same(r.current)) return false;
     break;
   }
   // An ambiguous result must be re-indexed before appending again.
@@ -403,13 +422,38 @@ void flush() {
   portEXIT_CRITICAL(&g_mux);
   if (done < n) g_cnt.sdFail++;
   else g_errPending = false;
+  g_rotation.step = Step::Idle;
   if (done == n && uint64_t(g_nAll) * REC > ROTATE_BYTES) {
     portENTER_CRITICAL(&g_mux);
     const uint32_t expected = g_ring.flushed && g_ring.flushed==start+done
         ? g_ring.recs[(g_ring.flushed-1)%logbuf::RING_N].seq : logbuf::NO_SEQ;
     portEXIT_CRITICAL(&g_mux);
-    if (expected!=logbuf::NO_SEQ && !rotate(expected)) ++g_cnt.sdFail;
+    if (expected!=logbuf::NO_SEQ) {
+      g_rotation.expectedLast = expected;
+      g_rotation.step = Step::Current;
+    }
   }
+}
+
+bool rotationPending() { return g_rotation.step!=Step::Idle; }
+
+void serviceRotation() {
+  if (!rotationPending()) return;
+  if (!g_attached || !storage::sdOk() || g_tornSeq!=logbuf::NO_SEQ) {
+    g_rotation.step=Step::Idle;
+    return;
+  }
+  const uint32_t now=millis();
+  if (g_rotation.step!=Step::Current) {
+    const uint32_t elapsed=now-g_rotation.at;
+    if (elapsed<40) return;
+    if (elapsed>1000) g_rotation.step=Step::Current;  // Recheck after a long deferral.
+  }
+  if (!rotateStep()) {
+    g_rotation.step=Step::Idle;
+    ++g_cnt.sdFail;
+  }
+  g_rotation.at=millis();
 }
 
 uint32_t syncEnd() { return g_attached ? g_nOld + g_nAll : 0; }

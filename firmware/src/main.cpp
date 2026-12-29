@@ -1934,6 +1934,19 @@ bool inputsReleased() {
   return powergate::switchOn() && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_B);
 }
 
+// Deferred log rotation. No work during storage transfers or OFF. Serve
+// just after a fresh sample, well before the next one-second deadline.
+void serviceLogRotation() {
+  if (!dlog::rotationPending() || ota::exclusive() || g_archive.active() ||
+      g_sliderOff.busy() || !inputsReleased()) return;
+  if (g_sync.active && g_sync.logOnly() && g_sync.idx<g_sync.end) return;
+  for (const auto& job : g_syncWait)
+    if (job.active && job.logOnly() && job.idx<job.end) return;
+  const uint32_t now=millis();
+  if (now-g_lastSecondMs>=900 || (!measurementsPaused() && now-g_lastAccelMs>=10)) return;
+  dlog::serviceRotation();
+}
+
 campsleep::Action sleepAction(uint32_t ms) {
   using campsleep::Action;
 #ifdef FAKE_SENSORS
@@ -2912,6 +2925,7 @@ void loop() {
         LOGW(M_SD,"Мало места на SD, нет подтверждённых копий для очистки");
     }
   }
+  serviceLogRotation();
   radio::poll();
   console();
 

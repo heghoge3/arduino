@@ -1,4 +1,5 @@
 #pragma once
+#include "Arduino.h"
 #include <algorithm>
 #include <cstdint>
 #include <map>
@@ -9,6 +10,8 @@
 constexpr const char* FILE_READ="r";
 constexpr const char* FILE_APPEND="a";
 using Bytes=std::vector<uint8_t>;
+inline unsigned ioCalls=0, ioUs=0;
+inline void operation() { ++ioCalls; awakeUs+=ioUs; }
 inline size_t partial=0;
 inline unsigned writes=0;
 inline std::string refuseOpen;
@@ -23,9 +26,10 @@ struct File {
   const char* name() const { return ""; }
   File openNextFile() { return {}; }
   size_t size() const { return data?data->size():0; }
-  bool seek(size_t at,int how=0) { pos=how==SeekEnd?size()+at:at; return data && !refuseSeek && pos<=size(); }
+  bool seek(size_t at,int how=0) { operation(); pos=how==SeekEnd?size()+at:at; return data && !refuseSeek && pos<=size(); }
   size_t position() const { return pos; }
   size_t read(uint8_t* out,size_t n) {
+    operation();
     if (!data || refuseRead || pos>=size()) return 0;
     n=std::min(n,size()-pos);
     memcpy(out,data->data()+pos,n);
@@ -33,6 +37,7 @@ struct File {
     return n;
   }
   size_t write(const uint8_t* bytes,size_t n) {
+    operation();
     if (!data) return 0;
     ++writes;
     if (refuseWrite) return 0;
@@ -49,9 +54,10 @@ struct TestSD {
   unsigned removes=0, renames=0, failReads=0;
   bool failAfterRename=false, failAfterRemove=false;
   std::string denyRead;
-  bool exists(const char* path) { return records.count(path); }
+  bool exists(const char* path) { operation(); return records.count(path); }
   bool mkdir(const char*) { return true; }
   bool rename(const char* from,const char* to) {
+    operation();
     ++renames;
     // FatFs will not move a file over an existing destination.
     if (!exists(from) || exists(to) || renameEffect==Effect::Refuse) return false;
@@ -63,6 +69,7 @@ struct TestSD {
     return renameEffect!=Effect::LostAck;
   }
   bool remove(const char* path) {
+    operation();
     ++removes;
     if (!exists(path) || removeEffect==Effect::Refuse) return false;
     if (removeEffect!=Effect::NoChange) records.erase(path);
@@ -70,6 +77,7 @@ struct TestSD {
     return removeEffect!=Effect::LostAck;
   }
   File open(const char* path,const char* mode=FILE_READ) {
+    operation();
     if (mode[0]=='r' && denyRead==path) return {};
     if (mode[0]=='r' && failReads) { --failReads; return {}; }
     if (refuseOpen==path || (mode[0]=='r' && !exists(path))) return {};
