@@ -262,14 +262,23 @@ bool popCommand(uint8_t* buf, size_t& len) {
 }
 
 void setLive(bool on, bool altitude, bool statusOnly, bool power) {
+  const uint32_t epoch = g_clientEpoch;
+  const uint16_t handle = g_conn;
+  const bool changed = (g_live || g_statusOnly) != (on || statusOnly);
   g_powerPackets = power;
   g_live = on;
   g_statusOnly = statusOnly;
   g_altitudePackets = altitude;
-  if (!connected() || g_conn == 0xFFFF) return;
-  // Живой: интервал 15–30 мс; тихий: ~0,5 с с пропуском событий — радио почти спит
-  if (on || statusOnly) g_server->updateConnParams(g_conn, 12, 24, 0, 400);
-  else g_server->updateConnParams(g_conn, 320, 400, 4, 600);
+  if (!connected() || handle == 0xFFFF) return;
+  // SESSION is also a keepalive. Check the actual negotiated parameters,
+  // so an ignored request or a subsequent phone change can still be retried.
+  // Never suppress a mode switch while a previous update may be in flight.
+  const auto timing = connectionTiming(on, statusOnly);
+  ble_gap_conn_desc current{};
+  if (!changed && ble_gap_conn_find(handle, &current) == 0 &&
+      timing.matches(current.conn_itvl, current.conn_latency, current.supervision_timeout)) return;
+  if (epoch != g_clientEpoch || handle != g_conn || !connected()) return;
+  g_server->updateConnParams(handle, timing.shortest, timing.longest, timing.latency, timing.timeout);
 }
 
 bool powerPackets() {

@@ -33,6 +33,18 @@ void poll();
 // Команда от телефона (из очереди). false — команд нет
 bool popCommand(uint8_t* buf, size_t& len);
 
+// NimBLE intervals are 1.25 ms units and supervision timeouts are 10 ms units.
+struct ConnectionTiming {
+  uint16_t shortest, longest, latency, timeout;
+  bool matches(uint16_t interval, uint16_t skip, uint16_t supervision) const {
+    return interval >= shortest && interval <= longest && skip == latency && supervision == timeout;
+  }
+};
+
+inline ConnectionTiming connectionTiming(bool live, bool statusOnly) {
+  return live || statusOnly ? ConnectionTiming{12, 24, 0, 400} : ConnectionTiming{320, 400, 4, 600};
+}
+
 void setLive(bool on, bool altitude = false, bool statusOnly = false, bool power = false);
 bool wantsStatus();
 bool altitudePackets();

@@ -1,11 +1,24 @@
 #include "sensors.h"
 #include "logic.h"
+#include "radio.h"
 #include "gps_override.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 
 int main() {
+  for (unsigned flags=0; flags<4; ++flags) {
+    const auto timing=radio::connectionTiming(flags&1, flags&2);
+    const uint16_t lo=flags ? 12 : 320, hi=flags ? 24 : 400;
+    const uint16_t latency=flags ? 0 : 4, timeout=flags ? 400 : 600;
+    assert(timing.matches(lo,latency,timeout));
+    assert(timing.matches(hi,latency,timeout));
+    assert(!timing.matches(lo-1,latency,timeout));
+    assert(!timing.matches(hi+1,latency,timeout));
+    assert(!timing.matches(lo,latency+1,timeout));
+    assert(!timing.matches(hi,latency,timeout-1));
+  }
+  puts("PASS: live, status-only and quiet sessions use the negotiated BLE timing limits");
   GpsOverride gps;
   assert(!gps.wanted(false, false, 0));
   gps.set(true, 100);
