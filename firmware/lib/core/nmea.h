@@ -36,6 +36,7 @@ struct Fix {
 };
 
 constexpr size_t MAX_SATS = 32;
+constexpr uint32_t FIX_LIFETIME_MS = 3000;
 
 class Parser {
  public:
@@ -52,8 +53,11 @@ class Parser {
   // Счётчики для самопроверки
   uint32_t sentences() const { return sentences_; }
   uint32_t checksumErrors() const { return checksumErrors_; }
-  // Сколько RMC с достоверной позицией разобрано — «новый фикс» (раз в секунду)
+  // Уникальные измерения RMC. Повторы не продлевают срок действия позиции.
   uint32_t validFixes() const { return validFixes_; }
+  uint32_t fixAgeMs(uint32_t nowMs) const {
+    return fix_.valid ? nowMs - fixReceivedMs_ : UINT32_MAX;
+  }
 
   // Разобрать готовую строку целиком (без \r\n). Для тестов и повторного использования.
   bool parseLine(const char* line, uint32_t receivedMs=0);
@@ -79,6 +83,7 @@ class Parser {
   bool inSentence_ = false;
 
   uint32_t rmcEpoch_=UINT32_MAX,ggaEpoch_=UINT32_MAX;
+  uint32_t fixMsOfDay_=UINT32_MAX,fixReceivedMs_=0;
   uint32_t receivedMs_=0, stamps_[4]{};
   bool seen_[4]{};
   uint32_t verticalQualityAt_ = 0;
@@ -111,19 +116,18 @@ class FixWindow {
   void reset() { seen_ = false; }
 
   bool take(const Parser& parser, uint32_t nowMs) {
-    const uint32_t age = parser.messageAge(0, nowMs);
-    seen_ = parser.fix().valid && age < LIMIT_MS;
+    const uint32_t age = parser.fixAgeMs(nowMs);
+    seen_ = parser.fix().valid && age < FIX_LIFETIME_MS;
     if (seen_) received_ = nowMs - age;
     return seen_;
   }
 
   bool fresh(const Parser& parser, uint32_t nowMs) {
-    if (!parser.fix().valid || nowMs - received_ >= LIMIT_MS) reset();
+    if (!parser.fix().valid || nowMs - received_ >= FIX_LIFETIME_MS) reset();
     return seen_;
   }
 
  private:
-  static constexpr uint32_t LIMIT_MS = 3000;
   bool seen_ = false;
   uint32_t received_ = 0;
 };

@@ -77,10 +77,12 @@ void fix_freshness_uses_consumed_receive_time_and_resets() {
   TEST_ASSERT_TRUE(window.fresh(parser,2999));  // a pending fix does not erase the accepted one
   TEST_ASSERT_FALSE(window.fresh(parser,3000)); // or refresh it
   TEST_ASSERT_FALSE(window.take(parser,6000));
+  nmea::buildCommand("GNRMC,120002.000,A,5900.1000,N,02900.1000,E,0,0,111126,,,A",line,sizeof(line));
   TEST_ASSERT_TRUE(parser.parseLine(line,UINT32_MAX-500));
   TEST_ASSERT_TRUE(window.take(parser,250));
   TEST_ASSERT_TRUE(window.fresh(parser,2498));
   TEST_ASSERT_FALSE(window.fresh(parser,2499));
+  nmea::buildCommand("GNRMC,120003.000,A,5900.1000,N,02900.1000,E,0,0,111126,,,A",line,sizeof(line));
   TEST_ASSERT_TRUE(parser.parseLine(line,3100));
   TEST_ASSERT_TRUE(window.take(parser,3101));
   window.reset();
@@ -99,6 +101,8 @@ void short_or_non_decimal_rmc_never_reuses_previous_position() {
     "GNRMC,120001.000,A,5901,N,0290.12,E,0,0,111126,,,A"
   };
   for (auto body : bad) {
+    parser.reset();  // Each malformed sentence starts with a distinct fresh acquisition.
+    window.reset();
     char line[128];
     nmea::buildCommand("GNRMC,120000.000,A,0000,N,02900,E,0,0,111126,,,A",line,sizeof(line));
     TEST_ASSERT_TRUE(parser.parseLine(line,1000));

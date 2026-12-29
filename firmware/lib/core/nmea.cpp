@@ -9,11 +9,49 @@ namespace nmea {
 
 namespace {
 
-uint32_t epoch(const char* t){
-  if(strlen(t)<6)return UINT32_MAX;
-  for(unsigned i=0;i<6;i++)if(t[i]<'0'||t[i]>'9')return UINT32_MAX;
+// UTC hhmmss[.sss...]. Never accept a numeric prefix of a damaged field.
+uint32_t epoch(const char* t, uint32_t* msOfDay=nullptr) {
+  for (unsigned i=0; i<6; ++i) if (t[i]<'0' || t[i]>'9') return UINT32_MAX;
   unsigned h=(t[0]-'0')*10+t[1]-'0',m=(t[2]-'0')*10+t[3]-'0',s=(t[4]-'0')*10+t[5]-'0';
-  return h<24&&m<60&&s<60?h*3600+m*60+s:UINT32_MAX;
+  if (h>=24 || m>=60 || s>=60) return UINT32_MAX;
+  const uint32_t seconds=h*3600+m*60+s;
+  uint32_t millis=seconds*1000;
+  if (t[6]) {
+    if (t[6]!='.' || !t[7]) return UINT32_MAX;
+    unsigned scale=100;
+    for (const char* p=t+7; *p; ++p) {
+      if (*p<'0' || *p>'9') return UINT32_MAX;
+      millis+=(*p-'0')*scale;
+      scale/=10;
+    }
+  }
+  if (msOfDay) *msOfDay=millis;
+  return seconds;
+}
+
+// One or two decimal digits. A cast of atoi("-1") would report 255 satellites.
+uint8_t smallNumber(const char* text) {
+  if (*text<'0' || *text>'9') return 0;
+  if (!text[1]) return *text-'0';
+  if (text[1]<'0' || text[1]>'9' || text[2]) return 0;
+  return (*text-'0')*10+text[1]-'0';
+}
+
+bool decimal(const char* text, float& value, bool allowSign=false) {
+  const char* p=text;
+  if (allowSign && (*p=='-' || *p=='+')) ++p;
+  if (*p<'0' || *p>'9') return false;
+  while (*p>='0' && *p<='9') ++p;
+  if (*p=='.') {
+    ++p;
+    if (*p<'0' || *p>'9') return false;
+    while (*p>='0' && *p<='9') ++p;
+  }
+  if (*p) return false;
+  const float number=strtof(text,nullptr);
+  if (!isfinite(number)) return false;
+  value=number;
+  return true;
 }
 
 int hexVal(char c) {
@@ -55,8 +93,10 @@ bool parseCoord(const char* v, const char* hemi, int degDigits, double& out) {
   if(!end||*end||!isfinite(minutes)||minutes<0||minutes>=60)return false;
   bool latitude=degDigits==2;
   if(latitude?(hemi[0]!='N'&&hemi[0]!='S'):(hemi[0]!='E'&&hemi[0]!='W'))return false;
-  double d=atof(deg)+minutes/60;
-  if(d>(latitude?90:180))return false;
+  const int degrees=atoi(deg), limit=latitude?90:180;
+  // Check before rounding a tiny fraction of a minute into the limit.
+  if (degrees>limit || (degrees==limit && minutes>0)) return false;
+  double d=degrees+minutes/60;
   if (hemi[0] == 'S' || hemi[0] == 'W') d = -d;
   out = d;
   return true;
@@ -102,13 +142,14 @@ uint32_t toUnix(int y, int m, int d, int hh, int mm, int ss) {
   const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
   const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
   const long days = era * 146097L + static_cast<long>(doe) - 719468L;
-  return static_cast<uint32_t>(days * 86400L + hh * 3600L + mm * 60L + ss);
+  // On ESP32 long is signed 32-bit. Use unsigned seconds beyond January 2038.
+  return static_cast<uint32_t>(days) * 86400U + hh * 3600U + mm * 60U + ss;
 }
 
 void Parser::reset() {
   fix_ = Fix();
   haveVerticalQuality_ = false;
-  rmcEpoch_=ggaEpoch_=UINT32_MAX;
+  rmcEpoch_=ggaEpoch_=fixMsOfDay_=UINT32_MAX;
   for(unsigned i=0;i<4;i++){stamps_[i]=0;seen_[i]=false;}
   validFixes_ = 0;
   for (auto& s : sys_) s = SysSats();
@@ -182,63 +223,88 @@ bool Parser::handle(char* body) {
 
 void Parser::onRmc(char** f, int n) {
   // $GNRMC,hhmmss.ss,A,llll.ll,N,yyyyy.yy,E,speed,course,ddmmyy,...
-  rmcEpoch_=UINT32_MAX;fix_.timeValid=false;
-  fix_.valid=false;  // A truncated RMC must never refresh the previous coordinates.
-  if (n < 10) return;
-  const char* t = f[1];
-  rmcEpoch_=epoch(t);
-  const char* d = f[9];
-  if (strlen(t) >= 6 && strlen(d) == 6) {
-    auto two = [](const char* p) { return (p[0] - '0') * 10 + (p[1] - '0'); };
-    int year = 2000 + two(d + 4);
-    // Год 2000+: защита от «недели GPS» и мусора — в разумных пределах
-    int month=two(d+2),day=two(d);bool digits=true;
-    for(unsigned k=0;k<6;k++)digits&=d[k]>='0'&&d[k]<='9';
+  if (n<10) {
+    rmcEpoch_=UINT32_MAX;
+    fix_.timeValid=fix_.valid=false;
+    return;
+  }
+  uint32_t msOfDay=UINT32_MAX;
+  const uint32_t seconds=epoch(f[1],&msOfDay);
+  const char* date=f[9];
+  bool timeValid=false;
+  uint32_t utc=0;
+  if (seconds!=UINT32_MAX && strlen(date)==6 && strspn(date,"0123456789")==6) {
+    auto two=[](const char* p) { return (p[0]-'0')*10+p[1]-'0'; };
+    const int year=2000+two(date+4), month=two(date+2), day=two(date);
     static const uint8_t days[]={31,28,31,30,31,30,31,31,30,31,30,31};
-    bool calendar=month>=1&&month<=12&&day>=1&&day<=days[month-1]+(month==2&&year%4==0);
-    if (digits&&calendar&&rmcEpoch_!=UINT32_MAX&&year >= 2024 && year <= 2099) {
-      fix_.utc = toUnix(year, two(d + 2), two(d), two(t), two(t + 2), two(t + 4));
-      fix_.timeValid = true;
+    if (year>=2024 && month>=1 && month<=12 && day>=1 &&
+        day<=days[month-1]+(month==2 && year%4==0)) {
+      utc=toUnix(year,month,day,0,0,0)+seconds;
+      timeValid=true;
     }
   }
-  const bool active = !strcmp(f[2], "A");
+
+  // RMC mode is optional on older receivers. Estimated, manual, simulated
+  // and invalid coordinates are not measured positions, even with status A.
+  const bool satellite = n<=12 || !f[12][0] ||
+      (!f[12][1] && strchr("ADPRF",f[12][0]));
   double lat, lon;
-  if (active && parseCoord(f[3], f[4], 2, lat) && parseCoord(f[5], f[6], 3, lon)) {
-    fix_.lat = lat;
-    fix_.lon = lon;
-    fix_.valid = true;
-    validFixes_++;
-    fix_.speedKmh = f[7][0] ? static_cast<float>(atof(f[7]) * 1.852) : 0;
-    fix_.courseDeg = f[8][0] ? static_cast<float>(atof(f[8])) : 0;
-    if(!isfinite(fix_.speedKmh)||fix_.speedKmh<0||fix_.speedKmh>6553)fix_.speedKmh=0;
-    if(!isfinite(fix_.courseDeg)||fix_.courseDeg<0||fix_.courseDeg>=360)fix_.courseDeg=0;
-  } else {
-    fix_.valid = false;
+  const bool valid=seconds!=UINT32_MAX && !strcmp(f[2],"A") && satellite &&
+      parseCoord(f[3],f[4],2,lat) && parseCoord(f[5],f[6],3,lon);
+  if (valid && fixMsOfDay_!=UINT32_MAX) {
+    // Drop a duplicate or a slightly delayed previous fix, including near
+    // midnight. Do not lock out a real clock correction indefinitely.
+    const uint32_t behind=(fixMsOfDay_+86400000U-msOfDay)%86400000U;
+    if (behind<FIX_LIFETIME_MS) {
+      if (!timeValid) fix_.timeValid=false;
+      return;
+    }
   }
+  rmcEpoch_=seconds;
+  fix_.timeValid=timeValid;
+  fix_.utc=utc;
+  fix_.valid=valid;
+  if (!valid) return;
+  fixMsOfDay_=msOfDay;
+  fixReceivedMs_=receivedMs_;
+  fix_.lat=lat;
+  fix_.lon=lon;
+  validFixes_++;
+  float speed;
+  fix_.speedKmh=decimal(f[7],speed) ? speed*1.852f : 0;
+  if (!isfinite(fix_.speedKmh) || fix_.speedKmh>6553) fix_.speedKmh=0;
+  if (!decimal(f[8],fix_.courseDeg) || fix_.courseDeg>=360) fix_.courseDeg=0;
 }
 
 void Parser::onGga(char** f, int n) {
   // $GNGGA,hhmmss.ss,lat,N,lon,E,quality,numSV,hdop,alt,M,...
   ggaEpoch_=UINT32_MAX;
+  fix_.quality=fix_.satsUsed=0;
+  fix_.hdop=99.9f;
+  fix_.altValid=false;
   if (n < 10) return;
   ggaEpoch_=epoch(f[1]);
-  fix_.quality = static_cast<uint8_t>(atoi(f[6]));
-  fix_.satsUsed = static_cast<uint8_t>(atoi(f[7]));
-  fix_.hdop = f[8][0] ? static_cast<float>(atof(f[8])) : 99.9f;
-  fix_.altValid = f[9][0] != 0 && fix_.quality > 0;
-  if (fix_.altValid) fix_.altM = static_cast<float>(atof(f[9]));
-  if (fix_.quality == 0) fix_.valid = false;
+  fix_.quality=smallNumber(f[6]);
+  fix_.satsUsed=smallNumber(f[7]);
+  decimal(f[8],fix_.hdop);
+  // 6 = dead reckoning, 7 = manual input, 8 = simulation.
+  if (fix_.quality==0 || fix_.quality>5) {
+    fix_.valid=false;
+    return;
+  }
+  fix_.altValid=n>=11 && !strcmp(f[10],"M") && decimal(f[9],fix_.altM,true);
 }
 
 void Parser::onGsa(char** f, int n, uint8_t talkerSys) {
   // $xxGSA,mode,fixType,prn×12,pdop,hdop,vdop[,systemId]
   haveVerticalQuality_ = false;
   if (n < 18) return;
-  fix_.fixType = static_cast<uint8_t>(atoi(f[2]));
+  fix_.fixType = smallNumber(f[2]);
   haveVerticalQuality_ = fix_.fixType >= 1 && fix_.fixType <= 3;
   verticalQualityAt_ = receivedMs_;
   fix_.haveVdop = f[17][0] != 0;
-  fix_.vdop = fix_.haveVdop ? static_cast<float>(atof(f[17])) : 99.9f;
+  fix_.vdop=99.9f;
+  if (fix_.haveVdop) decimal(f[17],fix_.vdop);
   uint8_t sys = talkerSys;
   if (n >= 19 && f[18][0]) sys = gsaSystemId(atoi(f[18]));
   if (sys == SYS_UNKNOWN) return;  // GN без id системы — не знаем, к какой относится
@@ -279,8 +345,8 @@ void Parser::onGsv(char** f, int n, uint8_t talkerSys) {
 }
 
 bool Parser::qualityFresh(uint32_t nowMs) const {
-  if(messageAge(0,nowMs)>3000||messageAge(1,nowMs)>2500||
-     rmcEpoch_==UINT32_MAX||ggaEpoch_==UINT32_MAX||fix_.quality==0)return false;
+  if(fixAgeMs(nowMs)>=FIX_LIFETIME_MS||messageAge(1,nowMs)>2500||
+     rmcEpoch_==UINT32_MAX||ggaEpoch_==UINT32_MAX||fix_.quality==0||fix_.quality>5)return false;
   uint32_t delta=rmcEpoch_>ggaEpoch_?rmcEpoch_-ggaEpoch_:ggaEpoch_-rmcEpoch_;
   return delta<=1||delta==86399; // normal RMC/GGA order, including midnight
 }
