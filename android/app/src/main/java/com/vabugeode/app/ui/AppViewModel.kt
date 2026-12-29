@@ -187,11 +187,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val pdrPrefs = app.getSharedPreferences("pdr", 0)
     val pdrSettings = repo.pdrSettings
     init {
-        if (pdrPrefs.contains("stride") || pdrPrefs.contains("heading") || pdrPrefs.contains("inverted")) {
-            val cm = pdrPrefs.getInt("stride", 75).coerceIn(30, 150)
-            val legacy = if (pdrPrefs.getBoolean("strideOnly", false)) null else Cmd.PdrSettings(
-                cm, pdrPrefs.getInt("heading", 0).coerceIn(-1800, 1800), pdrPrefs.getBoolean("inverted", false),
-            )
+        // A missing stride is not an edit. Older versions wrote all three keys
+        // together. A partial set must never manufacture compass mounting settings.
+        val stored = pdrPrefs.all
+        val cm = stored["stride"] as? Int
+        if (cm != null && cm in 30..150) {
+            val heading = stored["heading"] as? Int
+            val inverted = stored["inverted"] as? Boolean
+            val legacy = if ((!stored.containsKey("strideOnly") || stored["strideOnly"] == false) &&
+                heading != null && heading in -1800..1800 && inverted != null
+            ) Cmd.PdrSettings(cm, heading, inverted) else null
             repo.restoreStrideChoice(cm, legacy)
         }
     }

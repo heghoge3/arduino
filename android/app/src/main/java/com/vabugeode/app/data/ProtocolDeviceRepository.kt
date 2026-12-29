@@ -802,7 +802,11 @@ class ProtocolDeviceRepository(
         clearSamples()
         verifiedMarkTime = 0L
         lastInfo = null
-        if (pdrOverride == null) _pdrSettings.value = defaultPdr
+        // A newly selected or offline transport has no known mounting yet.
+        // Keep only the explicit stride, just as on a short INFO response.
+        if (pdrOverride == null) {
+            _pdrSettings.value = defaultPdr.copy(strideCm = savedStride ?: defaultPdr.strideCm)
+        }
         accelerometer.reset()
         compassState.value = null
         navigationState.value = null
