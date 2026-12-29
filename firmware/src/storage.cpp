@@ -250,15 +250,41 @@ bool readCompletion(uint32_t id,void* data,size_t size) {
 }
 
 bool saveCompletion(uint32_t id,const void* data,size_t size) {
-  if (!g_sd || !id || size>64) return false;
+  if (!g_sd || !id || !data || size!=sizeof(hike::State)) return false;
+  hike::State value{};
+  memcpy(&value,data,size);
+  if (!hike::valid(value) || value.phase!=hike::ENDED || value.id!=id) return false;
+
+  // START repeats the END mirror after FINISH. Never truncate the already
+  // confirmed mirror on a retry, especially when the card is nearly full.
   char path[48]; snprintf(path,sizeof(path),"/tracks/%lu.end",(unsigned long)id);
-  File f=SD.open(path,FILE_WRITE);
+  const auto* bytes=static_cast<const uint8_t*>(data);
+  File existing=SD.open(path,FILE_READ);
+  size_t prefix=0;
+  bool malformed=false;
+  if (existing) {
+    hike::State previous{};
+    prefix=existing.size();
+    const bool read=prefix<=size && (!prefix || existing.read(reinterpret_cast<uint8_t*>(&previous),prefix)==prefix);
+    existing.close();
+    if (!read) return false;
+    if (!memcmp(&previous,data,prefix)) {
+      if (prefix==size) return true;
+    } else {
+      // Only a malformed mirror may be repaired from the authoritative NVS
+      // state. Leave conflicting valid histories for manual reconciliation.
+      if (prefix==size && hike::valid(previous)) return false;
+      malformed=true;
+      prefix=0;
+    }
+  }
+
+  File f=SD.open(path,malformed ? FILE_WRITE : FILE_APPEND);
   if (!f) return false;
-  bool ok=f.write((const uint8_t*)data,size)==size;
+  const bool written=f.size()==prefix && f.write(bytes+prefix,size-prefix)==size-prefix;
   f.flush(); f.close();
-  uint8_t check[64]; f=SD.open(path,FILE_READ);
-  ok=ok && f && f.size()==size && f.read(check,size)==size && !memcmp(check,data,size);
-  f.close(); return ok;
+  hike::State check{};
+  return written && readCompletion(id,&check,size) && !memcmp(&check,data,size);
 }
 
 bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError) {
