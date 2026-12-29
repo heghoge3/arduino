@@ -42,6 +42,9 @@ class PowerLogic {
   uint16_t logIntervalS() const;
   // Период маячка, с (0 — не выходить в эфир). beaconMovingS — настройка «в пути» (0 — невидимка).
   uint16_t beaconIntervalS(uint16_t beaconMovingS) const;
+  // При ускорении расписания не оставлять срок от предыдущего режима.
+  void limitDeadlines(uint32_t now, bool recording, uint16_t beaconMovingS,
+                      uint32_t& nextLog, uint32_t& nextBeacon) const;
   // Нужен ли GPS прямо сейчас в режиме «всегда» (импульсы решает GpsPulse)
   bool gpsContinuous(GpsMode mode) const;
   // Нужны ли импульсы GPS
@@ -65,6 +68,9 @@ class PowerLogic {
 class GpsPulse {
  public:
   void configure(uint16_t periodS, uint16_t timeoutS = 20, uint8_t pointsWanted = 3) {
+    // A changed period starts a new cycle, as on the LCD. Reapplying
+    // unchanged settings must preserve both the current fix count and wait.
+    if (period_ != periodS) { on_ = false; nextStart_ = 0; }
     period_ = periodS; timeout_ = timeoutS; want_ = pointsWanted;
   }
   // true — GPS должен быть включён сейчас

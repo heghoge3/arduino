@@ -165,6 +165,11 @@ void applySettings() {
   P.pulse.configure(S.gpsPulseS);
 }
 
+void limitRecordingDeadlines() {
+  P.power.limitDeadlines(N.now,H.phase==hike::ACTIVE && P.recording && P.hikeStart,
+                         S.beaconS,P.nextLogAt,P.nextBeaconAt);
+}
+
 void initPersist() {
   memset(g_rtcBlob, 0, sizeof(g_rtcBlob));
   P = Persist();
@@ -320,6 +325,7 @@ void newHike(uint32_t start) {
   P.pulse = logic::GpsPulse();
   applySettings();
   P.power.update(N.now, N.pwr.controlPercent(), 0);
+  limitRecordingDeadlines();
   N.src = 0;
   N.haveLat = false;
   N.lat = N.lon = 0;
@@ -1287,6 +1293,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       S.logCampS = c.b;
       saveSettings();
       applySettings();
+      limitRecordingDeadlines();
       break;
     case proto::CMD_CALIB_ALT:
       if (measurementsPaused()) { res=proto::ACK_BUSY; break; }
@@ -1355,6 +1362,7 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_BYE:
       break;  // рвём после ACK
     case proto::CMD_SET_GPS_MODE:
+      if (S.gpsMode != c.flag) P.pulse = logic::GpsPulse{};
       S.gpsMode = c.flag;
       S.gpsPulseS = c.a;
       saveSettings();
@@ -1363,6 +1371,7 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_SET_RADIO:
       S.beaconS = c.a;
       saveSettings();
+      limitRecordingDeadlines();
       break;
     case proto::CMD_SYNC_TRACK:
     case proto::CMD_SYNC_MARKS:
@@ -1695,6 +1704,7 @@ void secondTick(uint32_t elapsedMs) {
   logic::Power before = P.power.state();
   P.power.update(N.now, N.pwr.controlPercent(), P.stepDet.count());
   if (before != P.power.state()) {
+    limitRecordingDeadlines();
     static const char* names[] = {"стоянка", "в пути", "экономия", "критично"};
     LOGI(M_PWR, "режим %s -> %s (%u%%, %.2f В)", names[before & 3], names[P.power.state() & 3], N.pwr.pct, N.pwr.voltage);
     if (before == logic::CAMP) flushCamp();
@@ -2407,11 +2417,7 @@ bool saveDeviceOption(options::Item item,uint16_t value) {
     if (radio::connected()) sendInfo();
   } else if (item==Item::Moving || item==Item::Camp) {
     applySettings();
-    // Never postpone an already due sample. A shorter interval takes effect
-    // without waiting for the old, potentially much later, deadline.
-    if (H.phase==hike::ACTIVE && P.recording &&
-        int32_t(P.nextLogAt-N.now)>P.power.logIntervalS())
-      P.nextLogAt=N.now+P.power.logIntervalS();
+    limitRecordingDeadlines();
   }
   return true;
 }

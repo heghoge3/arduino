@@ -60,6 +60,14 @@ uint16_t PowerLogic::beaconIntervalS(uint16_t beaconMovingS) const {
   }
 }
 
+void PowerLogic::limitDeadlines(uint32_t now, bool recording, uint16_t beaconMovingS,
+                                uint32_t& nextLog, uint32_t& nextBeacon) const {
+  // Never postpone an earlier deadline, including an ongoing 20 s GPS search.
+  const uint16_t log=logIntervalS(), beacon=beaconIntervalS(beaconMovingS);
+  if (recording && int32_t(nextLog-now)>log) nextLog=now+log;
+  if (beacon && int32_t(nextBeacon-now)>beacon) nextBeacon=now+beacon;
+}
+
 bool PowerLogic::gpsContinuous(GpsMode mode) const {
   return state_ == MOVING && mode == GPS_ALWAYS;
 }
