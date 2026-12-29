@@ -59,9 +59,12 @@ void beginSound() {
   lock=xSemaphoreCreateMutex();
   if (!lock || xTaskCreate(run,"sound",4096,nullptr,3,&worker)!=pdPASS) {
     worker=nullptr;
+    if (lock) { vSemaphoreDelete(lock); lock=nullptr; }
     Serial.println("SOUND unavailable");
   }
 }
+
+bool soundReady() { return worker!=nullptr; }
 
 void play(Sound id) {
   if (!worker || id==Sound::None) return;

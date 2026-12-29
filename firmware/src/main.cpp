@@ -1541,12 +1541,13 @@ void handleCommand(const uint8_t* data, size_t len) {
       else res = proto::ACK_BUSY;
       break;
     case proto::CMD_FIND:
+      if (!ui::soundReady()) { res=proto::ACK_BUSY; break; }
       ui::play(ui::Sound::Find);
       break;
     case proto::CMD_ACHIEVEMENT: {
       static uint32_t lastSound = 0;
       const uint32_t nowMs = millis();
-      if (!P.recording || P.power.state() == logic::CRITICAL || ui::busy() ||
+      if (!P.recording || P.power.state() == logic::CRITICAL || !ui::soundReady() || ui::busy() ||
           (lastSound && nowMs - lastSound < 60000)) { res = proto::ACK_BUSY; break; }
       ui::play(ui::Sound::Award);
       lastSound = nowMs;
