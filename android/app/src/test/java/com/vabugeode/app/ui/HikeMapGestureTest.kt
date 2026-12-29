@@ -73,6 +73,51 @@ class HikeMapGestureTest {
     }
 
     @Test
+    fun freshHikeOrDeviceGetsOneNewFrameEvenWhenTheViewIsReused() {
+        val view = androidx.compose.runtime.mutableStateOf(View(compose.activity))
+        val session = androidx.compose.runtime.mutableStateOf("north" to 123L, androidx.compose.runtime.neverEqualPolicy())
+        var current: com.vabugeode.app.ui.screens.MapFrameState? = null
+        var fits = 0
+        compose.setContent {
+            val camera = com.vabugeode.app.ui.screens.rememberMapFrame(view.value, session.value)
+            androidx.compose.runtime.SideEffect { current = camera }
+            androidx.compose.runtime.LaunchedEffect(camera) {
+                if (!camera.fitted) {
+                    fits++
+                    camera.fitted = true
+                }
+            }
+        }
+        compose.runOnIdle {
+            assertEquals(1, fits)
+            current!!.following.value = true
+            current!!.fittedRoute = true
+        }
+        val original = checkNotNull(current)
+        repeat(5) {
+            compose.runOnIdle { session.value = "north" to 123L }
+            compose.runOnIdle {
+                org.junit.Assert.assertSame(original, current)
+                assertTrue(current!!.following.value && current!!.fittedRoute)
+                assertEquals(1, fits)
+            }
+        }
+        compose.runOnIdle { session.value = "south" to 123L }
+        compose.runOnIdle {
+            assertEquals(2, fits)
+            assertTrue(!current!!.following.value && !current!!.fittedRoute)
+            current!!.fittedRoute = true
+        }
+        compose.runOnIdle { session.value = "south" to 456L }
+        compose.runOnIdle {
+            assertEquals(3, fits)
+            assertTrue(!current!!.fittedRoute)
+        }
+        compose.runOnIdle { view.value = View(compose.activity) }
+        compose.runOnIdle { assertEquals(4, fits) }
+    }
+
+    @Test
     fun mapKeepsVerticalAndDiagonalDragsWhilePageScrollsOutsideIt() {
         val scroll = ScrollState(0)
         val mapActions = mutableListOf<Int>()

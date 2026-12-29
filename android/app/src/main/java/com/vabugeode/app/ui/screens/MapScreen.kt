@@ -397,7 +397,7 @@ internal fun MapScreen(
                     else -> Unit
                 }
             },
-            me = currentPoint?.let { it.lat to it.lon },
+            me = currentPoint?.let { it.lat to it.lon }, cameraSession = selectedDevice.key to start,
             cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
             goalPlan = goals, focusGoal = focusGoal, onFocused = { focusGoal = null },
             onPickPoint = if (picking && editor != null) { lat, lon ->
@@ -656,6 +656,17 @@ internal enum class BaseMap(val title: String) { SCHEME("Схема"), SATELLITE
 /** На JVM-тестах (Robolectric) нативной карты нет — рисуем заглушку */
 private val mapAvailable = Build.FINGERPRINT != "robolectric"
 
+// Do not inherit manual tracking or the initial fit from a different recorder
+// or recording. A new point, map style or return from the background keeps both.
+internal class MapFrameState {
+    val following = mutableStateOf(false)
+    var fitted = false
+    var fittedRoute = false
+}
+
+@Composable
+internal fun rememberMapFrame(owner: View, session: Pair<String, Long?>?) = remember(owner, session) { MapFrameState() }
+
 internal data class MapPositionPin(val point: ReplayPoint, val kind: ReviewPin)
 
 internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long, val completed: Boolean = true, val liveMap: Boolean = false) {
@@ -737,6 +748,7 @@ internal fun TrackMap(
     onPickPoint: ((Double,Double)->Unit)? = null,
     cursor: HikeMapCursor? = null,
     insideScrollablePage: Boolean = false,
+    cameraSession: Pair<String, Long?>? = null,
     onReviewExpand: (() -> Unit)? = null,
     expandedReview: Boolean = false,
     onStopTap: ((Long) -> Unit)? = null,
@@ -795,9 +807,8 @@ internal fun TrackMap(
     }
     var map by remember(mapView) { mutableStateOf<MapLibreMap?>(null) }
     var style by remember(mapView) { mutableStateOf<Style?>(null) }
-    var follow by remember { mutableStateOf(false) }
-    var fitted by remember(mapView) { mutableStateOf(false) }
-    var fittedRoute by remember(mapView) { mutableStateOf(false) }
+    val camera = rememberMapFrame(mapView, cameraSession)
+    var follow by camera.following
     var mapSize by remember(mapView) { mutableStateOf(IntSize.Zero) }
     val topPx = with(LocalDensity.current) { topInset.dp.roundToPx() }
     val cameraBottomPx = bottomOverlayPx.coerceAtMost((mapSize.height - 2 * reviewInsetPx - 1).coerceAtLeast(0))
@@ -907,24 +918,24 @@ internal fun TrackMap(
     LaunchedEffect(style, track, marks, reviewing) {
         val s = style ?: return@LaunchedEffect
         updateLayers(s, track, marks, reviewing)
-        if (!reviewing && !fitted && track.any { it.isRoutePoint() }) {
-            fitted = true
+        if (!reviewing && !camera.fitted && track.any { it.isRoutePoint() }) {
+            camera.fitted = true
             fitTrack(map, track, topPx)
         }
     }
     // Wait for the first layout. Scrubbing can change the number of
     // readings, but must not undo the user's manual pan or zoom.
     val ready = !archive || footerHeight > 0
-    LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx, cameraBottomPx, ready) {
+    LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx, cameraBottomPx, ready, camera) {
         if (!ready) return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
         if (liveMap && cameraBottomPx == 0) return@LaunchedEffect
         if (mapSize.width <= 2 * reviewInsetPx || mapSize.height <= 2 * reviewInsetPx || reviewFitPoints.isEmpty()) return@LaunchedEffect
-        val fitFirstLiveRoute = liveMap && routeFitPoints.isNotEmpty() && !fittedRoute
-        if (!completed && fitted && !fitFirstLiveRoute) return@LaunchedEffect
+        val fitFirstLiveRoute = liveMap && routeFitPoints.isNotEmpty() && !camera.fittedRoute
+        if (!completed && camera.fitted && !fitFirstLiveRoute) return@LaunchedEffect
         fitReviewTrack(m, reviewFitPoints, reviewInsetPx, frame)
-        fitted = true
-        if (routeFitPoints.isNotEmpty()) fittedRoute = true
+        camera.fitted = true
+        if (routeFitPoints.isNotEmpty()) camera.fittedRoute = true
     }
     LaunchedEffect(style, cursor?.route) {
         val layerStyle = style ?: return@LaunchedEffect
