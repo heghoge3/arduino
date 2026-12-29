@@ -60,7 +60,7 @@ internal fun HikeControls(
     allowStart: Boolean = true,
     atRest: Boolean = false,
 ) {
-    val state by repo.lifecycle.collectAsStateWithLifecycle()
+    val state = repo.lifecycle.collectAsStateWithLifecycle().value
     val confirmed by repo.lifecycleFresh.collectAsStateWithLifecycle()
     val fresh by repo.statusFresh.collectAsStateWithLifecycle()
     val link by repo.link.collectAsStateWithLifecycle()
@@ -71,7 +71,9 @@ internal fun HikeControls(
     val status by repo.status.collectAsStateWithLifecycle()
     val startMs by repo.hikeStartMs.collectAsStateWithLifecycle()
     val unsupported = link == LinkState.CONNECTED && firmwareConfirmed && !repo.supportsLifecycle()
-    var showFinish by remember(repo.currentTransport.key, state?.hike, state?.revision) { mutableStateOf(false) }
+    val device = repo.currentTransport.key
+    val session = repo.targetSession
+    var showFinish by remember(device, session, state?.hike, state?.revision) { mutableStateOf(false) }
     val scope=rememberCoroutineScope()
     val enabled=confirmed && fresh && link==LinkState.CONNECTED && !busy && !pending && !stats.syncing
     val phase=state?.phase
@@ -89,10 +91,9 @@ internal fun HikeControls(
         if (!enabled) return
         val expected = state
         showFinish = false
-        val device = repo.currentTransport.key
         val owner = if (command == HikeStateMsg.FINISH) finishScope else scope
         owner.launch {
-            if (repo.changeHike(command, expected) && command == HikeStateMsg.FINISH && expected != null) {
+            if (repo.changeHike(command, expected, session) && command == HikeStateMsg.FINISH && expected != null) {
                 finished(device, expected.hike)
             }
         }

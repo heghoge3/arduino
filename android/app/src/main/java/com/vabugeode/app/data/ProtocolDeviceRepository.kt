@@ -1194,8 +1194,13 @@ class ProtocolDeviceRepository(
     private fun recordControlsAllowed() = !supportsLifecycle() ||
         (lifecycleFresh.value && lifecycle.value?.phase==HikeStateMsg.ACTIVE)
 
-    suspend fun changeHike(action: Int, expected: HikeStateMsg? = lifecycle.value): Boolean = hikeLock.withLock {
-        if(ota.busy)return@withLock false
+    suspend fun changeHike(
+        action: Int,
+        expected: HikeStateMsg? = lifecycle.value,
+        expectedSession: Long = connectionEpoch,
+    ): Boolean = hikeLock.withLock {
+        // Hike numbers and revisions can coincide across devices, including two empty logs.
+        if (ota.busy || expectedSession != connectionEpoch) return@withLock false
         val current=lifecycle.value
         if (!supportsLifecycle() || current==null || expected==null || expected.hike!=current.hike || expected.revision!=current.revision || !lifecycleFresh.value || !hasFreshStatus() ||
             lifecyclePending.value || stats.value.syncing) {
