@@ -156,6 +156,7 @@ internal fun HikeDetailsReview(
     compare: @Composable () -> Unit,
     journal: @Composable () -> Unit,
     markStore: com.vabugeode.app.data.HikeGoals? = null,
+    export: (@Composable (List<TrackPoint>, List<Mark>, Int?) -> Unit)? = null,
 ) {
     val track = data?.first
     val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
@@ -207,6 +208,8 @@ internal fun HikeDetailsReview(
     }
     val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || mapMarks.any { it.lat != null && it.lon != null }
     if (stage < FinishStage.ROUTE) return
+    // Export exactly the visible map pins, after hidden and edited marks are resolved.
+    if (completed) export?.invoke(data.first, mapMarks, edits)
     ReviewMap(mapMarks, review, route, completed, playback, content)
     if (stage == FinishStage.ROUTE) return
     if (completed) ArchivedMarks(allMarks, review.startMs, review.endMs,

@@ -40,6 +40,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.ui.platform.LocalConfiguration
@@ -501,7 +503,12 @@ private fun SavedJournal(note: HikeNote, photo: JournalPhoto) {
 }
 
 @Composable
-private fun HikeMenuAction(label: String, remove: Boolean = false, onClick: () -> Unit) {
+private fun HikeMenuAction(
+    label: String,
+    remove: Boolean = false,
+    icon: ImageVector = if (remove) Icons.Filled.DeleteOutline else Icons.Filled.Edit,
+    onClick: () -> Unit,
+) {
     val accent = if (remove) Palette.Bad else Palette.Geo
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 6.dp).clip(RoundedCornerShape(6.dp))
@@ -510,7 +517,7 @@ private fun HikeMenuAction(label: String, remove: Boolean = false, onClick: () -
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(if (remove) Icons.Filled.DeleteOutline else Icons.Filled.Edit, null,
+        Icon(icon, null,
             Modifier.background(accent.copy(alpha = .1f), CircleShape).padding(7.dp).size(18.dp), tint = accent)
         Text(label, color = if (remove) Palette.BadText else Palette.Text,
             style = MaterialTheme.typography.labelLarge)
@@ -529,9 +536,12 @@ private fun HikeDetail(
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val protected=selected.any{it.device==h.device&&it.hike==h.hike}
     // Измениться может содержимое с прежним числом точек и меток.
+    var export by rememberSaveable(h.device, h.hike) { mutableStateOf(false) }
+    var loadedRevision by remember(h.device, h.hike) { mutableStateOf<Long?>(null) }
     var data by remember(h.device, h.hike) { mutableStateOf<Pair<List<TrackPoint>, List<Mark>>?>(null) }
     LaunchedEffect(h.device, h.hike, h.contentRevision) {
         data = vm.loadHike(h.device, h.hike)
+        loadedRevision = h.contentRevision
     }
     var menu by remember { mutableStateOf(false) }
     var rename by rememberSaveable { mutableStateOf(false) }
@@ -554,7 +564,7 @@ private fun HikeDetail(
     var inspect by rememberSaveable { mutableStateOf(false) }
     var target by remember { mutableStateOf(Offset.Unspecified) }
     val scroll = key(completed) { rememberScrollState() }
-    clock.Tick(scroll, covered = inspect || menu || rename || delete || stage < FinishStage.TOTALS)
+    clock.Tick(scroll, covered = inspect || menu || rename || delete || export || stage < FinishStage.TOTALS)
     if (inspect && art != null) ImprintSheet(art) { inspect = false }
     val headerButtonSize = 48.dp
     val titleStyle = MaterialTheme.typography.titleLarge.copy(fontSize = 23.sp, lineHeight = 29.sp)
@@ -601,6 +611,12 @@ private fun HikeDetail(
                             menu = false
                             rename = true
                         }
+                        if (completed && deletionSending == null && loadedRevision == h.contentRevision) {
+                            HikeMenuAction("Сохранить GPX", icon = Icons.Filled.SaveAlt) {
+                                menu = false
+                                export = true
+                            }
+                        }
                         if (canDelete) {
                             HorizontalDivider(Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
                                 color = Palette.Outline)
@@ -642,6 +658,25 @@ private fun HikeDetail(
             }
         }
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed, markStore = vm.hikeGoals,
+            // Keep the sheet (including the privacy choices and the active picker)
+            // across a track refresh. Never write the older set of points.
+            export = if (!export || deletionSending != null) null
+                else { track, marks, edits ->
+                    key(h.device, h.hike, h.completedAtMs) {
+                        GpxExportSheet(track, marks, loadedRevision, edits,
+                            interval = h.startMs..(h.completedAtMs ?: h.endMs).coerceAtLeast(h.startMs),
+                            revisionMatches = { vm.hikeRevisionMatches(h) },
+                            current = {
+                                loadedRevision == h.contentRevision && vm.hikeGoals.markEdits.value == edits &&
+                                    !vm.isCurrent(h) && vm.hikes.value?.any {
+                                        it.device == h.device && it.hike == h.hike &&
+                                            it.contentRevision == h.contentRevision &&
+                                            it.phase == h.phase && it.completedAtMs == h.completedAtMs
+                                    } == true
+                            },
+                            onClose = { export = false })
+                    }
+                },
             imprint = { FinishImprint(art) { target } },
             afterSummary = {
                 if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)

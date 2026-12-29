@@ -564,6 +564,9 @@ interface StoreDao {
     @Query("SELECT id FROM marks WHERE device=:device AND hike=:hike AND id IN (:keys)")
     suspend fun existingMarkKeys(device: String, hike: Long, keys: List<Int>): List<Int>
 
+    @Query("SELECT revision FROM hike_content WHERE device=:device AND hike=:hike LIMIT 1")
+    suspend fun exportRevision(device: String, hike: Long): Long?
+
     @Query("SELECT EXISTS(SELECT 1 FROM hike_states WHERE device=:device AND hike=:hike)")
     suspend fun hasHikeState(device: String, hike: Long): Boolean
 

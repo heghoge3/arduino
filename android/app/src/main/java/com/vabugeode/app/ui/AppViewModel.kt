@@ -395,6 +395,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         .flowOn(Dispatchers.IO)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
+    /** Recheck this one archive after returning from the system file picker. */
+    internal suspend fun hikeRevisionMatches(h: HikeSummary): Boolean {
+        val revision = dao.exportRevision(h.device, h.hike)
+        return if (revision != null) revision == h.contentRevision
+        else h.contentRevision == 0L && dao.hasHikeState(h.device, h.hike)
+    }
+
     suspend fun loadHike(device: String, hike: Long): Pair<List<TrackPoint>, List<Mark>> = withContext(Dispatchers.IO) {
         com.vabugeode.app.data.excludeBlacklisted(dao.loadTrack(device, hike),repo.blacklist.value) to com.vabugeode.app.data.excludeBlacklistedMarks(dao.loadMarks(device, hike),repo.blacklist.value)
     }

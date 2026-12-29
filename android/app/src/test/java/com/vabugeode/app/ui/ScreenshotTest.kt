@@ -3305,6 +3305,135 @@ class ScreenshotTest {
 
     @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun saveCompletedGpxShowsCurrentPinsAndSkipsTheDeletedOne() = openGpx(1f, "normal", save = true)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+    fun smallGpxSheetFitsAndProtectsTheStartAndFinish() = openGpx(1.6f, "large", save = false)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+    fun gpxRejectsAReplacementDuringFileSelection() = openGpx(2f, "changed", save = true, replace = true)
+
+    private fun openGpx(scale: Float, name: String, save: Boolean, replace: Boolean = false) {
+        RuntimeEnvironment.setFontScale(scale)
+        val app = RuntimeEnvironment.getApplication()
+        val start = 1_798_761_600L
+        val device = "gpx-device"
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val first = demo.recorded().first.last()
+        val dao = StoreDb.get(app).dao()
+        runBlocking(Dispatchers.IO) {
+            dao.putPoints((0..60).map { i ->
+                val time = start + i * 60L
+                val point = first.copy(timeUtc = time, lat = 60.1 + i * .00065, lon = 30.4,
+                    src = 1, sats = 8, hdop = 1.2, steps = 83L * i, speedKmh = 4.3,
+                    breakBefore = i == 30, measurementGap = false, uncertain = false, spoof = false)
+                PointRow(device, start, time, Codec.encode(point))
+            })
+            dao.putMarks(listOf("Родник", "Потерянная стоянка").mapIndexed { i, label ->
+                val mark = com.vabugeode.app.protocol.MarkMsg(i + 1, start + 900 + i, 0,
+                    60.11, 30.4, label)
+                com.vabugeode.app.store.MarkRow(device, start, i + 1, Codec.encode(mark))
+            })
+            dao.putHike(HikeRow(device, start, "Тропа к озеру"))
+            val state = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, start, start + 3600, 0)
+            dao.putHikeState(HikeStateRow(device, start, state.revision, Codec.encode(state)))
+        }
+        val vm = AppViewModel(app)
+        val key = com.vabugeode.app.data.HikeGoalKey(device, start)
+        val removed = runBlocking { vm.loadHike(device, start).second.single { it.id == 2 } }
+        vm.hikeGoals.deleteMark(key, removed, archive = true)
+        vm.hikeGoals.select(key)
+        checkNotNull(vm.hikeGoals.saveMark(key, 60.12, 30.4, "Мост"))
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { App(vm) } }
+        fun awaitLabel(value: String) {
+            compose.waitUntil(20_000) {
+                ShadowLooper.idleMainLooper()
+                compose.mainClock.advanceTimeBy(100)
+                compose.onAllNodesWithText(value, ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        compose.onNodeWithText("Походы").performClick()
+        awaitLabel("Тропа к озеру")
+        compose.onNodeWithText("Тропа к озеру").performClick()
+        awaitLabel("Темп ходьбы")
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithContentDescription("Действия с походом").performClick()
+        compose.onNodeWithText("Сохранить GPX").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(400)
+        capture("gpx-menu-$name", withMenu = true)
+        compose.onNodeWithText("Сохранить GPX").performClick()
+        awaitLabel("Точки GPS · 61")
+        compose.onNodeWithText("Участки · 2").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(500)
+        capture("gpx-$name", withDialog = true)
+        val include = compose.onNodeWithText("Метки · 3")
+        include.performScrollTo().assertIsDisplayed().performClick()
+        compose.onNodeWithText("Скрыть по 300\u00a0м").performScrollTo().performClick()
+        awaitLabel("Точки GPS · 51")
+        compose.onNodeWithText("Метки · 2").assertExists()
+        val confirm = compose.onNodeWithText("Сохранить GPX").performScrollTo().assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(400)
+        capture("gpx-private-$name", withDialog = true)
+        if (!save) return
+
+        val data = java.io.ByteArrayOutputStream()
+        val uri = android.net.Uri.parse("content://test/polimer.gpx")
+        Shadows.shadowOf(app.contentResolver).registerOutputStreamSupplier(uri) { data }
+        val host = Shadows.shadowOf(compose.activity)
+        confirm.performClick()
+        val firstChoice = checkNotNull(host.nextStartedActivityForResult)
+        compose.runOnIdle {
+            host.receiveResult(firstChoice.intent, android.app.Activity.RESULT_CANCELED, null)
+        }
+        compose.mainClock.advanceTimeBy(300)
+        org.junit.Assert.assertEquals(0, data.size())
+        confirm.performClick()
+        val request = checkNotNull(host.nextStartedActivityForResult)
+        org.junit.Assert.assertEquals(android.content.Intent.ACTION_CREATE_DOCUMENT, request.intent.action)
+        org.junit.Assert.assertEquals("application/gpx+xml", request.intent.type)
+        if (replace) {
+            val original = checkNotNull(vm.hikes.value).single { it.device == device && it.hike == start }
+            org.junit.Assert.assertTrue(runBlocking { vm.hikeRevisionMatches(original) })
+            compose.runOnIdle {
+                runBlocking(Dispatchers.IO) {
+                    val time = start + 600
+                    val point = first.copy(timeUtc = time, lat = 60.1065, lon = 30.4, src = 1,
+                        steps = 830, uncertain = true, spoof = false)
+                    dao.putPoints(listOf(PointRow(device, start, time, Codec.encode(point))))
+                    check(!vm.hikeRevisionMatches(original))
+                }
+                host.receiveResult(request.intent, android.app.Activity.RESULT_OK, android.content.Intent().setData(uri))
+            }
+            awaitLabel("Точки GPS · 50")
+            compose.onNodeWithText("Скрыть по 300\u00a0м").performScrollTo().assertIsDisplayed()
+            compose.mainClock.advanceTimeBy(300)
+            capture("gpx-refreshed-$name", withDialog = true)
+            org.junit.Assert.assertEquals(0, data.size())
+            compose.onNodeWithText("Файл GPX сохранён").assertDoesNotExist()
+            return
+        }
+        compose.runOnIdle {
+            host.receiveResult(request.intent, android.app.Activity.RESULT_OK, android.content.Intent().setData(uri))
+        }
+        awaitLabel("Файл GPX сохранён")
+        compose.mainClock.advanceTimeBy(400)
+        capture("gpx-saved-$name", withDialog = true)
+        val text = data.toString("UTF-8")
+        org.junit.Assert.assertTrue(text.contains("Мост") && text.contains("Родник"))
+        org.junit.Assert.assertFalse(text.contains("Потерянная стоянка") || text.contains("Старт") ||
+            text.contains("<time>") || text.contains(device))
+        org.junit.Assert.assertEquals(51, "<trkpt ".toRegex().findAll(text).count())
+        org.junit.Assert.assertEquals(61, runBlocking { vm.loadHike(device, start).first.size })
+    }
+
+
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun completedHikeShowsPaceReplayAndElevation() {
         val app = RuntimeEnvironment.getApplication()
         val start = LocalDateTime.parse("2026-11-29T22:00:00").atZone(ZoneId.systemDefault()).toEpochSecond()
