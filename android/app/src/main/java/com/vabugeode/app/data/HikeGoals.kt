@@ -11,6 +11,7 @@ import org.json.JSONObject
 internal data class HikeGoalKey(val device: String, val hike: Long) {
     val preferenceKey get() = "$device/$hike"
     val recoveryKey get() = "recovery/$preferenceKey"
+    val reviewKey get() = "review/$preferenceKey"
 }
 
 internal enum class GoalIcon(val title: String, val glyph: String) {
@@ -35,7 +36,9 @@ internal data class HikeGoalPlan(
     val savedMarks: List<Mark> = emptyList(),
     val clearPending: Boolean = false,
 ) {
-    val activeId get() = goals.firstOrNull { !it.reached }?.id
+    // A missing row could be the intended destination. Keep the readable points for review.
+    val activeGoal get() = if (recovered) null else goals.firstOrNull { !it.reached }
+    val activeId get() = activeGoal?.id
 }
 
 internal data class GoalFix(val timeMs: Long, val lat: Double, val lon: Double, val sequence: Int? = null)
@@ -48,7 +51,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
 
     fun cleared(key: HikeGoalKey) {
         val old = current.value
-        if (key != old.key || !old.clearPending || old.activeId != null) return
+        if (key != old.key || old.recovered || !old.clearPending || old.activeId != null) return
         prefs.edit().remove("clear/" + key.preferenceKey).apply()
         current.value = old.copy(clearPending = false)
     }
@@ -133,7 +136,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
                     name = goalName(mark.text.ifBlank { mark.type.title }), markId = mark.id)
             }
         }
-        edit(key) { goals ->
+        edit(key, selected.first().id.takeIf { first }) { goals ->
             val rest = goals.filterNot { it.markId in ids }
             if (first) selected + rest else rest + selected
         }
@@ -143,7 +146,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     fun rename(key: HikeGoalKey, id: Int, name: String) =
         edit(key) { goals -> goals.map { if (it.id == id) it.copy(name = goalName(name)) else it } }
 
-    fun navigateTo(key: HikeGoalKey, id: Int) = edit(key) { goals ->
+    fun navigateTo(key: HikeGoalKey, id: Int) = edit(key, id) { goals ->
         val point = goals.firstOrNull { it.id == id } ?: return@edit goals
         listOf(point.copy(reached = false)) + goals.filterNot { it.id == id }
     }
@@ -162,7 +165,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
 
     fun forget(key: HikeGoalKey) {
         if (current.value.key == key) select(null)
-        prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey)
+        prefs.edit().remove(key.preferenceKey).remove(key.recoveryKey).remove(key.reviewKey)
             .remove("hidden/" + key.preferenceKey)
             .remove("clear/" + key.preferenceKey)
             .remove(key.markKey).remove("recovery/" + key.markKey).apply()
@@ -176,7 +179,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             lastFix = null
             return
         }
-        val target = plan.goals.firstOrNull { !it.reached } ?: return
+        val target = plan.activeGoal ?: return
         val last = lastFix
         if (last != null) {
             val ordered = last.sequence != null && fix.sequence != null
@@ -205,13 +208,14 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         edit(key) { goals -> goals.map { if (it.id == target.id) it.copy(reached = true) else it } }
     }
 
-    private fun edit(key: HikeGoalKey, transform: (List<HikeGoal>) -> List<HikeGoal>) {
+    private fun edit(key: HikeGoalKey, chosen: Int? = null, transform: (List<HikeGoal>) -> List<HikeGoal>) {
         val old = current.value
         if (old.key != key) return
         val goals = transform(old.goals)
-        if (goals == old.goals) return
-        val before = old.goals.firstOrNull { !it.reached }
+        val before = old.activeGoal
         val after = goals.firstOrNull { !it.reached }
+        val review = old.recovered && (chosen == null || chosen != after?.id)
+        if (goals == old.goals && review == old.recovered) return
         if (before?.id != after?.id || before?.lat != after?.lat || before?.lon != after?.lon) nearbyFix = null
         val json = JSONArray()
         for (goal in goals) json.put(JSONObject().apply {
@@ -224,17 +228,18 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
             if (goal.name.isNotEmpty()) put("name", goal.name)
         })
         // An empty new hike must never erase a destination prepared on the instrument.
-        val clear = after == null && (before != null || old.clearPending)
+        val clear = !review && after == null && (before != null || old.clearPending)
         prefs.edit().putString(key.preferenceKey, json.toString())
-            .putBoolean("clear/" + key.preferenceKey, clear).apply()
-        current.value = old.copy(goals = goals, clearPending = clear)
+            .putBoolean("clear/" + key.preferenceKey, clear)
+            .also { if (review) it.putBoolean(key.reviewKey, true) else it.remove(key.reviewKey) }.apply()
+        current.value = old.copy(goals = goals, clearPending = clear, recovered = review)
     }
 
     private fun read(key: HikeGoalKey): HikeGoalPlan {
         val raw = prefs.getString(key.preferenceKey, null) ?: return HikeGoalPlan(key)
         val rows = runCatching { JSONArray(raw) }.getOrNull()
         val ids = mutableSetOf<Int>()
-        var recovered = rows == null
+        var recovered = rows == null || prefs.contains(key.reviewKey)
         val goals = buildList {
             if (rows == null) return@buildList
             for (i in 0 until rows.length()) {

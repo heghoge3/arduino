@@ -90,4 +90,13 @@ class GoalRoadbookUiTest {
         compose.onNodeWithText("111 м").performScrollTo().assertIsDisplayed()
         capture("goal-legs-large")
     }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun aRecoveredFirstPointCanBeExplicitlySelected() {
+        show(route.copy(recovered = true, goals = route.goals.take(1)))
+        capture("goal-review-needed")
+        compose.onNodeWithContentDescription("Действия с точкой 1").performScrollTo().performClick()
+        compose.onNodeWithText("Сделать следующей").assertIsDisplayed()
+    }
 }

@@ -115,7 +115,7 @@ internal fun HikeGoalsSheet(
             return@HikeConfirmationSheet
         }
         if (plan.recovered) {
-            Text("Часть данных точек не удалось прочитать. Проверьте цели. Исходная копия сохранена на телефоне.",
+            Text("Список прочитан не полностью. Выберите цель заново. Исходная копия сохранена.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
         if (picker != null) {

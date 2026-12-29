@@ -167,4 +167,69 @@ class TargetSyncTest {
         repo.foreground = true; advanceTimeBy(300)
         assertEquals(listOf(second), a.writes)
     }
+
+    private val partial = """[null,{"id":2,"lat":59,"lon":31,"icon":"CIRCLE"}]"""
+
+    @Test fun recoveredRouteWaitsForAnExplicitChoiceEvenAfterAnEditAndRestart() = runTest {
+        prefs.edit().putString(key.preferenceKey, partial).commit()
+        session()
+        advanceTimeBy(251)
+        assertTrue(a.writes.isEmpty())
+        assertNull(goals.plan.value.activeId)
+        assertEquals(TargetState.NONE, goals.targetState.value)
+        goals.rename(key, 2, "Озеро")
+        goals.select(null)
+        goals.select(key)
+        goals.navigateTo(key, 77)
+        advanceTimeBy(500)
+        assertTrue(goals.plan.value.recovered)
+        assertTrue(a.writes.isEmpty())
+        goals.navigateTo(key, 2) // already first in the readable part
+        advanceTimeBy(251)
+        assertEquals(listOf(second), a.writes)
+        a.confirm(); runCurrent()
+        assertEquals(TargetState.SENT, goals.targetState.value)
+        val restored = HikeGoals(prefs).apply { select(key) }.plan.value
+        assertFalse(restored.recovered)
+        assertEquals(2, restored.activeId)
+        assertEquals("Озеро", restored.goals.single().name)
+        assertEquals(partial, prefs.getString(key.recoveryKey, null))
+    }
+
+    @Test fun fixesAtTheLastReadablePointCannotClearTheDeviceDestination() = runTest {
+        prefs.edit().putString(key.preferenceKey, partial).putBoolean("clear/" + key.preferenceKey, true).commit()
+        session()
+        goals.accept(GoalFix(1000, 59.0, 31.0, 1))
+        goals.accept(GoalFix(2000, 59.00001, 31.0, 2))
+        advanceTimeBy(251)
+        assertTrue(a.writes.isEmpty())
+        assertFalse(goals.plan.value.goals.single().reached)
+        assertFalse(goals.plan.value.clearPending)
+    }
+
+    @Test fun removingTheLastReadablePointCannotCancelTheInstrumentTarget() = runTest {
+        prefs.edit().putString(key.preferenceKey, partial).commit()
+        session()
+        goals.remove(key, 2)
+        advanceTimeBy(251)
+        assertTrue(a.writes.isEmpty())
+        assertFalse(goals.plan.value.clearPending)
+        assertTrue(HikeGoals(prefs).apply { select(key) }.plan.value.recovered)
+        goals.forget(key)
+        assertTrue(prefs.all.keys.none { it.endsWith(key.preferenceKey) })
+    }
+
+    @Test fun explicitChoiceFromMarksResumesTheRecoveredRouteAtTheChosenMark() = runTest {
+        prefs.edit().putString(key.preferenceKey, partial).commit()
+        session()
+        val point = goals.saveMark(key, first.first, first.second, "Выход")!!
+        assertTrue(goals.useMarks(key, listOf(point), true, GoalIcon.CIRCLE))
+        advanceTimeBy(251)
+        assertEquals(listOf(first), a.writes)
+        assertEquals(point.id, goals.plan.value.goals.first().markId)
+        assertFalse(goals.plan.value.recovered)
+        assertEquals(2, goals.plan.value.goals.size)
+        a.confirm(); runCurrent()
+        assertEquals(TargetState.SENT, goals.targetState.value)
+    }
 }

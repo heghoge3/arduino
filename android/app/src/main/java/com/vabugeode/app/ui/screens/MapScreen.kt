@@ -429,8 +429,8 @@ internal fun MapScreen(
             camping = camping,
             link = link,
             activeGoalId = goals.activeId,
-            returning = goals.goals.firstOrNull { !it.reached }?.markId == START_MARK,
-            direction = if (picking) null else goals.goals.firstOrNull { !it.reached }?.let { fix?.directionTo(it) },
+            returning = goals.activeGoal?.markId == START_MARK,
+            direction = if (picking) null else goals.activeGoal?.let { fix?.directionTo(it) },
             onGoals = if (!compactActions && goals.key != null && !picking) (::openRoute) else null,
             targetLabel = targetLabel.takeUnless { compactActions },
             onTarget = ::cancelPick,
@@ -511,7 +511,7 @@ internal fun MapScreen(
             fix = fix,
             actions = GoalActions(
                 toStart = if (startPin?.canNavigate == true &&
-                    goals.goals.firstOrNull { !it.reached }?.markId != START_MARK) ::returnToStart else null,
+                    goals.activeGoal?.markId != START_MARK) ::returnToStart else null,
                 rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
                 locate = { focusGoal = it; showGoals = false },

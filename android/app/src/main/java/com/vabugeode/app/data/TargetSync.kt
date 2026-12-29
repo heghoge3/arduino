@@ -21,7 +21,8 @@ internal suspend fun HikeGoals.followTargets(repo: ProtocolDeviceRepository) {
     fun request(): Pair<TargetRequest?, TargetState> {
         val route = plan.value
         val key = route.key ?: return null to TargetState.NONE
-        val point = route.goals.firstOrNull { !it.reached }
+        if (route.recovered) return null to TargetState.NONE
+        val point = route.activeGoal
         if (point == null && !route.clearPending) return null to TargetState.NONE
         val state = repo.lifecycle.value
         if (repo.currentTransport.key != key.device || repo.link.value != LinkState.CONNECTED ||
