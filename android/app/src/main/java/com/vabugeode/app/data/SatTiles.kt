@@ -1,11 +1,7 @@
 package com.vabugeode.app.data
 
 import android.database.sqlite.SQLiteDatabase
-import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.util.LruCache
 import java.io.BufferedReader
-import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
 import java.net.Socket
@@ -17,8 +13,6 @@ import java.net.Socket
  * отдаём увеличенный кусок «родителя» (до 6 уровней вверх).
  */
 object SatTiles {
-
-    private const val MAX_UP = 6
 
     private var server: LocalTileServer? = null
     private val clients = mutableSetOf<Client>()
@@ -41,11 +35,11 @@ object SatTiles {
 
     private class Layer(val file: File, val modified: Long, val bytes: Long, val id: Long, val db: SQLiteDatabase) {
         // A delayed decode must only populate the cache of its own file.
-        val parents = LruCache<String, Bitmap>(24)
+        val cache = SatelliteTileCache()
 
         fun close() {
             db.close()
-            parents.evictAll()
+            cache.clear()
         }
     }
 
@@ -89,41 +83,17 @@ object SatTiles {
     /** Тайл в схеме XYZ (как просит карта); в MBTiles строки снизу вверх */
     private fun Layer.raw(z: Int, x: Int, y: Int): ByteArray? {
         val row = (1 shl z) - 1 - y
-        return runCatching {
-            db.rawQuery(
-                "SELECT tile_data FROM tiles WHERE zoom_level = ? AND tile_column = ? AND tile_row = ?",
-                arrayOf(z.toString(), x.toString(), row.toString()),
-            ).use { c -> if (c.moveToFirst()) c.getBlob(0) else null }
-        }.getOrNull()
+        return db.rawQuery(
+            "SELECT tile_data FROM tiles WHERE zoom_level = ? AND tile_column = ? AND tile_row = ?",
+            arrayOf(z.toString(), x.toString(), row.toString()),
+        ).use { c -> if (c.moveToFirst()) c.getBlob(0) else null }
     }
 
     /** Тайл или увеличенный кусок ближайшего предка; null — снимка нет совсем */
-    fun tileOrParent(z: Int, x: Int, y: Int): ByteArray? = current?.load(z, x, y)
+    fun tileOrParent(z: Int, x: Int, y: Int): ByteArray? = current?.load(z, x, y)?.copyOf()
 
-    private fun Layer.load(z: Int, x: Int, y: Int): ByteArray? {
-        if (z !in 0..30 || x !in 0 until (1 shl z) || y !in 0 until (1 shl z)) return null
-        raw(z, x, y)?.let { return it }
-        for (up in 1..MAX_UP) {
-            val pz = z - up
-            if (pz < 0) break
-            val px = x shr up
-            val py = y shr up
-            val key = "$pz/$px/$py"
-            val src = parents.get(key) ?: raw(pz, px, py)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }?.also { parents.put(key, it) }
-                ?: continue
-            val part = src.width shr up
-            if (part < 1) return null
-            val ox = (x - (px shl up)) * part
-            val oy = (y - (py shl up)) * part
-            val crop = Bitmap.createBitmap(src, ox, oy, part, part)
-            val scaled = Bitmap.createScaledBitmap(crop, src.width, src.height, true)
-            return ByteArrayOutputStream().use { out ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                out.toByteArray()
-            }
-        }
-        return null
-    }
+    private fun Layer.load(z: Int, x: Int, y: Int): ByteArray? =
+        cache.tile(z, x, y) { level, column, row -> raw(level, column, row) }
 
     private fun handle(sock: Socket) = sock.use { s ->
         runCatching {
@@ -143,7 +113,7 @@ object SatTiles {
             if (body == null) {
                 out.write("HTTP/1.1 204 No Content\r\nConnection: close\r\nContent-Length: 0\r\n\r\n".toByteArray())
             } else {
-                val type = if (body.size > 1 && body[0] == 0x89.toByte()) "image/png" else "image/jpeg"
+                val type = imageContentType(body)
                 out.write(
                     ("HTTP/1.1 200 OK\r\nContent-Type: $type\r\nContent-Length: ${body.size}\r\n" +
                         "Cache-Control: no-store\r\nConnection: close\r\n\r\n").toByteArray(),
