@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstring>
 #include <map>
+#include <set>
+#include <cstdio>
 #include <string>
 #include <vector>
 
@@ -17,6 +19,9 @@ constexpr const char* FILE_APPEND = "a";
 struct FakeSD {
   using Bytes = std::vector<uint8_t>;
   std::map<String,Bytes> data;
+  std::set<String> dirs;
+  Bytes directoryHandle;
+  bool failMkdir=false;
   int failSeek=0, shortRead=0, shortWrite=0;
   unsigned shortCsv=0;
   bool loseWrite=false;
@@ -30,14 +35,36 @@ struct FakeSD {
   uint64_t usedBytes() { return 1024u*1024; }
   bool exists(const char* path) {
     if (missOnce==path) { missOnce.clear(); return false; }
-    return data.count(path);
+    return data.count(path)||dirs.count(path);
   }
-  void mkdir(const char*) {}
-  void rename(const char*,const char*) {}
+  bool mkdir(const char* path) {
+    if (failMkdir || data.count(path)) return false;
+    if (dirs.insert(path).second) changed();
+    return true;
+  }
+  struct Cut {};
+  unsigned mutations=0,cutAfter=0,failRename=0,failCreate=0,failRemove=0;
+  void changed() {
+    if (++mutations==cutAfter) throw Cut{};
+  }
+  bool rename(const char* from,const char* to) {
+    if ((failRename && !--failRename) || !data.count(from) || data.count(to)) return false;
+    data[to]=std::move(data[from]);
+    data.erase(from);
+    changed();
+    return true;
+  }
+  bool remove(const char* path) {
+    if ((failRemove && !--failRemove) || !data.erase(path)) return false;
+    changed();
+    return true;
+  }
   struct File {
     Bytes* bytes;
     FakeSD& sd;
     size_t pos;
+    bool directory=false;
+    bool isDirectory() const { return directory; }
     explicit operator bool() const { return bytes; }
     size_t size() const { return bytes?bytes->size():0; }
     bool seek(size_t at) {
@@ -63,6 +90,7 @@ struct FakeSD {
       if (pos+n>size()) bytes->resize(pos+n);
       memcpy(bytes->data()+pos,src,n);
       pos+=n;
+      sd.changed();
       if (sd.underreport && n) { sd.underreport=false; return n-1; }
       return n;
     }
@@ -73,15 +101,23 @@ struct FakeSD {
     }
     void close() { bytes=nullptr; }
     void flush() {}
-    String readString() { return {}; }
-    void print(const char*) {}
-    void printf(const char*,...) {}
-    File& operator=(File other) { bytes=other.bytes; pos=other.pos; return *this; }
+    String readString() { return String(bytes->begin(),bytes->end()); }
+    size_t print(const char* text) { return write(reinterpret_cast<const uint8_t*>(text),strlen(text)); }
+    template<class... Args> size_t printf(const char* fmt,Args... args) {
+      char line[128];
+      const int n=snprintf(line,sizeof(line),fmt,args...);
+      return n>0 && size_t(n)<sizeof(line)?print(line):0;
+    }
+    File& operator=(File other) { bytes=other.bytes; pos=other.pos; directory=other.directory; return *this; }
   };
   File open(const char* path,const char* mode) {
     if (*mode=='r' && !exists(path)) return {nullptr,*this,0};
+    if (dirs.count(path)) return {*mode=='r'?&directoryHandle:nullptr,*this,0,true};
+    if (*mode=='w' && failCreate && !--failCreate) return {nullptr,*this,0};
+    const bool created=*mode=='a' && !data.count(path);
     auto& b=data[path];
-    if (*mode=='w') b.clear();
+    if (created) changed();
+    if (*mode=='w') { b.clear(); changed(); }
     return {&b,*this,*mode=='a'?b.size():0};
   }
 };

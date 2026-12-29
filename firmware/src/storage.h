@@ -90,8 +90,12 @@ marks::Recent recentMarks(uint32_t hike);
 bool readMark(uint32_t index, proto::Mark& out);
 uint32_t firstMarkSince(uint32_t utc);
 
-bool loadBlacklist(proto::BlEntry* out, uint8_t& n);
-bool saveBlacklist(const proto::BlEntry* in, uint8_t n);
+// Single-threaded BLE command. Validate the candidate before changing blV2,
+// then publish only after confirming the corresponding NVS value.
+enum class ZoneStage { Failed, Unchanged, Ready };
+bool loadBlacklist(proto::BlEntry* out,uint8_t& n,bool& explicitRadii);
+ZoneStage stageBlacklist(const proto::BlEntry* in,uint8_t n,bool explicitRadii);
+bool publishBlacklist(const proto::BlEntry* in,uint8_t n);
 
 }  // namespace storage
 

@@ -400,10 +400,24 @@ void newHike(uint32_t start) {
   LOGI(M_SYS, "новый поход %lu", (unsigned long)start);
 }
 
+bool readZoneVersion(bool& explicitRadii) {
+  nvs_handle_t handle;
+  if (nvs_open("vabu",NVS_READONLY,&handle)!=ESP_OK) return false;
+  uint8_t flag=0;
+  const auto rc=nvs_get_u8(handle,"blV2",&flag);
+  nvs_close(handle);
+  if (rc==ESP_ERR_NVS_NOT_FOUND) { explicitRadii=false; return true; }
+  if (rc!=ESP_OK || flag>1) return false;
+  explicitRadii=flag!=0;
+  return true;
+}
+
 void loadBlacklist() {
   proto::BlEntry bl[proto::MAX_BLACKLIST];
   uint8_t n = 0;
-  if (!storage::loadBlacklist(bl, n) || n == 0) {
+  bool explicitRadii=true;
+  if (!readZoneVersion(explicitRadii)) LOGW(M_SPOOF,"Не удалось проверить версию зон, беру радиусы с карты");
+  if (!storage::loadBlacklist(bl,n,explicitRadii)) {
     // Известные ложные точки (ТЗ, раздел 7)
     bl[0] = {600346000, 305693000, 5000};
     bl[1] = {601161000, 313864000, 5000};
@@ -412,7 +426,7 @@ void loadBlacklist() {
   double la[proto::MAX_BLACKLIST], lo[proto::MAX_BLACKLIST];
   uint16_t r[proto::MAX_BLACKLIST];
   for (uint8_t i = 0; i < n; i++) {
-    if (!g_prefs.getBool("blV2",false)) blacklistdefaults::migrate(bl[i]);
+    if (!explicitRadii) blacklistdefaults::migrate(bl[i]);
     la[i] = bl[i].lat7 / 1e7;
     lo[i] = bl[i].lon7 / 1e7;
     r[i] = bl[i].radiusM;
@@ -1534,10 +1548,18 @@ void handleCommand(const uint8_t* data, size_t len) {
         lo[i] = c.bl[i].lon7 / 1e7;
         r[i] = c.bl[i].radiusM;
       }
-      P.spoof.setBlacklist(la, lo, r, c.blCount);
+      bool prior=false;
+      if (!readZoneVersion(prior)) { res=proto::ACK_BUSY; break; }
       ensureStorage();
-      if (storage::saveBlacklist(c.bl, c.blCount)) g_prefs.putBool("blV2",c.code==proto::CMD_BLACKLIST_V2);
-      else { g_sdError=true; res=proto::ACK_BUSY; }
+      const auto staged=storage::stageBlacklist(c.bl,c.blCount,prior);
+      if (staged==storage::ZoneStage::Failed ||
+          !settingstore::write8(g_prefs,"blV2",c.code==proto::CMD_BLACKLIST_V2) ||
+          (staged==storage::ZoneStage::Ready && !storage::publishBlacklist(c.bl,c.blCount))) {
+        LOGW(M_SPOOF,"Не удалось сохранить диагностические зоны");
+        res=proto::ACK_BUSY;
+        break;
+      }
+      P.spoof.setBlacklist(la, lo, r, c.blCount);
       if (!P.spoof.modern() && P.haveGood && P.spoof.blacklisted(P.goodLat,P.goodLon)) {
         P.haveGood=false; P.goodTime=0; P.spoof.forgetLastGood();
         if (!P.startAnchor) { N.haveLat=false; N.src=0; }

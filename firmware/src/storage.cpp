@@ -749,27 +749,153 @@ void renameHike(uint32_t newStart) {
   }
 }
 
-bool loadBlacklist(proto::BlEntry* out, uint8_t& n) {
-  n = 0;
-  if (!g_sd || !SD.exists("/blacklist.json")) return false;
-  File f = SD.open("/blacklist.json", FILE_READ);
-  if (!f) return false;
-  // Простой формат: [[lat,lon,radius],...] — разбираем числа подряд
-  String s = f.readString();
+namespace {
+const char zones[]="/blacklist.json";
+const char workDir[]="/vbgzone";
+const char* const owners[]={"/vbgzone/owner.a","/vbgzone/owner.b"};
+const char ownerText[]="POLIMER zone workspace v1\n";
+const char pendingZones[]="/vbgzone/write.tmp";
+// A backup retains its original NVS interpretation across power loss.
+const char* const priorZones[]={"/vbgzone/old1.tmp","/vbgzone/old2.tmp"};
+
+enum class Owner { Missing, Prefix, Valid, Foreign };
+Owner inspectOwner(const char* path) {
+  File f=SD.open(path,FILE_READ);
+  if (!f) return missing(path)?Owner::Missing:Owner::Foreign;
+  uint8_t bytes[sizeof(ownerText)-1];
+  const size_t size=f.size();
+  const bool ok=!f.isDirectory() && size<=sizeof(bytes) &&
+      (!size || (f.read(bytes,size)==size && !memcmp(bytes,ownerText,size)));
   f.close();
-  return blacklistdefaults::parse(s.c_str(),out,n);
+  if (!ok) return Owner::Foreign;
+  return size==sizeof(bytes)?Owner::Valid:Owner::Prefix;
 }
 
-bool saveBlacklist(const proto::BlEntry* in, uint8_t n) {
-  if (!g_sd) return false;
-  File f = SD.open("/blacklist.json", FILE_WRITE);
+bool zoneWorkspace(bool create) {
+  if (missing(workDir) && (!create || !SD.mkdir(workDir))) return false;
+  File dir=SD.open(workDir,FILE_READ);
+  const bool exists=dir && dir.isDirectory();
+  dir.close();
+  if (!exists) return false;
+  const auto a=inspectOwner(owners[0]),b=inspectOwner(owners[1]);
+  if (a==Owner::Foreign || b==Owner::Foreign) return false;
+  if (a==Owner::Valid || b==Owner::Valid) return true;
+  if (!create || !missing(pendingZones) || !missing(priorZones[0]) || !missing(priorZones[1])) return false;
+  // A cut may leave an empty or partial tag. Never truncate even that file.
+  const char* target=a==Owner::Missing?owners[0]:(b==Owner::Missing?owners[1]:nullptr);
+  if (!target) return false;
+  File f=SD.open(target,FILE_APPEND);
   if (!f) return false;
-  f.print("[");
-  for (uint8_t i = 0; i < n; i++) {
-    f.printf("%s\n  [%.7f,%.7f,%u]", i ? "," : "", in[i].lat7 / 1e7, in[i].lon7 / 1e7, in[i].radiusM);
-  }
-  f.println("\n]");
+  const size_t n=sizeof(ownerText)-1;
+  const bool ok=!f.size() && f.write(reinterpret_cast<const uint8_t*>(ownerText),n)==n;
+  f.flush();
   f.close();
+  return ok && inspectOwner(target)==Owner::Valid;
+}
+
+enum class ZoneRead { Missing, Valid, Invalid, Failed };
+ZoneRead readZones(const char* path,proto::BlEntry* out,uint8_t& n) {
+  n=0;
+  File f=SD.open(path,FILE_READ);
+  if (!f) return missing(path)?ZoneRead::Missing:ZoneRead::Failed;
+  const size_t size=f.size();
+  if (f.isDirectory()) { f.close(); return ZoneRead::Failed; }
+  // Firmware writes under 1 KiB even for 24 entries. Allow generous
+  // whitespace but never allocate an arbitrary file found on a card.
+  char* text=size<=8192 ? static_cast<char*>(malloc(size+1)):nullptr;
+  const bool complete=text && (!size || f.read(reinterpret_cast<uint8_t*>(text),size)==size);
+  f.close();
+  if (!complete) { free(text); return ZoneRead::Failed; }
+  text[size]=0;
+  const bool valid=!memchr(text,0,size) && blacklistdefaults::parse(text,out,n);
+  free(text);
+  return valid?ZoneRead::Valid:ZoneRead::Invalid;
+}
+
+bool sameZones(const proto::BlEntry* a,uint8_t n,const proto::BlEntry* b,uint8_t m) {
+  if (n!=m) return false;
+  for (uint8_t i=0;i<n;++i)
+    if (a[i].lat7!=b[i].lat7 || a[i].lon7!=b[i].lon7 || a[i].radiusM!=b[i].radiusM) return false;
+  return true;
+}
+
+// A verified directory does not authorise truncating unrelated documents
+// later placed under a work name. Backup files must still decode as zones.
+// The candidate may end at any byte of the firmware's plain JSON output.
+bool pendingIsWorkFile() {
+  File f=SD.open(pendingZones,FILE_READ);
+  if (!f) return missing(pendingZones);
+  size_t left=f.size();
+  bool ok=!f.isDirectory() && left<=1024;
+  while (left && ok) {
+    uint8_t bytes[64];
+    const size_t n=left>sizeof(bytes)?sizeof(bytes):left;
+    ok=f.read(bytes,n)==n;
+    for (size_t i=0;ok && i<n;++i)
+      ok=bytes[i] && strchr("0123456789-.[], \r\n",bytes[i]);
+    left-=n;
+  }
+  f.close();
+  return ok;
+}
+
+bool removeBackup(const char* path) {
+  return missing(path) || SD.remove(path);
+}
+} // namespace
+
+bool loadBlacklist(proto::BlEntry* out,uint8_t& n,bool& explicitRadii) {
+  n=0;
+  if (!g_sd) return false;
+  const auto status=readZones(zones,out,n);
+  if (status!=ZoneRead::Missing) return status==ZoneRead::Valid;
+  if (!zoneWorkspace(false)) return false;
+  const bool legacy=!missing(priorZones[0]), current=!missing(priorZones[1]);
+  if (legacy==current) return false;
+  explicitRadii=current;
+  return readZones(priorZones[current],out,n)==ZoneRead::Valid;
+}
+
+ZoneStage stageBlacklist(const proto::BlEntry* in,uint8_t n,bool explicitRadii) {
+  if (!g_sd || n>proto::MAX_BLACKLIST || (!in && n)) return ZoneStage::Failed;
+  proto::BlEntry saved[proto::MAX_BLACKLIST];
+  uint8_t count=0;
+  const auto status=readZones(zones,saved,count);
+  if (status==ZoneRead::Failed) return ZoneStage::Failed;
+  if (status==ZoneRead::Valid && sameZones(saved,count,in,n)) return ZoneStage::Unchanged;
+  if (!zoneWorkspace(true) || !pendingIsWorkFile()) return ZoneStage::Failed;
+  for (const auto* path:priorZones) {
+    const auto old=readZones(path,saved,count);
+    if (old!=ZoneRead::Missing && old!=ZoneRead::Valid) return ZoneStage::Failed;
+  }
+  File f=SD.open(pendingZones,FILE_WRITE);
+  if (!f) return ZoneStage::Failed;
+  bool ok=f.print("[")==1;
+  for (uint8_t i=0;ok && i<n;++i) {
+    char line[56];
+    const int len=snprintf(line,sizeof(line),"%s\n  [%.7f,%.7f,%u]",i?",":"",
+        in[i].lat7/1e7,in[i].lon7/1e7,unsigned(in[i].radiusM));
+    ok=len>0 && size_t(len)<sizeof(line) &&
+       f.write(reinterpret_cast<const uint8_t*>(line),size_t(len))==size_t(len);
+  }
+  ok=ok && f.println("\n]")==4;
+  f.flush();
+  f.close();
+  if (!ok || readZones(pendingZones,saved,count)!=ZoneRead::Valid || !sameZones(saved,count,in,n))
+    return ZoneStage::Failed;
+  if (status!=ZoneRead::Missing && (!removeBackup(priorZones[0]) || !removeBackup(priorZones[1]) ||
+      !SD.rename(zones,priorZones[explicitRadii]))) return ZoneStage::Failed;
+  return ZoneStage::Ready;
+}
+
+bool publishBlacklist(const proto::BlEntry* in,uint8_t n) {
+  if (!zoneWorkspace(false) || !SD.rename(pendingZones,zones)) return false;
+  proto::BlEntry saved[proto::MAX_BLACKLIST];
+  uint8_t count=0;
+  if (readZones(zones,saved,count)!=ZoneRead::Valid || !sameZones(saved,count,in,n)) return false;
+  // A stale backup never supersedes a primary file.
+  removeBackup(priorZones[0]);
+  removeBackup(priorZones[1]);
   return true;
 }
 
