@@ -3,6 +3,7 @@
 #include <Arduino.h>
 #include <SD.h>
 #include <esp_attr.h>
+#include <esp_timer.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -27,6 +28,15 @@ RTC_NOINIT_ATTR uint32_t g_upBase;
 RTC_NOINIT_ATTR uint32_t g_upMagic;
 // Переживают сон
 RTC_DATA_ATTR Counters g_cnt;
+RTC_DATA_ATTR uint32_t g_upRemainderUs = 0;
+
+// The RTC sleep measurement and esp_timer share no epoch. Accumulate
+// durations only, carrying subsecond awake time across short wakeups.
+void accrueUs(uint64_t us) {
+  us+=g_upRemainderUs;
+  g_upBase+=uint32_t(us/1000000);
+  g_upRemainderUs=uint32_t(us%1000000);
+}
 RTC_DATA_ATTR long g_cleanedDay = 0;
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
@@ -86,11 +96,14 @@ void cleanup() {
 
 }  // namespace
 
-void begin() {
+void begin(uint32_t sleptMs) {
   if (!g_ring.valid()) g_ring.init();
   if (g_upMagic != UP_MAGIC || esp_reset_reason() == ESP_RST_POWERON) {
     g_upMagic = UP_MAGIC;
     g_upBase = 0;
+    g_upRemainderUs = 0;
+  } else if (esp_reset_reason()==ESP_RST_DEEPSLEEP) {
+    accrueUs(uint64_t(sleptMs)*1000);
   }
   g_cnt.dropped = g_ring.dropped;
 }
@@ -119,10 +132,12 @@ void attachStorage() {
 void setDebug(bool on) { g_debug = on; }
 bool debug() { return g_debug; }
 
-uint32_t uptimeS() { return g_upBase + millis() / 1000; }
+uint32_t uptimeS() {
+  return g_upBase + uint32_t((uint64_t(esp_timer_get_time())+g_upRemainderUs)/1000000);
+}
 
-void beforeSleep(uint32_t sleepS) {
-  g_upBase += millis() / 1000 + sleepS;
+void beforeSleep() {
+  accrueUs(uint64_t(esp_timer_get_time()));
 }
 
 void log(uint8_t level, uint8_t module, const char* fmt, ...) {

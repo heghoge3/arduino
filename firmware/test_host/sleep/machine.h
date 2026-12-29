@@ -153,7 +153,7 @@ bool retainForSleep() { ++board.attempts; return board.fault!=Fault::Hold; }
 namespace HWCDC { bool isPlugged() { return false; } }
 namespace backlight { bool on() { return false; } }
 namespace logbuf { constexpr unsigned RING_N=40; }
-namespace dlog { unsigned pending() { return board.logMs?32:0; } void beforeSleep(unsigned) {} }
+namespace dlog { unsigned pending() { return board.logMs?32:0; } void beforeSleep() {} }
 bool sdFault() { return board.cardBad; }
 bool measurementsPaused() { return board.paused; }
 bool altitudeMpuQuiet(uint32_t) { return true; }

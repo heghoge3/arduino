@@ -39,11 +39,17 @@ struct Cycle {
   uint32_t plannedMs = 0;
   bool armed = false;
 
-  uint32_t elapsedMs(uint64_t bootUs) const {
-    if (!startUs || bootUs <= startUs || !plannedMs || plannedMs > MaxMs) return 0;
+  // Logs follow real time, including the short radio reset and the boot
+  // delay. Only the energy estimate caps this at the scheduled interval.
+  uint32_t logElapsedMs(uint64_t bootUs, bool parked) const {
+    if (!startUs || bootUs <= startUs || plannedMs > MaxMs || (!plannedMs && !parked)) return 0;
     const uint64_t ms = (bootUs - startUs) / 1000;
-    if (ms > plannedMs + 10000u) return 0;
-    return ms < plannedMs ? uint32_t(ms) : plannedMs;
+    return ms > plannedMs + 10000u ? 0u : uint32_t(ms);
+  }
+
+  uint32_t elapsedMs(uint64_t bootUs) const {
+    const uint32_t ms = logElapsedMs(bootUs, false);
+    return ms < plannedMs ? ms : plannedMs;
   }
 
   bool sampleReady(uint32_t ms, bool timerWake) const {

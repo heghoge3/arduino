@@ -2069,7 +2069,7 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   memcpy(g_rtcBlob, &P, sizeof(P));
   g_parkingRadio=parkRadio;
   if (parkRadio) ++g_campStats.parks;
-  dlog::beforeSleep(plannedMs/1000);
+  dlog::beforeSleep();
   g_deepCycle.plannedMs = plannedMs;
   // No logging, peripheral shutdown or flash writes after triggering the ADC.
   g_deepCycle.armed = metering.trigger && sensors::triggerSleepPower();
@@ -2556,7 +2556,7 @@ void setup() {
   setCpuFrequencyMhz(80);  // BLE и датчикам хватает, ток меньше
   Serial.begin(115200);
   g_bootMs = millis();
-  dlog::begin();
+  dlog::begin(g_deepCycle.logElapsedMs(bootUs,g_parkingRadio));
   if(!backlightOk)LOGW(M_PWR,"LCD supply GPIO init failed; control disabled");
   if(POWER_SLIDER_BENCH)LOGW(M_PWR,"SLIDER_BENCH: USB only, virtual switch; no physical GPIO or OTA receiver");
 
