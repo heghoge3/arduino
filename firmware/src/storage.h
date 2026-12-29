@@ -31,6 +31,9 @@ void openHike(uint32_t hikeStart);
 enum class CampReplay { None, Saved, Blocked };
 void retainCampHead(const uint8_t* head);
 CampReplay restoreCampHead(const uint8_t* head);
+struct VolatileTail { uint32_t points, marks; };
+// Unconfirmed binary records outside the retained camp queue. No card I/O.
+VolatileTail volatileTail(const uint8_t* head);
 uint32_t hikeStart();
 bool altitudeTrack();
 bool prepareHike(uint32_t id);

@@ -18,6 +18,7 @@ struct Machine {
   bool visible=false, connected=false, started=false, low=false;
   bool timer=false, ext1=false, ext0=false;
   uint64_t timerUs=0, ext1Mask=0;
+  unsigned lostPoints=0, lostMarks=0;
   unsigned attempts=0, sleeps=0, shutdowns=0, errors=0, triggers=0;
 } board;
 using gpio_num_t=int;
@@ -89,6 +90,9 @@ struct Persist {
   struct { bool recentPeak(uint32_t) const { return false; } } stepDet;
   struct { float observe(float,uint32_t,bool,bool,float,int) const { return 0; } } dischargeAverage;
   unsigned campN=0;
+  bool measurementGapPending=false, gpsBreakPending=false;
+  struct { bool broken=false; void breakGeometry() { broken=true; } } distance;
+  uint8_t campBuf[1][1]{};
   uint32_t lastFlushAt=0,hikeStart=123,nextLogAt=0,nextBeaconAt=0;
   bool recording=true,altitudeQuietSleep=false;
   float usedMah=0;
@@ -154,6 +158,12 @@ namespace HWCDC { bool isPlugged() { return false; } }
 namespace backlight { bool on() { return false; } }
 namespace logbuf { constexpr unsigned RING_N=40; }
 namespace dlog { unsigned pending() { return board.logMs?32:0; } void beforeSleep() {} }
+bool g_storageReady=false;
+namespace storage {
+uint32_t hikeStart() { return 123; }
+struct Tail { uint32_t points, marks; };
+Tail volatileTail(const uint8_t*) { return {board.lostPoints,board.lostMarks}; }
+}
 bool sdFault() { return board.cardBad; }
 bool measurementsPaused() { return board.paused; }
 bool altitudeMpuQuiet(uint32_t) { return true; }

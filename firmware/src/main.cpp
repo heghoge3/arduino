@@ -2055,6 +2055,19 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
       return;
     }
   }
+  if (g_storageReady && H.id && storage::hikeStart() == H.id) {
+    // Deep sleep clears volatile-only history. Do not join the new track
+    // to the old one through an unconfirmed section, even on a low battery.
+    const auto tail = storage::volatileTail(P.campN ? P.campBuf[0] : nullptr);
+    if (tail.points) {
+      P.measurementGapPending = true;
+      P.gpsBreakPending = true;
+      P.distance.breakGeometry();
+    }
+    if (tail.points || tail.marks)
+      LOGW(M_SD, "SD не подтвердила %lu точек, %lu меток",
+           (unsigned long)tail.points, (unsigned long)tail.marks);
+  }
   P.altitudeQuietSleep = false;
   gps::power(false);
   radio::shutdown();

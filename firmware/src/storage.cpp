@@ -287,6 +287,18 @@ CampReplay restoreCampHead(const uint8_t* head) {
   return CampReplay::None;
 }
 
+VolatileTail volatileTail(const uint8_t* head) {
+  VolatileTail result{g_ramPointCount - g_sdPointCount, g_marks.total - g_marks.disk};
+  if (result.points && head) {
+    const bool cached = firstRamPoint() <= g_sdPointCount &&
+        !memcmp(head, pointSlot(g_sdPointCount), proto::POINT_ALT_SIZE);
+    const bool retained = g_campAttempt.hike == g_hike && g_campAttempt.index == g_sdPointCount &&
+        !memcmp(head, g_campAttempt.packet, proto::POINT_ALT_SIZE);
+    if (cached || retained) --result.points;
+  }
+  return result;
+}
+
 uint32_t hikeStart() { return g_hike; }
 bool altitudeTrack() { return g_altitudeTrack; }
 
