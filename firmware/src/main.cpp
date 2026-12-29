@@ -69,6 +69,9 @@ bool g_sdError = false;
 GpsOverride g_consoleGps;
 uint32_t g_bootMs = 0;
 campsleep::AwakeTimer g_awake;
+// Ordinary RAM only. At most one extra motion setup per boot.
+campsleep::AwakeTimer g_motionGrace;
+bool g_motionRetried=false;
 uint32_t g_lastAccelMs = 0, g_lastSecondMs = 0;
 uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0;
 RTC_DATA_ATTR uint32_t g_lastResyncS = 0;
@@ -2272,6 +2275,9 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if (probe && (parkRadio || !inputsReleased() || forceS!=motionprobe::SleepSeconds ||
       !radio::settledForSleep(millis()) || probeAllowed()!=motionprobe::Result::None)) return;
   if(powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask()))return;
+  const bool mayRetryMotion=!probe && !parkRadio && forceS<=0 &&
+      H.phase==hike::ACTIVE && P.recording && !P.power.low() && !P.power.critical();
+  if (mayRetryMotion && g_motionGrace.active(millis())) return;
   // A platform fault must not retry (and log) on every 2 ms loop.
   // The ordinary awake loop still handles OFF, buttons and recording.
   constexpr uint32_t retryMs=5000;
@@ -2336,8 +2342,60 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
     g_parkSampleUs=esp_rtc_get_time_us()-uint64_t(millis()-g_lastAccelMs)*1000;
   }
   const bool quietBeforeSleep = !measurementsPaused() && altitudeMpuQuiet(millis());
+  const bool prepare=!probe && !parkRadio && !measurementsPaused();
+  bool motionWake=false;
+#ifndef FAKE_SENSORS
+  if (prepare && sensors::presence().mpu && !sensors::accel72().ready()) {
+    // Configure and check the whole wake path before stopping any service.
+    // A pin already HIGH must not cause an immediate reboot loop.
+    const auto pin=gpio_num_t(PIN_MPU_INT);
+    const bool armed=sensors::armMotion(true);
+    const int init=armed ? int(rtc_gpio_init(pin)) : -1;
+    const int dir=init==ESP_OK ? int(rtc_gpio_set_direction(pin,RTC_GPIO_MODE_INPUT_ONLY)) : -1;
+    const bool routed=dir==ESP_OK && rtc_gpio_pullup_dis(pin)==ESP_OK &&
+        rtc_gpio_pulldown_en(pin)==ESP_OK;
+    const int level=routed ? int(rtc_gpio_get_level(pin)) : -1;
+    const bool high=level>0;
+    const bool cancel=!inputsReleased() || (forceS<=0 && radio::state()!=radio::State::OFF);
+    const int wake=level==0 && !cancel ? int(esp_sleep_enable_ext0_wakeup(pin,1)) : -1;
+    motionWake=wake==ESP_OK;
+    if (motionWake) {
+      LOGI(M_PWR,"MPU wake GPIO%d=%d init=%d dir=%d ext0=%d",PIN_MPU_INT,level,init,dir,wake);
+    } else {
+      if (armed) {
+        rtc_gpio_deinit(pin);
+        pinMode(PIN_MPU_INT,INPUT_PULLDOWN);
+      }
+      const bool first=mayRetryMotion && !g_motionRetried;
+      // Avoid paying a second of awake time and another MPU setup on
+      // every very short recording interval. The timer will retry soon.
+      const bool timeForRetry=plannedMs>=15000;
+      // A HIGH level alone can also mean a disconnected or stuck line.
+      // Read the latched MOT_INT while restoring normal sampling.
+      bool moved=false;
+      if (cancel || (first && (high || timeForRetry))) {
+        const bool latched=sensors::clearMotion();
+        moved=high && latched;
+      }
+      if (!cancel && !moved) ++g_campStats.failures;
+      if (cancel || (first && (moved || timeForRetry))) {
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
+        esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
+        if (!cancel) {
+          g_motionRetried=true;
+          g_motionGrace.extend(millis(),moved ? 30000u : 1000u);
+          if (!moved) LOGD(M_PWR,"MPU wake failed, will retry");
+        }
+        return;
+      }
+      // Keep the original deadline and both buttons even on a permanent fault.
+      LOGW(M_PWR,"MPU wake GPIO%d=%d init=%d dir=%d ext0=%d arm=%d, timer and inputs only",
+           PIN_MPU_INT,level,init,dir,wake,int(armed));
+    }
+  }
+#endif
   // Never run normal prepareSleep during a diagnostic: it powers down 0x72.
-  const bool motionArmed = !probe && !parkRadio && !measurementsPaused() && sensors::prepareSleep();
+  if (prepare) sensors::prepareSleep();
   if (probe) {
     const auto pin=gpio_num_t(PIN_MPU_INT);
     if (rtc_gpio_init(pin)!=ESP_OK || rtc_gpio_set_direction(pin,RTC_GPIO_MODE_INPUT_ONLY)!=ESP_OK ||
@@ -2366,29 +2424,12 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
       LOGW(M_SD, "SD не подтвердила %lu точек, %lu меток",
            (unsigned long)tail.points, (unsigned long)tail.marks);
   }
-  P.altitudeQuietSleep = false;
+  P.altitudeQuietSleep = quietBeforeSleep && motionWake;
   gps::power(false);
   radio::shutdown();
   ui::sleep();
   Serial.flush();
 
-#ifndef FAKE_SENSORS  // в эмуляции MPU нет, вывод INT висит в воздухе — будил бы сразу
-  if (motionArmed) {
-    gpio_num_t pin = (gpio_num_t)PIN_MPU_INT;
-    esp_err_t init = rtc_gpio_init(pin);
-    esp_err_t dir = rtc_gpio_set_direction(pin, RTC_GPIO_MODE_INPUT_ONLY);
-    rtc_gpio_pullup_dis(pin);
-    rtc_gpio_pulldown_en(pin);
-    esp_err_t wake = esp_sleep_enable_ext0_wakeup(pin, 1);
-    P.altitudeQuietSleep = quietBeforeSleep && motionArmed && init == ESP_OK &&
-        dir == ESP_OK && wake == ESP_OK && rtc_gpio_get_level(pin) == 0;
-    LOGI(M_PWR, "MPU wake GPIO%d=%d init=%d dir=%d ext0=%d", PIN_MPU_INT,
-         rtc_gpio_get_level(pin), (int)init, (int)dir, (int)wake);
-    Serial.flush();
-  }
-#endif
-  (void)quietBeforeSleep;
-  (void)motionArmed;
   const bool eligible = !probe && !measurementsPaused() &&
       N.pwr.batteryKnown() && N.pwr.voltage >= 2.0f && N.pwr.voltage <= 4.5f;
   const auto metering = sleep_power::beforeSleep(eligible, parkRadio,

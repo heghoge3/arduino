@@ -92,10 +92,10 @@ struct MotionStatus { uint8_t enabled, config, power, status, who, accel, thresh
 bool readMotion(MotionStatus& out);  // чтение INT_STATUS сбрасывает защёлку
 void stopMotion();
 
-// Перед глубоким сном: MPU6050 в режим «будить при движении», остальное в сон
-bool prepareSleep();
-// Сбросить защёлку прерывания движения (после пробуждения)
-void clearMotion();
+// Гасим остальные датчики после настройки пробуждения от MPU6050.
+void prepareSleep();
+// Восстановить обычный опрос, вернуть подтверждённый флаг MOT_INT.
+bool clearMotion();
 
 // Калибровка высоты по известной точке; давление на уровне моря хранится в NVS
 bool calibrateAltitude(float knownAltM, Env& sample);

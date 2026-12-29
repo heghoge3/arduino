@@ -598,28 +598,27 @@ bool readMotion(MotionStatus& out) {
 
 void stopMotion() { clearMotion(); }
 
-bool prepareSleep() {
+void prepareSleep() {
 #ifndef FAKE_SENSORS
   compassusb::stop();
-  const bool armed = armMotion(true);  // тот же детектор, для которого на плате подтверждены MOT=1 и INT=HIGH
   if (g_accel72.ready()) {
     g_accel72.stop(mpuBus);
     g_pres.mpu = false;
   }
   if (g_pres.ina) ina.powerSave(true);
-  return armed;
-#else
-  return false;
 #endif
 }
 
-void clearMotion() {
+bool clearMotion() {
 #ifndef FAKE_SENSORS
   if (g_pres.mpu && !g_accel72.ready()) {
-    readReg(ADDR_MPU, 0x3A);
+    uint8_t status;
+    const bool moved=mpuBus.reg(0x3A,status) && status!=0xFF && (status&0x40);
     mpuInit();
+    return moved;
   }
 #endif
+  return false;
 }
 
 void setTemperatureOffset(int16_t hundredths) { g_temperatureOffset=hundredths/100.0f; }

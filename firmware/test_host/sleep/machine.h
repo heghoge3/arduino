@@ -15,13 +15,19 @@ struct Machine {
   Fault fault=Fault::None;
   uint32_t ms=10000, utc=1790000000, sdMs=0, logMs=0;
   bool on=true, button=false, pressOnFlush=false, offOnFlush=false;
-  bool paused=false, motion=false, pollOnly=false, cardBad=false;
+  bool paused=false, motion=true, pollOnly=false, cardBad=false;
   bool visible=false, connected=false, started=false, low=false;
   bool timer=false, ext1=false, ext0=false;
   uint64_t timerUs=0, ext1Mask=0;
   unsigned lostPoints=0, lostMarks=0;
   unsigned attempts=0, sleeps=0, shutdowns=0, errors=0, triggers=0;
 } board;
+struct Motion {
+  enum Fault { None,Arm,Init,Direction,PullUp,PullDown,Stuck,Movement,Ext0 } fault=None;
+  bool press=false,off=false,connect=false;
+  unsigned attempts=0,stops=0,suspended=0;
+  uint32_t setupMs=0;
+} motion;
 using gpio_num_t=int;
 using esp_err_t=int;
 constexpr int PIN_BTN_A=1,PIN_BTN_B=2,PIN_POWER_SWITCH=3,PIN_MPU_INT=4;
@@ -40,12 +46,12 @@ uint32_t millis() { return board.ms; }
 uint64_t esp_rtc_get_time_us() { return uint64_t(board.ms)*1000; }
 int digitalRead(int) { return !board.button; }
 void pinMode(int,int) {}
-int rtc_gpio_init(int) { return ESP_OK; }
-int rtc_gpio_set_direction(int,int) { return ESP_OK; }
-int rtc_gpio_get_level(int) { return 0; }
+int rtc_gpio_init(int) { return motion.fault==Motion::Init; }
+int rtc_gpio_set_direction(int,int) { return motion.fault==Motion::Direction; }
+int rtc_gpio_get_level(int) { return motion.fault==Motion::Stuck || motion.fault==Motion::Movement; }
 void rtc_gpio_deinit(int) {}
-void rtc_gpio_pullup_dis(int) {}
-void rtc_gpio_pulldown_en(int) {}
+int rtc_gpio_pullup_dis(int) { return motion.fault==Motion::PullUp; }
+int rtc_gpio_pulldown_en(int) { return motion.fault==Motion::PullDown; }
 int rtc_gpio_pullup_en(int pin) {
   return board.fault==(pin==PIN_BTN_A?Fault::UpA:pin==PIN_BTN_B?Fault::UpB:Fault::UpOff);
 }
@@ -65,6 +71,7 @@ int esp_sleep_enable_ext1_wakeup(uint64_t mask,int level) {
 }
 int esp_sleep_enable_ext0_wakeup(int pin,int level) {
   assert(pin==PIN_MPU_INT && level==1);
+  if (motion.fault==Motion::Ext0) return -1;
   board.ext0=true;
   return ESP_OK;
 }
@@ -109,7 +116,8 @@ hike::State H;
 poweroff::Slider g_sliderOff;
 bool g_lightFailed=false,keyTest=false,g_parkingRadio=false;
 bool g_firstPowerTick=true,g_sampleWithRadio=false;
-campsleep::AwakeTimer g_awake;
+campsleep::AwakeTimer g_awake,g_motionGrace;
+bool g_motionRetried=false;
 campsleep::Motion g_campMotion;
 campsleep::Cadence g_cadence;
 campsleep::Stats g_campStats{};
@@ -123,13 +131,24 @@ namespace motionprobe { enum class Result { None }; constexpr int SleepSeconds=1
 namespace sensors {
 struct Test {
   bool sleeping() const { return false; }
+  bool ready() const { return board.pollOnly; }
   bool needsPolling(bool,bool) const { return board.pollOnly; }
   bool mpu=true;
 };
 Test trial() { return {}; }
 Test presence() { return {}; }
 Test accel72() { return {}; }
-bool prepareSleep() { return board.motion; }
+bool armMotion(bool sensitive) {
+  assert(sensitive && !board.pollOnly);
+  ++motion.attempts;
+  board.ms+=motion.setupMs;
+  if (motion.press) board.button=true;
+  if (motion.off) board.on=false;
+  if (motion.connect) board.connected=true;
+  return board.motion && motion.fault!=Motion::Arm;
+}
+bool clearMotion() { ++motion.stops; return motion.fault==Motion::Movement; }
+void prepareSleep() { ++motion.suspended; }
 bool trialPrepareSleep(uint64_t) { return true; }
 bool triggerSleepPower() { ++board.triggers; return true; }
 }
@@ -181,6 +200,9 @@ void flushLog() { board.ms+=board.logMs; }
 
 void reset() {
   board=Machine{};
+  motion=Motion{};
+  g_motionRetried=false;
+  g_motionGrace={};
   H.phase=hike::ACTIVE;
   P=Persist{};
   P.nextLogAt=board.utc+15;
