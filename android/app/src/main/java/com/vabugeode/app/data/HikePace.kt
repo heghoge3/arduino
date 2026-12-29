@@ -81,6 +81,28 @@ private fun gpsDistance(from: TrackPoint, to: TrackPoint): Double? {
     return meters.takeIf { hdop in 0.0..25.4 && it > maxOf(5.0, hdop * 3) }
 }
 
+/**
+ * Нулевой счётчик без GPS подтверждает стоянку только если дальше на том же
+ * непрерывном участке есть шаги. Просматриваем каждый нулевой участок один раз.
+ */
+internal class StepEvidence(private val track: List<TrackPoint>, private val endMs: Long) {
+    private var through = -1
+
+    /** Вызовы идут в порядке записи. */
+    fun availableAt(index: Int): Boolean {
+        if (track[index].steps > 0) return true
+        if (index > through) {
+            through = index
+            while (through < track.lastIndex && track[through].steps == 0) {
+                val next = track[through + 1]
+                if (next.tsUtcMs > endMs || !continuousForPace(track[through], next)) break
+                through++
+            }
+        }
+        return track[through].steps > 0
+    }
+}
+
 /** Null means an unmeasured interval. Zero needs evidence of a stop, just as in the hike review. */
 internal fun recordedMeters(a: TrackPoint, b: TrackPoint, stride: Double, hasSteps: Boolean): Double? {
     if (!continuousForPace(a, b)) return null
@@ -94,7 +116,7 @@ internal fun recordedMeters(a: TrackPoint, b: TrackPoint, stride: Double, hasSte
 /** Single pass for the Home summary and average speed, without constructing a full review. */
 internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, strideMeters: Double): HikeActivity {
     val stride = validStride(strideMeters)
-    val hasSteps = track.any { it.steps > 0 }
+    val counter = StepEvidence(track, end)
     var distance = 0.0
     var movingMs = 0L
     var stoppedMs = 0L
@@ -103,7 +125,7 @@ internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, s
         val b = track[i]
         val duration = minOf(b.tsUtcMs, end) - maxOf(a.tsUtcMs, start)
         if (duration <= 0) continue
-        val meters = recordedMeters(a, b, stride, hasSteps) ?: continue
+        val meters = recordedMeters(a, b, stride, counter.availableAt(i)) ?: continue
         if (meters > 0) {
             movingMs += duration
             distance += meters * duration / (b.tsUtcMs - a.tsUtcMs)

@@ -64,7 +64,7 @@ internal fun hikeImprint(
     val edges = LongArray(count + 1) { start + span * it / count }
     val parts = Array(count) { Slice() }
     val pressure = hikeStartPressure(track, startMs)
-    val hasSteps = track.any { it.steps > 0 }
+    val counter = StepEvidence(track, track.last().tsUtcMs)
     var cursor = 0
     for (i in first + 1 until track.size) {
         val a = track[i - 1]
@@ -73,7 +73,7 @@ internal fun hikeImprint(
         if (dt !in 1..MAX_SAMPLE_GAP_MS || b.measurementGap || b.steps < a.steps ||
             a.src == PositionSource.PAUSE || b.src == PositionSource.PAUSE) continue
         // Only the movement classification is used, never a distance based on a mutable stride.
-        val movement = recordedMeters(a, b, .75, hasSteps)
+        val movement = recordedMeters(a, b, .75, counter.availableAt(i))
         val heightA = a.relativeAltitudeM ?: altitudeFromStart(a.pressureHpa, pressure)
         val heightB = b.relativeAltitudeM ?: altitudeFromStart(b.pressureHpa, pressure)
         while (cursor < count && edges[cursor + 1] <= a.tsUtcMs) cursor++

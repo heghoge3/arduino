@@ -190,7 +190,7 @@ internal fun reviewHike(
     val samples = ArrayList<ActivitySample>()
     val stops = ArrayList<HikeStop>()
     val stride = validStride(strideMeters)
-    val hasSteps = track.any { it.steps > 0 }
+    val counter = StepEvidence(track, endMs)
     var stop: HikeStop? = null
     fun finishStop() {
         stop?.takeIf { it.endMs - it.startMs > STOP_MARK_MS }?.let(stops::add)
@@ -199,7 +199,7 @@ internal fun reviewHike(
     for (i in 1 until track.size) {
         val from = track[i - 1]
         val to = track[i]
-        val meters = recordedMeters(from, to, stride, hasSteps)
+        val meters = recordedMeters(from, to, stride, counter.availableAt(i))
         val a = maxOf(from.tsUtcMs, startMs)
         val b = minOf(to.tsUtcMs, endMs)
         if (b <= a || meters == null) {
