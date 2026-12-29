@@ -720,6 +720,39 @@ class ProtocolDeviceRepository(
 
     // ---- Локальная база ----
 
+    private var unreadableIntent = false
+
+    private suspend fun restoreBeforeLive(target: Transport) {
+        val dao = store ?: return
+        var intentKnown = false
+        repeat(2) { attempt ->
+            if (transport !== target) return
+            try {
+                if (!intentKnown) {
+                    val pending = dao.hikePending(target.key)
+                    if (transport !== target) return
+                    lifecyclePending.value = pending != null
+                    intentKnown = true
+                }
+                restore(target.key)
+                return
+            } catch (e: android.database.sqlite.SQLiteException) {
+                if (transport !== target) return
+                if (attempt == 0) {
+                    delay(250)
+                } else {
+                    // Accept live readings, but never guess that a pending operation was absent.
+                    if (!intentKnown) {
+                        unreadableIntent = true
+                        lifecyclePending.value = true
+                    }
+                    AppLog.e("STORE", "Не прочитан кэш прибора: ${e.javaClass.simpleName}")
+                    _notices.tryEmit("Не удалось прочитать историю. Проверьте память телефона")
+                }
+            }
+        }
+    }
+
     private suspend fun restore(key: String) {
         val dao = store ?: return
         // A one-shot query uses the device prefix of the primary key. Do not subscribe
@@ -738,12 +771,10 @@ class ProtocolDeviceRepository(
             }
             latest to completed
         }
-        val pendingLife = dao.hikePending(key)
         if (transport.key != key) return
         // Upgrading from a phone without archive receipts must not replay all past finishes.
         completed.forEach { knownCompletions.add(key to it) }
         lifecycle.value = latest
-        lifecyclePending.value=pendingLife!=null
         val confirmedLog = dao.logThrough(key) ?: 0L
         if (transport.key != key) return
         logSeq = confirmedLog
@@ -753,7 +784,10 @@ class ProtocolDeviceRepository(
         g.hike?.let { hike ->
             hikeStartSec = hike
             hikeStartMs.value = hike * 1000
+            // If loading the saved prefix fails, INFO must reload it before requesting a suffix.
+            hikeCachePending = true
             loadHike(key, hike)
+            hikeCachePending = false
         }
         lastSatsBytes = g.sats
         lastSats = g.sats?.let { runCatching { Codec.decodeMsg(it) }.getOrNull() as? SatsMsg }
@@ -878,7 +912,8 @@ class ProtocolDeviceRepository(
         transport = t
         altitudePackets = false
         powerPackets = false
-        restoreJob = if (store != null && t !== NoTransport) scope.launch { restore(t.key) } else null
+        unreadableIntent = false
+        restoreJob = if (store != null && t !== NoTransport) scope.launch { restoreBeforeLive(t) } else null
         linkJob = scope.launch {
             t.state.collect { st ->
                 // Notifications have a large buffer and most carry no request ID. Discard
@@ -1531,7 +1566,9 @@ class ProtocolDeviceRepository(
                 if (reply!=null && reply.first==msg.operation && msg.result!=HikeStateMsg.SNAPSHOT) reply.second.complete(msg)
                 else if (reply==null && msg.result==HikeStateMsg.SNAPSHOT && lifecyclePending.value) {
                     // Reconcile only; never automatically resend an operation after reconnect/restart.
-                    store?.clearHikePending(key); lifecyclePending.value=false
+                    store?.clearHikePending(key)
+                    unreadableIntent = false
+                    lifecyclePending.value = false
                     _notices.tryEmit("Состояние похода проверено на устройстве")
                 }
             }
@@ -1641,6 +1678,11 @@ class ProtocolDeviceRepository(
         altitudePackets = m.gnssMask and Proto.INFO_ALTITUDE_TRACK != 0 &&
             (current !is com.vabugeode.app.transport.BleTransport || current.negotiatedMtu >= Proto.STATUS_ALT_SIZE + 3)
         lastInfo = m
+        if (unreadableIntent && !supportsLifecycle()) {
+            // Legacy firmware never sends lifecycle snapshots or accepts these commands.
+            unreadableIntent = false
+            lifecyclePending.value = false
+        }
         if(supportsGpsPolicy2())phonePosition?.invoke()?.let{sendPhoneEvidence(it)}
         m.tempOffset100?.let { temperatureOffset100.value=it }
         if (firstInfo && supportsEconomy()) send(blacklistCommand())

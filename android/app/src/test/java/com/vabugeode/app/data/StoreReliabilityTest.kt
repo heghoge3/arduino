@@ -482,4 +482,113 @@ class StoreReliabilityTest {
         assertNull(dao.hikePending(g.key))
         assertEquals(1, g.sent.filterIsInstance<Cmd.HikeAction>().size)
     }
+
+    @Test fun startupRetriesTransientStorageFailureWithoutRepeatingAnUnresolvedFinish() = runTest {
+        val g = Gadget()
+        val completed = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.SNAPSHOT, 4, 100, 200, 0)
+        dao.putHikePending(HikePendingRow(g.key, Codec.encode(Cmd.HikeAction(HikeStateMsg.FINISH, 100, 3, 10))))
+        val store = object : Fixture(dao) {
+            var attempts = 0
+            override suspend fun hikePending(device: String): HikePendingRow? {
+                if (++attempts == 1) throw SQLiteFullException("first read")
+                return dao.hikePending(device)
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store)
+        r.connect(); runCurrent()
+        assertTrue(g.sent.isEmpty())
+        advanceTimeBy(500); runCurrent()
+        assertEquals(2, store.attempts)
+        assertTrue(r.lifecyclePending.value)
+        g.emit(completed); runCurrent()
+        assertEquals(completed, r.lifecycle.value)
+        assertTrue(r.lifecycleFresh.value)
+        assertNull(dao.hikePending(g.key))
+        assertFalse(r.lifecyclePending.value)
+        assertTrue(g.sent.none { it is Cmd.HikeAction })
+    }
+
+    @Test fun unreadableIntentKeepsActionsBlockedUntilSnapshotAndDoesNotStopLiveStatus() = runTest {
+        val g = Gadget()
+        val store = object : Fixture(dao) {
+            var reads = 0
+            override suspend fun hikePending(device: String): HikePendingRow? {
+                reads++
+                throw SQLiteFullException("unreadable")
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store)
+        r.connect(); advanceTimeBy(1_000); runCurrent()
+        g.packet("status"); runCurrent()
+        assertTrue(r.statusFresh.value)
+        assertTrue(r.lifecyclePending.value)
+        assertEquals(2, store.reads)
+        g.emit(HikeStateMsg(HikeStateMsg.ACTIVE, HikeStateMsg.SNAPSHOT, 3, 100, 0, 0))
+        runCurrent()
+        assertFalse(r.lifecyclePending.value)
+        assertTrue(r.lifecycleFresh.value)
+        assertTrue(g.sent.none { it is Cmd.HikeAction })
+        advanceTimeBy(60_000); runCurrent()
+        assertEquals(2, store.reads)
+    }
+
+    @Test fun changingDevicesCancelsACacheRetry() = runTest {
+        val reads = mutableListOf<String>()
+        val store = object : Fixture(dao) {
+            override suspend fun gadget(device: String): GadgetRow? {
+                reads += device
+                if (device == "A") throw SQLiteFullException("A")
+                return GadgetRow(device, 200, null, null, null, 2_000)
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, Gadget("A"), emptyList(), store)
+        runCurrent()
+        r.use(Gadget("B"))
+        advanceTimeBy(1_000); runCurrent()
+        assertEquals(listOf("A", "B"), reads)
+        assertEquals("B", r.currentTransport.key)
+        assertEquals(200_000L, r.hikeStartMs.value)
+        assertFalse(r.lifecyclePending.value)
+    }
+
+    @Test fun failedStartupTrackReadRetriesTheSavedPrefixBeforeTheFirstLiveSync() = runTest {
+        val g = Gadget()
+        val hex = Regex("\"point_spoof\": \"([0-9a-f]+)\"")
+            .find(File("../../docs/protocol_vectors.json").readText())!!.groupValues[1]
+        val raw = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+        val sample = Codec.decodeMsg(raw) as PointMsg
+        val row = PointRow(g.key, 1000, sample.timeUtc, raw)
+        var reads = 0
+        val store = object : Fixture(dao) {
+            override suspend fun gadget(device: String) = GadgetRow(device, 1000, null, null, null, 2_000)
+            override suspend fun points(device: String, hike: Long): List<PointRow> {
+                if (++reads <= 2) throw SQLiteFullException("busy")
+                return listOf(row)
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store)
+        r.connect(); advanceTimeBy(500); runCurrent()
+        assertTrue(r.track.value.isEmpty())
+        assertEquals(2, reads)
+        g.emit(InfoMsg(0, 1, 62, 1, 60, 4000, 3000, 0, 1000, emptyList()))
+        advanceTimeBy(200); runCurrent()
+        assertEquals(3, reads)
+        assertEquals(1, r.track.value.size)
+    }
+
+    @Test fun unreadableIntentDoesNotRequireAnUnsupportedLifecycleSnapshot() = runTest {
+        val g = Gadget()
+        val store = object : Fixture(dao) {
+            override suspend fun hikePending(device: String): HikePendingRow? =
+                throw SQLiteFullException("unavailable")
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store)
+        r.connect(); advanceTimeBy(500); runCurrent()
+        assertTrue(r.lifecyclePending.value)
+        g.emit(InfoMsg(0, 1, 20, 1, 60, 4000, 3000, 0, 1000, emptyList()))
+        runCurrent()
+        assertFalse(r.supportsLifecycle())
+        assertFalse(r.lifecyclePending.value)
+        assertTrue(g.sent.none { it is Cmd.HikeAction })
+    }
 }
