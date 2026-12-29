@@ -182,6 +182,14 @@ class BleTransport(
         }
     }
 
+    // Android 13+ can return a permission denial instead of throwing SecurityException.
+    // Only check the immediate submission result. Async GATT status 6 means a different error.
+    @androidx.annotation.RequiresApi(33)
+    private fun acceptedWrite(g: BluetoothGatt, code: Int): Boolean {
+        if (code == BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION) fail(g, NO_ACCESS)
+        return code == BluetoothStatusCodes.SUCCESS
+    }
+
     private fun operationName(request: Pending): String =
         (request.attribute as? BluetoothGattDescriptor)?.characteristic?.let { subscription(it) }
             ?: request.operation.name
@@ -242,7 +250,7 @@ class BleTransport(
                     refused = "Android отклонил регистрацию"
                 } else if (Build.VERSION.SDK_INT >= 33) {
                     val code = g.writeDescriptor(cccd, value)
-                    if (code != BluetoothStatusCodes.SUCCESS) refused = "запуск записи, код $code"
+                    if (!acceptedWrite(g, code)) refused = "запуск записи, код $code"
                 } else {
                     @Suppress("DEPRECATION")
                     cccd.value = value
@@ -465,7 +473,7 @@ class BleTransport(
     ): Int = op(g, Operation.WRITE, c) {
         val data = prepare() ?: return@op false
         val accepted = if (Build.VERSION.SDK_INT >= 33) {
-            g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
+            acceptedWrite(g, g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT))
         } else {
             @Suppress("DEPRECATION")
             c.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
