@@ -4,6 +4,8 @@
 #include <SD.h>
 #include <esp_attr.h>
 #include <esp_timer.h>
+#include <errno.h>
+#include <sys/stat.h>
 #include <stdarg.h>
 #include <string.h>
 
@@ -82,13 +84,19 @@ bool finishTail(File& bin, uint32_t end, const uint8_t* row) {
   return true;
 }
 
-uint32_t records(const char* path) {
-  if (!SD.exists(path)) return 0;
+bool records(const char* path, uint32_t& count) {
   File f = SD.open(path, FILE_READ);
-  if (!f) return 0;
-  uint32_t n = f.size() / REC;
+  if (!f) {
+    // exists() can also fail on I/O errors. Only ENOENT is an empty history.
+    char full[32];
+    snprintf(full, sizeof(full), "/sd%s", path);
+    struct stat info{};
+    count = 0;
+    return !SD.exists(path) && stat(full, &info) != 0 && errno == ENOENT;
+  }
+  count = f.size() / REC;
   f.close();
-  return n;
+  return true;
 }
 
 bool readRec(const char* path, uint32_t i, uint8_t* rec) {
@@ -151,15 +159,20 @@ void begin(uint32_t sleptMs) {
 void attachStorage() {
   if (g_attached || !storage::sdOk()) return;
   if (!SD.exists("/logs")) SD.mkdir("/logs");
-  g_nOld = records(LOG_OLD);
-  g_nAll = records(LOG_BIN);
+  if (!records(LOG_OLD, g_nOld) || !records(LOG_BIN, g_nAll)) {
+    ++g_cnt.sdFail;
+    return;
+  }
   if (g_ring.nextSeq == logbuf::NO_SEQ) {
     // После включения номер берём с SD: продолжаем нумерацию, приложение не получит дублей
     uint32_t last = 0;
     uint32_t total = g_nOld + g_nAll;
     if (total) {
-      uint32_t s = seqAt(total - 1);
-      if (s != logbuf::NO_SEQ) last = s;
+      last = seqAt(total - 1);
+      if (last == logbuf::NO_SEQ) {
+        ++g_cnt.sdFail;
+        return;  // A transient read error cannot restart LOG numbering at one.
+      }
     }
     portENTER_CRITICAL(&g_mux);
     g_ring.assignSeq(last + 1);
@@ -223,6 +236,7 @@ bool flushForShutdown() {
 bool urgent() { return g_errPending || g_ring.pending() >= logbuf::RING_N / 2; }
 
 void flush() {
+  if (!g_attached) attachStorage();  // Retry metadata after an interrupted attach.
   if (!g_attached || !storage::sdOk()) return;
   portENTER_CRITICAL(&g_mux);
   uint32_t start = g_ring.flushed, n = g_ring.pending();

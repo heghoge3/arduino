@@ -11,6 +11,7 @@ constexpr const char* FILE_APPEND="a";
 using Bytes=std::vector<uint8_t>;
 inline size_t partial=0;
 inline unsigned writes=0;
+inline std::string refuseOpen;
 inline bool underreport=false, refuseWrite=false, refuseRead=false, refuseSeek=false;
 constexpr int SeekEnd=2;
 struct File {
@@ -51,7 +52,7 @@ struct TestSD {
   }
   bool remove(const char* path) { return records.erase(path)!=0; }
   File open(const char* path,const char* mode=FILE_READ) {
-    if (mode[0]=='r' && !exists(path)) return {};
+    if (refuseOpen==path || (mode[0]=='r' && !exists(path))) return {};
     return {&records[path],0};
   }
 };
