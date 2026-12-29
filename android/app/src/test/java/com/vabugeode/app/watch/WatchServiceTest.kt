@@ -49,8 +49,8 @@ class WatchServiceTest {
         WatchPrefs(app).apply { enabled = true; phoneAlerts = true }
     }
 
-    private fun emit(id: String, time: Long, mask: Int = Proto.AL_SD_ERROR) {
-        val beacon = BeaconMsg(1, 0, mask, null, 80, 7, null, 0, 1, 0)
+    private fun emit(id: String, time: Long, mask: Int = Proto.AL_SD_ERROR, battery: Int = 80) {
+        val beacon = BeaconMsg(1, 0, mask, null, battery, 7, null, 0, 1, 0)
         screen.found.value += id to FoundGadget(id, "test", -60, beacon, time)
         shadowOf(Looper.getMainLooper()).idle()
     }
@@ -200,6 +200,73 @@ class WatchServiceTest {
             assertFalse(WatchService.state.value.enabled)
             assertFalse(WatchPrefs(app).enabled)
             assertEquals(Service.START_NOT_STICKY, service.onStartCommand(null, 0, 3))
+        }
+    }
+
+    @Test fun unchangedMinuteAndSummarySkipRepostingButAlertsAndTimeStillAdvance() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            fun posted() = shadowOf(manager).allNotifications.single { it.channelId == WatchService.CH_WATCH }
+            emit(a, 1000, 0)
+            val first = posted()
+            for (second in 2L..59L) {
+                emit(a, second * 1000, Proto.AL_SD_ERROR)
+                assertSame(first, posted())
+            }
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+            emit(a, 61_000, 0)
+            val nextMinute = posted()
+            assertNotSame(first, nextMinute)
+            assertEquals(0, WatchPrefs(app).notifiedAlerts)
+            emit(a, 62_000, 0, battery = 79)
+            assertNotSame(nextMinute, posted())
+            assertTrue(posted().extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("79 %"))
+            service.onStartCommand(Intent(), 0, 2)
+            assertTrue(posted().extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().contains("79 %"))
+        }
+    }
+
+    @Test fun wallClockRollbackCannotSuppressSilenceReportOrBackgroundRecovery() {
+        prepare()
+        val scanner = shadowOf(app.getSystemService(BluetoothManager::class.java).adapter.bluetoothLeScanner)
+        val main = shadowOf(Looper.getMainLooper())
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            // The phone clock has been corrected backwards relative to the last received beacon.
+            emit(a, System.currentTimeMillis() + 86_400_000, 0)
+            WatchService.background()
+            main.idle()
+            val old = scanner.scanCallbacks.single()
+            main.idleFor(java.time.Duration.ofMinutes(10))
+            assertSame(old, scanner.scanCallbacks.single())
+            main.idleFor(java.time.Duration.ofMinutes(1))
+            assertNotSame(old, scanner.scanCallbacks.single())
+            val latest = shadowOf(manager).allNotifications.single { it.channelId == WatchService.CH_WATCH }
+            assertTrue(latest.extras.getCharSequence(android.app.Notification.EXTRA_TEXT).toString().startsWith("Нет сигнала"))
+            assertEquals(a, scanner.activeScans.single().scanFilters().single().deviceAddress)
+        }
+        assertTrue(scanner.scanCallbacks.isEmpty())
+    }
+
+    @Test fun coalescedScreenTransitionKeepsTheOriginalSubscriptionUsable() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1, 0)
+            // Both writes reach StateFlow before the UI dispatcher can collect the intermediate state.
+            val both = java.util.concurrent.FutureTask<Unit> {
+                WatchService.background()
+                WatchService.sync(app, screen)
+            }
+            Thread(both).start()
+            both.get(5, java.util.concurrent.TimeUnit.SECONDS)
+            emit(a, 2)
+            assertEquals(1, screen.found.subscriptionCount.value)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
         }
     }
 

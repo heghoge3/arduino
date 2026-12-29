@@ -13,6 +13,7 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
@@ -58,7 +59,10 @@ class WatchService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var observer: Job? = null
     private var lastHeardMs = 0L
+    private var heardElapsedMs: Long? = null
     private var lastSummary: String? = null
+    private var postedSummary: String? = null
+    private var postedTime: String? = null
     private var gadgetId: String? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -84,7 +88,12 @@ class WatchService : Service() {
         try {
             createChannels(this)
             val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE else 0
-            ServiceCompat.startForeground(this, NOTIF_WATCH, watchNotification("Ищем устройство…", null), type)
+            val sameDevice = id == gadgetId
+            val summary = postedSummary?.takeIf { sameDevice } ?: "Ищем устройство…"
+            val time = postedTime?.takeIf { sameDevice }
+            ServiceCompat.startForeground(this, NOTIF_WATCH, watchNotification(summary, time), type)
+            postedSummary = summary
+            postedTime = time
         } catch (e: RuntimeException) {
             startFailed(this, e)
             stopSelf()
@@ -110,13 +119,15 @@ class WatchService : Service() {
         return START_STICKY
     }
 
-    // collectLatest отменяет старые подписки и таймер до начала новой сессии.
+    // StateFlow может объединить быстрый переход экран → фон → тот же экран.
+    // Сравниваем Input по значению, как StateFlow, иначе действующая подписка замолчит.
     private suspend fun observe(target: Input): Unit = coroutineScope {
         val id = target.id
         if (gadgetId != id) {
             if (gadgetId != null) clearAlert(this@WatchService)
             gadgetId = id
             lastHeardMs = 0
+            heardElapsedMs = null
             lastSummary = null
         }
         val prefs = WatchPrefs(this@WatchService, id)
@@ -128,7 +139,7 @@ class WatchService : Service() {
                 combine(scanner.scanning, scanner.error) { active, error ->
                     error ?: if (active) null else "Поиск приостановлен"
                 }.collect { problem ->
-                    if (input.value !== target) return@collect
+                    if (input.value != target) return@collect
                     report(this@WatchService, id, problem)
                     updateWatch(problem ?: lastSummary ?: "Ищем устройство…")
                 }
@@ -136,26 +147,28 @@ class WatchService : Service() {
             launch {
                 scanner.found.collect { all ->
                     val g = all[id] ?: return@collect
-                    if (input.value !== target || !prefs.enabled || id != selectedDevice(this@WatchService)) return@collect
+                    if (input.value != target || !prefs.enabled || id != selectedDevice(this@WatchService)) return@collect
                     onBeacon(g, ownScanner, prefs)
                 }
             }
-            var started = System.currentTimeMillis()
+            // Перевод часов телефона не должен останавливать восстановление сканера.
+            var started = SystemClock.elapsedRealtime()
             while (isActive) {
                 delay(60_000)
-                if (input.value !== target) break
+                if (input.value != target) break
                 if (!hasScanAccess(this@WatchService)) {
                     pause(this@WatchService, NO_PERMISSION)
                     stopSelf()
                     break
                 }
-                val now = System.currentTimeMillis()
-                if (lastHeardMs > 0 && now - lastHeardMs > SILENCE_MS && scanner.error.value == null) {
-                    val summary = "Нет сигнала от устройства уже ${Fmt.duration(now - lastHeardMs)}"
+                val now = SystemClock.elapsedRealtime()
+                val heard = heardElapsedMs
+                if (heard != null && now - heard > SILENCE_MS && scanner.error.value == null) {
+                    val summary = "Нет сигнала от устройства уже ${Fmt.duration(now - heard)}"
                     lastSummary = summary
                     updateWatch(summary)
                 }
-                if (ownScanner && now - maxOf(lastHeardMs, started) > SILENCE_MS) {
+                if (ownScanner && now - maxOf(heard ?: started, started) > SILENCE_MS) {
                     scanner.stop()
                     scanner.start()
                     started = now
@@ -169,6 +182,7 @@ class WatchService : Service() {
     private fun onBeacon(g: FoundGadget, save: Boolean, prefs: WatchPrefs) {
         if (g.seenAtMs == lastHeardMs) return
         lastHeardMs = g.seenAtMs
+        heardElapsedMs = SystemClock.elapsedRealtime()
         val summary = beaconSummary(g.beacon)
         lastSummary = summary
         updateWatch(summary)
@@ -201,7 +215,15 @@ class WatchService : Service() {
         return notify(NOTIF_ALERT, n)
     }
 
-    private fun updateWatch(text: String) = notify(NOTIF_WATCH, watchNotification(text, lastHeardMs.takeIf { it > 0 }))
+    private fun updateWatch(text: String) {
+        val time = lastHeardMs.takeIf { it > 0 }?.let { Fmt.time(it) }
+        // Пропускаем только одинаковое уведомление. Запись маячка и тревоги — отдельно.
+        if (postedSummary == text && postedTime == time) return
+        if (notify(NOTIF_WATCH, watchNotification(text, time))) {
+            postedSummary = text
+            postedTime = time
+        }
+    }
 
     private fun notify(id: Int, n: Notification): Boolean = try {
         getSystemService(NotificationManager::class.java).notify(id, n)
@@ -210,12 +232,12 @@ class WatchService : Service() {
         false
     }
 
-    private fun watchNotification(text: String, heardMs: Long?): Notification =
+    private fun watchNotification(text: String, time: String?): Notification =
         NotificationCompat.Builder(this, CH_WATCH)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("${getString(R.string.app_name)} — наблюдение")
             .setContentText(text)
-            .setSubText(heardMs?.let { "маячок в ${Fmt.time(it)}" })
+            .setSubText(time?.let { "маячок в $it" })
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
