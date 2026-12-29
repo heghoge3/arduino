@@ -158,6 +158,8 @@ void start(bool calibration, bool onPage = false) {
   }
   if (session.calibrating()) { progress(millis()); return; }
   if (!session.active()) {
+    // A transient NVS error at boot need not force a new calibration.
+    if (!compass::valid(cal)) loadCalibration();
     const auto result = qmc::start(bus);
     if (result != qmc::Result::Ok) {
       // start() tried to stop after a partial configuration. Verify

@@ -428,6 +428,7 @@ void pauseMeasurements() {
 void rescan() {
 #ifndef FAKE_SENSORS
   bool hadIna = g_pres.ina;
+  const bool hadQmc = g_pres.compass && g_pres.compassAddr==ADDR_QMC_P;
   const bool hadFullMpu = g_pres.mpu && !g_accel72.ready();
   // A write-only display has no address response. Its health follows
   // completed frames instead, including across idle and timer wakes.
@@ -436,7 +437,12 @@ void rescan() {
   if (!g_pres.bmeIdOk) bme.reset();
   // A returning BME initializes independently without restarting INA or MPU.
   if (!hadIna && g_pres.ina) begin(false);
-  else if (!hadFullMpu && g_pres.mpu && !g_accel72.ready()) mpuInit();
+  else {
+    if (!hadFullMpu && g_pres.mpu && !g_accel72.ready()) mpuInit();
+    // A QMC absent during startup also missed standby and the saved calibration.
+    if (!hadQmc && g_pres.compass && g_pres.compassAddr==ADDR_QMC_P)
+      compassusb::begin();
+  }
 #endif
 }
 
