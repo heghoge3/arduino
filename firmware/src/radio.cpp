@@ -281,6 +281,13 @@ void setLive(bool on, bool altitude, bool statusOnly, bool power) {
   g_server->updateConnParams(handle, timing.shortest, timing.longest, timing.latency, timing.timeout);
 }
 
+bool canSendOptions() {
+  const uint16_t handle = g_conn;
+  return secured() && g_server && handle!=0xffff &&
+         g_server->getPeerMTU(handle)>=proto::INFO_OPTIONS_MAX+3 &&
+         g_conn==handle && secured();
+}
+
 bool powerPackets() {
   return connected() && g_powerPackets && g_conn != 0xFFFF &&
          g_server->getPeerMTU(g_conn) >= proto::STATUS_POWER_SIZE + 3;

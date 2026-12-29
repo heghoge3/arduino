@@ -49,6 +49,7 @@ void setLive(bool on, bool altitude = false, bool statusOnly = false, bool power
 bool wantsStatus();
 bool altitudePackets();
 bool powerPackets();
+bool canSendOptions();
 void touch();           // телефон проявился — сбросить тайм-аут сеанса
 void disconnect();      // BYE
 bool pauseAdvertising(); // manual INT test only, no connected client

@@ -629,7 +629,7 @@ void sendLifecycle(uint8_t result=255,uint32_t operation=0) {
       operation ? operation : H.operation,b,sizeof(b)));
 }
 
-void sendInfo() {
+void sendInfo(bool requestOptions = false) {
   proto::Info info{};
   info.fwMajor = FW_MAJOR;
   info.fwMinor = FW_MINOR;
@@ -641,6 +641,19 @@ void sendInfo() {
   info.sdTotalMb = storage::totalMb();
   info.sdFreeMb = storage::freeMb();
   info.gnssMask = gps::parser().systemsSeen();
+  if (radio::canSendOptions()) {
+    info.gnssMask |= proto::INFO_DEVICE_OPTIONS;
+    // Opt in per request, never per connection. Other INFO packets keep the
+    // old layout even when two phones reconnect between requests.
+    if (requestOptions) {
+      info.hasOptions=true;
+      info.logMovingS=S.logMovingS;
+      info.logCampS=S.logCampS;
+      info.headingOffset10=lroundf(S.headingOffset*10);
+      info.compassInverted=S.compassInverted;
+      info.debug=S.debug;
+    }
+  }
   if (P.altitudeEnabled) info.gnssMask |= proto::INFO_ALTITUDE_TRACK;
   info.hikeStart = P.hikeStart;
   info.gpsMode = S.gpsMode;
@@ -1670,7 +1683,9 @@ void handleCommand(const uint8_t* data, size_t len) {
   if (code == proto::CMD_NEW_HIKE || code == proto::CMD_DELETE_HIKE)
     sendPacketEvent(b, proto::encodeHikeResult(code, res, c.time, b, sizeof(b)));
   else sendPacketEvent(b, proto::encodeAck(code, res, b, sizeof(b)));
-  if (c.code == proto::CMD_GET_INFO || c.code == proto::CMD_NEW_HIKE || c.code == proto::CMD_CALIB_COMPASS || c.code==proto::CMD_TEMP_OFFSET || c.code==proto::CMD_PDR_SETTINGS || c.code==proto::CMD_SET_START) sendInfo();
+  if (c.code == proto::CMD_GET_INFO) sendInfo(c.flag==proto::REQUEST_DEVICE_OPTIONS);
+  else if (c.code == proto::CMD_NEW_HIKE || c.code == proto::CMD_CALIB_COMPASS ||
+           c.code==proto::CMD_TEMP_OFFSET || c.code==proto::CMD_PDR_SETTINGS || c.code==proto::CMD_SET_START) sendInfo();
   if (c.code == proto::CMD_BYE) radio::disconnect();
 }
 
