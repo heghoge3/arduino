@@ -249,11 +249,40 @@ class ProtocolDeviceRepository(
     private val _pdrSettings = MutableStateFlow(defaultPdr)
     val pdrSettings: StateFlow<Cmd.PdrSettings> = _pdrSettings
     private var pdrOverride: Cmd.PdrSettings? = null
+    // Preferences from older phones include two hidden mounting defaults.
+    // On modern firmware restore only the explicitly edited stride, and only
+    // after comparing it with the value reported on this connection.
+    private var savedStride: Int? = null
+    private var checkSavedStride = false
+    private val _strideOnlyAvailable = MutableStateFlow(false)
+    val strideOnlyAvailable: StateFlow<Boolean> = _strideOnlyAvailable
+
+    fun restoreStrideChoice(cm: Int, legacy: Cmd.PdrSettings?) {
+        require(cm in 30..150 && (legacy == null ||
+            (legacy.strideCm == cm && legacy.headingOffset10 in -1800..1800)))
+        savedStride = cm
+        pdrOverride = legacy
+        _pdrSettings.value = legacy ?: defaultPdr.copy(strideCm = cm)
+    }
+
+    suspend fun changeStride(cm: Int, expectedSession: Long = connectionEpoch): Boolean {
+        require(cm in 30..150)
+        if (expectedSession != connectionEpoch || !supportsOptions() || !_firmwareConfirmed.value) return false
+        checkSavedStride = false
+        if (!changeSetting(Cmd.SetStride(cm)) { expectedSession == connectionEpoch && supportsOptions() }) return false
+        savedStride = cm
+        pdrOverride = null
+        _pdrSettings.value = _pdrSettings.value.copy(strideCm = cm)
+        _notices.tryEmit("Длина шага сохранена на приборе")
+        return true
+    }
     val navigationState = MutableStateFlow<Int?>(null)
     val compassState = MutableStateFlow<Int?>(null) // INFO: 0 готов, 3 не откалиброван, 13 идёт калибровка
     fun setPdrSettings(strideCm: Int, offset10: Int, inverted: Boolean) {
         require(strideCm in 30..150 && offset10 in -1800..1800)
         val selected = Cmd.PdrSettings(strideCm, offset10, inverted)
+        savedStride = null
+        checkSavedStride = false
         pdrOverride = selected
         _pdrSettings.value = selected
         if (link.value == LinkState.CONNECTED && currentPeerKnown && supportsPdr()) send(selected)
@@ -682,6 +711,7 @@ class ProtocolDeviceRepository(
         _statusFresh.value = false
         _firmwareConfirmed.value = false
         _deviceOptions.value = null
+        _strideOnlyAvailable.value = false
         val previous = stateToSave()
         scope.launch { flushPending(force = true, snapshot = previous) }
         transport.disconnect()
@@ -982,6 +1012,7 @@ class ProtocolDeviceRepository(
                     _statusFresh.value = false
                     _firmwareConfirmed.value = false
                     _deviceOptions.value = null
+                    _strideOnlyAvailable.value = false
                 }
                 link.value = st
                 if(st!=was)ota.connection(st==LinkState.CONNECTED)
@@ -1791,12 +1822,15 @@ class ProtocolDeviceRepository(
         val settingsReply = !handshake && m.hikeStartUtc == hikeStartSec &&
             awaitingSettingsSince?.let { elapsedMs() - it in 0L..3_000L } == true
         awaitingSettingsSince = null
+        _strideOnlyAvailable.value = supportsOptions()
+        val selected = if (_strideOnlyAvailable.value && savedStride != null) null else pdrOverride
         if (handshake) {
+            checkSavedStride = _strideOnlyAvailable.value && savedStride != null
             temperatureOffset100.value = null
             val shortInfo = supportsEconomy() && m.strideCm == null
             readSettingsAfterZones = if (supportsOptions()) m.options == null
                 else shortInfo && pdrOverride == null
-            if (shortInfo && pdrOverride != null) awaitingSettingsSince = elapsedMs()
+            if (shortInfo && selected != null) awaitingSettingsSince = elapsedMs()
             send(blacklistCommand())
         }
         // Unsolicited short packets follow other commands. They carry no new
@@ -1807,14 +1841,13 @@ class ProtocolDeviceRepository(
         if (handshake || (supportsGpsPolicy2() && !settingsReply)) sendPhoneEvidence()
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
         navigationState.value = m.checks.firstOrNull { it.id == 10 }?.code
-        val selected = pdrOverride
         if (selected == null) {
             val stride = m.strideCm
             if (supportsEconomy() && stride != null && stride in 30..150) {
                 val actual = _deviceOptions.value
                 _pdrSettings.value = Cmd.PdrSettings(stride, actual?.headingOffset10 ?: 0, actual?.inverted ?: false)
             } else if (handshake) {
-                _pdrSettings.value = defaultPdr
+                _pdrSettings.value = defaultPdr.copy(strideCm = savedStride ?: defaultPdr.strideCm)
             }
         } else if (handshake && supportsPdr()) {
             send(selected)
@@ -1854,6 +1887,19 @@ class ProtocolDeviceRepository(
         if (epoch != connectionEpoch || current.state.value != LinkState.CONNECTED) return
         refreshChecks(newReport = true)
         _firmwareConfirmed.value = true
+        if (checkSavedStride && m.strideCm != null && supportsOptions()) {
+            checkSavedStride = false
+            val wanted = savedStride
+            if (wanted != null && wanted != m.strideCm) scope.launch {
+                // A manual edit, a different device, or a reconnect supersedes this work.
+                if (epoch != connectionEpoch || wanted != savedStride || settingBusy.value) return@launch
+                val ok = changeSetting(Cmd.SetStride(wanted)) {
+                    epoch == connectionEpoch && wanted == savedStride && supportsOptions()
+                }
+                if (ok && epoch == connectionEpoch && wanted == savedStride)
+                    _pdrSettings.value = _pdrSettings.value.copy(strideCm = wanted)
+            }
+        }
         if (firstInfo || newHike) {
             if (m.hikeStartUtc == null) syncArchive()
         } else requestLog()

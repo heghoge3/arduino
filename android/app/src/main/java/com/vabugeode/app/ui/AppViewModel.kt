@@ -9,6 +9,7 @@ import androidx.lifecycle.LifecycleOwner
 import com.vabugeode.app.data.VisibleWindows
 import com.vabugeode.app.data.LinkManager
 import com.vabugeode.app.data.BlacklistSettings
+import com.vabugeode.app.protocol.Cmd
 import com.vabugeode.app.data.navigationFix
 import com.vabugeode.app.data.HikeGoalKey
 import com.vabugeode.app.data.HikeGoals
@@ -176,16 +177,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val pdrSettings = repo.pdrSettings
     init {
         if (pdrPrefs.contains("stride") || pdrPrefs.contains("heading") || pdrPrefs.contains("inverted")) {
-            repo.setPdrSettings(
-                pdrPrefs.getInt("stride", 75).coerceIn(30, 150),
-                pdrPrefs.getInt("heading", 0).coerceIn(-1800, 1800),
-                pdrPrefs.getBoolean("inverted", false),
+            val cm = pdrPrefs.getInt("stride", 75).coerceIn(30, 150)
+            val legacy = if (pdrPrefs.getBoolean("strideOnly", false)) null else Cmd.PdrSettings(
+                cm, pdrPrefs.getInt("heading", 0).coerceIn(-1800, 1800), pdrPrefs.getBoolean("inverted", false),
             )
+            repo.restoreStrideChoice(cm, legacy)
         }
     }
     fun setPdrSettings(strideCm: Int, heading10: Int, inverted: Boolean) {
+        if (repo.strideOnlyAvailable.value) {
+            changeStride(strideCm)
+            return
+        }
         repo.setPdrSettings(strideCm, heading10, inverted)
-        pdrPrefs.edit().putInt("stride", strideCm).putInt("heading", heading10).putBoolean("inverted", inverted).apply()
+        pdrPrefs.edit().putInt("stride", strideCm).putInt("heading", heading10)
+            .putBoolean("inverted", inverted).putBoolean("strideOnly", false).apply()
+    }
+    fun changeStride(cm: Int) {
+        val session = repo.targetSession
+        viewModelScope.launch {
+            if (repo.changeStride(cm, session))
+                pdrPrefs.edit().putInt("stride", cm).putBoolean("strideOnly", true).apply()
+        }
     }
 
     private var bleScanner: GadgetScanner? = null

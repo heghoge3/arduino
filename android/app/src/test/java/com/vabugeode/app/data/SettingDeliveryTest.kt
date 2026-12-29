@@ -22,6 +22,7 @@ class SettingDeliveryTest {
         override val state = MutableStateFlow(LinkState.DISCONNECTED)
         override val incoming = MutableSharedFlow<Packet>(extraBufferCapacity = 50)
         val writes = mutableListOf<Cmd>()
+        val mounts = mutableListOf<Cmd.PdrSettings>()
         var failAfterSubmit = false
         var sendAllowed = true
         var result: Int? = Proto.ACK_OK
@@ -41,7 +42,8 @@ class SettingDeliveryTest {
         }
         override suspend fun send(data: ByteArray): Boolean {
             val cmd = Codec.decodeCmd(data)
-            if (cmd !is Cmd.TemperatureOffset && cmd !is Cmd.SetStart) return true
+            if (cmd is Cmd.PdrSettings) mounts += cmd
+            if (cmd !is Cmd.TemperatureOffset && cmd !is Cmd.SetStart && cmd !is Cmd.SetStride) return true
             writes += cmd
             result?.let { packet(AckMsg(Codec.cmdCode(data), it)) }
             delay(10) // Device notification can beat Android's write callback.
@@ -136,5 +138,106 @@ class SettingDeliveryTest {
         assertFalse(r.setTemperatureOffset(100))
         advanceTimeBy(50)
         assertTrue(notices.single().contains("Переподключитесь"))
+    }
+
+    private fun strideInfo(stride: Int? = null) = InfoMsg(
+        0, 1, 62, 1, 25, 8000, 7800, Proto.INFO_DEVICE_OPTIONS, 1793000000, emptyList(),
+        tempOffset100 = stride?.let { 50 }, strideCm = stride,
+        options = stride?.let { DeviceOptions(10, 120, -120, true, false) },
+    )
+
+    @Test fun oldPhoneDefaultsCannotOverwriteMountBeforeOrAfterOptions() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.restoreStrideChoice(98, Cmd.PdrSettings(98, 0, false))
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo())
+        advanceTimeBy(100)
+        assertTrue(r.strideOnlyAvailable.value)
+        assertTrue(p.writes.isEmpty() && p.mounts.isEmpty())
+        repeat(3) { p.packet(strideInfo(109)) }
+        advanceTimeBy(100)
+        assertEquals(listOf(Cmd.SetStride(98)), p.writes)
+        assertTrue(p.mounts.isEmpty())
+        assertEquals(Cmd.PdrSettings(98, -120, true), r.pdrSettings.value)
+        r.disconnect()
+        advanceTimeBy(100)
+        assertFalse(r.strideOnlyAvailable.value)
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo(98))
+        advanceTimeBy(100)
+        assertEquals(1, p.writes.size)
+        assertTrue(p.mounts.isEmpty())
+    }
+
+    @Test fun changingBeforeOptionsArriveCannotReplaceUnknownMountOrTriggerAnOldRestore() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.restoreStrideChoice(98, Cmd.PdrSettings(98, 0, false))
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo())
+        advanceTimeBy(100)
+        assertTrue(r.changeStride(111))
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        assertEquals(listOf(Cmd.SetStride(111)), p.writes)
+        assertTrue(p.mounts.isEmpty())
+        assertEquals(Cmd.PdrSettings(111, -120, true), r.pdrSettings.value)
+    }
+
+    @Test fun strideIsConfirmedAndNeverFallsBackToCombinedCommand() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.connect()
+        advanceTimeBy(100)
+        assertFalse(r.changeStride(99))
+        p.packet(strideInfo(109))
+        advanceTimeBy(100)
+        val session = r.targetSession
+        p.result = Proto.ACK_BUSY
+        assertFalse(r.changeStride(98))
+        assertEquals(109, r.pdrSettings.value.strideCm)
+        p.result = Proto.ACK_OK
+        p.failAfterSubmit = true
+        assertTrue(r.changeStride(99))
+        assertEquals(Cmd.PdrSettings(99, -120, true), r.pdrSettings.value)
+        p.result = null
+        assertFalse(r.changeStride(100))
+        assertFalse(r.changeStride(101))
+        assertEquals(99, r.pdrSettings.value.strideCm)
+        r.disconnect()
+        advanceTimeBy(100)
+        r.connect()
+        advanceTimeBy(100)
+        p.identify()
+        advanceTimeBy(100)
+        assertFalse(r.changeStride(99))
+        assertFalse(r.changeStride(99, session))
+        assertTrue(p.mounts.isEmpty())
+        assertEquals(listOf(Cmd.SetStride(98), Cmd.SetStride(99), Cmd.SetStride(100)), p.writes)
+    }
+
+    @Test fun noSilentLegacyFallbackAfterRestoringOnlyTheStride() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.restoreStrideChoice(98, null)
+        assertEquals(98, r.pdrSettings.value.strideCm)
+        r.connect()
+        advanceTimeBy(100)
+        p.identify()
+        advanceTimeBy(100)
+        assertEquals(108, r.pdrSettings.value.strideCm)
+        assertTrue(p.writes.isEmpty() && p.mounts.isEmpty())
+        r.disconnect()
+        advanceTimeBy(100)
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo(98))
+        advanceTimeBy(100)
+        assertEquals(Cmd.PdrSettings(98, -120, true), r.pdrSettings.value)
+        assertTrue(p.writes.isEmpty() && p.mounts.isEmpty())
     }
 }
