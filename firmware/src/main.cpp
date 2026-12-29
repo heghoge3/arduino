@@ -1777,15 +1777,26 @@ void secondTick(uint32_t elapsedMs) {
   const bool logFixWindow = scheduledGpsLog && logDelay < logic::LOG_FIX_WINDOW_S;
   const bool fixAtDeadline = scheduledGpsLog && logDelay == logic::LOG_FIX_WINDOW_S &&
       N.fix && N.src == 1 && !N.spoof && gps::fixFresh();
-  bool wantGps = logFixWindow || fixAtDeadline || (P.recording && (P.power.gpsContinuous((logic::GpsMode)S.gpsMode) ||
-      (P.power.gpsPulsed((logic::GpsMode)S.gpsMode) && P.pulse.update(N.now, N.fix, newFixThisSecond))));
+  const auto mode = static_cast<logic::GpsMode>(S.gpsMode);
+  const bool pulsed = P.recording && P.power.gpsPulsed(mode);
+  // N.fix is also true during the five-sample warm-up and during recovery.
+  // If a manual anchor already occupies this second, retry on the next fix.
+  const bool accepted = pulsed && newFixThisSecond && N.src == 1 && N.fix &&
+      !N.spoof && !N.recovering && gps::fixFresh() &&
+      (!P.lastPointTime || int32_t(N.now - P.lastPointTime) > 0);
+  const bool pulseLog = accepted && P.pulse.awaitingFirst() && H.phase == hike::ACTIVE && P.hikeStart;
+  const bool pulseOn = pulsed && P.pulse.update(N.now, accepted, newFixThisSecond);
+  bool wantGps = logFixWindow || fixAtDeadline || pulseOn || (P.recording && P.power.gpsContinuous(mode));
   // Temporary request only while looking at live navigation. The power
   // policy and the console override still take priority.
   if (ui::navigationVisible() && H.phase==hike::ACTIVE && P.recording &&
       !P.power.low() && !P.power.critical() && !ota::exclusive()) wantGps=true;
   wantGps = g_consoleGps.wanted(wantGps, P.power.critical(), ms);
-  if (!wantGps) P.pulse.stop();
-  applyGpsPower(wantGps);
+  if (!pulsed || (pulseOn && !wantGps)) P.pulse.stop();
+  // Keep the receiver's last accepted sample through the write on its
+  // shutdown tick, even when the first usable point arrived at the timeout.
+  const bool finishPulse = pulsed && !wantGps && gps::isOn() && (pulseLog || logDue);
+  applyGpsPower(wantGps || finishPulse);
   const bool hasGpsPosition = N.src == 1 && !N.spoof;
   if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM);
   P.distM=P.distance.meters();
@@ -1800,12 +1811,15 @@ void secondTick(uint32_t elapsedMs) {
 
   // В экономии ждём координаты только для очередной записи.
   const bool waitingForFix = logFixWindow && N.gpsOn && !hasGpsPosition;
-  if (logDue && !waitingForFix) {
+  // Advance the next regular sample to the first accepted pulse fix.
+  // Rebase the interval here so coincident deadlines never write twice.
+  if ((logDue && !waitingForFix) || pulseLog) {
     logPoint();
     const uint32_t scheduledAt = (scheduledGpsLog || P.power.critical()) && logDelay <= logic::LOG_FIX_WINDOW_S
         ? P.nextLogAt : N.now;
     P.nextLogAt = scheduledAt + P.power.logIntervalS();
   }
+  if (finishPulse) applyGpsPower(false);
 
   uint8_t active = 0;
   // GPS anomalies stay visible on the map and in the log, without an alarm.

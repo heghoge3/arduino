@@ -84,7 +84,11 @@ class GpsPulse {
   }
   // true — GPS должен быть включён сейчас
   bool update(uint32_t now, bool hasFix, bool newPoint);
-  void stop() { on_ = false; }
+  // Count only new positions accepted by the GPS policy, never raw RMCs.
+  bool awaitingFirst() const { return on_ && !got_; }
+  // External stop (pause, camp, power policy) cancels the previous wait.
+  // Normal completion schedules its own next start in update().
+  void stop() { on_ = false; nextStart_ = 0; }
   void shiftTime(int32_t d) { logic::shiftTime(onSince_, d); logic::shiftTime(nextStart_, d); }
 
  private:
