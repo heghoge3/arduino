@@ -266,11 +266,19 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
             val mime = remember(source) {
                 try { resolver.getType(source) } catch (_: RuntimeException) { null } ?: "application/octet-stream"
             }
-            val metadata by produceState<JournalExif?>(null, source) {
-                value = withContext(Dispatchers.IO) { resolver.journalExif(source) }
+            // The previous image's metadata must not enable export of a different image.
+            var metadata by remember(source) { mutableStateOf<JournalExif?>(null) }
+            LaunchedEffect(source) {
+                metadata = withContext(Dispatchers.IO) { resolver.journalExif(source) }
             }
             val scope = rememberCoroutineScope()
-            var saved by rememberSaveable(source) { mutableStateOf<Boolean?>(null) }
+            // The saveable state can be restored after the hike has received a new photo.
+            var resultPhoto by rememberSaveable(source) { mutableStateOf<Uri?>(null) }
+            var saved by rememberSaveable(source) { mutableStateOf(false) }
+            fun report(success: Boolean) {
+                resultPhoto = source
+                saved = success
+            }
             var pending by rememberSaveable { mutableStateOf<Uri?>(null) }
             val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { destination ->
                 val expected = pending
@@ -279,23 +287,24 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
                 // The picker can outlive this screen. Never export a different photo on return.
                 if (expected != source || expected != store.read() || destination.scheme != "content" ||
                     destination.authority.isNullOrEmpty() || destination.authority == source.authority) {
-                    saved = false
+                    report(false)
                     return@rememberLauncherForActivityResult
                 }
                 onCopying(true)
                 scope.launch {
                     try {
-                        saved = withContext(Dispatchers.IO) {
+                        val success = withContext(Dispatchers.IO) {
                             checkNotNull(resolver.openInputStream(source)).use { input ->
                                 checkNotNull(resolver.openOutputStream(destination)).use { output ->
                                     input.copyTo(output) > 0
                                 }
                             }
                         }
+                        report(success)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
-                        saved = false
+                        report(false)
                     } finally {
                         onCopying(false)
                     }
@@ -306,16 +315,16 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
                 if (metadata?.coordinates == true) PhotoLocationNotice()
                 when {
                     copying -> Text("Сохраняем фото…")
-                    saved == true -> Text("Отдельная копия сохранена", color = Palette.Good)
+                    resultPhoto == source && saved -> Text("Отдельная копия сохранена", color = Palette.Good)
                     else -> {
-                        if (saved == false) Text("Не удалось сохранить фото", color = Palette.BadText)
+                        if (resultPhoto == source && !saved) Text("Не удалось сохранить фото", color = Palette.BadText)
                         TextButton(enabled = metadata != null && pending == null, onClick = {
                             try {
                                 pending = source
                                 export.launch("Полимер.${source.lastPathSegment?.substringAfterLast('.') ?: "img"}")
                             } catch (_: RuntimeException) {
                                 pending = null
-                                saved = false
+                                report(false)
                             }
                         }) { Text("Сохранить фото") }
                     }
