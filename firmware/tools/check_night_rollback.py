@@ -66,6 +66,7 @@ REQUIRES = {
     "F29": {"F06"},
     "F35": {"F01", "F34"},
     "F36": {"F01", "F34"},
+    "F68": {"F28"},  # Wake classification is shared with the corrected awake timer.
     "F71": {"F70"},  # Both the SD stub and log attachment rely on short-write handling.
 }
 def git(*args, env=None, data=None):
