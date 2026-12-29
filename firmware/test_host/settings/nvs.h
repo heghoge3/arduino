@@ -32,3 +32,8 @@ esp_err_t nvs_get_u32(nvs_handle_t handle,const char* key,uint32_t* out) {
   if (err==ESP_OK) *out=g_prefs.getULong(key,0);
   return err;
 }
+esp_err_t nvs_get_u8(nvs_handle_t handle,const char* key,uint8_t* out) {
+  auto err=status(handle,key,Preferences::U8);
+  if (err==ESP_OK) *out=g_prefs.getUChar(key,0);
+  return err;
+}

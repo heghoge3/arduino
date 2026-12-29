@@ -1087,6 +1087,24 @@ uint8_t setMeasurementRecording(bool recording) {
   return result;
 }
 
+// setup() and recovery must agree even if the second NVS access would
+// succeed. Keep the decision only for this boot, never across deep sleep.
+bool coldStartPaused() {
+  static const bool paused=[]() -> bool {
+    nvs_handle_t handle;
+    if (nvs_open("vabu",NVS_READONLY,&handle)==ESP_OK) {
+      uint8_t rec=0;
+      const auto rc=nvs_get_u8(handle,"rec",&rec);
+      nvs_close(handle);
+      if (rc==ESP_OK && rec<=1) return rec==0;
+      if (rc==ESP_ERR_NVS_NOT_FOUND) return false; // Before pause support.
+    }
+    LOGW(M_SYS,"Не удалось проверить флаг записи, оставляю измерения на паузе");
+    return true;
+  }();
+  return paused;
+}
+
 // Deliberate OFF already commits RECOVERY. Only the durable ACTIVE state from
 // an interrupted run is eligible, and the gap must reach SD before resuming.
 void recoverColdBoot() {
@@ -1094,7 +1112,7 @@ void recoverColdBoot() {
   const auto recovery=hike::afterBoot(H,true);
   if (recovery.phase==hike::ERROR) {H=recovery;return;}
   const bool poweredOn=!powergate::sliderProfile() || powergate::switchOn();
-  if (poweredOn && !g_prefs.getBool("rec",true)) {
+  if (poweredOn && coldStartPaused()) {
     P.recording=false;
     return;
   }
@@ -2820,7 +2838,7 @@ void setup() {
     }
   }
   loadLifecycle();
-  const bool bootPaused=H.phase==hike::ACTIVE && (cold ? !g_prefs.getBool("rec",true) : !P.recording);
+  const bool bootPaused=H.phase==hike::ACTIVE && (cold ? coldStartPaused() : !P.recording);
   if (!cold && !bootPaused && !g_parkingRadio && !probeWake) {
     P.deepLastMs = deepMs;
     P.deepLastMa = g_deepCycle.sampleReady(deepMs, wake == ESP_SLEEP_WAKEUP_TIMER)

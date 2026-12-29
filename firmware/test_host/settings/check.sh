@@ -39,6 +39,9 @@ sed -n '
   /^uint8_t commitHike(/,/^}/p
 ' src/main.cpp > "$d/actions.inc"
 test -s "$d/actions.inc"
+sed -n '/^bool coldStartPaused(/,/^}/p' src/main.cpp > "$d/pause.inc"
+sed -n '/^  const bool bootPaused=/p' src/main.cpp > "$d/decide.inc"
+test -s "$d/decide.inc"
 for case in test_host/settings/*_test.cpp; do
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -Itest_host/settings -Iinclude -Isrc -Ilib/core \
     -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof,walk_distance}.cpp -o "$d/test" "$@"

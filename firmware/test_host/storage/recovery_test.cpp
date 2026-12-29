@@ -30,7 +30,7 @@ namespace clockx {
 bool trusted() { return true; }
 uint32_t now() { return hikeId+20; }
 }
-struct { bool getBool(const char*,bool) { return !paused; } } g_prefs;
+bool coldStartPaused() { return paused; }
 void logPoint(bool start,bool gap) {
   assert(!start && gap);
   ++gaps;
