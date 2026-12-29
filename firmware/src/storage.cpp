@@ -413,18 +413,22 @@ bool shiftMark(uint8_t* rec, size_t, int32_t d) {
 }
 
 // Переписать записи [from, count) файла на SD через fix
-void shiftFile(const char* path, size_t recSize, uint32_t from, uint32_t count, bool (*fix)(uint8_t*, size_t, int32_t), int32_t d) {
-  if (from >= count) return;
+bool shiftFile(const char* path, size_t recSize, uint32_t from, uint32_t count,
+               bool (*fix)(uint8_t*, size_t, int32_t), int32_t d) {
+  if (from >= count) return true;
   File f = SD.open(path, "r+");
-  if (!f) return;
+  if (!f) return false;
   uint8_t buf[MARK_REC > proto::POINT_ALT_SIZE ? MARK_REC : proto::POINT_ALT_SIZE];
-  for (uint32_t i = from; i < count; i++) {
-    if (!f.seek(i * recSize) || f.read(buf, recSize) != recSize) break;
-    if (!fix(buf, recSize, d)) continue;
-    f.seek(i * recSize);
-    f.write(buf, recSize);
+  bool ok = f.size() == uint64_t(count) * recSize;
+  for (uint32_t i = from; ok && i < count; ++i) {
+    // After read the cursor points at the NEXT record. Never write unless
+    // repositioning succeeded, and stop at the first uncertain operation.
+    const size_t at = i * recSize;
+    ok = f.seek(at) && f.read(buf, recSize) == recSize && fix(buf, recSize, d) &&
+         f.seek(at) && f.write(buf, recSize) == recSize;
   }
   f.close();
+  return ok;
 }
 }  // namespace
 
@@ -440,8 +444,10 @@ void shiftTimes(uint32_t fromPoint, uint32_t fromMark, int32_t d) {
       shiftMark(g_ramMarks + (i % RAM_MARKS) * MARK_REC, MARK_REC, d);
   }
   if (!g_sd) return;
-  shiftFile(g_trackBin, pointWidth(), fromPoint, g_sdPointCount, shiftPoint, d);
-  shiftFile(g_markBin, MARK_REC, fromMark, g_marks.disk, shiftMark, d);
+  // A partial correction cannot serve as sorted history for firstPointSince.
+  // Leave the corrected RAM tail available for a non-authoritative sync.
+  if (!shiftFile(g_trackBin, pointWidth(), fromPoint, g_sdPointCount, shiftPoint, d) ||
+      !shiftFile(g_markBin, MARK_REC, fromMark, g_marks.disk, shiftMark, d)) g_sd = false;
 }
 
 void renameHike(uint32_t newStart) {
