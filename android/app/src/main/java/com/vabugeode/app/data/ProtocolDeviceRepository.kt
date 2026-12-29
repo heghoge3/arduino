@@ -1034,7 +1034,7 @@ class ProtocolDeviceRepository(
     }
 
     private fun sendPhoneEvidence() {
-        if (transport.key == VIRTUAL_ID || ota.busy) return
+        if (!currentPeerKnown || transport.key == VIRTUAL_ID || ota.busy) return
         if (!foreground) {
             // Save only the fact that a request was skipped. Never cache coordinates for resume.
             deferredPositionEpoch = connectionEpoch
@@ -1326,7 +1326,6 @@ class ProtocolDeviceRepository(
         val now = System.currentTimeMillis()
         val tz = java.util.TimeZone.getDefault().getOffset(now) / 60_000
         send(Cmd.SetTime(now / 1000, tz))
-        sendPhoneEvidence()
         // Дальше — по ответу INFO: понять, тот же ли поход, и догрузить недостающее
         send(Cmd.GetInfo)
     }
@@ -1737,9 +1736,9 @@ class ProtocolDeviceRepository(
             unreadableIntent = false
             lifecyclePending.value = false
         }
-        if (supportsGpsPolicy2()) sendPhoneEvidence()
         m.tempOffset100?.let { temperatureOffset100.value=it }
         if (handshake) send(blacklistCommand())
+        if (handshake || supportsGpsPolicy2()) sendPhoneEvidence()
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
         navigationState.value = m.checks.firstOrNull { it.id == 10 }?.code
         if (firstInfo && supportsPdr()) send(pdrSettings)
@@ -1757,7 +1756,7 @@ class ProtocolDeviceRepository(
             hikeStartSec = m.hikeStartUtc
             hikeCachePending = m.hikeStartUtc != null
             hikeStartMs.value = m.hikeStartUtc?.let { it * 1000 }
-            if (!firstInfo && !supportsGpsPolicy2()) sendPhoneEvidence()
+            if (!handshake && !firstInfo && !supportsGpsPolicy2()) sendPhoneEvidence()
             clearSamples()
             verifiedMarkTime = 0L
         }

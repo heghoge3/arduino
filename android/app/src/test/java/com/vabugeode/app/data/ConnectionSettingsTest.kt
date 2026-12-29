@@ -57,4 +57,25 @@ class ConnectionSettingsTest {
             advanceTimeBy(100)
         }
     }
+
+    @Test fun onePhoneFixAfterIdentificationEvenAcrossFirmwareChanges() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList())
+        var reads = 0
+        r.phonePosition = { reads++; PhoneLocation.Fix(60.0, 30.0, 20, 1_000, 1) }
+        for (patch in listOf(25, 24, 52)) {
+            peer.sent.clear()
+            reads = 0
+            r.connect()
+            advanceTimeBy(500)
+            assertEquals(0, reads)
+            peer.info(patch)
+            advanceTimeBy(500)
+            assertEquals(1, reads)
+            val sent = peer.sent.filter { it is Cmd.PhoneEvidence || it is Cmd.PhonePos }.single()
+            assertEquals(patch >= 25, sent is Cmd.PhoneEvidence)
+            r.disconnect()
+            advanceTimeBy(50)
+        }
+    }
 }
