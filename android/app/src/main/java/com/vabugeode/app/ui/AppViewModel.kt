@@ -86,17 +86,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val demo = DemoDevice(
         viewModelScope,
         storage = object : EmulatorStorage {
-            override fun load(): ByteArray? = emulatorPrefs.getString("checkpoint", null)?.let {
-                runCatching { android.util.Base64.decode(it, android.util.Base64.NO_WRAP) }.getOrElse { ByteArray(0) }
+            override fun load(): ByteArray? {
+                // A missing file starts an empty simulator, an unreadable one
+                // must enter recovery and keep the original checkpoint.
+                val raw = emulatorPrefs.all["checkpoint"] ?: return null
+                if (raw !is String) return ByteArray(0)
+                return try {
+                    android.util.Base64.decode(raw, android.util.Base64.NO_WRAP)
+                } catch (_: IllegalArgumentException) {
+                    ByteArray(0)
+                }
             }
             override fun save(bytes: ByteArray) = emulatorPrefs.edit().putString(
                 "checkpoint", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
             ).commit()
         },
         uptimeMs = android.os.SystemClock::uptimeMillis,
-        initialWalkingSpeedKmh = emulatorPrefs.getFloat("walking-kmh", DemoDevice.DEFAULT_WALKING_KMH.toFloat()).toDouble(),
-        initialRestMode = EmulatorRestMode.entries.firstOrNull { it.name == emulatorPrefs.getString("rest-mode", null) }
-            ?: EmulatorRestMode.SCENARIO,
+        initialWalkingSpeedKmh = (emulatorPrefs.all["walking-kmh"] as? Float)?.toDouble()
+            ?: DemoDevice.DEFAULT_WALKING_KMH,
+        initialRestMode = emulatorPrefs.all["rest-mode"].let { saved ->
+            EmulatorRestMode.entries.firstOrNull { it.name == saved } ?: EmulatorRestMode.SCENARIO
+        },
     )
 
     fun saveEmulatorMovementSettings() {
@@ -349,7 +359,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         viewModelScope.launch(Dispatchers.IO) {
             val prefs = app.getSharedPreferences("demo", 0)
-            if (link.source.value == Source.EMULATOR && !prefs.getBoolean("seeded", false)) {
+            if (link.source.value == Source.EMULATOR && shouldSeedDemo(prefs.all["seeded"])) {
                 seedDemoHikes()
                 prefs.edit().putBoolean("seeded", true).apply()
             }
@@ -521,3 +531,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val HOUR = 3_600_000L
     }
 }
+
+// Unknown legacy values must not silently recreate demo hikes removed by the user.
+internal fun shouldSeedDemo(saved: Any?): Boolean = saved == null || saved == false
