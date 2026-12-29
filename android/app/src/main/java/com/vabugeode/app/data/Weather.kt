@@ -5,10 +5,10 @@ import com.vabugeode.app.log.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
@@ -95,6 +95,26 @@ object Weather {
         ctx.getSharedPreferences(PREFS, 0).edit().remove("location_at").apply()
     }
 
+    // Four days normally fit in a few KiB. Bound decompressed bytes too, as
+    // chunked and gzip responses need not supply a usable Content-Length.
+    private const val BODY_LIMIT = 64 * 1024
+
+    private suspend fun readBody(connection: HttpURLConnection): String? {
+        if (connection.contentLengthLong > BODY_LIMIT) return null
+        return connection.inputStream.use { input ->
+            val bytes = ByteArray(BODY_LIMIT + 1)
+            var size = 0
+            while (size <= BODY_LIMIT) {
+                currentCoroutineContext().ensureActive()
+                val count = input.read(bytes, size, bytes.size - size)
+                if (count < 0) return@use bytes.decodeToString(0, size, throwOnInvalidSequence = true)
+                if (count == 0) break
+                size += count
+            }
+            null
+        }
+    }
+
     internal fun requestUrl(location: String) = "https://api.open-meteo.com/v1/forecast?$location" +
             "&current=weather_code,wind_speed_10m,cloud_cover" +
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
@@ -111,7 +131,8 @@ object Weather {
         val location = String.format(Locale.US, "latitude=%.2f&longitude=%.2f", lat, lon)
         try {
             if (!PhoneLocation.permitted(ctx)) return@withContext null
-            val body = coroutineScope {
+            // Per-read timeouts alone reset after every trickle of bytes.
+            val body = withTimeoutOrNull(20_000L) {
                 val c = open(URL(requestUrl(location)))
                 try {
                     c.connectTimeout = 8000
@@ -120,7 +141,7 @@ object Weather {
                     // is still blocked waiting for HTTP headers or body bytes.
                     async {
                         if (!PhoneLocation.permitted(ctx)) return@async null
-                        c.inputStream.bufferedReader().use { it.readText() }
+                        readBody(c)
                     }.await()
                 } finally {
                     c.disconnect()
