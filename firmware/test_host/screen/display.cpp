@@ -173,6 +173,53 @@ void start(hike::Phase phase=hike::ACTIVE,bool soft=false,uint32_t base=1000) {
 }
 }
 namespace {
+void durationOnThePathPage() {
+  for (bool soft : {false,true}) for (bool target : {false,true}) {
+    start(hike::ACTIVE,soft);
+    board.hasTarget=target;
+    ui::g_menu.page=Page::Path;
+    P.distM=1234567.89;
+    const uint32_t stopped=N.now+15;
+    P.power.update(stopped-1,65,12340);
+    P.stepDet.setCount(12350);
+    auto tick=[&](uint32_t seconds) {
+      N.now=stopped+seconds;
+      P.power.update(N.now,65,P.stepDet.count());
+      N.rest.observe(P.power,N.now,false);
+      ui::draw(true);
+    };
+    tick(0);
+    tick(299);
+    assert(!ui::navigationVisible());
+    const auto mountain=board.shown;
+    auto transfers=board.sent;
+    tick(300); // No change of wall-clock minute at this boundary.
+    const auto rest=board.shown;
+    assert(mountain!=rest && board.sent==transfers+1);
+    for (unsigned y=0;y<64;++y) for (unsigned x=0;x<128;++x) {
+      if (x>=86 && y>=13 && y<36) continue;
+      const unsigned index=128*(y/8)+x;
+      assert(!((mountain[index]^rest[index]) & (1u<<(y%8))));
+    }
+    for (unsigned s=301;s<=308;++s) tick(s);
+    assert(board.sent==transfers+1 && board.shown==rest);
+    P.recording=false;
+    ui::draw(true);
+    assert(board.shown==mountain);
+    P.recording=true;
+    tick(309);
+    assert(board.shown==rest);
+    H.phase=hike::ENDED;
+    ui::draw(true);
+    assert(board.shown==mountain && board.sounds.empty());
+    H.phase=hike::ACTIVE;
+    assert(poll(15100)==Key::NONE && !board.on);
+    transfers=board.sent;
+    tick(600);
+    assert(!board.on && board.sent==transfers);
+  }
+}
+
 void stableScreens() {
   for (bool soft : {false,true}) for (unsigned seconds : {10,15,30,60}) {
     start(hike::ACTIVE,soft,UINT32_MAX-4000);
@@ -634,6 +681,7 @@ int main(){
   cancelProgress();
   targetRefresh();
   stableScreens();
+  durationOnThePathPage();
   changedPixels();
   pairingChanges();
   failedWake();

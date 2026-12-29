@@ -108,6 +108,7 @@ struct Snapshot {
   uint8_t spoofMask;
   uint8_t src;          // 0 нет, 1 GPS, 2 PDR
   float trend3h;        // гПа за 3 ч, NAN — мало данных
+  logic::PowerLogic::Rest rest;  // LCD only, never persisted with the hike
 };
 
 extern Persist P;

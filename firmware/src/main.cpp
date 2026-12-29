@@ -55,6 +55,7 @@ namespace {
 
 RTC_DATA_ATTR uint8_t g_rtcBlob[sizeof(Persist)];
 // Appended after RTC_NOINIT on S3. Keep the saved hike and journal layout.
+RTC_SLOW_ATTR uint8_t g_parkedWalk=0; // 1 only across a validated short radio restart
 RTC_SLOW_ATTR uint64_t g_achievementUntilUs=0;
 
 Preferences g_prefs;
@@ -383,6 +384,7 @@ void newHike(uint32_t start) {
   g_hikeUntrusted = false;
   P.distM = 0;
   P.stepDet.setCount(0);
+  N.rest.reset(0);
   P.stepDet.resume();
   P.distance.reset(); P.startAnchor=false;
   P.haveGood = false;
@@ -1118,6 +1120,7 @@ bool restoreSavedTrack(bool retry) {
 }
 
 void resumeRecording(bool routeEnabled) {
+  N.rest.reset(P.stepDet.count());
   g_campMotion.reset();
   g_cadence.sampled();
   P.altitudeFilter.resetTiming();
@@ -2098,6 +2101,8 @@ void secondTick(uint32_t elapsedMs) {
   applyGpsPower(wantGps || finishPulse);
   const bool hasGpsPosition = N.src == 1 && !N.spoof;
   if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM);
+  if (H.phase==hike::ACTIVE && P.recording)
+    N.rest.observe(P.power,N.now,hasGpsPosition && N.speedKmh>=1 && P.distance.meters()>P.distM);
   P.distM=P.distance.meters();
   if (!N.haveLat && P.haveGood) {
     N.lat = P.goodLat;
@@ -2359,6 +2364,7 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
     return;
   }
   if (parkRadio) {
+    g_parkedWalk=N.rest.walked();
     g_parkedMotion=g_campMotion.park();
     g_parkSampleUs=esp_rtc_get_time_us()-uint64_t(millis()-g_lastAccelMs)*1000;
   }
@@ -3125,6 +3131,8 @@ void setup() {
   } else if (wakePin>=0) {
     g_awake.extend(millis(), 3000);  // дать кнопке отработать
   }
+  // A saved step count alone says nothing about movement while off.
+  N.rest.reset(P.stepDet.count());
   if (!cold && !bootPaused) {
     if (wake == ESP_SLEEP_WAKEUP_TIMER && !probeWake) g_timerSampleMs = millis();
     readEnvAndPower();
@@ -3184,6 +3192,8 @@ void loop() {
   static bool wasCalibrating = false;
   const bool calibrating = compassusb::calibrating();
   if (wasCalibrating != calibrating) {
+    N.rest.reset(P.stepDet.count());
+    g_parkedWalk=0;
     g_campMotion.reset();
     g_cadence.sampled();
     P.stepDet.resume();
@@ -3201,9 +3211,11 @@ void loop() {
   }
   ms=millis();
   if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= g_cadence.period) {
+    if (ms-g_lastAccelMs>5000) N.rest.reset(P.stepDet.count());
     g_lastAccelMs = ms;
     float ax,ay,az;
     if (sensors::readAccel(ax,ay,az)) {
+      const bool parked = g_parkSampleUs && g_parkedWalk==1;
       if (g_parkSampleUs) {
         const uint64_t nowUs=esp_rtc_get_time_us();
         if (nowUs>g_parkSampleUs) {
@@ -3217,6 +3229,8 @@ void loop() {
       const bool step=H.phase==hike::ACTIVE && P.stepDet.feed(ax,ay,az,ms);
       g_campStats.sampled(g_cadence.period);
       g_campMotion.sample(ms,ax,ay,az,step || P.stepDet.recentPeak(ms),g_cadence.planned);
+      // Resume only from a short scheduled radio nap with matching axes.
+      if (parked && g_campMotion.park().stillMs) N.rest.reset(P.stepDet.count(),true);
       if (P.altitudeEnabled && H.phase == hike::ACTIVE) observeAltitudeMotion(ax, ay, az, ms);
       // Диагностика реальной ходьбы: амплитуда и число отсчётов, доступные в журнале телефона.
       static float lo = 100, hi = 0;
@@ -3233,6 +3247,7 @@ void loop() {
       }
     }
     else {
+      N.rest.reset(P.stepDet.count());
       g_campMotion.reset();
       g_parkSampleUs=0;
       g_altitudeAccelSeen = false;

@@ -263,12 +263,12 @@ inline void line(U8G2& d, int y, const char* title, const char* value) {
   right(d,y,value);
 }
 
-inline void big(U8G2& d, const char* value, const char* unit) {
+inline int big(U8G2& d, const char* value, const char* unit) {
   d.setFont(u8g2_font_10x20_t_cyrillic);
   d.drawUTF8(0,32,value);
   const int w=d.getUTF8Width(value);
   small(d);
-  d.drawUTF8(w+4,31,unit);
+  return w+4+d.drawUTF8(w+4,31,unit);
 }
 
 inline void path(U8G2& d) {
@@ -283,9 +283,22 @@ inline void path(U8G2& d) {
     normal(d); center(d,34,"Нет данных похода"); return;
   }
   snprintf(b,sizeof(b),"%.2f",P.distM/1000.0);
-  big(d,decimalComma(b),"км");
+  const int distanceEnd=big(d,decimalComma(b),"км");
   snprintf(b,sizeof(b),"%lu",static_cast<unsigned long>(P.stepDet.count()));
   line(d,46,"Шаги",b);
+  const uint32_t rest=H.phase==hike::ACTIVE && P.recording
+      ? N.rest.minutes(P.power,N.now,P.stepDet.count()) : 0;
+  if (distanceEnd>86) return; // Give long distances priority over the 42 px rest label.
+  if (rest) {
+    const unsigned min=rest%60, hours=rest/60, days=hours/24;
+    if (hours==0) snprintf(b,sizeof(b),"%u мин",min);
+    else if (!days) snprintf(b,sizeof(b),"%uч %02uм",hours,min);
+    else if (days<100) snprintf(b,sizeof(b),"%uд %02uч",days,hours%24);
+    else snprintf(b,sizeof(b),">99 дн");
+    small(d); right(d,21,"Привал");
+    normal(d); right(d,32,b);
+    return;
+  }
   // A small mountain profile. No implied measurement or fabricated graph.
   d.drawLine(89,32,101,19); d.drawLine(101,19,114,32);
   d.drawLine(109,27,115,21); d.drawLine(115,21,126,32);

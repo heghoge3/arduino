@@ -38,6 +38,33 @@ class PowerLogic {
   bool low() const { return low_; }
   bool critical() const { return crit_; }
 
+  // A read-only observer. The existing last step already follows clock
+  // corrections. Evidence of walking starts over after a gap in sampling.
+  class Rest {
+   public:
+    void reset(uint32_t count, bool walked=false) { reference_=count; walked_=walked; }
+    bool walked() const { return walked_; }
+    void observe(const PowerLogic& p, uint32_t now, bool gpsTravel) {
+      // Travel confirmed by both distance and speed without recent steps
+      // breaks the evidence. A single noisy GPS speed is not enough.
+      if (p.lastSteps_<reference_ || (gpsTravel && now-p.lastStepTime_>=5))
+        reset(p.lastSteps_);
+      else if (walked_ || (p.moving_ && p.lastSteps_-reference_>=p.cfg_.stepsToMove)) {
+        // Once armed, detect even a small counter reset during a stop.
+        reference_=p.lastSteps_;
+        walked_=true;
+      }
+    }
+    uint32_t minutes(const PowerLogic& p, uint32_t now, uint32_t count) const {
+      if (!walked_ || !p.init_ || p.moving_ || !count || p.lastSteps_!=count) return 0;
+      const uint32_t elapsed=now-p.lastStepTime_;
+      return elapsed>=p.cfg_.campAfterS && elapsed<=INT32_MAX ? elapsed/60 : 0;
+    }
+   private:
+    uint32_t reference_=0;
+    bool walked_=false;
+  };
+
   // Интервал записи для текущего состояния, с
   uint16_t logIntervalS() const;
   // Период маячка, с (0 — не выходить в эфир). beaconMovingS — настройка «в пути» (0 — невидимка).

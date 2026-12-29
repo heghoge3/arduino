@@ -113,7 +113,7 @@ battery::ChargeCounter g_charge{};
 struct { uint32_t now; struct {
   bool batteryKnown() const { return true; }
   float voltage=3.8f,currentMa=10; uint8_t pct=60;
-} pwr; } N;
+} pwr; logic::PowerLogic::Rest rest; } N;
 struct { uint16_t beaconS=60; } S;
 hike::State H;
 poweroff::Slider g_sliderOff;
@@ -127,6 +127,7 @@ campsleep::Stats g_campStats{};
 campsleep::Parked g_parkedMotion{};
 sleep_power::Cycle g_deepCycle{};
 uint64_t g_parkSampleUs=0;
+uint8_t g_parkedWalk=0;
 uint32_t g_lastAccelMs=0,g_lastSecondMs=0;
 struct Sync { bool active=false; } g_sync,g_syncWait[2];
 struct { bool active() const { return false; } } g_archive;
