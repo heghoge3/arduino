@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Check inverse patches with a temporary Git index. Never run revert or switch."""
 from functools import lru_cache
-import itertools
 import json
 import os
 from pathlib import Path
@@ -31,6 +30,14 @@ COMMITS = {
     "F17": "a5ed1a7f567f94dde5758a91189bcee2c70f35a9",
     "F18": "72cb3d3c6945f6f5a87529e87ba5ad5728da4498",
     "F21": "73365bb0610965d41da1b404bccf68eef0a3e0fa",
+    "F24": "5cde33a491ecdc135b309af0836a38f4b1c0396b",
+    "F25": "dfc769e33569f5c67a4a93711f44da380bddd555",
+    "F26": "bb10199350c22f669b516b6db179a1b43c1fbf63",
+    "F27": "b38e1f156af90c788100aad8a3b15f4dc8320afa",
+    "F28": "eaf4dcca46541db746cf486d93fa0584daa4e4cf",
+    "F29": "a9dba7a148815734e08795138969e60102f7534f",
+    "F30": "4818d0bc225b67bd080ec8b74fefc1fafdf25da5",
+    "F31": "b1e368defcc3890424f690ff9b2b9cc95f7ec919",
 }
 REQUIRES = {
     "F02": {"F01"},
@@ -47,6 +54,7 @@ REQUIRES = {
     "F17": {"F16"},
     "F18": {"F17", "F13"},
     "F21": {"F18", "F12"},
+    "F29": {"F06"},
 }
 FEATURES = tuple(k for k in COMMITS if not k.endswith("a"))
 
@@ -83,16 +91,47 @@ def check(names):
                 ":(exclude)firmware/tools/check_night_rollback.py", env=env)
 
 
+def combinations(choices):
+    """The closure of a union is the union of the individual closures."""
+    results = {frozenset()}
+    for choice in choices:
+        results |= {previous | choice for previous in results}
+    return results
+
+
+def representatives():
+    # A patch can conflict only with changes to the same file. For each file
+    # run one full, dependency-closed plan for every distinct sequence of edits
+    # to that file. Independent choices on other paths do not change its index
+    # entries. Include tests, tools and docs, and always check the whole undo.
+    paths = {}
+    for name, sha in COMMITS.items():
+        for path in git("diff", "--no-renames", "--name-only", "-z", sha+"^", sha).split(b"\0"):
+            if path:
+                paths.setdefault(path, set()).add(name)
+    actions = [frozenset(plan([name])) for name in FEATURES]
+    checks = {plan(FEATURES), *(plan([name]) for name in FEATURES)}
+    for changed in {frozenset(names) for names in paths.values()}:
+        projected = {action & changed for action in actions}
+        for seq in combinations(projected) - {frozenset()}:
+            checks.add(plan(seq))
+    # Count independent choices without materialising their Cartesian product.
+    shared = set().union(*(action for action in actions if len(action)>1))
+    independent = [action for action in actions if not action & shared]
+    linked = [action for action in actions if action & shared]
+    return (len(combinations(linked)) << len(independent)) - 1, checks
+
+
 def main(args):
     if args == ["--check-all"]:
-        plans = {plan(group) for n in range(1, len(FEATURES) + 1)
-                 for group in itertools.combinations(FEATURES, n)}
-        for names in sorted(plans):
+        count, checks = representatives()
+        for names in sorted(checks, key=len):
             check(names)
-        print(json.dumps({"inverse_patch_plans": len(plans), "firmware_back_to_base": True}))
+        print(json.dumps({"inverse_patch_plans": count, "tested_representatives": len(checks),
+                          "firmware_back_to_base": True}))
         return
     if not args or any(key not in FEATURES for key in args):
-        sys.exit("Укажите F01–F08, F11–F13, F16–F18 или F21 через пробел или --check-all")
+        sys.exit("Укажите блоки через пробел (" + ", ".join(FEATURES) + ") или --check-all")
     names = plan(args)
     check(names)
     print("Проверены обратные патчи", " ".join(names))
