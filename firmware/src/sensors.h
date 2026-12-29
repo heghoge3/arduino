@@ -75,6 +75,8 @@ bool campAveraging(bool enable);
 bool triggerSleepPower();
 float readSleepMa();
 const Presence& presence();
+// Only the compass driver updates this. The retry never schedules a wake.
+extern bool compassStandbyPending;
 // Перепроверить шину (самопроверка раз в минуту)
 void rescan();
 

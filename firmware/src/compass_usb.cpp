@@ -49,6 +49,31 @@ bool local = false, haveSample = false, haveAccel = false;
 bool savedOnPage = false, saveError = false;
 State inactiveState = State::Stopped;
 
+// A failed stop is not proof that the QMC left 50 Hz mode. Retry on
+// existing wakeups only, with bounded bus traffic during a long fault.
+uint32_t standbyAt, standbyDelay;
+void deferStandby() {
+  sensors::compassStandbyPending=true;
+  standbyAt=millis();
+  standbyDelay=!standbyDelay ? 250 : standbyDelay==250 ? 1000 :
+               standbyDelay==1000 ? 5000 : 30000;
+}
+void standby() {
+  if (qmc::standby(bus)) {
+    sensors::compassStandbyPending=false;
+    standbyDelay=0;
+  } else {
+    if (!standbyDelay) Serial.println("COMPASS STANDBY_ERROR");
+    deferStandby();
+  }
+}
+void retryStandby() {
+#ifndef FAKE_SENSORS
+  if (sensors::compassStandbyPending && millis()-standbyAt>=standbyDelay)
+    standby();  // Always rechecks the ID before any write.
+#endif
+}
+
 bool detected() {
 #ifdef FAKE_SENSORS
   return false;
@@ -127,12 +152,17 @@ void start(bool calibration, bool onPage = false) {
   if (!session.active()) {
     const auto result = qmc::start(bus);
     if (result != qmc::Result::Ok) {
+      // start() tried to stop after a partial configuration. Verify
+      // again later in case power was enabled just as the bus failed.
+      if (result==qmc::Result::Config) deferStandby();
       inactiveState = State::Failed;
       Serial.printf("COMPASS %s\n", result == qmc::Result::WrongId ? "WRONG_ID" :
                     (result == qmc::Result::Io ? "I2C_ERROR" : "CONFIG_ERROR"));
       return;
     }
   }
+  sensors::compassStandbyPending=false;
+  standbyDelay=0;
   navFilter.reset();
   local = onPage;
   savedOnPage = saveError = haveSample = haveAccel = false;
@@ -151,7 +181,7 @@ void start(bool calibration, bool onPage = false) {
 
 void begin() {
   if (!detected() || active()) return;
-  qmc::standby(bus);
+  standby();
   loadCalibration();
 }
 
@@ -173,11 +203,11 @@ void diagnostics() {
       calibrating() ? "CAL" : active() ? "LIVE" : "IDLE");
 }
 void stop() {
-  if (!active()) return;
+  if (!active()) { retryStandby(); return; }
   navFilter.reset();
   session.stop();
   local = false;
-  if (!qmc::standby(bus)) Serial.println("COMPASS STANDBY_ERROR");
+  standby();
 }
 
 void openPage(bool paused) {
@@ -254,7 +284,7 @@ bool command(const char* line, bool paused) {
 }
 
 void poll(float offset, bool inverted) {
-  if (!active()) return;
+  if (!active()) { retryStandby(); return; }
   const uint32_t now = millis();
   if (session.expired(now) || !detected()) {
     inactiveState = !detected() ? State::Missing : State::Timeout;

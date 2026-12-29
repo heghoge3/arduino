@@ -19,6 +19,10 @@
 
 namespace sensors {
 
+// One retained bit of sensor state. A paused wake skips begin() and may
+// still owe a verified standby request to a previously running compass.
+RTC_DATA_ATTR bool compassStandbyPending=false;
+
 namespace {
 
 constexpr uint8_t ADDR_INA = 0x40;
