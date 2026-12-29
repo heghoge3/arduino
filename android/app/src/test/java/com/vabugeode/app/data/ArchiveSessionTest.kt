@@ -23,6 +23,8 @@ class ArchiveSessionTest {
     private val device = "polimer"
     private val hike = 1790000000L
     private var kind = 1
+    private var listFailure: Long? = null
+    private var failAfterEntry = false
     private var broken = false
     private var duplicate = false
     private var revision = 7L
@@ -46,8 +48,12 @@ class ArchiveSessionTest {
         session = ArchiveSession(dao, device, send={ bytes ->
             val r = ArchiveWire.parseRequest(bytes)!!
             when (r.op) {
-                1 -> emit(if (r.hike == 0L && kind != 0) ArchiveWire.entry(r.token, hike, kind, hike+3600, revision, 33, 1)
-                    else ArchiveWire.entry(r.token, 0, 0))
+                1 -> emit(when {
+                    r.hike == 0L && listFailure != null -> ArchiveWire.entry(r.token, listFailure!!, 4)
+                    r.hike == hike && failAfterEntry -> ArchiveWire.entry(r.token, hike, 4)
+                    r.hike < hike && kind != 0 -> ArchiveWire.entry(r.token, hike, kind, hike+3600, revision, 33, 1)
+                    else -> ArchiveWire.entry(r.token, 0, 0)
+                })
                 2 -> {
                     val start = r.arg.toInt()
                     starts += start
@@ -82,6 +88,44 @@ class ArchiveSessionTest {
             true
         },progress={ lastProgress=it },deleted={ dao.confirmDeletion(device,it) },imported={ arrivals++ })
         session.run(null)
+    }
+
+    @Test fun badEntryDoesNotHideNewerHikeOrTriggerPendingDelete() = runTest {
+        val bad = hike - 1
+        listFailure = bad
+        dao.queueDeletion(DeletionRow(device, bad, false, false))
+        sync()
+        assertEquals(33, dao.points(device, hike).size)
+        assertEquals(1, verified)
+        assertEquals(0, deleted)
+        assertFalse(dao.deletion(device, bad)!!.sending)
+        assertFalse(lastProgress.complete)
+        dao.cancelDeletion(device, bad)
+        sync()
+        assertEquals(1, arrivals)
+        assertFalse(lastProgress.complete)
+        listFailure = null
+        sync()
+        assertTrue(lastProgress.complete)
+        assertEquals(1, verified)
+    }
+
+    @Test fun storageFailureWithoutIdStopsListingBeforeAnyMutation() = runTest {
+        listFailure = 0
+        dao.queueDeletion(DeletionRow(device, hike, false, false))
+        assertTrue(runCatching { sync() }.isFailure)
+        assertEquals(0, deleted)
+        assertTrue(starts.isEmpty())
+        assertFalse(lastProgress.complete)
+    }
+
+    @Test fun repeatedFailureCursorCannotLoopOrApplyEarlierDeletion() = runTest {
+        sync()
+        kind = 2
+        failAfterEntry = true
+        assertTrue(runCatching { sync() }.isFailure)
+        assertEquals(33, dao.points(device, hike).size)
+        assertNull(dao.deletion(device, hike))
     }
 
     @Test fun brokenPageResumesAndAckLossDoesNotRepeatImport() = runTest {

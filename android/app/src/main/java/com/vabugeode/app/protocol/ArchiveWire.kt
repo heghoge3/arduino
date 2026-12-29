@@ -9,6 +9,7 @@ internal object ArchiveWire {
     const val END = 3
     const val VERIFIED = 4
     const val DELETE = 5
+    const val LIST_FAILED = 4
     const val PAGE_SIZE = 32
     data class Request(val op: Int, val token: Long, val hike: Long, val arg: Long)
     data class Reply(val op: Int, val token: Long, val hike: Long, val body: ByteBuffer)

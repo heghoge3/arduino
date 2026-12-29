@@ -164,8 +164,12 @@ internal class ArchiveSession(
             state = state.copy(lowSpace=b.u8())
             progress(state)
             if (kind == 0 && reply.hike == 0L) break
-            check(kind in 1..3 && reply.hike > cursor && row.points >= 0 && row.marks >= 0 &&
-                row.points.toLong() + row.marks <= Int.MAX_VALUE)
+            // A directory/card error has no usable cursor. Abort before any mutations.
+            check(reply.hike > cursor)
+            if (kind != ArchiveWire.LIST_FAILED) {
+                check(kind in 1..3 && row.points >= 0 && row.marks >= 0 &&
+                    row.points.toLong() + row.marks <= Int.MAX_VALUE)
+            }
             entries[row.hike] = kind to row
             cursor = row.hike
         }
@@ -175,6 +179,11 @@ internal class ArchiveSession(
         var failed = false
         for ((hike, pair) in entries) {
             val (kind, row) = pair
+            // Keep the ID in the inventory so no legacy fallback targets it.
+            if (kind == ArchiveWire.LIST_FAILED) {
+                failed = true
+                continue
+            }
             val pending = dao.deletion(device, hike)
             if (pending?.deleted == true) continue
             if (kind == 2 || pending != null) {
