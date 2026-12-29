@@ -32,6 +32,7 @@ int g_bondsAtConnect = 0;
 uint32_t g_advUntilMs = 0;
 uint32_t g_lastRxMs = 0;
 uint32_t g_windowUntilMs = 0;
+uint32_t g_pairUntilMs = 0;
 volatile bool g_disconnected = false;
 volatile uint32_t g_clientEpoch=0;
 volatile bool g_dropSecured = false;  // оборвалась связь с сопряжённым телефоном
@@ -48,6 +49,9 @@ uint16_t advUnits(uint16_t ms) { return ms * 1000 / 625; }
 
 class ServerCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer* s, ble_gap_conn_desc* desc) override {
+    // A delayed main loop must not extend manual pairing into a later
+    // reconnect-only window. Preserve a handshake that started in time.
+    if (g_pairing && int32_t(millis()-g_pairUntilMs)>=0) g_pairing=false;
     g_conn = desc->conn_handle;
     g_clientEpoch++;
     g_state = State::CONNECTED;
@@ -175,7 +179,9 @@ bool live() { return connected() && g_live; }
 bool wantsStatus() { return connected() && (g_live || g_statusOnly); }
 bool secured() { return connected() && g_secured; }
 bool windowOpen() { return g_state == State::WINDOW; }
-bool pairingOpen() { return windowOpen() && g_pairing; }
+bool pairingOpen() {
+  return windowOpen() && g_pairing && int32_t(millis()-g_pairUntilMs)<0;
+}
 
 void beacon(const proto::Beacon& b) {
   if (g_state == State::CONNECTED || g_state == State::WINDOW) return;
@@ -189,14 +195,22 @@ void beacon(const proto::Beacon& b) {
 
 void openWindow(const proto::Beacon& b, bool pairing) {
   if (g_state == State::CONNECTED) return;
+  if (!pairing && pairingOpen()) {
+    // Alerts refresh discoverability for our phone, but must neither end
+    // nor renew the user's original two-minute pairing permission.
+    g_windowUntilMs = millis() + WINDOW_MS;
+    updateBeacon(b);
+    return;
+  }
   ensureInit();
   g_lastBeacon = b;
   g_lastBeacon.flags |= proto::B_WINDOW;
   buildAdv(g_lastBeacon);
   startAdv(WINDOW_ADV_INTERVAL_MS);
   g_state = State::WINDOW;
-  g_pairing = pairing;
   g_windowUntilMs = millis() + WINDOW_MS;
+  g_pairUntilMs = g_windowUntilMs;
+  g_pairing = pairing;
 }
 
 void updateBeacon(const proto::Beacon& b) {
@@ -232,6 +246,7 @@ void poll() {
       }
       break;
     case State::WINDOW:
+      if (g_pairing && int32_t(now-g_pairUntilMs)>=0) g_pairing=false;
       if ((int32_t)(now - g_windowUntilMs) >= 0) {
         if (!stopAdv() || g_state != State::WINDOW) break;
         g_idleSince = now;
