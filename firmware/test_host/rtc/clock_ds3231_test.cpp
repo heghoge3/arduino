@@ -10,7 +10,9 @@ ClockBus Wire;
 bool Preferences::trusted=false, Preferences::writable=true;
 unsigned Preferences::writes=0;
 static time_t simulated;
+static unsigned baseWrites;
 extern "C" int __wrap_settimeofday(const timeval* tv,const struct timezone*) {
+  ++baseWrites;
   simulated=tv->tv_sec;
   return 0;
 }
@@ -70,6 +72,42 @@ int main() {
   assert(clockx::offerGps(t+60,true)==0 && !clockx::trusted());
   clockx::offerGps(t+60,false);
   assert(Preferences::trusted && clockx::source()==clockx::SRC_GPS);
+  // An RTC that missed a phone correction cannot become authoritative
+  // again on the next boot. Internal time must continue through warm wakes.
+  const unsigned beforeAbsent=Preferences::writes;
+  Wire.present=false;
+  assert(!clockx::begin(false) && clockx::trusted());
+  for(unsigned i=0;i<100;++i) clockx::setFromPhone(t+80);
+  const unsigned absentWrites=Preferences::writes-beforeAbsent;
+  Wire.present=true;
+  assert(clockx::begin(false) && clockx::trusted() && clockx::now()==t+80);
+  assert(clockx::resync()==0 && clockx::now()==t+80);
+  assert(clockx::begin(true) && !clockx::trusted());
+  assert(absentWrites==1 && !Preferences::trusted);
+  clockx::setFromPhone(t+80);
+  assert(Preferences::trusted && clockx::begin(true) && clockx::trusted());
+  const unsigned beforeChecks=baseWrites;
+  for(unsigned i=0;i<144;++i) assert(!clockx::resync());
+  printf("100 absent clock corrections: %u trust writes, 144 equal RTC checks: %u time rewrites\n",
+         absentWrites,baseWrites-beforeChecks);
+  assert(baseWrites==beforeChecks);
+  // A passing I2C outage with no correction is not a loss of durable trust.
+  Wire.present=false;
+  assert(!clockx::begin(false));
+  Wire.present=true;
+  assert(clockx::begin(true) && clockx::trusted());
+  // If the only storage write fails, don't use the stale RTC while the
+  // running system still knows it has a newer time.
+  Preferences::writable=false;
+  Wire.present=false;
+  assert(!clockx::begin(false));
+  clockx::setFromPhone(t+90);
+  Wire.present=true;
+  assert(clockx::begin(false));
+  assert(clockx::resync()==0 && clockx::now()==t+90);
+  Preferences::writable=true;
+  clockx::setFromPhone(t+90);
+  assert(clockx::begin(true) && clockx::trusted() && clockx::now()==t+90);
   Preferences::writable=false;
   const unsigned before=Wire.writes;
   clockx::setFromPhone(t+80);

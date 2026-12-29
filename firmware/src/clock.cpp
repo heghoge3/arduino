@@ -25,6 +25,9 @@ int32_t g_rejectedResync = 0;
 // Ход времени ведут внутренние часы ESP32 (системное время): они идут и в глубоком сне.
 // Доверие и источник — в RTC-памяти, чтобы пережить сон, даже если DS3231 при пробуждении не ответил
 RTC_DATA_ATTR bool g_trusted = false;
+// A valid phone/GPS correction can be newer than the battery-backed clock.
+// Preserve this fact across sleep even if the NVS invalidation failed.
+RTC_DATA_ATTR bool g_unmirrored = false;
 RTC_DATA_ATTR Source g_source = SRC_NONE;
 RTC_DATA_ATTR bool g_sysValid = false;  // системное время уже ставили (до сна)
 RTC_DATA_ATTR uint32_t g_bootUtc = 0;   // начало работы, сохраняется во сне и сдвигается вместе с часами
@@ -88,6 +91,14 @@ bool writeClock(uint32_t utc) {
   return g_savedTrust;
 }
 
+void mirrorTime(uint32_t utc) {
+  g_unmirrored=!g_present || !writeClock(utc);
+  // If the module missed this correction, a later cold boot must not
+  // trust its old date. Only one write while it stays disconnected.
+  if (g_unmirrored && g_savedTrust && g_prefsReady &&
+      g_clockPrefs.putBool("trusted",false)==1) g_savedTrust=false;
+}
+
 void setBase(uint32_t utc) {
   if (g_bootUtc) g_bootUtc += utc - static_cast<uint32_t>(time(nullptr));
   else g_bootUtc = utc;
@@ -109,7 +120,7 @@ uint32_t buildTime() {
 }  // namespace
 
 bool begin(bool cold) {
-  if (cold) g_bootUtc = 0;
+  if (cold) { g_bootUtc=0; g_unmirrored=false; }
   if(!g_prefsReady)g_prefsReady=g_clockPrefs.begin("rtc-v2",false);
   g_savedTrust=g_prefsReady&&g_clockPrefs.getBool("trusted",false);
   uint8_t status;
@@ -156,7 +167,7 @@ void setFromPhone(uint32_t utc) {
   setBase(utc);
   g_trusted = true;
   g_source = SRC_PHONE;
-  if (g_present) writeClock(utc);
+  mirrorTime(utc);
 }
 
 int32_t offerGps(uint32_t utc, bool spoofSuspected) {
@@ -165,13 +176,13 @@ int32_t offerGps(uint32_t utc, bool spoofSuspected) {
   setBase(utc);
   g_trusted = true;
   g_source = SRC_GPS;
-  if (g_present) writeClock(utc);
+  mirrorTime(utc);
   return delta;
 }
 
 int32_t resync() {
   g_rejectedResync = 0;
-  if (!g_present || !g_trusted || !g_savedTrust) return 0;
+  if (!g_present || !g_trusted || !g_savedTrust || g_unmirrored) return 0;
   uint32_t utc;
   bool halted;
   if (!readClock(utc, halted) || halted || utc < 1700000000UL) return 0;
@@ -183,7 +194,7 @@ int32_t resync() {
     g_rejectedResync = delta;
     return 0;
   }
-  setBase(utc);
+  if (delta) setBase(utc); // Equal seconds: keep the current subsecond phase.
   return delta;
 }
 
