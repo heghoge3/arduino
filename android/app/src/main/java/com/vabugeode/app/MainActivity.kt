@@ -60,8 +60,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import com.vabugeode.app.ui.components.DeviceNotices
+import com.vabugeode.app.ui.components.DeviceMessageQueue
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -145,8 +145,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var settingsPage by rememberSaveable(settings) { mutableStateOf<SettingsPage?>(null) }
     val settingsSearch = rememberSaveable(settings) { mutableStateOf("") }
     var fromDeparture by rememberSaveable(settings) { mutableStateOf(false) }
-    val snackbar = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+    val messages = remember(scope) { DeviceMessageQueue(scope) }
+    val snackbar = messages.host
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
@@ -197,16 +198,9 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         vm.refreshWatch()
     }
 
-    fun toast(text: String) {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(text)
-        }
-    }
-
-    // Ответы устройства, которые надо показать (отказ команды, нет связи)
-    LaunchedEffect(Unit) { vm.repo.notices.collect { toast(it) } }
-    LaunchedEffect(Unit) { vm.achievementNotices.collect {toast(it)} }
+    fun toast(text: String) = messages.show(text)
+    LaunchedEffect(vm) { vm.repo.notices.collect { toast(it) } }
+    LaunchedEffect(vm) { vm.achievementNotices.collect { messages.show(it, badge = true) } }
 
     // One observer per ViewModel, registered once per Android lifecycle. LifecycleRegistry
     // removes it at DESTROY. Replacing a composition must never stop a visible window.
@@ -370,7 +364,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     }
     Scaffold(
         containerColor = Palette.Bg,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { DeviceNotices(snackbar) },
         topBar = {
             Row(
                 Modifier
