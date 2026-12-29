@@ -19,6 +19,12 @@ NEEDS = {
     "A06": {"A05"},
     "A23": {"A15"},
     "A43": {"A27"},
+    # Startup settings share the link handshake, fixture and phone evidence gate.
+    "A64": {"A39", "G42"},
+    "A66": {"A65"},
+    "A67": {"A66"},
+    "A68": {"A67"},
+    "A69": {"G09"},
     "A07": {"A05"},
     "A08": {"A06", "A07", "M12", "A08a"},
     "A08a": {"A08"},
