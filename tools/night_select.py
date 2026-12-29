@@ -29,6 +29,7 @@ NEEDS = {
     "A121": {"K07"},  # The combined kilometer review owns the split endpoint.
     "A165": {"G48"},  # The same interaction fixture uses the single entry for new marks.
     "A170": {"A01"},  # Emulator row in the new settings navigation.
+    "A171": {"A35"},  # The same simulator constructor receives the uptime clock.
     "A77": {"A71"},  # Delivery warning and stride share the same ACK fixture.
     "A114": {"A32"},  # Adjacent lifecycle subscriptions in AppViewModel.
     "A155": {"A154"},  # Count checks guard the same bounded export page.
