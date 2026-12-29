@@ -90,7 +90,6 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
@@ -579,7 +578,7 @@ private fun ReviewMap(
     }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
-            ReviewTimeline(review, progress, selectedMs, player.playing, onToggle = {
+            ReviewTimeline(review, progress, selectedMs, player.playing, onTime = player::seek, onToggle = {
                 player.interrupted = true
                 if (selectedMs >= review.endMs) player.time = review.startMs
                 player.playing = !player.playing
@@ -712,7 +711,7 @@ private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forL
 @Composable
 private fun ReviewTimeline(
     review: HikeReview, progress: Float, selectedMs: Long,
-    playing: Boolean, onToggle: () -> Unit, onChange: (Float) -> Unit,
+    playing: Boolean, onTime: (Long) -> Unit, onToggle: () -> Unit, onChange: (Float) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     val crossesMidnight = remember(review, zone) {
@@ -726,6 +725,17 @@ private fun ReviewTimeline(
         return "$date · $time"
     }
     val selectedLabel = timeLabel(selectedMs)
+    var clock by rememberSaveable(review.startMs) { mutableStateOf(false) }
+    fun openTime() {
+        onTime(selectedMs)
+        clock = true
+    }
+    if (clock) {
+        ReplayClockSheet(review.startMs, review.endMs, selectedMs, zone, close = { clock = false }) {
+            onTime(it)
+            clock = false
+        }
+    }
     val stops = remember(review) {
         review.stops.mapNotNull { stop ->
             val start = maxOf(stop.startMs, review.startMs)
@@ -745,19 +755,14 @@ private fun ReviewTimeline(
     val sample = if (crossesMidnight) "30 сент · 23:59" else "23:59"
     val labelWidth = with(LocalDensity.current) { measurer.measure(sample, style).size.width.toDp() + 2.dp }
     BoxWithConstraints(Modifier.fillMaxWidth().testTag("review-timeline")) {
-        val separateTime = maxWidth < 48.dp + 120.dp + 10.dp + labelWidth
+        val separateTime = maxWidth < 48.dp + 120.dp + 28.dp + labelWidth
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ReviewPlayButton(playing, onToggle)
                 ReviewScrubber(progress, selectedLabel, stops, onChange, Modifier.weight(1f))
-                if (!separateTime) {
-                    Text(selectedLabel, Modifier.padding(start = 10.dp).width(labelWidth),
-                        style = style, color = Palette.Geo, textAlign = TextAlign.End)
-                }
+                if (!separateTime) ReplayClockButton(selectedLabel, labelWidth, ::openTime)
             }
-            if (separateTime) {
-                Text(selectedLabel, Modifier.padding(bottom = 6.dp), style = style, color = Palette.Geo)
-            }
+            if (separateTime) ReplayClockButton(selectedLabel, null, ::openTime)
         }
     }
 }

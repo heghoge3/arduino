@@ -1,0 +1,135 @@
+package com.vabugeode.app.ui.screens
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.OffsetMapping
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.input.TransformedText
+import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import com.vabugeode.app.data.ClockProblem
+import com.vabugeode.app.data.replayTimes
+import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.components.quietClick
+import com.vabugeode.app.ui.theme.Palette
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+internal fun ReplayClockButton(label: String, width: Dp?, open: () -> Unit) {
+    Row(Modifier.heightIn(min = 48.dp).testTag("replay-time")
+        .quietClick("Перейти ко времени", open)
+        .padding(start = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Filled.AccessTime, null, Modifier.size(16.dp), tint = Palette.Geo)
+        Text(label, if (width == null) Modifier else Modifier.width(width),
+            style = MaterialTheme.typography.labelMedium, color = Palette.Geo, textAlign = TextAlign.End)
+    }
+}
+
+private val dateFormat = DateTimeFormatter.ofPattern("d MMM yyyy", Locale("ru"))
+private val editClock = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
+
+@Composable
+internal fun ReplayClockSheet(
+    start: Long, end: Long, selected: Long, zone: ZoneId, close: () -> Unit, jump: (Long) -> Unit,
+) {
+    val first = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
+    val last = Instant.ofEpochMilli(end).atZone(zone).toLocalDate()
+    val cursor = Instant.ofEpochMilli(selected).atZone(zone)
+    var day by rememberSaveable(start, zone.id) { mutableLongStateOf(cursor.toLocalDate().toEpochDay()) }
+    val chosen = LocalDate.ofEpochDay(day)
+    fun timeField(text: String) = TextFieldValue(text, selection = TextRange(0, text.length))
+    var input by rememberSaveable(start, zone.id, stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(timeField(cursor.format(editClock)))
+    }
+    val time = input.text
+    val result = remember(chosen, time, start, end, zone) { replayTimes(chosen, time, start, end, zone) }
+    val dayStart = maxOf(start, chosen.atStartOfDay(zone).toInstant().toEpochMilli())
+    val dayEnd = minOf(end, chosen.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1)
+    HikeConfirmationSheet(onDismiss = close) {
+        Text("Момент на треке", style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+        if (first != last) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(enabled = chosen > first, onClick = { day-- }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий день")
+                }
+                Text(chosen.format(dateFormat), Modifier.weight(1f), textAlign = TextAlign.Center,
+                    color = Palette.Geo, style = MaterialTheme.typography.titleSmall)
+                IconButton(enabled = chosen < last, onClick = { day++ }) {
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий день")
+                }
+            }
+        }
+        OutlinedTextField(
+            input, onValueChange = {
+                input = if (it.text.length <= 24) it else TextFieldValue(it.text.take(24))
+            },
+            label = { Text("Время") }, placeholder = { Text("ЧЧ:ММ") },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            visualTransformation = ClockDigits,
+            singleLine = true, modifier = Modifier.fillMaxWidth().testTag("replay-clock-input"),
+            textStyle = MaterialTheme.typography.titleLarge, isError = result.problem != null && input.text.length >= 4,
+        )
+        val range = if (dayStart > dayEnd) "Такого дня нет в этом часовом поясе"
+            else "${Fmt.time(dayStart, zone)} – ${Fmt.time(dayEnd, zone)}"
+        val help = when (result.problem) {
+            ClockProblem.INPUT -> "Например, 0815 или 08:15:30"
+            ClockProblem.SKIPPED -> "При переводе часов это время пропущено"
+            ClockProblem.OUTSIDE -> "Вне похода · $range"
+            null -> if (result.choices.size == 2) "В этот день часы перевели назад" else range
+        }
+        Text(help, color = if (result.problem == null) Palette.TextDim else Palette.Warn,
+            style = MaterialTheme.typography.labelLarge)
+        if (result.choices.size <= 1) {
+            CompactHikeButton("Показать", Icons.Filled.LocationOn, Palette.Good, result.choices.isNotEmpty(),
+                true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { result.choices.singleOrNull()?.let(jump) }
+        } else for (match in result.choices) {
+            val offset = Instant.ofEpochMilli(match).atZone(zone).offset.id
+            CompactHikeButton("${Fmt.time(match, zone)} · UTC${if (offset == "Z") "" else offset}",
+                Icons.Filled.AccessTime, Palette.Good, true, true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                jump(match)
+            }
+        }
+    }
+}
+
+// Preserve the original text for paste, selection and editing. The number pad needs no colon key.
+internal object ClockDigits : VisualTransformation {
+    override fun filter(text: AnnotatedString): TransformedText {
+        if (text.length !in 3..6 || text.any { it !in '0'..'9' })
+            return TransformedText(text, OffsetMapping.Identity)
+        val hours = if (text.length % 2 == 0) 2 else 1
+        val cuts = if (text.length > 4) listOf(hours, hours + 2) else listOf(hours)
+        val formatted = buildString {
+            text.forEachIndexed { index, c ->
+                if (index in cuts) append(':')
+                append(c)
+            }
+        }
+        val mapping = object : OffsetMapping {
+            override fun originalToTransformed(offset: Int) = offset + cuts.count { it <= offset }
+            override fun transformedToOriginal(offset: Int) = offset - cuts.indices.count { cuts[it] + it < offset }
+        }
+        return TransformedText(AnnotatedString(formatted), mapping)
+    }
+}
