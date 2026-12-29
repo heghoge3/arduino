@@ -352,7 +352,8 @@ class ProtocolDeviceRepository(
             val bytes = Codec.encode(cmd)
             val code = Codec.cmdCode(bytes)
             if (unconfirmedSettings[code] == epoch) {
-                _notices.tryEmit("Сначала переподключитесь и проверьте результат предыдущего изменения")
+                _notices.tryEmit(if (cmd == Cmd.Find) "Для нового сигнала переподключите прибор"
+                    else "Сначала переподключитесь и проверьте результат предыдущего изменения")
                 return@withLock false
             }
             val reply = CompletableDeferred<Int?>()
@@ -390,6 +391,13 @@ class ProtocolDeviceRepository(
                     if (target === transport && epoch == connectionEpoch) {
                         val message = when {
                             !attempted -> "Команда не отправлена. Попробуйте ещё раз."
+                            cmd == Cmd.Find -> when (result) {
+                                Proto.ACK_BUSY -> "Прибор сейчас не может подать сигнал"
+                                Proto.ACK_UNSUPPORTED -> "Эта прошивка не поддерживает поиск по звуку"
+                                Proto.ACK_NOT_BONDED -> "Для звукового сигнала выполните сопряжение"
+                                null -> "Прибор не подтвердил сигнал. Повторять автоматически не будем."
+                                else -> "Прибор отклонил запрос звукового сигнала"
+                            }
                             result == Proto.ACK_BUSY -> "Прибор занят или не смог сохранить настройку. Попробуйте ещё раз."
                             result == Proto.ACK_BAD_ARGS -> "Прибор отклонил значение. Проверьте настройку."
                             result == Proto.ACK_UNSUPPORTED -> "Эта прошивка не поддерживает настройку."
@@ -1493,6 +1501,31 @@ class ProtocolDeviceRepository(
         if (!on || !accelerometer.rechecksOnResume) send(Cmd.GetInfo)
     }
     override fun findDevice() = send(Cmd.Find)
+
+    // Unlike the raw command, the on-screen action must never repeat an
+    // unacknowledged sound, or start after leaving this connection.
+    private val findMutex = Mutex()
+    private var lastFind: Long? = null
+    internal suspend fun ringConnectedDevice(device: String, session: Long): Boolean {
+        if (!findMutex.tryLock()) return false
+        try {
+            val tapped = elapsedMs()
+            val visible = visibilityEpoch
+            fun sameDevice() = visible == visibilityEpoch && foreground &&
+                session == connectionEpoch && device != VIRTUAL_ID && device == transport.key &&
+                link.value == LinkState.CONNECTED && transport.state.value == LinkState.CONNECTED &&
+                _firmwareConfirmed.value && !ota.busy
+            if (!sameDevice() || lastFind?.let { tapped - it in 0 until 4_000L } == true) return false
+            val accepted = changeSetting(Cmd.Find) {
+                sameDevice() && elapsedMs() - tapped in 0 until 2_000L
+            }
+            if (accepted) lastFind = elapsedMs()
+            return accepted && sameDevice()
+        } finally {
+            findMutex.unlock()
+        }
+    }
+
 
     fun achievementChime() {
         val supported=lastInfo?.let {it.fwMajor>0 || it.fwMinor>1 || (it.fwMinor==1&&it.fwPatch>=17)}==true
