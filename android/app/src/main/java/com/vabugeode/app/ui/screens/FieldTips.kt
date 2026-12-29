@@ -46,12 +46,25 @@ internal enum class FieldTip(
     WIDGET("Виджет похода", Icons.Filled.Widgets, Palette.Geo,
         "виджет виджеты виджета рабочий стол экран снимок установить поставить добавить",
         "На рабочем столе телефона откройте виджеты и добавьте «Снимок похода». Под цифрами указано время последнего обновления."),
+    RULER("Линейка карты", Icons.Filled.Straighten, Palette.Warn,
+        "линейка линейку измерить отмерить замерить длину обхода обход расстояние карта карте карты",
+        "Нажмите линейку на карте, затем точки пути. В архиве сначала разверните карту."),
+    PAST("Метки из прошлых походов", Icons.Filled.History, Palette.Good,
+        "метку метка метки перенести прошлые старые прошлых старого походов прошлого из скопировать копировать родник",
+        "«Метки и цели» → «Новая метка» → «Из прошлых походов». Выберите точку и сохраните."),
+    CLOCK("Момент на треке", Icons.Filled.AccessTime, Palette.Geo,
+        "фото по снимку фотография фотографии снимок найти время времени момент перейти треке трека перемотка ко",
+        "Нажмите время под картой похода. Введите цифры или нажмите «По фото», затем «Показать»."),
     FIND("Найти прибор", Icons.AutoMirrored.Filled.VolumeUp, Palette.Warn,
         "пищалка пищать прозвонить найти потерял прибор прибору",
         "Подключите прибор, откройте «Устройство» и нажмите динамик рядом с его названием. Сигнал прозвучит только после подтверждения."),
 }
 
 private val guideQueries = setOf("новое", "новинки", "что нового", "что попробовать", "подсказки")
+// General search words still lead straight to the regular pages and map actions.
+private val genericActions = setOf("перейти", "прибор", "прибору", "экран", "установить", "добавить", "поставить", "сохранить", "поиск")
+private val genericWords = setOf("метка", "метки", "метку", "карта", "карте", "карты", "походов", "расстояние",
+    "время", "времени", "найти", "треке", "трека", "из", "ко", "по")
 private val fillers = setOf("", "как", "где", "мне", "в", "на", "и", "для", "с", "похода", "поход", "походы")
 private val split = Regex("""[^\p{L}\p{N}]+""")
 
@@ -59,7 +72,8 @@ internal fun findFieldTips(text: String): List<FieldTip> {
     val key = text.lowercase().replace('ё', 'е').replace(split, " ").trim()
     if (key in guideQueries) return FieldTip.entries
     val terms = key.split(' ').filterNot { it in fillers }
-    if (terms.isEmpty() || terms.all { it.length < 3 && it != "qr" }) return emptyList()
+    if (terms.singleOrNull() in genericActions || terms.all { it in genericWords }) return emptyList()
+    if (terms.all { it.length < 3 && it != "qr" }) return emptyList()
     return FieldTip.entries.filter { tip ->
         val words = tip.terms.replace('ё', 'е').split(' ')
         terms.all { it in words }

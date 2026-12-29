@@ -228,7 +228,7 @@ internal fun SettingsDirectory(
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
         keyboardActions = KeyboardActions(onSearch = {
             focus.clearFocus()
-            if (query.isNotBlank() && tools.isEmpty()) pages.singleOrNull()?.let(open)
+            if (query.isNotBlank() && tools.isEmpty() && tips.isEmpty()) pages.singleOrNull()?.let(open)
         }),
     )
     if (query.isBlank()) {
@@ -270,6 +270,9 @@ internal fun SettingsDirectory(
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
     }
+    if (tips.isNotEmpty()) {
+        FieldTips(tips)
+    }
     if (tools.isNotEmpty()) {
         val plan by vm.hikeGoals.plan.collectAsStateWithLifecycle()
         val start by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
@@ -297,11 +300,7 @@ internal fun SettingsDirectory(
                 color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
         }
     }
-    if (pages.isEmpty() && tools.isEmpty()) {
-        if (tips.isNotEmpty()) {
-            FieldTips(tips)
-            return
-        }
+    if (pages.isEmpty() && tools.isEmpty() && tips.isEmpty()) {
         Text("Нет подходящих настроек", color = Palette.Text)
         val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
         val otherMode = matchingSettings(other, query).isNotEmpty()

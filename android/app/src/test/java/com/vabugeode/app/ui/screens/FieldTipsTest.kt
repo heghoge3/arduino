@@ -31,9 +31,13 @@ class FieldTipsTest {
             "  как    сравнить походы? " to FieldTip.PAIR,
             "подобрать название" to FieldTip.NAME, "календарь" to FieldTip.DAYS,
             "на ходу" to FieldTip.GLANCE, "послушать поход" to FieldTip.MELODY,
+            "линейка" to FieldTip.RULER, "измерить расстояние на карте" to FieldTip.RULER,
+            "из прошлых походов" to FieldTip.PAST, "перенести метку" to FieldTip.PAST,
+            "по фото" to FieldTip.CLOCK, "перейти ко времени" to FieldTip.CLOCK,
             "найти прибор" to FieldTip.FIND,
         )) assertEquals(words, listOf(answer), findFieldTips(words))
-        for (term in listOf("", "   ", "!", "на", "где мне", "копии", "GPS", "длина шага", "фоновое")) {
+        for (term in listOf("", "   ", "!", "на", "где мне", "копии", "GPS", "длина шага", "фоновое",
+                "метка", "на карте", "карты", "время", "время трека", "походов", "прибор", "экран", "поставить")) {
             assertTrue(term, findFieldTips(term).isEmpty())
         }
         assertEquals(FieldTip.entries, findFieldTips("Что НОВОГО?"))
