@@ -48,6 +48,9 @@ import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import com.vabugeode.app.protocol.HikeResultMsg
 import com.vabugeode.app.protocol.HikeStateMsg
@@ -1215,23 +1218,40 @@ class ProtocolDeviceRepository(
         val reply=CompletableDeferred<HikeStateMsg?>()
         lifecycleReply=operation to reply
         hikeBusy.value=true
+        var journaled = false
+        var submitted = false
         try {
-            // Write intent before the command can leave the phone.
-            store?.putHikePending(HikePendingRow(target.key,bytes))
-            if (target !== transport || epoch != connectionEpoch) {
-                // Связь сменилась во время записи намерения. Команда ещё не отправлялась.
-                store?.clearHikePending(target.key)
-                return@withLock false
+            // Remember whether Room committed even if the screen closes during the write.
+            withContext(NonCancellable) {
+                store?.putHikePending(HikePendingRow(target.key, bytes))
+                journaled = true
             }
-            lifecyclePending.value=true
-            val result=withTimeoutOrNull(15_000) {
-                val sent=sendLock.withLock {
-                    target===transport && epoch==connectionEpoch && hasFreshStatus() &&
-                        lifecycleFresh.value && lifecycle.value?.revision==current.revision && target.send(bytes)
+            currentCoroutineContext().ensureActive()
+            if (target !== transport || epoch != connectionEpoch) return@withLock false
+            lifecyclePending.value = true
+            fun allowed(): Boolean {
+                val state = lifecycle.value
+                return target === transport && epoch == connectionEpoch && !ota.busy && !stats.value.syncing &&
+                    hasFreshStatus() && lifecycleFresh.value && state?.revision == current.revision &&
+                    state.hike == current.hike && state.phase == current.phase
+            }
+            val result = withTimeoutOrNull(15_000) {
+                sendLock.withLock {
+                    for (attempt in 0..3) {
+                        if (attempt > 0) delay(150L * attempt)
+                        if (!allowed()) break
+                        val sent = target.sendOnce(bytes, ::allowed) { submitted = true }
+                        if (sent) submitted = true
+                        if (submitted) break
+                    }
                 }
-                if (sent) reply.await() else null
+                // A failed GATT callback cannot invalidate a correlated firmware response.
+                if (submitted) reply.await() else null
             }
-            if (target!==transport || epoch!=connectionEpoch || result==null) {
+            if (!submitted) {
+                _notices.tryEmit("Команда похода не отправлена. Проверьте связь и состояние похода")
+                false
+            } else if (target!==transport || epoch!=connectionEpoch || result==null) {
                 _notices.tryEmit("Результат не подтверждён. Подключитесь и проверьте состояние похода; команда не будет повторена автоматически.")
                 false
             } else {
@@ -1253,7 +1273,18 @@ class ProtocolDeviceRepository(
             _notices.tryEmit("Не удалось подтвердить операцию похода. Проверьте состояние после подключения.")
             false
         } finally {
-            lifecycleReply=null; hikeBusy.value=false
+            lifecycleReply = null
+            try {
+                if (journaled && !submitted) withContext(NonCancellable) {
+                    store?.clearHikePending(target.key)
+                    if (target === transport) lifecyclePending.value = false
+                }
+            } catch (_: android.database.sqlite.SQLiteException) {
+                // Leave the safety interlock in place until the next authoritative snapshot.
+                _notices.tryEmit("Проверьте память телефона и переподключитесь к прибору")
+            } finally {
+                hikeBusy.value = false
+            }
         }
     }
 
