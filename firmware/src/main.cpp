@@ -910,7 +910,15 @@ void logPoint(bool startAnchor=false, bool gap=false) {
     }
     // Время последней записи в NVS — раз в 30 записей (~5 мин): бережём флеш
     static uint8_t sinceSave = 0;
-    if (++sinceSave >= 30 || g_prefs.getULong("last",0)==0) {
+    static uint32_t checkedHike = 0;
+    if (checkedHike!=P.hikeStart) {
+      // The marker is needed only for the first point. If it is missing
+      // or unreadable, write now, then resume the usual 30-point cadence.
+      // A broken scalar must not rewrite energy and altitude on every fix.
+      checkedHike=P.hikeStart;
+      sinceSave=g_prefs.getULong("last",0) ? 0:29;
+    }
+    if (++sinceSave >= 30) {
       sinceSave = 0;
       saveRecordCheckpoint();
     }

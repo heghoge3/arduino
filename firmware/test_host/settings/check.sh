@@ -42,8 +42,20 @@ test -s "$d/actions.inc"
 sed -n '/^bool coldStartPaused(/,/^}/p' src/main.cpp > "$d/pause.inc"
 sed -n '/^  const bool bootPaused=/p' src/main.cpp > "$d/decide.inc"
 test -s "$d/decide.inc"
+sed -n '
+  /^void saveLoadProfile(/,/^}/p
+  /^struct EnergyCheckpoint /p
+  /^struct AltitudeCheckpoint /p
+  /^bool saveAltitudeCheckpoint(/,/^}/p
+  /^void saveRecordCheckpoint(/,/^}/p
+' src/main.cpp > "$d/checkpoint.inc"
+sed -n '/^    static uint8_t sinceSave = 0;/,/^  }$/p' src/main.cpp | sed '$d' > "$d/record.inc"
+test -s "$d/checkpoint.inc"
+test -s "$d/record.inc"
 for case in test_host/settings/*_test.cpp; do
+  extra=()
+  if [[ "$case" == */checkpoint_test.cpp ]]; then extra=(lib/core/altitude_filter.cpp); fi
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -Itest_host/settings -Iinclude -Isrc -Ilib/core \
-    -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof,walk_distance}.cpp -o "$d/test" "$@"
+    -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof,walk_distance}.cpp "${extra[@]}" -o "$d/test" "$@"
   "$d/test"
 done

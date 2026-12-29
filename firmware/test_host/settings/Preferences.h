@@ -18,6 +18,7 @@ struct Preferences {
   };
   std::map<std::string,Entry> data;
   std::vector<std::string> writes;
+  std::map<std::string,unsigned> changes;
   std::string denyRead,denyWrite;
   unsigned hit=0,reads=0;
   Fault fault=None;
@@ -26,6 +27,7 @@ struct Preferences {
   void restart() {
     hit=reads=0;
     writes.clear();
+    changes.clear();
     denyRead.clear();
     denyWrite.clear();
     fault=None;
@@ -38,7 +40,11 @@ struct Preferences {
     if (!available || denyWrite==key || fail==Refuse) return 0;
     if (fail==NoChange) return size;
     const auto* p=static_cast<const uint8_t*>(source);
-    data[key]={type,std::vector<uint8_t>(p,p+size)};
+    // IDF checks existing scalar/blob bytes before adding a new item.
+    const std::vector<uint8_t> bytes(p,p+size);
+    auto previous=data.find(key);
+    if (previous==data.end() || previous->second.type!=type || previous->second.bytes!=bytes) ++changes[key];
+    data[key]={type,bytes};
     if (fail==PowerLoss) throw Cut{};
     if (fail==Unreadable) denyRead=key;
     return fail==LostAck?0:size;
