@@ -314,7 +314,12 @@ void onClockJump(int32_t d) {
         }
       }
       // IDs are immutable, including when the RTC is corrected.
-      LOGI(M_SYS, "время записей с включения сдвинуто на %+ld с", (long)d);
+      if (!storage::sdOk()) {
+        g_sdError = true;
+        LOGW(M_SD, "Исправление времени на SD не подтверждено");
+      } else {
+        LOGI(M_SYS, "время записей с включения сдвинуто на %+ld с", (long)d);
+      }
     }
   }
   g_shiftFromPoint = g_shiftFromMark = NO_SHIFT;

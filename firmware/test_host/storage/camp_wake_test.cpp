@@ -52,7 +52,8 @@ void complete(size_t width) {
   assert(!P.campN && !g_sdError && storage::verifyClosedCheckpoint());
 }
 
-#define LOGI(...) ((void)0)
+unsigned reportedSuccess=0;
+#define LOGI(...) (++reportedSuccess)
 void correctClock(int32_t d) {
   constexpr uint32_t g_shiftFromPoint=0, g_shiftFromMark=0;
 #include "correction.inc"
@@ -91,6 +92,18 @@ void correctionBlocked(bool altitude,bool sleep,bool foreign) {
     proto::Point p{};
     assert(storage::readPoint(i,p) && p.time==hikeId+1+i);
   }
+}
+
+void failedCorrection(bool altitude) {
+  setup(altitude);
+  P=State{};
+  g_storageReady=true;
+  g_sdError=false;
+  reportedSuccess=0;
+  assert(storage::appendPoint(point(1),{}));
+  SD.loseWrite=true;
+  correctClock(7200);
+  assert(!storage::sdOk() && g_sdError && reportedSuccess==0);
 }
 
 void healthyCorrection(bool altitude) {
@@ -178,7 +191,9 @@ int main() {
         for(int32_t d:{-3600,7200}) correctDuringRetry(altitude,cut,sleep,d);
     for(bool sleep:{false,true})
       for(bool foreign:{false,true}) correctionBlocked(altitude,sleep,foreign);
+    failedCorrection(altitude);
     healthyCorrection(altitude);
+    assert(reportedSuccess==1);
     exercise(altitude,width);
     exercise(altitude,width+1);
     for(size_t cut=0;cut<width;++cut) exercise(altitude,cut);
