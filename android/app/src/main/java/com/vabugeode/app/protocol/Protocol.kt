@@ -610,8 +610,11 @@ object Codec {
                 val n = r.u8()
                 if (n > 12) throw ProtocolException("Слишком много проверок")
                 val checks = List(n) { CheckMsg(r.u8(), r.u8(), r.u8(), r.u8()) }
-                val offset = if (r.buf.remaining() == 4) r.i16() else null
-                val stride = if (offset != null) r.u16() else null
+                // Both values are on the wire together. Discard only the damaged
+                // field so its neighbour and the rest of the report remain usable.
+                val extended = r.buf.remaining() == 4
+                val offset = if (extended) r.i16().takeIf { it in -2000..2000 } else null
+                val stride = if (extended) r.u16().takeIf { it in 30..150 } else null
                 InfoMsg(ma, mi, pa, chip, up, tot, free, gnss, hike, checks, gpsMode, pulse, beacon, offset, stride)
             }
             Proto.MSG_MARK -> {
