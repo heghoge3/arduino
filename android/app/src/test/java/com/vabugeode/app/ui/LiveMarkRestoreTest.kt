@@ -1,0 +1,149 @@
+package com.vabugeode.app.ui
+
+import androidx.activity.ComponentActivity
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.*
+import androidx.compose.ui.test.junit4.StateRestorationTester
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import com.vabugeode.app.App
+import com.vabugeode.app.model.PositionSource
+import com.vabugeode.app.store.StoreDb
+import com.vabugeode.app.ui.theme.VabuTheme
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import org.robolectric.shadows.ShadowLooper
+
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
+class LiveMarkRestoreTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+    private val restore by lazy { StateRestorationTester(compose) }
+    private fun advance(ms: Long = 650L) = compose.mainClock.advanceTimeBy(ms)
+    private fun waitFor(condition: () -> Boolean) {
+        compose.waitUntil(20_000) {
+            advance(100)
+            ShadowLooper.idleMainLooper(1, TimeUnit.SECONDS)
+            condition()
+        }
+        advance()
+    }
+    private fun tap(text: String) {
+        compose.onNodeWithText(text).performScrollTo().performClick()
+        advance()
+    }
+    private fun recreate() {
+        restore.emulateSavedInstanceStateRestore()
+        advance(1200)
+    }
+    private fun start(): AppViewModel {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("backups", 0).edit().putBoolean("enabled", false).commit()
+        app.getSharedPreferences("link", 0).edit().putString("source", "EMULATOR").commit()
+        app.getSharedPreferences("app-permissions", 0).edit().putBoolean("initial-request", true).commit()
+        app.getSharedPreferences("demo", 0).edit().putBoolean("seeded", true).commit()
+        app.getSharedPreferences("emulator-v2", 0).edit().remove("checkpoint").commit()
+        app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", false).commit()
+        runBlocking(Dispatchers.IO) { StoreDb.get(app).clearAllTables() }
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        restore.setContent { VabuTheme { App(vm) } }
+        compose.runOnIdle { vm.repo.connect() }
+        waitFor { vm.repo.lifecycleFresh.value && vm.repo.statusFresh.value && !vm.repo.hikeBusy.value }
+        compose.onNodeWithText("Начать поход").performClick()
+        waitFor {
+            vm.hikeGoals.plan.value.key != null && !vm.repo.hikeBusy.value &&
+                vm.repo.status.value?.recording == true && vm.repo.track.value.count { it.src == PositionSource.GPS } >= 3
+        }
+        compose.onNodeWithText("Карта").performClick()
+        advance()
+        compose.mainClock.autoAdvance = true
+        advance(5000)
+        return vm
+    }
+
+    private fun openEditor() {
+        tap("Метки и цели")
+        tap("Новая метка")
+        tap("Ввести координаты")
+        compose.onNodeWithText("Название (по желанию)").performTextReplacement("Родник")
+        compose.onNodeWithText("Широта").performTextReplacement("59,95; 30,32")
+        advance()
+    }
+
+    @Test fun restoreUnsentCoordinatesAndSaveOnlyOnce() {
+        val vm = start()
+        val key = vm.hikeGoals.plan.value.key
+        openEditor()
+        recreate()
+        compose.onNodeWithText("Родник").assertExists()
+        compose.onNodeWithText("59.95").assertExists()
+        compose.onNodeWithText("30.32").assertExists()
+        assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+        val save = checkNotNull(compose.onNodeWithText("Сохранить на телефоне").performScrollTo()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { save(); save() }
+        advance()
+        val mark = vm.hikeGoals.plan.value.savedMarks.single()
+        assertEquals(59.95, mark.lat)
+        assertEquals(30.32, mark.lon)
+        assertEquals("Родник", mark.text)
+        assertEquals(key, vm.hikeGoals.plan.value.key)
+        assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
+    }
+
+    @Test fun aButtonFromADisposedEditorCannotSaveTheDraft() {
+        val vm = start()
+        openEditor()
+        val stale = checkNotNull(compose.onNodeWithText("Сохранить на телефоне").performScrollTo()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        recreate()
+        compose.runOnIdle { stale() }
+        advance()
+        assertTrue("A disposed editor wrote a mark", vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+    }
+
+    @Test fun anEarlierCoordinateSubmissionCannotSaveAnOutdatedPoint() {
+        val vm = start()
+        openEditor()
+        val stale = checkNotNull(compose.onNodeWithText("Сохранить на телефоне").performScrollTo()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val edit = checkNotNull(compose.onNodeWithText("Долгота")
+            .fetchSemanticsNode().config[SemanticsActions.SetText].action)
+        compose.runOnIdle {
+            assertTrue(edit(androidx.compose.ui.text.AnnotatedString("35.7777")))
+            stale()
+        }
+        advance()
+        assertTrue("An old button committed stale coordinates", vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        recreate()
+        compose.onNodeWithText("35.7777").assertExists()
+        tap("Сохранить на телефоне")
+        assertEquals(35.7777, vm.hikeGoals.plan.value.savedMarks.single().lon)
+    }
+
+    @Test fun resumePickingOnTheMapThenGoBackWithoutWriting() {
+        val vm = start()
+        tap("Метки и цели")
+        tap("Новая метка")
+        tap("Выбрать на карте")
+        recreate()
+        compose.onNodeWithText("Отменить выбор").assertIsDisplayed()
+        compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+        advance()
+        compose.onNodeWithText("Ввести координаты").assertIsDisplayed()
+        assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+    }
+}

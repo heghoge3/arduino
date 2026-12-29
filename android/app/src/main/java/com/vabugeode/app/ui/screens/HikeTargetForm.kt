@@ -103,7 +103,12 @@ internal fun HikeTargetForm(
             },
             icon = Icons.Filled.Check, color = Palette.Good,
             enabled = available && !saving && lat != null && lon != null && !(local && lat == 0.0 && lon == 0.0),
-            onClick = { if (lat != null && lon != null) onConfirm(lat, lon) },
+            onClick = {
+                // Both text changes and an earlier button event can arrive before the next frame.
+                if (lat != null && lon != null && lat == coordinate(latitude, 90) && lon == coordinate(longitude, 180)) {
+                    onConfirm(lat, lon)
+                }
+            },
             modifier = Modifier.fillMaxWidth(),
         )
         if (!local) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

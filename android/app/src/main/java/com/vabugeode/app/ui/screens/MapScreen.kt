@@ -21,7 +21,11 @@ import android.widget.FrameLayout
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Route
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.isActive
 import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
 import com.vabugeode.app.data.SatTiles
@@ -220,6 +224,20 @@ internal fun hasInternet(context: Context): Boolean {
 private data class GoalDraft(
     val local: HikeGoalKey,
     val lat: String, val lon: String, val name: String = "",
+    val picking: Boolean = false,
+)
+
+// rememberSaveable inputs reset a live composition, but do not validate a restored Bundle.
+private fun draftSaver(device: String, start: Long?) = listSaver<GoalDraft?, Any>(
+    save = { draft ->
+        if (draft == null) emptyList() else listOf(draft.local.device, draft.local.hike,
+            draft.lat, draft.lon, draft.name, draft.picking)
+    },
+    restore = { fields ->
+        if (fields[0] != device || fields[1] != start?.div(1000)) null
+        else GoalDraft(HikeGoalKey(device, fields[1] as Long), fields[2] as String, fields[3] as String,
+            fields[4] as String, fields[5] as Boolean)
+    },
 )
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -262,8 +280,9 @@ internal fun MapScreen(
         browse = goals.goals.isEmpty()
         showGoals = true
     }
-    var draft by remember(selectedDevice, start) { mutableStateOf<GoalDraft?>(null) }
-    var picking by remember(selectedDevice, start) { mutableStateOf(false) }
+    val saver = remember(selectedDevice.key, start) { draftSaver(selectedDevice.key, start) }
+    var draft by rememberSaveable(selectedDevice, start, stateSaver = saver) { mutableStateOf<GoalDraft?>(null) }
+    val picking = draft?.picking == true
     var focusGoal by remember(goals.key) { mutableStateOf<HikeGoal?>(null) }
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val pending by vm.repo.lifecyclePending.collectAsStateWithLifecycle()
@@ -296,34 +315,39 @@ internal fun MapScreen(
         creating = false
         showGoals = false
         draft = GoalDraft(key, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(),
-            goalName(if (showMarks) suggestedName.ifBlank { name } else name))
-        picking = pick
+            goalName(if (showMarks) suggestedName.ifBlank { name } else name), picking = pick)
     }
     val editor = draft
     if (editor != null && !picking) {
+        // The modal owns a separate composition. Keep its edited coordinates with this draft.
+        val fields = rememberSaveableStateHolder()
+        val editorScope = rememberCoroutineScope()
         val available = editor.local == goals.key
         fun close() {
+            if (!editorScope.isActive || draft == null) return
             draft = null
             showGoals = !showMarks && available
         }
         HikeConfirmationSheet(onDismiss = ::close) {
-            HikeTargetForm(
-                editor.lat, editor.lon, available,
-                onConfirm = { lat, lon ->
-                    if (draft === editor && !picking && editor.local == vm.hikeGoals.plan.value.key &&
-                        vm.repo.currentTransport === selectedDevice) {
-                        val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
-                        if (pin != null) {
-                            selected = chosen + pin
-                            showMarks = false
-                            browse = true
-                            close()
+            fields.SaveableStateProvider(editor.local.preferenceKey) {
+                HikeTargetForm(
+                    editor.lat, editor.lon, available,
+                    onConfirm = { lat, lon ->
+                        if (editorScope.isActive && draft === editor && editor.local == vm.hikeGoals.plan.value.key &&
+                            vm.repo.currentTransport === selectedDevice) {
+                            val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
+                            if (pin != null) {
+                                selected = chosen + pin
+                                showMarks = false
+                                browse = true
+                                close()
+                            }
                         }
-                    }
-                },
-                onClearTarget = {}, localName = editor.name,
-                onNameChange = { draft = editor.copy(name = it) },
-            )
+                    },
+                    onClearTarget = {}, localName = editor.name,
+                    onNameChange = { if (editorScope.isActive) draft = draft?.copy(name = it) },
+                )
+            }
         }
     }
 
@@ -378,7 +402,6 @@ internal fun MapScreen(
     var readoutHeight by remember { mutableIntStateOf(0) }
 
     fun cancelPick() {
-        picking = false
         draft = null
         creating = goals.key != null
     }
@@ -401,9 +424,8 @@ internal fun MapScreen(
             cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
             goalPlan = goals, focusGoal = focusGoal, onFocused = { focusGoal = null },
             onPickPoint = if (picking && editor != null) { lat, lon ->
-                if (lat in -90.0..90.0 && lon in -180.0..180.0) {
-                    draft = editor.copy(lat = lat.goalText(), lon = lon.goalText())
-                    picking = false
+                if (draft === editor && lat in -90.0..90.0 && lon in -180.0..180.0) {
+                    draft = editor.copy(lat = lat.goalText(), lon = lon.goalText(), picking = false)
                 }
             } else null,
             reviewOverlay = {
