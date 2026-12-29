@@ -43,7 +43,7 @@ class SettingDeliveryTest {
         override suspend fun send(data: ByteArray): Boolean {
             val cmd = Codec.decodeCmd(data)
             if (cmd is Cmd.PdrSettings) mounts += cmd
-            if (cmd !is Cmd.TemperatureOffset && cmd !is Cmd.SetStart && cmd !is Cmd.SetStride) return true
+            if (cmd !is Cmd.TemperatureOffset && cmd !is Cmd.SetStart && cmd !is Cmd.SetStride && cmd !is Cmd.SetIntervals) return true
             writes += cmd
             result?.let { packet(AckMsg(Codec.cmdCode(data), it)) }
             delay(10) // Device notification can beat Android's write callback.
@@ -239,5 +239,38 @@ class SettingDeliveryTest {
         advanceTimeBy(100)
         assertEquals(Cmd.PdrSettings(98, -120, true), r.pdrSettings.value)
         assertTrue(p.writes.isEmpty() && p.mounts.isEmpty())
+    }
+
+    @Test fun changingBothIntervalsKeepsMountAndChecksCurrentSessionAndAck() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        val session = r.targetSession
+        val initial = r.deviceOptions.value!!
+        assertTrue(r.changeIntervals(10, 120, initial, session))
+        assertTrue(p.writes.isEmpty())
+        p.result = Proto.ACK_BUSY
+        assertFalse(r.changeIntervals(2, 3600, initial, session))
+        assertEquals(initial, r.deviceOptions.value)
+        p.result = Proto.ACK_OK
+        assertTrue(r.changeIntervals(1, 3600, initial, session))
+        val next = initial.copy(movingSec = 1, campSec = 3600)
+        assertEquals(next, r.deviceOptions.value)
+        assertFalse(r.changeIntervals(7, 31, initial, session))
+        p.packet(strideInfo(111).copy(options = next.copy(movingSec = 20)))
+        advanceTimeBy(100)
+        assertFalse(r.changeIntervals(7, 31, next, session))
+        r.disconnect()
+        advanceTimeBy(100)
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        assertFalse(r.changeIntervals(7, 31, initial, session))
+        assertEquals(listOf(Cmd.SetIntervals(2, 3600), Cmd.SetIntervals(1, 3600)), p.writes)
+        assertTrue(p.mounts.isEmpty())
     }
 }

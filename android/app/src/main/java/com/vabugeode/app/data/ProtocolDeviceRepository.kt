@@ -374,6 +374,28 @@ class ProtocolDeviceRepository(
             }
         }
     }
+    suspend fun changeIntervals(
+        movingSec: Int, campSec: Int, original: DeviceOptions, expectedSession: Long,
+    ): Boolean {
+        require(movingSec in 1..3600 && campSec in 1..3600)
+        fun current(): Boolean {
+            val actual = deviceOptions.value ?: return false
+            return expectedSession == connectionEpoch && supportsOptions() &&
+                original.movingSec == actual.movingSec && original.campSec == actual.campSec
+        }
+        if (!current()) {
+            _notices.tryEmit("Проверьте интервалы заново. Данные прибора изменились.")
+            return false
+        }
+        if (movingSec == original.movingSec && campSec == original.campSec) return true
+        if (!changeSetting(Cmd.SetIntervals(movingSec, campSec), ::current)) return false
+        if (current()) {
+            _deviceOptions.value = deviceOptions.value?.copy(movingSec = movingSec, campSec = campSec)
+        }
+        _notices.tryEmit("Интервалы записи сохранены на приборе")
+        return true
+    }
+
     suspend fun setTemperatureOffset(value: Int): Boolean {
         require(value in -2000..2000)
         val ok=changeSetting(Cmd.TemperatureOffset(value))
