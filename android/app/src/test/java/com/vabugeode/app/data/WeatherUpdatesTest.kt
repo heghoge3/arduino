@@ -1,6 +1,8 @@
 package com.vabugeode.app.data
 
 import android.content.Context
+import android.Manifest
+import org.robolectric.Shadows.shadowOf
 import com.vabugeode.app.ui.screens.recentObservation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -138,5 +140,79 @@ class WeatherUpdatesTest {
         gate.complete(Unit)
         task.join()
         assertEquals("Москва", updates.forecast.value?.place)
+    }
+
+    @Test fun leavingWhileLocatingDoesNotBlockTheNextVisitForFiveMinutes() = runTest {
+        var requests = 0
+        var waiting = 0
+        var downloads = 0
+        val gate = CompletableDeferred<Unit>()
+        val updates = WeatherUpdates(context, lastFix = { null }, locate = {
+            waiting++
+            try {
+                if (++requests == 1) gate.await()
+                city
+            } finally { waiting-- }
+        }, download = { downloads++; forecast })
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { updates.refresh() }
+        assertEquals(1, waiting)
+        first.cancel()
+        first.join()
+        assertEquals(0, waiting)
+        assertEquals(WeatherUpdates.State.IDLE, updates.state.value)
+        assertEquals(0, downloads)
+        updates.refresh()
+        assertEquals(2, requests)
+        assertEquals(1, downloads)
+        assertEquals(forecast, updates.forecast.value)
+        updates.refresh()
+        assertEquals(2, requests)
+    }
+
+    @Test fun cancellationDuringDownloadAllowsAnAutomaticRetryAndKeepsCachedDays() = runTest {
+        var calls = 0
+        val gate = CompletableDeferred<Unit>()
+        val updates = WeatherUpdates(context, lastFix = { null }, locate = { city }, download = {
+            if (++calls == 1) gate.await()
+            forecast
+        })
+        val old = forecast.copy(fetchedMs = now - 3_600_000L)
+        updates.forecast.value = old
+        val first = launch(start = CoroutineStart.UNDISPATCHED) { updates.refresh() }
+        first.cancel()
+        first.join()
+        assertEquals(WeatherUpdates.State.IDLE, updates.state.value)
+        assertEquals(old, updates.forecast.value)
+        updates.refresh()
+        assertEquals(2, calls)
+        assertEquals(forecast, updates.forecast.value)
+    }
+
+    @Test fun briefVisitsDoNotStartTheProviderAndPermissionIsCheckedAgain() = runTest {
+        val app = shadowOf(context)
+        val coarse = Manifest.permission.ACCESS_COARSE_LOCATION
+        val precise = Manifest.permission.ACCESS_FINE_LOCATION
+        app.grantPermissions(coarse)
+        var requests = 0
+        val updates = WeatherUpdates(context, lastFix = { null }, locate = {
+            requests++
+            city
+        }, download = { forecast })
+        repeat(30) {
+            val visit = launch(start = CoroutineStart.UNDISPATCHED) { updates.refreshVisible() }
+            kotlinx.coroutines.delay(200)
+            visit.cancel()
+            visit.join()
+        }
+        assertEquals(0, requests)
+        val revoked = launch(start = CoroutineStart.UNDISPATCHED) { updates.refreshVisible() }
+        app.denyPermissions(coarse, precise)
+        revoked.join()
+        assertEquals(0, requests)
+        app.grantPermissions(coarse)
+        updates.refreshVisible()
+        assertEquals(1, requests)
+        updates.refresh(manual = true)
+        assertEquals(2, requests)
     }
 }

@@ -2,6 +2,8 @@ package com.vabugeode.app.data
 
 import android.content.Context
 import android.os.SystemClock
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.sync.Mutex
 
@@ -21,8 +23,15 @@ internal class WeatherUpdates(
     private var failedAt: Long? = null
     private var failedFix: PhoneLocation.Fix? = null
 
+    /** Owned by the visible pane. Passing through Home should not start a location request. */
+    suspend fun refreshVisible() {
+        delay(500)
+        if (PhoneLocation.permitted(context)) refresh()
+    }
+
     suspend fun refresh(manual: Boolean = false) {
         if (!lock.tryLock()) return
+        val lastCompletedLocate = lastLocateMs
         try {
             val elapsed = SystemClock.elapsedRealtime()
             val previous = forecast.value
@@ -68,6 +77,11 @@ internal class WeatherUpdates(
                 failedAt = elapsed
                 state.value = State.FAILED
             }
+        } catch (cancelled: CancellationException) {
+            // A cancelled visit did not get a chance to refresh the forecast.
+            // Keep any cooldown from an earlier, completed location request.
+            lastLocateMs = lastCompletedLocate
+            throw cancelled
         } finally {
             if (state.value == State.UPDATING) state.value = State.IDLE
             lock.unlock()

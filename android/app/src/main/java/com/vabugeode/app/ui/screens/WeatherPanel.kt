@@ -71,6 +71,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
@@ -94,7 +95,7 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
                 now = System.currentTimeMillis()
                 allowed = PhoneLocation.permitted(context)
                 if (allowed) denied = false
-                if (allowed && minutes % 5 == 0) vm.refreshWeather()
+                if (allowed && minutes % 5 == 0) launch { vm.weatherUpdates.refreshVisible() }
                 delay(60_000L)
                 minutes++
             }
