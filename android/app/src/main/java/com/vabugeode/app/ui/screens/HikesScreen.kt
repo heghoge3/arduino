@@ -670,7 +670,7 @@ private fun HikeDetail(
     }
 
     if (rename) {
-        RenameHikeDialog(h, onDismiss = { rename = false }) { vm.renameHike(h, it) }
+        RenameHikeDialog(h, onDismiss = { rename = false }, onSave = vm::renameHike)
     }
     if (delete && canDelete) {
         val connected = vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED
@@ -685,26 +685,44 @@ private fun HikeDetail(
 }
 
 @Composable
-internal fun RenameHikeDialog(h: HikeSummary, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+internal fun RenameHikeDialog(
+    h: HikeSummary, onDismiss: () -> Unit, onSave: suspend (HikeSummary, String) -> Boolean,
+) {
+    val original by rememberSaveable { mutableStateOf(h.name) }
     var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) {
-        mutableStateOf(TextFieldValue(h.name.orEmpty()))
+        mutableStateOf(TextFieldValue(original.orEmpty()))
     }
+    var pending by rememberSaveable { mutableStateOf(false) }
+    var failed by rememberSaveable { mutableStateOf(false) }
     val limit = com.vabugeode.app.backup.MAX_HIKE_TITLE
     val tooLong = draft.text.trim().length > limit
+    LaunchedEffect(pending) {
+        if (!pending) return@LaunchedEffect
+        if (onSave(h.copy(name = original), draft.text)) {
+            onDismiss()
+        } else {
+            pending = false
+            failed = true
+        }
+    }
     AlertDialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { if (!pending) onDismiss() },
         title = { Text("Название похода") },
         text = {
             OutlinedTextField(
-                draft, { draft = it }, placeholder = { Text(h.defaultTitle()) }, singleLine = true,
-                isError = tooLong,
-                supportingText = if (tooLong) { { Text("Сократите название до $limit символов") } } else null,
+                draft, { draft = it; failed = false }, placeholder = { Text(h.defaultTitle()) }, singleLine = true,
+                readOnly = pending, isError = tooLong || failed,
+                supportingText = when {
+                    tooLong -> { { Text("Сократите название до $limit символов") } }
+                    failed -> { { Text("Не удалось сохранить название. Попробуйте ещё раз.") } }
+                    else -> null
+                },
             )
         },
         confirmButton = {
-            TextButton(enabled = !tooLong, onClick = { onSave(draft.text); onDismiss() }) { Text("Сохранить") }
+            TextButton(enabled = !tooLong && !pending, onClick = { pending = true }) { Text("Сохранить") }
         },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        dismissButton = { TextButton(enabled = !pending, onClick = onDismiss) { Text("Отмена") } },
     )
 }
 

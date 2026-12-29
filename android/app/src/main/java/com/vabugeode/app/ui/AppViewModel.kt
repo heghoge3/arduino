@@ -17,6 +17,7 @@ import com.vabugeode.app.data.followTargets
 import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.log.LogText
 import androidx.room.invalidationTrackerFlow
+import androidx.room.withTransaction
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.flow.conflate
@@ -401,13 +402,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Поход, который сейчас пишет подключённый гаджет — его не удаляем, он тут же скачается снова */
     fun isCurrent(h: HikeSummary) = repo.currentTransport.key == h.device && repo.hikeStartMs.value == h.hike * 1000
 
-    fun renameHike(h: HikeSummary, name: String) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val title = name.trim()
-            if (title.length > com.vabugeode.app.backup.MAX_HIKE_TITLE) return@launch
-            if (title.isBlank()) dao.deleteHikeName(h.device, h.hike) else dao.putHike(HikeRow(h.device, h.hike, title))
-            if (!h.demo) repo.scheduleBackup()
+    suspend fun renameHike(h: HikeSummary, name: String): Boolean = withContext(Dispatchers.IO) {
+        val title = name.trim().ifBlank { null }
+        if (title != null && title.length > com.vabugeode.app.backup.MAX_HIKE_TITLE) return@withContext false
+        val saved = try {
+            database.withTransaction {
+                // A stale editor must not recreate a removed title or overwrite another edit.
+                if (!dao.hasHikeState(h.device, h.hike) && h.hike !in dao.hikes(h.device)) return@withTransaction false
+                val current = dao.hikeNames().first().firstOrNull { it.device == h.device && it.hike == h.hike }?.name
+                if (current == title) return@withTransaction true // Idempotent retry after rotation.
+                if (current != h.name) return@withTransaction false
+                if (title == null) dao.deleteHikeName(h.device, h.hike)
+                else dao.putHike(HikeRow(h.device, h.hike, title))
+                true
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
         }
+        if (saved && !h.demo) repo.scheduleBackup()
+        saved
     }
 
     fun newHike() {

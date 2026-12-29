@@ -11,6 +11,7 @@ import androidx.compose.ui.text.TextRange
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.ui.screens.RenameHikeDialog
 import com.vabugeode.app.ui.theme.VabuTheme
+import kotlinx.coroutines.CompletableDeferred
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -37,7 +38,10 @@ class JournalRenameTest {
             VabuTheme {
                 val h = current.value
                 key(h.device, h.hike) {
-                    RenameHikeDialog(h, onDismiss = { closed++ }) { writes += h.device to it }
+                    RenameHikeDialog(h, onDismiss = { closed++ }) { target, value ->
+                        writes += target.device to value
+                        true
+                    }
                 }
             }
         }
@@ -68,5 +72,37 @@ class JournalRenameTest {
         compose.mainClock.advanceTimeBy(300)
         assertEquals(2, closed)
         assertEquals(1, writes.size)
+    }
+
+    @Test fun delayedSaveThenFailureKeepsTheDraftAndOnlyOnePendingWrite() {
+        var calls = 0
+        var closed = 0
+        val firstAttempt = CompletableDeferred<Boolean>()
+        compose.setContent {
+            VabuTheme {
+                RenameHikeDialog(first, onDismiss = { closed++ }) { target, value ->
+                    assertEquals(first, target)
+                    assertEquals("У берега", value)
+                    calls++
+                    if (calls == 1) firstAttempt.await() else true
+                }
+            }
+        }
+        compose.onNode(hasSetTextAction()).performTextReplacement("У берега")
+        val save = compose.onNodeWithText("Сохранить")
+        val press = requireNotNull(save.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnUiThread { press(); press() }
+        save.assertIsNotEnabled()
+        compose.onNodeWithText("Отмена").assertIsNotEnabled()
+        assertEquals(1, calls)
+        assertEquals(0, closed)
+        firstAttempt.complete(false)
+        compose.onNodeWithText("Не удалось сохранить", substring = true).assertIsDisplayed()
+        assertEquals("У берега", compose.onNode(hasSetTextAction()).fetchSemanticsNode().config[SemanticsProperties.EditableText].text)
+        assertEquals(0, closed)
+        save.assertIsEnabled().performClick()
+        compose.waitForIdle()
+        assertEquals(1, closed)
+        assertEquals(2, calls)
     }
 }
