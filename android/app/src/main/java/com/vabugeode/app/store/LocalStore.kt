@@ -288,10 +288,13 @@ interface StoreDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun replacePoints(rows: List<PointRow>)
 
+    @Query("SELECT * FROM points WHERE device=:device AND hike=:hike AND ts IN (:times)")
+    suspend fun pointBatch(device: String, hike: Long, times: List<Long>): List<PointRow>
+
     @Transaction
     suspend fun putPoints(rows: List<PointRow>) {
-        replacePoints(rows)
-        touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
+        saveChanges(rows, { HikeContent(it.device, it.hike) }, PointRow::ts, PointRow::data,
+            ::pointBatch, ::replacePoints) { old, new -> old.isAnchor() && !new.isAnchor() }
     }
 
     @Query("SELECT throughUtc FROM track_sync WHERE device=:device AND hike=:hike")
@@ -303,16 +306,22 @@ interface StoreDao {
     @Transaction
     suspend fun saveTrackSync(points: List<PointRow>, checkpoint: TrackSyncRow) {
         if (points.isNotEmpty()) putPoints(points)
-        putTrackSync(checkpoint)
+        if (deletion(checkpoint.device, checkpoint.hike)?.deleted != true &&
+            trackSyncThrough(checkpoint.device, checkpoint.hike) != checkpoint.throughUtc) {
+            putTrackSync(checkpoint)
+        }
     }
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun replaceMarks(rows: List<MarkRow>)
 
+    @Query("SELECT * FROM marks WHERE device=:device AND hike=:hike AND id IN (:ids)")
+    suspend fun markBatch(device: String, hike: Long, ids: List<Int>): List<MarkRow>
+
     @Transaction
     suspend fun putMarks(rows: List<MarkRow>) {
-        replaceMarks(rows)
-        touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
+        saveChanges(rows, { HikeContent(it.device, it.hike) }, MarkRow::id, MarkRow::data,
+            ::markBatch, ::replaceMarks)
     }
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
