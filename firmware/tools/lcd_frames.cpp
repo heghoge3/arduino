@@ -40,12 +40,47 @@ bool navigationTargetPrepared() { return prepared; }
 
 using Frame = std::array<uint8_t, 128*64/8>;
 
+static void checkSeparators(U8G2& d) {
+  // All other glyphs, including +, must remain at their original pixels.
+  const char* value="Шир. +50.0100000";
+  for (auto font : {lcd::normal,lcd::small}) for (bool inverse : {false,true}) {
+    font(d);
+    const int cell=u8g2_GetGlyphWidth(d.getU8g2(),'.');
+    assert(cell==5 || cell==6);
+    auto reset=[&](){
+      d.setDrawColor(1);
+      d.clearBuffer();
+      if (inverse) { d.drawBox(0,0,128,64); d.setDrawColor(0); }
+    };
+    reset();
+    d.drawUTF8(0,20,value);
+    Frame original;
+    memcpy(original.data(),d.getBufferPtr(),original.size());
+    reset();
+    lcd::text(d,0,20,value);
+    for (int y=0;y<64;++y) for (int x=0;x<128;++x) {
+      const int i=128*(y/8)+x, mask=1<<(y%8);
+      const bool changed=((original[i]^d.getBufferPtr()[i])&mask)!=0;
+      if (x/cell!=3 && x/cell!=8) assert(!changed);
+      else {
+        const int dx=x%cell-(cell-2)/2;
+        const bool dot=(dx==0 || dx==1) && (y==18 || y==19);
+        assert(bool(d.getBufferPtr()[i]&mask)==(dot!=inverse));
+      }
+    }
+  }
+  d.setDrawColor(1);
+  char local[]="-3.3 за 3 ч";
+  assert(!strcmp(lcd::decimalComma(local),"-3,3 за 3 ч"));
+}
+
 int main() {
   using hike::Page;
   using marks::Status;
   U8G2 display;
   u8g2_Setup_st7567_jlx12864_f(display.getU8g2(),U8G2_R0,u8x8_dummy_cb,u8x8_dummy_cb);
   assert(display.getDisplayWidth()==128 && display.getDisplayHeight()==64);
+  checkSeparators(display);
   std::vector<Frame> frames;
   auto capture=[&]() {
     Frame frame;

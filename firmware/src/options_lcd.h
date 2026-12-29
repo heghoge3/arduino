@@ -74,7 +74,7 @@ inline void draw(U8G2& d,uint8_t row,const Editor& editor,const Values& v) {
     const auto s=label(i,get(v,i),b);
     if (d.getUTF8Width(s)+d.getUTF8Width(name(i))>113) small(d);
     d.drawUTF8(3,y+10,name(i));
-    d.drawUTF8(121-d.getUTF8Width(s),y+10,s);
+    lcd::text(d,121-d.getUTF8Width(s),y+10,s);
     d.setDrawColor(1);
   }
   d.drawVLine(126,11,38);

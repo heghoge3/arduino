@@ -142,7 +142,7 @@ inline void map(U8G2& d,const Track& track,const Coordinate* current,
   scaleBar(d,view.metresPerPixel());
   if (reason) {
     d.drawBox(21,0,d.getUTF8Width(reason)+6,10);
-    d.setDrawColor(0); d.drawUTF8(24,8,reason); d.setDrawColor(1);
+    d.setDrawColor(0); lcd::text(d,24,8,reason); d.setDrawColor(1);
   }
 }
 
@@ -171,6 +171,7 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
     else if (direct.meters<10000) snprintf(distance,sizeof(distance),"%.1f км",direct.meters/1000);
     else snprintf(distance,sizeof(distance),"%.0f км",direct.meters/1000);
   }
+  lcd::decimalComma(distance);
   if (cue.turn==Turn::Unknown || cue.turn==Turn::Near) {
     lcd::normal(d); lcd::center(d,9,title); d.drawHLine(0,12,128);
     if (!goal) { lcd::center(d,33,back ? "Нет точек GPS" : "Цель снята"); return; }
@@ -185,7 +186,7 @@ inline void guide(U8G2& d,bool back,const Coordinate* current,const Coordinate* 
       const int width=d.getUTF8Width(text);
       const auto* side=octants[bearing.octant];
       const int x=(128-width-8-d.getUTF8Width(side))/2;
-      d.drawUTF8(x,37,text); d.drawCircle(x+width+1,31,1);
+      lcd::text(d,x,37,text); d.drawCircle(x+width+1,31,1);
       d.drawUTF8(x+width+8,37,side);
     }
     lcd::center(d,47,cue.turn==Turn::Near ? "Точка рядом" : reason ? reason : "Нет направления");

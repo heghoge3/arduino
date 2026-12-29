@@ -6,7 +6,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 src="$root/.pio/libdeps/s3/U8g2/src"
 out="$root/.pio/lcd-preview"
-reference="$root/../docs/night-lcd.png"
+reference="$root/../docs/night-lcd-decimals.png"
 if [[ ! -f "$src/U8g2lib.h" ]]; then
   echo "Run pio run -e s3 first to fetch the project's U8g2 dependency." >&2
   exit 1

@@ -239,7 +239,7 @@ inline void home(U8G2& d) {
   normal(d);
   if (N.env.ok && isfinite(N.env.tempCorr)) snprintf(b,sizeof(b),"%.1f %c",options::temperature(N.env.tempCorr,S.tempUnit),S.tempUnit ? 'F' : 'C');
   else snprintf(b,sizeof(b),"-- %c",S.tempUnit ? 'F' : 'C');
-  right(d,27,b);
+  right(d,27,decimalComma(b));
   d.drawCircle(119,20,1);
   small(d);
   if (P.alerts.active() & proto::AL_SD_ERROR) right(d,43,"Ошибка SD");
@@ -282,7 +282,7 @@ inline void path(U8G2& d) {
     normal(d); center(d,34,"Нет данных похода"); return;
   }
   snprintf(b,sizeof(b),"%.2f",P.distM/1000.0);
-  big(d,b,"км");
+  big(d,decimalComma(b),"км");
   snprintf(b,sizeof(b),"%lu",static_cast<unsigned long>(P.stepDet.count()));
   line(d,46,"Шаги",b);
   // A small mountain profile. No implied measurement or fabricated graph.
@@ -297,7 +297,7 @@ inline void weather(U8G2& d) {
   char b[40];
   if (isfinite(N.env.tempCorr)) snprintf(b,sizeof(b),"%.1f",options::temperature(N.env.tempCorr,S.tempUnit));
   else snprintf(b,sizeof(b),"--");
-  big(d,b,S.tempUnit ? " F" : " C");
+  big(d,decimalComma(b),S.tempUnit ? " F" : " C");
   d.setFont(u8g2_font_10x20_t_cyrillic);
   d.drawCircle(d.getUTF8Width(b)+5,25,1);
   if (isfinite(N.env.hum)) {
@@ -307,7 +307,7 @@ inline void weather(U8G2& d) {
   small(d);
   if (isfinite(N.env.pressHpa)) {
     snprintf(b,sizeof(b),"%.0f %s",options::pressure(N.env.pressHpa,S.pressureUnit),S.pressureUnit ? "мм рт.ст." : "гПа");
-    d.drawUTF8(0,46,b);
+    lcd::text(d,0,46,b);
   }
   if (isfinite(N.trend3h)) {
     const float trend=options::pressure(N.trend3h,S.pressureUnit);
@@ -317,7 +317,7 @@ inline void weather(U8G2& d) {
     else if (S.pressureUnit && fabsf(trend)>=99.95f) snprintf(b,sizeof(b),"%+.0f за 3 ч",trend);
     else snprintf(b,sizeof(b),"%+.1f за 3 ч",trend);
   } else snprintf(b,sizeof(b),"Коплю тренд");
-  right(d,46,b);
+  right(d,46,decimalComma(b));
 }
 
 inline void altitude(U8G2& d) {
@@ -348,7 +348,7 @@ inline void sunset(U8G2& d) {
   const bool before=N.sunsetUtc>N.now;
   const unsigned mins=(before ? N.sunsetUtc-N.now : N.now-N.sunsetUtc)/60;
   snprintf(b,sizeof(b),"%s %u ч %02u мин",before ? "Через" : "Прошло",mins/60,mins%60);
-  small(d); d.drawUTF8(0,46,b);
+  small(d); lcd::text(d,0,46,b);
 }
 
 inline void satellites(U8G2& d, bool coordinates) {
@@ -375,7 +375,7 @@ inline void satellites(U8G2& d, bool coordinates) {
   if (fresh && isfinite(N.hdop) && N.hdop>0) snprintf(b,sizeof(b),"%.1f",N.hdop);
   else snprintf(b,sizeof(b),"--");
   if (d.getStrWidth(b)>35) normal(d);
-  right(d,43,b);
+  right(d,43,decimalComma(b));
 }
 
 inline void degreePosition(U8G2& d) {
@@ -393,7 +393,7 @@ inline void degreePosition(U8G2& d) {
     // Avoid a dependency on the Cyrillic font's coverage of degree symbols.
     d.drawCircle(49,y-8,2);
     snprintf(text,sizeof(text),"%02u' %02u.%u\"",value.minutes,value.seconds,value.tenths);
-    d.drawStr(56,y,text);
+    lcd::text(d,56,y,text);
   };
   row(27,lat);
   row(43,lon);
@@ -434,7 +434,7 @@ inline void batteryPage(U8G2& d) {
   d.drawRFrame(61,19,63,14,2); d.drawBox(124,23,3,6);
   if (N.pwr.pct) d.drawBox(64,22,1+56*N.pwr.pct/100,8);
   small(d);
-  snprintf(b,sizeof(b),"%.2f В",N.pwr.voltage); d.drawUTF8(0,46,b);
+  snprintf(b,sizeof(b),"%.2f В",N.pwr.voltage); d.drawUTF8(0,46,decimalComma(b));
   if (isfinite(N.pwr.currentMa)) {
     snprintf(b,sizeof(b),"%.0f мА",N.pwr.currentMa);
     d.drawUTF8(40,46,b);
