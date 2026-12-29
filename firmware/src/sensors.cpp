@@ -9,6 +9,7 @@
 #include <math.h>
 
 #include "clock.h"
+#include "ina_restore.h"
 #include "backlight.h"
 #include "dlog.h"
 #include "config.h"
@@ -281,14 +282,16 @@ const Presence& presence() { return g_pres; }
 
 bool campAveraging(bool enable) {
 #ifndef FAKE_SENSORS
+  static sleep_power::InaRestore restore;
   if (enable==averaging) return true;
   if (!g_pres.ina) return false;
   if (!enable) {
-    ina.setCalibration_16V_400mA();
-    if (!ina.success()) return false;
+    if (!restore.apply(ina, millis())) return false;
     averaging=false;
     return true;
   }
+  // A new averaging session must always get an immediate restore attempt.
+  restore.reset();
   // Same 0.1 ohm shunt, range and calibration. Read the last complete
   // ~68 ms conversion, not just the 0.532 ms after the CPU wakes.
   const uint16_t config=INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
