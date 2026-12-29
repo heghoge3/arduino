@@ -341,7 +341,13 @@ void draw(bool periodic) {
   const bool firstFrame=!g_displayOk || g_splashVisible;
   // Compare the actual pixels, including GPS validity and the next key label.
   static uint8_t previous[128*64/8];
-  const bool compare=periodic && !firstFrame && (g_menu.navigationPage() || g_menu.page==Page::Settings) && !g_pendingSplash[0];
+  // An unchanged software frame still occupies the shared bus for ~100 ms.
+  // Keep a periodic refresh on the write-only path for screens that used to
+  // be sent every second. Never suppress the first frame or a button action.
+  static uint32_t lastSent=0;
+  const bool refresh=software && !g_menu.navigationPage() && g_menu.page!=Page::Settings &&
+      uint32_t(millis()-lastSent)>=5000;
+  const bool compare=periodic && !firstFrame && !refresh && !g_pendingSplash[0];
   if (compare) memcpy(previous,oled.getBufferPtr(),sizeof(previous));
   oled.clearBuffer();
   g_splashVisible=g_pendingSplash[0]!=0;
@@ -380,6 +386,7 @@ void draw(bool periodic) {
   } else {
     oled.sendBuffer();
   }
+  lastSent=millis();
   sensors::displayTransfer(true, software);
   g_displayOk = true;
   if (firstFrame && (digitalRead(PIN_BTN_A)==LOW || digitalRead(PIN_BTN_B)==LOW))
