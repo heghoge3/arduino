@@ -1156,7 +1156,9 @@ void updateAlerts(uint8_t active) {
     uint8_t snd = d.fresh ? d.fresh : P.alerts.unacked();
     ui::play(polimer_sounds::alert(snd,active));
     uint8_t b[16];
-    sendPacketEvent(b, proto::encodeAlert(N.now, P.alerts.active(), d.fresh, N.pwr.pct, P.spoofMaskLast, b, sizeof(b)));
+    // ALERT, like a beacon, has no voltage field to distinguish a missing sample.
+    const uint8_t pct = !measurementsPaused() && N.pwr.batteryKnown() ? N.pwr.pct : 255;
+    sendPacketEvent(b, proto::encodeAlert(N.now, P.alerts.active(), d.fresh, pct, P.spoofMaskLast, b, sizeof(b)));
   }
 }
 

@@ -1,19 +1,23 @@
 #include "host.h"
 #include "logic.h"
+#include "sensors.h"
 #include "sound_events.h"
 struct { logic::Alerts alerts; uint8_t spoofMaskLast=0; } P;
-struct { uint32_t now; struct { uint8_t pct; } pwr; } N;
+struct { uint32_t now; sensors::Power pwr; } N;
 namespace ui {void play(polimer_sounds::Id){}}
 proto::Beacon makeBeacon(){
   proto::Beacon b{};
   b.alerts=P.alerts.active();
   return b;
 }
-void sendPacketEvent(const uint8_t*,size_t){}
+bool measurementsPaused(){ return false; }
+void sendPacketEvent(const uint8_t* b,size_t n){
+  assert(n==10 && b[8]==6);
+}
 #include "alerts.inc"
 
 void alertDuringPair(uint32_t base,uint32_t offset,uint8_t alert){
-  P={};N.now=1000;N.pwr.pct=6;
+  P={};N.now=1000;N.pwr={true,3.5f,60,6,false};
   host.now=base;
   radio::openWindow(makeBeacon(),true);
   assert(radio::pairingOpen() && host.active);
