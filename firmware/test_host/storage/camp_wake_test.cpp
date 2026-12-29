@@ -52,6 +52,62 @@ void complete(size_t width) {
   assert(!P.campN && !g_sdError && storage::verifyClosedCheckpoint());
 }
 
+#define LOGI(...) ((void)0)
+void correctClock(int32_t d) {
+  constexpr uint32_t g_shiftFromPoint=0, g_shiftFromMark=0;
+#include "correction.inc"
+}
+
+void correctDuringRetry(bool altitude,size_t cut,bool sleep,int32_t d) {
+  prepare(altitude,cut);
+  if (sleep) wake();
+  correctClock(d);
+  wake();
+  complete(altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE);
+  for(unsigned i=0;i<3;i++) {
+    proto::Point p{};
+    assert(storage::readPoint(i,p));
+    assert(p.time==uint32_t(hikeId+1+i+d));
+  }
+}
+
+void correctionBlocked(bool altitude,bool sleep,bool foreign) {
+  prepare(altitude,17);
+  if (sleep) wake();
+  g_sdError=false;
+  const auto original=SD.data;
+  if (foreign) SD.data[track].back()^=1;
+  else SD.refuseFurtherWrites=true;
+  const auto blocked=SD.data;
+  const auto state=P;
+  correctClock(7200);
+  assert(g_sdError && P.campN==state.campN && SD.data==blocked);
+  assert(!memcmp(P.campBuf,state.campBuf,sizeof(P.campBuf)));
+  SD.refuseFurtherWrites=false;
+  SD.data=original;
+  wake();
+  complete(altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE);
+  for(unsigned i=0;i<3;i++) {
+    proto::Point p{};
+    assert(storage::readPoint(i,p) && p.time==hikeId+1+i);
+  }
+}
+
+void healthyCorrection(bool altitude) {
+  setup(altitude);
+  P=State{};
+  g_storageReady=true;
+  g_sdError=false;
+  assert(proto::encodePoint(point(1),P.campBuf[0],proto::POINT_ALT_SIZE,true)==proto::POINT_ALT_SIZE);
+  P.campN=1;
+  const auto before=SD.attempts;
+  correctClock(7200);
+  assert(SD.attempts==before && !g_sdError && P.campN==1);
+  flushCamp();
+  proto::Point p{};
+  assert(!P.campN && storage::readPoint(0,p) && p.time==hikeId+7201);
+}
+
 void exercise(bool altitude,size_t cut) {
   prepare(altitude,cut);
   const auto old=SD.data;
@@ -117,6 +173,12 @@ int main() {
   for(bool psram : {false,true}) for(bool altitude : {false,true}) {
     fakePsram=psram;
     const size_t width=altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE;
+    for(size_t cut=0;cut<=width+1;++cut)
+      for(bool sleep:{false,true})
+        for(int32_t d:{-3600,7200}) correctDuringRetry(altitude,cut,sleep,d);
+    for(bool sleep:{false,true})
+      for(bool foreign:{false,true}) correctionBlocked(altitude,sleep,foreign);
+    healthyCorrection(altitude);
     exercise(altitude,width);
     exercise(altitude,width+1);
     for(size_t cut=0;cut<width;++cut) exercise(altitude,cut);
@@ -126,5 +188,6 @@ int main() {
       conflict(altitude,17,fault);
     }
   }
+  puts("PASS: 920 clock changes after cuts, 16 persistent/conflicting cases, 4 healthy queues");
   puts("PASS: 528 deep wake camp cases, retries, full/partial conflicts and SD read failures");
 }

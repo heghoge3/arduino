@@ -295,16 +295,27 @@ void onClockJump(int32_t d) {
   // а докачка «с последней точки» пропускает новые). Телефон шлёт время первой командой, до докачки
   if (H.phase != hike::ENDED && (d > 60 || d < -60) && g_shiftFromPoint != NO_SHIFT) {
     ensureStorage();  // после сна SD ещё может быть не открыта: иначе старые точки не сдвинутся
-    storage::shiftTimes(g_shiftFromPoint, g_shiftFromMark, d);
-    proto::Point p;
-    for (uint8_t i = 0; i < P.campN; i++) {
-      if (proto::decodePoint(P.campBuf[i], proto::POINT_ALT_SIZE, p)) {
-        p.time += (uint32_t)d;
-        proto::encodePoint(p, P.campBuf[i], proto::POINT_ALT_SIZE, true);
+    const auto pending = storage::finishCampHeadBeforeShift(P.campN ? P.campBuf[0] : nullptr);
+    if (pending == storage::CampReplay::Blocked) {
+      // Preserve the exact old packet for a later retry on a verified card.
+      g_sdError = true;
+      LOGW(M_SD, "Время старых записей не исправлено, запись на SD не закончена");
+    } else {
+      if (pending == storage::CampReplay::Saved) {
+        --P.campN;
+        memmove(P.campBuf, P.campBuf+1, P.campN*proto::POINT_ALT_SIZE);
       }
+      storage::shiftTimes(g_shiftFromPoint, g_shiftFromMark, d);
+      proto::Point p;
+      for (uint8_t i = 0; i < P.campN; i++) {
+        if (proto::decodePoint(P.campBuf[i], proto::POINT_ALT_SIZE, p)) {
+          p.time += (uint32_t)d;
+          proto::encodePoint(p, P.campBuf[i], proto::POINT_ALT_SIZE, true);
+        }
+      }
+      // IDs are immutable, including when the RTC is corrected.
+      LOGI(M_SYS, "время записей с включения сдвинуто на %+ld с", (long)d);
     }
-    // IDs are immutable, including when the RTC is corrected.
-    LOGI(M_SYS, "время записей с включения сдвинуто на %+ld с", (long)d);
   }
   g_shiftFromPoint = g_shiftFromMark = NO_SHIFT;
   g_hikeUntrusted = false;

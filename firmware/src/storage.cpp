@@ -244,6 +244,24 @@ void retainCampHead(const uint8_t* head) {
   }
 }
 
+CampReplay finishCampHeadBeforeShift(const uint8_t* head) {
+  if (!head || !g_campAttempt.hike) return CampReplay::None;
+  // Do not change the timestamp of a partial row: the SD prefix and
+  // the retained packet must still be identical for a safe retry.
+  if (!g_sd || !g_trackReady || g_hike != g_campAttempt.hike ||
+      g_pointTail != Tail::Attempted || g_sdPointCount != g_campAttempt.index ||
+      g_ramPointCount != g_sdPointCount+1 || firstRamPoint()>g_sdPointCount ||
+      memcmp(head, g_campAttempt.packet, proto::POINT_ALT_SIZE) ||
+      memcmp(head, pointSlot(g_sdPointCount), proto::POINT_ALT_SIZE))
+    return CampReplay::Blocked;
+  proto::Point p{};
+  bool verified=false;
+  if (!proto::decodePoint(head, proto::POINT_ALT_SIZE, p)) return CampReplay::Blocked;
+  // A failed CSV does not invalidate a verified binary packet.
+  return (appendPoint(p, CsvExtra{0,NAN}, &verified) || verified)
+      ? CampReplay::Saved : CampReplay::Blocked;
+}
+
 CampReplay restoreCampHead(const uint8_t* head) {
   if (!head) { g_campAttempt.hike = 0; return CampReplay::None; }
   if (!g_campAttempt.hike) return CampReplay::None;
