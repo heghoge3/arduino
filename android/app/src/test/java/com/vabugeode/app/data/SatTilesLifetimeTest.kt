@@ -33,6 +33,16 @@ class SatTilesLifetimeTest {
 
     private fun accepts(template: String) = runCatching { socket(template).use { true } }.getOrDefault(false)
 
+    private fun assertReleased(template: String) {
+        // The kernel can finish a queued TCP handshake as accept() is being unblocked.
+        // Confirm the port goes away promptly, without relying on sub-millisecond timing.
+        repeat(10) {
+            if (!accepts(template)) return
+            Thread.sleep(10)
+        }
+        assertFalse(accepts(template))
+    }
+
     @After fun cleanup() = SatTiles.close()
 
     @Test fun closingPreviewLeavesTheFullscreenMapAliveAndLastCloseReleasesThePort() {
@@ -45,7 +55,7 @@ class SatTilesLifetimeTest {
         preview.close()
         assertNull(preview.urlTemplate(file))
         full.close()
-        assertFalse(accepts(template))
+        assertReleased(template)
         assertNull(SatTiles.tileOrParent(10, 598, 297))
     }
 
@@ -61,7 +71,7 @@ class SatTilesLifetimeTest {
         val old = SatTiles.urlTemplate(layer())
         assertTrue(accepts(old))
         SatTiles.close()
-        assertFalse(accepts(old))
+        assertReleased(old)
         assertTrue(accepts(SatTiles.urlTemplate(file)))
     }
 
@@ -76,6 +86,6 @@ class SatTilesLifetimeTest {
                 // Both immediate close and reset are valid when a client request is incomplete.
             }
         }
-        assertFalse(accepts(old))
+        assertReleased(old)
     }
 }
