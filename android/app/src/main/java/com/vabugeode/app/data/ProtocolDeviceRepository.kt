@@ -229,14 +229,20 @@ class ProtocolDeviceRepository(
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val notices: SharedFlow<String> = _notices
 
-    // Настройки телефона отправляются только прошивкам с поддержкой 0x17.
-    var pdrSettings = Cmd.PdrSettings(75, 0, false)
+    // INFO exposes stride, but not heading or inversion. An observed stride must
+    // never turn into a phone override of all three calibration fields.
+    private val defaultPdr = Cmd.PdrSettings(75, 0, false)
+    private val _pdrSettings = MutableStateFlow(defaultPdr)
+    val pdrSettings: StateFlow<Cmd.PdrSettings> = _pdrSettings
+    private var pdrOverride: Cmd.PdrSettings? = null
     val navigationState = MutableStateFlow<Int?>(null)
     val compassState = MutableStateFlow<Int?>(null) // INFO: 0 готов, 3 не откалиброван, 13 идёт калибровка
     fun setPdrSettings(strideCm: Int, offset10: Int, inverted: Boolean) {
         require(strideCm in 30..150 && offset10 in -1800..1800)
-        pdrSettings = Cmd.PdrSettings(strideCm, offset10, inverted)
-        if (link.value == LinkState.CONNECTED && supportsPdr()) send(pdrSettings)
+        val selected = Cmd.PdrSettings(strideCm, offset10, inverted)
+        pdrOverride = selected
+        _pdrSettings.value = selected
+        if (link.value == LinkState.CONNECTED && currentPeerKnown && supportsPdr()) send(selected)
     }
     private fun supportsPdr(): Boolean = lastInfo?.let { it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 14) } == true
     fun anchorFromPhone(lat: Double, lon: Double, accuracyM: Int) {
@@ -669,6 +675,7 @@ class ProtocolDeviceRepository(
         verifiedMarkTime = 0L
         lastSats = null
         lastInfo = null
+        if (pdrOverride == null) _pdrSettings.value = defaultPdr
         accelerometer.reset()
         compassState.value = null
         navigationState.value = null
@@ -1741,7 +1748,17 @@ class ProtocolDeviceRepository(
         if (handshake || supportsGpsPolicy2()) sendPhoneEvidence()
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
         navigationState.value = m.checks.firstOrNull { it.id == 10 }?.code
-        if (firstInfo && supportsPdr()) send(pdrSettings)
+        val selected = pdrOverride
+        if (selected == null) {
+            val stride = m.strideCm
+            if (supportsEconomy() && stride != null && stride in 30..150) {
+                _pdrSettings.value = defaultPdr.copy(strideCm = stride)
+            } else if (handshake && !supportsEconomy()) {
+                _pdrSettings.value = defaultPdr
+            }
+        } else if (handshake && supportsPdr()) {
+            send(selected)
+        }
         val newHike = m.hikeStartUtc != hikeStartSec
         if (newHike) {
             stopArchive()

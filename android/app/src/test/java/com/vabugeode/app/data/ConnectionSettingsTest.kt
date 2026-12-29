@@ -78,4 +78,50 @@ class ConnectionSettingsTest {
             advanceTimeBy(50)
         }
     }
+
+    @Test fun aFreshInstallLearnsStrideWithoutOverwritingDeviceCalibration() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList())
+        r.connect()
+        advanceTimeBy(300)
+        peer.info(52)
+        advanceTimeBy(100)
+        peer.info(52, 109)
+        advanceTimeBy(100)
+        assertTrue(peer.sent.none { it is Cmd.PdrSettings })
+        assertEquals(109, r.pdrSettings.value.strideCm)
+        peer.info(52, 0)
+        advanceTimeBy(100)
+        assertEquals(109, r.pdrSettings.value.strideCm)
+        r.disconnect()
+        advanceTimeBy(100)
+        r.connect()
+        advanceTimeBy(200)
+        peer.info(52, 94)
+        advanceTimeBy(100)
+        assertEquals(94, r.pdrSettings.value.strideCm)
+        assertTrue(peer.sent.none { it is Cmd.PdrSettings })
+    }
+
+    @Test fun userCalibrationDuringHandshakeSurvivesOlderInfoAndReconnect() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList())
+        val explicit = Cmd.PdrSettings(98, -250, true)
+        for (patch in listOf(52, 13, 14)) {
+            peer.sent.clear()
+            r.connect()
+            advanceTimeBy(100)
+            if (patch != 14) r.setPdrSettings(98, -250, true)
+            advanceTimeBy(100)
+            assertTrue(peer.sent.none { it is Cmd.PdrSettings })
+            peer.info(patch, if (patch == 52) 109 else null)
+            advanceTimeBy(100)
+            peer.info(patch)
+            advanceTimeBy(100)
+            assertEquals(explicit, r.pdrSettings.value)
+            assertEquals(if (patch >= 14) listOf(explicit) else emptyList(), peer.sent.filterIsInstance<Cmd.PdrSettings>())
+            r.disconnect()
+            advanceTimeBy(100)
+        }
+    }
 }

@@ -173,13 +173,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private val pdrPrefs = app.getSharedPreferences("pdr", 0)
-    val pdrSettings = MutableStateFlow(com.vabugeode.app.protocol.Cmd.PdrSettings(
-        pdrPrefs.getInt("stride", 75).coerceIn(30, 150),
-        pdrPrefs.getInt("heading", 0).coerceIn(-1800, 1800), pdrPrefs.getBoolean("inverted", false),
-    ))
+    val pdrSettings = repo.pdrSettings
+    init {
+        if (pdrPrefs.contains("stride") || pdrPrefs.contains("heading") || pdrPrefs.contains("inverted")) {
+            repo.setPdrSettings(
+                pdrPrefs.getInt("stride", 75).coerceIn(30, 150),
+                pdrPrefs.getInt("heading", 0).coerceIn(-1800, 1800),
+                pdrPrefs.getBoolean("inverted", false),
+            )
+        }
+    }
     fun setPdrSettings(strideCm: Int, heading10: Int, inverted: Boolean) {
         repo.setPdrSettings(strideCm, heading10, inverted)
-        pdrSettings.value = repo.pdrSettings
         pdrPrefs.edit().putInt("stride", strideCm).putInt("heading", heading10).putBoolean("inverted", inverted).apply()
     }
 
@@ -289,7 +294,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         AppLog.debug = debugLog.value
         repo.debugLog = debugLog.value
-        repo.pdrSettings = pdrSettings.value
         AppLog.i("APP", "запуск приложения ${com.vabugeode.app.BuildConfig.VERSION_NAME}")
         // Позиция телефона — гаджету для проверки подмены (сверка с телефоном)
         repo.phonePositionAllowed = { it.stillPermitted(app) }
