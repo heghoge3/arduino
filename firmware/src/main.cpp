@@ -1937,14 +1937,54 @@ bool inputsReleased() {
 // Deferred log rotation. No work during storage transfers or OFF. Serve
 // just after a fresh sample, well before the next one-second deadline.
 void serviceLogRotation() {
+  struct Progress {
+    uint32_t epoch, index, since;
+    uint8_t what;
+    bool valid;
+  };
+  static Progress last{};
   if (!dlog::rotationPending() || ota::exclusive() || g_archive.active() ||
-      g_sliderOff.busy() || !inputsReleased()) return;
-  if (g_sync.active && g_sync.logOnly() && g_sync.idx<g_sync.end) return;
-  for (const auto& job : g_syncWait)
-    if (job.active && job.logOnly() && job.idx<job.end) return;
+      g_sliderOff.busy() || !inputsReleased()) {
+    last.valid=false;
+    return;
+  }
   const uint32_t now=millis();
+  auto needsIndex=[](const SyncJob& job) {
+    return job.active && job.logOnly() && job.idx<job.end;
+  };
+  bool pinned=needsIndex(g_sync);
+  for (const auto& job : g_syncWait) pinned |= needsIndex(job);
+  if (pinned) {
+    // A queued log can be waiting behind a hike transfer. Any forward
+    // progress of that job gives it another complete session timeout.
+    if (!last.valid || last.epoch!=g_sync.epoch || last.what!=g_sync.what || last.index!=g_sync.idx)
+      last={g_sync.epoch,g_sync.idx,now,g_sync.what,true};
+    if (now-last.since<SESSION_TIMEOUT_MS) return;
+  } else last.valid=false;
+
   if (now-g_lastSecondMs>=900 || (!measurementsPaused() && now-g_lastAccelMs>=10)) return;
+  const uint32_t before=dlog::syncEnd();
   dlog::serviceRotation();
+  const uint32_t after=dlog::syncEnd();
+  if (!pinned || after>=before) return;
+
+  // A stalled page usually addresses recent rows in all.bin. Keep those
+  // exact sequence numbers after old.bin expires. If the unread portion
+  // did expire, send the existing incomplete-transfer result instead.
+  const uint32_t retired=before-after;
+  auto rebase=[&](SyncJob& job) {
+    if (!needsIndex(job)) return;
+    if (job.idx<retired || job.end>before) {
+      job.failed=true;
+      job.idx=job.end;
+    } else {
+      job.idx-=retired;
+      job.end-=retired;
+    }
+  };
+  rebase(g_sync);
+  for (auto& job : g_syncWait) rebase(job);
+  last.index=g_sync.idx;  // Changing an offset did not deliver a packet.
 }
 
 campsleep::Action sleepAction(uint32_t ms) {
