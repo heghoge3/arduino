@@ -11,7 +11,7 @@ void setUp() {}
 void tearDown() {}
 
 void every_tone_gap_and_end_across_rollover() {
-  const unsigned duration[]={243,159,130,285,540,22,73,82,178,75,164,157,234,170,365,3897,290,1139,750,1198};
+  const unsigned duration[]={243,159,130,285,540,22,73,82,178,75,164,157,234,170,365,3897,290,1139,750,1198,104};
   static_assert(sizeof(duration)/sizeof(*duration)==uint8_t(Id::Count),"choices");
   unsigned count=0;
   for (uint8_t i=0;i<uint8_t(Id::Count);i++) {
@@ -41,7 +41,7 @@ void every_tone_gap_and_end_across_rollover() {
     TEST_ASSERT_EQUAL(0,p.rgb());
     TEST_ASSERT_EQUAL(0,p.hz());
   }
-  TEST_ASSERT_EQUAL(62,count);
+  TEST_ASSERT_EQUAL(64,count);
 }
 
 void selected_variants_and_late_tick() {

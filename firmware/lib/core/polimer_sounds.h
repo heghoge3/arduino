@@ -7,7 +7,7 @@ struct Tone { uint16_t hz, onMs, offMs; };
 struct Pattern { const Tone* steps; uint8_t count; };
 enum class Id : uint8_t {
   Start, Pause, Resume, Recover, Finish, Next, Open, Back, Home, Zoom,
-  Save, Gps, Pair, Cal, Award, Find, Fail, Sd, Low, Critical, Count,
+  Save, Gps, Pair, Cal, Award, Find, Fail, Sd, Low, Critical, Kilometer, Count,
   Mark, Clap, None  // retained camera cues and no event
 };
 
@@ -30,6 +30,7 @@ constexpr Tone kFind[] = {{2093, 127, 96}, {2700, 210, 433}, {2093, 127, 96}, {2
 constexpr Tone kFail[] = {{1976, 73, 40}, {1319, 177, 0}};
 constexpr Tone kSd[] = {{2700, 95, 70}, {2700, 95, 70}, {2700, 95, 240}, {2700, 95, 70}, {2700, 95, 70}, {2700, 144, 0}};
 constexpr Tone kLow[] = {{2700, 270, 210}, {2700, 270, 0}};
+constexpr Tone kKilometer[] = {{1319, 30, 18}, {1976, 56, 0}};
 constexpr Tone kCritical[] = {{2700, 302, 146}, {2700, 302, 146}, {2700, 302, 0}};
 
 template<unsigned N> constexpr Pattern make(const Tone (&a)[N]) {
@@ -56,6 +57,7 @@ constexpr Pattern kPatterns[] = {
   make(kSd),  // 1139 ms
   make(kLow),  // 750 ms
   make(kCritical),  // 1198 ms
+  make(kKilometer),  // 104 ms
 };
 static_assert(sizeof(kPatterns) / sizeof(kPatterns[0]) == static_cast<unsigned>(Id::Count), "Signal count");
 }  // namespace polimer_sounds

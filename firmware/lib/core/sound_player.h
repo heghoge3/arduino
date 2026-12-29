@@ -12,7 +12,7 @@ inline unsigned priority(Id id) {
     case Id::Critical: return 5;
     case Id::Low: return 4;
     case Id::Find: return 3;
-    case Id::Next: case Id::Back: case Id::Open: case Id::Home: case Id::Zoom: return 0;
+    case Id::Next: case Id::Back: case Id::Open: case Id::Home: case Id::Zoom: case Id::Kilometer: return 0;
     case Id::Gps: case Id::Award: return 1;
     default: return 2;
   }
@@ -54,6 +54,7 @@ class Player {
     if (!audible() && !color(id_,index_)) stop();
     if (id==Id::None || id==Id::Count) return;
     if (!options::audible(mode,alarm(id),id==Id::Find) && !color(id,0)) return;
+    if (id==Id::Kilometer && busy()) return; // optional, never queue or interrupt
     if (busy() && priority(id)<priority(id_)) {
       if (id==Id::Find) pendingFind_=true;
       return;

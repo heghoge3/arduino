@@ -10,6 +10,7 @@
 #include "spoof.h"
 #include "steps.h"
 #include "walk_distance.h"
+#include "kilometer_bell.h"
 #include "hike_state.h"
 #include "hike_navigation.h"
 #include "altitude_filter.h"
@@ -108,6 +109,7 @@ struct Snapshot {
   uint8_t spoofMask;
   uint8_t src;          // 0 нет, 1 GPS, 2 PDR
   float trend3h;        // гПа за 3 ч, NAN — мало данных
+  walking::KilometerBell kilometerBell; // volatile, no replay after deep sleep
   logic::PowerLogic::Rest rest;  // LCD only, never persisted with the hike
 };
 

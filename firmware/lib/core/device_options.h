@@ -5,7 +5,7 @@
 #include "config.h"
 
 namespace options {
-enum class Item : uint8_t { Screen, Sound, Gps, Pulse, Moving, Camp, Pressure, Temperature, Back };
+enum class Item : uint8_t { Screen, Sound, Kilometer, Gps, Pulse, Moving, Camp, Pressure, Temperature, Back };
 enum class Sound : uint8_t { All, Alerts, Silent };
 constexpr uint8_t count=uint8_t(Item::Back)+1;
 
@@ -15,12 +15,14 @@ struct Values {
   uint8_t sound=0,pressureUnit=0,tempUnit=0;
   uint8_t gpsMode=0;
   uint16_t gpsPulseS=DEF_GPS_PULSE_S,logMovingS=DEF_LOG_MOVING_S,logCampS=DEF_LOG_CAMP_S;
+  uint8_t kilometerBell=0;
 };
 
 inline uint16_t get(const Values& v,Item i) {
   switch (i) {
     case Item::Screen: return v.screenS;
     case Item::Sound: return v.sound;
+    case Item::Kilometer: return v.kilometerBell;
     case Item::Gps: return v.gpsMode;
     case Item::Pulse: return v.gpsPulseS;
     case Item::Moving: return v.logMovingS;
@@ -53,7 +55,7 @@ inline Choices choices(Item item) {
     case Item::Pulse: return list(pulse);
     case Item::Moving: return list(moving);
     case Item::Camp: return list(camp);
-    case Item::Gps: case Item::Pressure: case Item::Temperature: return list(binary);
+    case Item::Kilometer: case Item::Gps: case Item::Pressure: case Item::Temperature: return list(binary);
     default: return {nullptr,0};
   }
 }
@@ -110,6 +112,7 @@ void loadLocal(Store& store,Values& v) {
   if (!choices(Item::Screen).contains(v.screenS)) v.screenS=SCREEN_ON_MS/1000;
   v.sound=store.getUChar("lcdSound",0);
   if (!choices(Item::Sound).contains(v.sound)) v.sound=0;
+  v.kilometerBell=store.getUChar("lcdKm",0)==1;
   v.pressureUnit=store.getUChar("lcdPress",0)==1;
   v.tempUnit=store.getUChar("lcdTemp",0)==1;
 }
@@ -129,6 +132,7 @@ bool save(Store& store,Values& v,Item item,uint16_t value) {
   switch (item) {
     case Item::Screen: return save16("lcdS",v.screenS);
     case Item::Sound: return save8("lcdSound",v.sound);
+    case Item::Kilometer: return save8("lcdKm",v.kilometerBell);
     case Item::Gps: return save8("gm",v.gpsMode);
     case Item::Pulse: return save16("gp",v.gpsPulseS);
     case Item::Moving: return save16("lm",v.logMovingS);

@@ -178,6 +178,15 @@ int main(int argc,char** argv){
     ui::beginSound();
   }
   timerFaults();
+  assert(ui::play(ui::Sound::Kilometer)==(S.sound==0));
+  assert(ui::busy()==(S.sound==0) && board.tone==(S.sound==0) && !board.rgb);
+  ui::play(ui::Sound::Sd);
+  assert(ui::player.active()==ui::Sound::Sd && board.rgb);
+  assert(!ui::play(ui::Sound::Kilometer) && ui::player.active()==ui::Sound::Sd);
+  ui::stopSound();
+  ui::play(ui::Sound::Kilometer);
+  assert(command(proto::CMD_FIND)==proto::ACK_OK && ui::player.active()==ui::Sound::Find);
+  ui::stopSound();
   assert(command(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
   assert(board.rgb && board.tone==(S.sound==0));
   ui::stopSound();

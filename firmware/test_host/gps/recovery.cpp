@@ -22,6 +22,7 @@ uint32_t t,baseMs;
 bool powerPin;
 bool g_incompleteRestore=false;
 const char* gpsHeight="12";
+const char* testLatitude=nullptr;
 namespace compassusb { float heading() { return NAN; } }
 uint32_t millis() { return baseMs+t*1000; }
 void pinMode(int,int) {}
@@ -47,8 +48,11 @@ const Presence& presence() { static Presence ok{true,true,true,true,true,true,0,
 void rescan() {}
 }
 namespace ui {
-enum class Sound { Gps };
-void play(Sound) {}
+enum class Sound { Gps, Kilometer };
+bool playing=false;
+unsigned bells=0;
+bool busy(){return playing;}
+void play(Sound s){if(s==Sound::Kilometer) ++bells;}
 void draw(bool) {}
 bool screen=false;
 bool screenActive() { return screen; }
@@ -101,7 +105,8 @@ void sendPacketEvent(const uint8_t* bytes,size_t length) {
 void onClockJump(int32_t) { assert(false); }
 bool altitudeMpuQuiet(uint32_t) { return false; }
 bool saveAltitudeCheckpoint() { return true; }
-void updateAlerts(uint8_t) {}
+uint32_t simulatedStallMs=0;
+void updateAlerts(uint8_t) { baseMs+=simulatedStallMs; }
 void updatePressureTrend() {}
 void saveLoadProfile() {}
 bool sdFault() { return g_sdError; }
@@ -124,6 +129,7 @@ void fix(Signal signal) {
   char epoch[12],body[120],line[140];
   snprintf(epoch,sizeof(epoch),"%02u%02u%02u",time/3600,(time/60)%60,time%60);
   const char* lat=signal==Jump?"5100.0000":(signal==NearJump?"5001.8450":"5000.0000");
+  if (testLatitude) lat=testLatitude;
   Serial1.input.clear();
   Serial1.cursor=0;
   snprintf(body,sizeof(body),"GNRMC,%s.000,%c,%s,N,02000.0000,E,2.4,90,210926,,,A",
@@ -772,6 +778,64 @@ void diagnosticGps() {
 
 #include "start_anchor.inc"
 
+namespace {
+void kilometerBell() {
+  for (unsigned period:{0,15,30,60,120,300,600}) for (bool sky:{false,true}) {
+    start(period);
+    P.stepDet.setCount(0);
+    S.kilometerBell=1;
+    ui::bells=0;
+    char path[18];
+    while(t<3600) {
+      snprintf(path,sizeof(path),"50%09.6f",60*(t+1)*1.25/111194.92664);
+      testLatitude=path;
+      const uint32_t before=makeStatus().distM;
+      tick(sky ? Sky : Silence);
+      const uint32_t after=makeStatus().distM;
+      assert(after>=before && after==uint32_t(P.distM));
+      assert(ui::bells==after/1000);
+    }
+    assert(ui::bells>=2 && (sky || makeStatus().distM==2700));
+    testLatitude=nullptr;
+  }
+  for(unsigned scenario=0;scenario<10;++scenario) {
+    start(60,10,scenario==7 ? 12 : 80);
+    P.stepDet.setCount(0);
+    S.kilometerBell=scenario!=0;
+    S.sound=scenario==1 ? 1 : scenario==2 ? 2 : 0;
+    ui::bells=0;
+    while(t<1333) tick(Silence);   // 999.75 m
+    assert(makeStatus().distM==999 && !ui::bells);
+    if (scenario==3) ui::playing=true;
+    if (scenario==4) {
+      assert(commitMeasurementRecording(false)==proto::ACK_OK);
+      for (unsigned i=0;i<60;++i) tick(Silence,false);
+      assert(commitMeasurementRecording(true)==proto::ACK_OK);
+    }
+    if (scenario==5) N.kilometerBell={}; // volatile state lost on deep wake
+    if (scenario==6) N.kilometerBell.restored(H.id,P.distM);
+    if (scenario==9) simulatedStallMs=1000;
+    if (scenario==8) {
+      g_sdError=true;
+      P.stepDet.setCount(P.stepDet.count()+1);
+      secondTick(1000);
+      ++t;
+      g_sdError=false;
+    } else tick(Silence);
+    simulatedStallMs=0;
+    assert(makeStatus().distM==1000 && !ui::bells);
+    ui::playing=false;
+    S.sound=0;
+    S.kilometerBell=1;
+    while(t<1550) tick(Silence);
+    assert(!ui::bells);
+    while(t<2800) tick(Silence);
+    assert(ui::bells==(scenario==7 ? 0u : 1u));
+  }
+  puts("PASS: optional kilometer, STATUS with/without GPS, pause, alarm, mute, wake and recovery");
+}
+}
+
 int main() {
   if (std::getenv("GPS_ANCHOR_ONLY")) {
     fakePsram=!std::getenv("GPS_NO_PSRAM");
@@ -781,6 +845,7 @@ int main() {
   if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
   if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
   if(std::getenv("GPS_PAUSE_ONLY")) { pauseDuringJump(); return 0; }
+  kilometerBell();
   diagnosticGps();
   profile();
   fflush(stdout);

@@ -1,6 +1,7 @@
 #include "fixture.h"
 #include "altitude_filter.h"
 #include "walk_distance.h"
+#include "kilometer_bell.h"
 #include "steps.h"
 #include "spoof.h"
 namespace {
@@ -19,7 +20,7 @@ struct TestState {
   altitude::Estimate altitudeEstimate;
 } P;
 struct { float strideM=0.75f; } S;
-struct { uint32_t now; } N;
+struct { uint32_t now; walking::KilometerBell kilometerBell; } N;
 bool g_sdError, g_incompleteRestore, paused;
 unsigned gaps;
 namespace powergate {
@@ -124,8 +125,27 @@ void check(bool altitude,int fault,unsigned index=0,bool bootPaused=false) {
 }
 }
 
+void recoveredNearBoundary(bool altitude) {
+  setup(altitude);
+  for(unsigned i=0;i<=1300;i+=100)
+    assert(storage::appendPoint(point(i),{}));
+  storage::openHike(hikeId);
+  H.id=hikeId;
+  N={};
+  P=TestState();
+  P.altitudeEnabled=altitude;
+  assert(restoreSavedTrack(false) && P.distM==975);
+  for(unsigned count=1301;count<2700;++count) {
+    const double from=P.distance.meters();
+    P.distance.update(hikeId+count,count,true,false,0,0,0,.75f);
+    bool bell=N.kilometerBell.observe(H.id,count*1000,count,from,P.distance.meters());
+    assert(bell==(count==2667)); // skip 1 km from sparse cold replay, keep 2 km
+  }
+}
+
 int main() {
   for(bool altitude : {false,true}) {
+    recoveredNearBoundary(altitude);
     check(altitude,0);
     for(unsigned i=0;i<9;++i) {
       check(altitude,1,i);

@@ -36,6 +36,7 @@ void defaults_and_roundtrip() {
   loadLocal(store,v);
   TEST_ASSERT_EQUAL(15,v.screenS);
   TEST_ASSERT_EQUAL(0,v.pressureUnit);
+  TEST_ASSERT_EQUAL(0,v.kilometerBell);
   TEST_ASSERT_EQUAL(0,store.writes);
   for (uint8_t row=0; row<uint8_t(Item::Back);++row) {
     const auto item=Item(row);
@@ -49,6 +50,7 @@ void defaults_and_roundtrip() {
   loadLocal(store,after);
   TEST_ASSERT_EQUAL(60,after.screenS);
   TEST_ASSERT_EQUAL(2,after.sound);
+  TEST_ASSERT_EQUAL(1,after.kilometerBell);
   TEST_ASSERT_EQUAL(1,after.pressureUnit);
   TEST_ASSERT_EQUAL(1,after.tempUnit);
   TEST_ASSERT_EQUAL(1,store.data["gm"]);
@@ -57,9 +59,11 @@ void defaults_and_roundtrip() {
   TEST_ASSERT_EQUAL(600,store.data["lc"]);
   store.data["lcdS"]=0;
   store.data["lcdSound"]=88;
+  store.data["lcdKm"]=2;
   loadLocal(store,after);
   TEST_ASSERT_EQUAL(15,after.screenS);
   TEST_ASSERT_EQUAL(0,after.sound);
+  TEST_ASSERT_EQUAL(0,after.kilometerBell);
 }
 
 void invalid_or_failed_save_never_changes_live_value() {
@@ -67,6 +71,7 @@ void invalid_or_failed_save_never_changes_live_value() {
   Values v;
   TEST_ASSERT_FALSE(save(store,v,Item::Screen,0));
   TEST_ASSERT_FALSE(save(store,v,Item::Gps,2));
+  TEST_ASSERT_FALSE(save(store,v,Item::Kilometer,2));
   TEST_ASSERT_FALSE(save(store,v,Item::Back,0));
   TEST_ASSERT_EQUAL(0,store.writes);
   store.fail=true;
@@ -128,6 +133,31 @@ void editor_keeps_custom_ble_intervals_and_detects_conflicts() {
   TEST_ASSERT_EQUAL(Action::Stay,e.input(Button::B_LONG,row,v));
   TEST_ASSERT_EQUAL(18,v.logMovingS);
   TEST_ASSERT_EQUAL(Action::Exit,e.input(Button::B_LONG,row,v));
+}
+
+void kilometer_choice_can_be_cancelled_or_saved_in_isolation() {
+  Store store;
+  Values v;
+  v.sound=uint8_t(Sound::Silent);
+  uint8_t row=uint8_t(Item::Sound);
+  Editor e;
+  e.input(Button::B_SHORT,row,v);
+  TEST_ASSERT_EQUAL(uint8_t(Item::Kilometer),row);
+  e.input(Button::A_SHORT,row,v);
+  e.input(Button::B_SHORT,row,v);
+  e.input(Button::B_LONG,row,v);
+  TEST_ASSERT_FALSE(e.editing || v.kilometerBell || store.writes);
+  for (uint8_t enabled:{1,0}) {
+    e.input(Button::A_SHORT,row,v);
+    e.input(Button::B_SHORT,row,v);
+    TEST_ASSERT_EQUAL(Action::Save,e.input(Button::A_SHORT,row,v));
+    TEST_ASSERT_TRUE(save(store,v,Item(row),e.value));
+    e.result(true);
+    TEST_ASSERT_EQUAL(enabled,v.kilometerBell);
+    TEST_ASSERT_EQUAL(uint8_t(Sound::Silent),v.sound);
+    TEST_ASSERT_EQUAL(1,store.data.size());
+    TEST_ASSERT_EQUAL(enabled,store.data["lcdKm"]);
+  }
 }
 
 void sound_and_unit_choices_are_local() {
@@ -250,6 +280,7 @@ int main() {
   RUN_TEST(retry_lost_lcd_confirmation_without_rewriting_nvs);
   RUN_TEST(invalid_or_failed_save_never_changes_live_value);
   RUN_TEST(editor_keeps_custom_ble_intervals_and_detects_conflicts);
+  RUN_TEST(kilometer_choice_can_be_cancelled_or_saved_in_isolation);
   RUN_TEST(sound_and_unit_choices_are_local);
   RUN_TEST(wake_is_measured_from_darkness_at_the_first_edge);
   RUN_TEST(changed_timeout_preserves_independent_return_window);

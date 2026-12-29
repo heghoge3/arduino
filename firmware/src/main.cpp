@@ -1106,6 +1106,7 @@ bool restoreSavedTrack(bool retry) {
   if (!complete) return false;
   P.distance=distance;
   P.distM=distance.meters();
+  N.kilometerBell.restored(H.id, P.distM);
   P.stepDet.setCount(steps);
   P.startAnchor=anchor; P.startLat=startLat; P.startLon=startLon;
   P.haveGood=haveGood; P.goodLat=goodLat; P.goodLon=goodLon; P.goodTime=goodTime;
@@ -2032,6 +2033,7 @@ void secondTick(uint32_t elapsedMs) {
   uint32_t ms = millis();
   N.now = clockx::now();
   if (measurementsPaused()) {
+    N.kilometerBell.interrupt();
     if (sdFault()) updateAlerts(P.alerts.active() | proto::AL_SD_ERROR);
     // A verified remount can clear SD while battery samples are still paused.
     else P.alerts.clear(proto::AL_SD_ERROR);
@@ -2103,7 +2105,14 @@ void secondTick(uint32_t elapsedMs) {
   if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM);
   if (H.phase==hike::ACTIVE && P.recording)
     N.rest.observe(P.power,N.now,hasGpsPosition && N.speedKmh>=1 && P.distance.meters()>P.distM);
+  const double previousMeters = P.distM;
   P.distM=P.distance.meters();
+  bool kilometer = false;
+  if (S.kilometerBell && S.sound == uint8_t(options::Sound::All) &&
+      H.phase == hike::ACTIVE && P.recording && !P.measurementGapPending &&
+      P.power.state() == logic::MOVING && !N.spoof && !N.recovering && !ota::exclusive()) {
+    kilometer = N.kilometerBell.observe(H.id, ms, P.stepDet.count(), previousMeters, P.distM);
+  } else N.kilometerBell.interrupt();
   if (!N.haveLat && P.haveGood) {
     N.lat = P.goodLat;
     N.lon = P.goodLon;
@@ -2136,6 +2145,7 @@ void secondTick(uint32_t elapsedMs) {
       !ui::screenActive() && radio::state() == radio::State::OFF &&
       !g_consoleGps.wanted(false, P.power.critical(), ms);
   if (finishScheduled) applyGpsPower(false);
+  if (kilometer && !active && millis() - ms < 1000 && !ui::busy()) ui::play(ui::Sound::Kilometer);
   publishReadings();
 
   // Самопроверка раз в минуту, часы — раз в 10 мин

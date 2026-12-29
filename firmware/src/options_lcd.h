@@ -10,6 +10,7 @@ inline const char* name(Item item) {
   switch (item) {
     case Item::Screen: return "Экран";
     case Item::Sound: return "Звук";
+    case Item::Kilometer: return "Звук за км";
     case Item::Gps: return "GPS в пути";
     case Item::Pulse: return "Период GPS";
     case Item::Moving: return "В пути";
@@ -23,6 +24,7 @@ inline const char* hint(Item item) {
   switch (item) {
     case Item::Screen: return "Гаснет без нажатий";
     case Item::Sound: return "Поиск прибора со звуком";
+    case Item::Kilometer: return "Нужен звук \"Все\"";
     case Item::Gps: return "Режим при движении";
     case Item::Pulse: return "Для режима импульсов";
     case Item::Moving: case Item::Camp: return "Интервал записи";
@@ -34,6 +36,7 @@ inline const char* hint(Item item) {
 inline const char* label(Item item,uint16_t value,char (&b)[18]) {
   switch (item) {
     case Item::Sound: return value==0 ? "Все" : value==1 ? "Тревоги" : "Тихо";
+    case Item::Kilometer: return value ? "Вкл" : "Выкл";
     case Item::Gps: return value ? "Импульсы" : "Всегда";
     case Item::Pressure: return value ? "мм рт.ст." : "гПа";
     case Item::Temperature: return value ? "Фаренгейт" : "Цельсий";
@@ -71,7 +74,8 @@ inline void draw(U8G2& d,uint8_t row,const Editor& editor,const Values& v) {
     const int y=11+13*j;
     if (i==item) { d.drawRBox(0,y,124,13,2); d.setDrawColor(0); }
     normal(d);
-    const auto s=label(i,get(v,i),b);
+    const bool muted=i==Item::Kilometer && v.kilometerBell && v.sound!=uint8_t(Sound::All);
+    const auto s=muted ? "Пауза" : label(i,get(v,i),b);
     if (d.getUTF8Width(s)+d.getUTF8Width(name(i))>113) small(d);
     d.drawUTF8(3,y+10,name(i));
     lcd::text(d,121-d.getUTF8Width(s),y+10,s);
