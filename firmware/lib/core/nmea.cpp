@@ -110,6 +110,18 @@ uint8_t talkerSystem(const char* talker) {
   return SYS_UNKNOWN;  // GN — смешанное
 }
 
+// Satellite fields have at most three decimal digits. Never wrap into a
+// different PRN or interpret the numeric prefix of a damaged field.
+int satNumber(const char* field) {
+  if (!*field) return -1;
+  int value=0;
+  for (int i=0; field[i]; ++i) {
+    if (i>=3 || field[i]<'0' || field[i]>'9') return -1;
+    value=value*10+field[i]-'0';
+  }
+  return value;
+}
+
 // Идентификатор системы в GSA (NMEA 4.10+): 1 GPS, 2 ГЛОНАСС, 3 Galileo, 4 BeiDou
 uint8_t gsaSystemId(int id) {
   switch (id) {
@@ -306,13 +318,14 @@ void Parser::onGsa(char** f, int n, uint8_t talkerSys) {
   fix_.vdop=99.9f;
   if (fix_.haveVdop) decimal(f[17],fix_.vdop);
   uint8_t sys = talkerSys;
-  if (n >= 19 && f[18][0]) sys = gsaSystemId(atoi(f[18]));
+  if (n >= 19 && f[18][0]) sys = gsaSystemId(satNumber(f[18]));
   if (sys == SYS_UNKNOWN) return;  // GN без id системы — не знаем, к какой относится
   SysSats& s = sys_[sys];
   s.gsaAt=receivedMs_;s.haveGsa=true;
   s.nUsed = 0;
   for (int i = 3; i < 15 && s.nUsed < 16; i++) {
-    if (f[i][0]) s.usedPrn[s.nUsed++] = static_cast<uint8_t>(atoi(f[i]));
+    const int prn=satNumber(f[i]);
+    if (prn>0 && prn<=UINT8_MAX) s.usedPrn[s.nUsed++]=uint8_t(prn);
   }
   rebuildSats();
 }
@@ -323,25 +336,47 @@ bool Parser::verticalQualityFresh(uint32_t nowMs) const {
 
 void Parser::onGsv(char** f, int n, uint8_t talkerSys) {
   // $xxGSV,total,num,inView,(prn,elev,az,snr)×до 4[,signalId]
-  if (n < 4 || talkerSys == SYS_UNKNOWN) return;
-  int num = atoi(f[2]);
+  if (talkerSys == SYS_UNKNOWN) return;
   SysSats& s = sys_[talkerSys];
-  int total=atoi(f[1]);
-  if(num==1){s.completeGsv=false;s.nextGsv=1;s.totalGsv=total;s.groupAt=receivedMs_;}
-  const bool ordered=total>0&&total<=16&&num>0&&num<=total&&num==s.nextGsv&&total==s.totalGsv&&receivedMs_-s.groupAt<=3000;
-  if(!ordered){s.completeGsv=false;s.nextGsv=0;}else{
-    s.nextGsv++;
-    if(num==total){s.completeGsv=true;s.gsvAt=receivedMs_;}
+  s.completeGsv=false;
+  const uint8_t expected=s.nextGsv;
+  s.nextGsv=0; // Any rejected fragment invalidates the pending group.
+  if (n<4 || n>21 || (n%4!=0 && n%4!=1)) return;
+  const int total=satNumber(f[1]), num=satNumber(f[2]), inView=satNumber(f[3]);
+  if (total<1 || total>16 || num<1 || num>total || inView<0 || inView>total*4) return;
+  const char* signal=n%4 ? f[n-1] : "";
+  if (signal[0] && (signal[1] || hexVal(signal[0])<0)) return;
+  if (num==1) {
+    s.totalGsv=total;
+    s.signal=signal[0];
+    s.inView=inView;
+    s.groupAt=receivedMs_;
+    s.pendingN=s.parsed=0;
+  } else if (num!=expected || total!=s.totalGsv || inView!=s.inView ||
+             signal[0]!=s.signal || receivedMs_-s.groupAt>3000) return;
+
+  for (int i=4; i+3<n; i+=4) {
+    // Some receivers pad the last sentence with empty satellite slots.
+    if (!f[i][0] && !f[i+1][0] && !f[i+2][0] && !f[i+3][0]) continue;
+    const int prn=satNumber(f[i]);
+    const int snr=f[i+3][0] ? satNumber(f[i+3]) : 0;
+    if (prn<1 || snr<0 || snr>99 || ++s.parsed>s.inView) return;
+    if (prn>UINT8_MAX || s.pendingN>=16) continue; // Outside the wire representation.
+    for (uint8_t j=0; j<s.pendingN; ++j) if (s.pendingPrn[j]==prn) return;
+    s.pendingPrn[s.pendingN]=uint8_t(prn);
+    s.pendingSnr[s.pendingN++]=uint8_t(snr);
   }
-  if (num == 1) s.n = 0;  // новая группа
-  // Группа из 4 полей целиком; хвостовое поле signalId (NMEA 4.10) в группу не попадает
-  for (int i = 4; i + 3 < n; i += 4) {
-    if (!f[i][0] || s.n >= 16) break;
-    s.prn[s.n] = static_cast<uint8_t>(atoi(f[i]));
-    s.snr[s.n] = f[i + 3][0] ? static_cast<uint8_t>(atoi(f[i + 3])) : 0;
-    s.n++;
+  if (num!=total) {
+    s.nextGsv=num+1;
+    return;
   }
-  if (num == atoi(f[1])) rebuildSats();  // последняя часть группы
+  if (s.parsed!=s.inView) return;
+  s.n=s.pendingN;
+  memcpy(s.prn,s.pendingPrn,s.n);
+  memcpy(s.snr,s.pendingSnr,s.n);
+  s.completeGsv=true;
+  s.gsvAt=receivedMs_;
+  rebuildSats();
 }
 
 bool Parser::qualityFresh(uint32_t nowMs) const {

@@ -92,11 +92,13 @@ class Parser {
   uint32_t sentences_ = 0, checksumErrors_ = 0, validFixes_ = 0;
   uint8_t systemsSeen_ = 0;
 
-  // Сбор GSV по системам: новая группа (номер сообщения 1) заменяет старую
+  // Пока собирается очередная группа GSV, другим системам видна только последняя полная.
   struct SysSats {
     uint32_t gsaAt=0,gsvAt=0,groupAt=0;
     bool haveGsa=false,completeGsv=false;
-    uint8_t nextGsv=0,totalGsv=0;
+    uint8_t nextGsv=0,totalGsv=0,inView=0,parsed=0;
+    char signal=0;
+    uint8_t pendingN=0,pendingPrn[16]{},pendingSnr[16]{};
     uint8_t n = 0;
     uint8_t prn[16];
     uint8_t snr[16];
