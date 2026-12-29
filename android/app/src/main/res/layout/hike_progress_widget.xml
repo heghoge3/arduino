@@ -17,7 +17,7 @@
         android:drawablePadding="4dp"
         android:fontFamily="@font/ibm_plex_mono_medium"
         android:gravity="center"
-        android:text="СНИМОК ПОХОДА"
+        android:text="@string/hike_widget_title"
         android:textColor="#D7EEFF"
         android:autoSizeMaxTextSize="13sp" />
     <TextView
@@ -26,28 +26,22 @@
         android:layout_weight="57"
         android:fontFamily="@font/ibm_plex_mono_medium"
         android:maxLines="2"
-        android:text="Откройте\nПОЛИМЕР"
+        android:text="@string/hike_widget_empty"
         android:textColor="#9FD8FF"
         android:autoSizeMaxTextSize="16dp" />
-    <LinearLayout
-        android:id="@+id/hike_compact"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="57"
-        android:orientation="vertical"
-        android:visibility="gone">
-        <TextView
-            android:id="@+id/hike_km"
-            style="@style/HikeWidgetNumber"
-            android:layout_weight="62" />
-        <TextView
-            android:id="@+id/hike_steps"
-            style="@style/HikeWidgetLine"
-            android:layout_weight="38"
-            android:fontFamily="@font/ibm_plex_mono_medium"
-            android:textColor="#D7EEFF"
-            android:autoSizeMaxTextSize="16sp" />
-    </LinearLayout>
+    <TextView
+        android:id="@+id/hike_km"
+        style="@style/HikeWidgetNumber"
+        android:visibility="gone"
+        android:layout_weight="35.34" />
+    <TextView
+        android:id="@+id/hike_steps"
+        style="@style/HikeWidgetLine"
+        android:visibility="gone"
+        android:layout_weight="21.66"
+        android:fontFamily="@font/ibm_plex_mono_medium"
+        android:textColor="#D7EEFF"
+        android:autoSizeMaxTextSize="16sp" />
     <LinearLayout
         android:id="@+id/hike_wide"
         android:layout_width="match_parent"
@@ -64,7 +58,7 @@
             <TextView
                 style="@style/HikeWidgetLine"
                 android:layout_weight="35"
-                android:text="км" />
+                android:text="@string/hike_widget_km" />
         </LinearLayout>
         <ImageView
             android:layout_width="1dp"
@@ -83,7 +77,7 @@
                 android:id="@+id/hike_count_label"
                 style="@style/HikeWidgetLine"
                 android:layout_weight="35"
-                android:text="шагов" />
+                android:text="@string/hike_widget_steps" />
         </LinearLayout>
     </LinearLayout>
     <ImageView
@@ -96,5 +90,5 @@
         android:id="@+id/hike_stamp"
         style="@style/HikeWidgetLine"
         android:layout_weight="22"
-        android:text="Во время похода" />
+        android:text="@string/hike_widget_stamp" />
 </LinearLayout>

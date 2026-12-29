@@ -107,7 +107,8 @@ class HikeProgressWidget : AppWidgetProvider() {
             val card = RemoteViews(context.packageName, R.layout.hike_progress_widget)
             fun visible(view: Int, show: Boolean) = card.setViewVisibility(view, if (show) View.VISIBLE else View.GONE)
             visible(R.id.hike_empty, sample == null)
-            visible(R.id.hike_compact, sample != null && !wide)
+            visible(R.id.hike_km, sample != null && !wide)
+            visible(R.id.hike_steps, sample != null && !wide)
             visible(R.id.hike_wide, sample != null && wide)
             val title = if (sample == null) "Снимок похода. Откройте ПОЛИМЕР во время похода" else
                 "Снимок похода. ${sample.distance} км, ${sample.count} ${sample.unit}. ${sample.date(ZoneId.systemDefault())}"

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="hike_widget_name">Снимок похода</string>
+    <string name="hike_widget_title">СНИМОК ПОХОДА</string>
+    <string name="hike_widget_empty">Откройте\nПОЛИМЕР</string>
+    <string name="hike_widget_km">км</string>
+    <string name="hike_widget_steps">шагов</string>
+    <string name="hike_widget_stamp">Во время похода</string>
+</resources>
