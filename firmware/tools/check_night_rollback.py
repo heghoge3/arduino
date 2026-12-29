@@ -79,6 +79,7 @@ REQUIRES = {
     "F134": {"F83"},  # Both revise the INFO payload table.
     "F141": {"F82"},  # Compass recovery extends the independent BME rescan.
     "F153": {"F55"},  # Satellite count now follows the GPS power transition.
+    "F161": {"F28", "F89"},  # Awake timer and the neighbouring final flush before deep sleep.
     "F157": {"F123"},  # Both extract and test the GPS commands.
 }
 def git(*args, env=None, data=None):
