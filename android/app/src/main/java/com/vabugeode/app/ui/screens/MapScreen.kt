@@ -673,6 +673,23 @@ internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long, val c
     val endPin get() = if (completed) ReviewPin.FINISH else ReviewPin.LATEST
 }
 
+// The most recent visible visit is drawn on top when a loop returns to camp.
+// A closer pin always wins. Skip unlocated and future stops before projecting.
+internal inline fun HikeMapCursor.stopAt(radius: Float, distance: (TrackPoint) -> Float): Long? {
+    var best = radius
+    var selected: Long? = null
+    for (stop in route.stops) {
+        val pin = stop.position ?: continue
+        if (stop.startMs > timeMs) continue
+        val d = distance(pin)
+        if (d < best || d == best && (selected == null || stop.startMs > selected)) {
+            best = d
+            selected = stop.startMs
+        }
+    }
+    return selected
+}
+
 internal val reviewMapInset = 24.dp
 
 internal data class ReviewInsets(val top: Int, val bottom: Int)
@@ -847,14 +864,12 @@ internal fun TrackMap(
                 val replay = latestCursor
                 if (chooseStop != null && replay != null) {
                     val tap = m.projection.toScreenLocation(point)
-                    val nearest = replay.route.stops.mapNotNull { stop ->
-                        val pin = stop.position ?: return@mapNotNull null
-                        if (stop.startMs > replay.timeMs) return@mapNotNull null
+                    val nearest = replay.stopAt(hitRadius) { pin ->
                         val xy = m.projection.toScreenLocation(LatLng(pin.lat, pin.lon))
-                        stop to kotlin.math.hypot(xy.x - tap.x, xy.y - tap.y)
-                    }.minByOrNull { it.second }
-                    if (nearest != null && nearest.second <= hitRadius) {
-                        chooseStop?.invoke(nearest.first.startMs)
+                        kotlin.math.hypot(xy.x - tap.x, xy.y - tap.y)
+                    }
+                    if (nearest != null) {
+                        chooseStop?.invoke(nearest)
                         return@addOnMapClickListener true
                     }
                 }
