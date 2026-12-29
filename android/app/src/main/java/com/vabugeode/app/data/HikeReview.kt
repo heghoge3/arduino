@@ -77,33 +77,36 @@ internal class HikeReview(
     val paceSummarySamples: List<ActivitySample> = if (fromTrack) emptyList() else samples
     val paceStops = buildList<PaceStopInterval> {
         var distance = 0.0
-        for (sample in samples) {
+        var i = 0
+        while (i < samples.size) {
+            val sample = samples[i++]
             if (sample.meters > 0) {
                 distance += sample.meters
-            } else {
-                val previous = lastOrNull()
-                if (previous != null && previous.endMs == sample.startMs) {
-                    set(lastIndex, previous.copy(endMs = sample.endMs))
-                } else {
-                    add(PaceStopInterval(sample.startMs, sample.endMs, distance.alignKilometer()))
-                }
+                continue
             }
+            var end = sample.endMs
+            while (i < samples.size && samples[i].startMs == end && samples[i].meters == 0.0) {
+                end = samples[i++].endMs
+            }
+            add(PaceStopInterval(sample.startMs, end, distance.alignKilometer()))
         }
     }
     private val nextHour = Instant.ofEpochMilli(startMs).atZone(zone).truncatedTo(ChronoUnit.HOURS)
         .plusHours(1).toInstant().toEpochMilli()
     val hourCount = if (durationMs <= 0) 0 else
         (1 + ((endMs - nextHour + HOUR_MS - 1).coerceAtLeast(0) / HOUR_MS)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    val recordedHours = samples.asSequence()
-        .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
-        .distinct().map(::hour).toList()
+    val recordedHours by lazy {
+        samples.asSequence()
+            .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
+            .distinct().map(::hour).toList()
+    }
     val kilometerCount = ceil(activity.meters / METERS_PER_KILOMETER).toInt()
     fun activitySamples(): List<ActivitySample> = samples
 
     // A data gap inside a kilometer makes its pace unreliable, even when both ends are recorded.
     val fastestKilometer by lazy {
         var covered = 0.0
-        var end: Long? = null
+        var end = startMs
         val broken = mutableSetOf<Int>()
         for (sample in samples) {
             if (sample.startMs != end) {
@@ -124,18 +127,22 @@ internal class HikeReview(
         return KilometerPace(from, to, paceBetweenDistances(from, to))
     }
 
+    // Отдельные массивы исключают создание пары и упаковку двух чисел
+    // на каждом замере. Нулевой элемент задаёт начало движения.
     private val movingTimeByDistance by lazy {
-        buildList {
-            var distance = 0.0
-            var elapsed = 0L
-            add(distance to elapsed)
-            for (sample in samples) {
-                if (sample.meters <= 0.0) continue
-                distance += sample.meters
-                elapsed += sample.endMs - sample.startMs
-                add(distance.alignKilometer() to elapsed)
-            }
+        val size = samples.count { it.meters > 0 } + 1
+        val distances = DoubleArray(size)
+        val times = LongArray(size)
+        var distance = 0.0
+        var i = 0
+        for (sample in samples) {
+            if (!(sample.meters > 0)) continue
+            distance += sample.meters
+            i++
+            distances[i] = distance.alignKilometer()
+            times[i] = times[i - 1] + (sample.endMs - sample.startMs)
         }
+        distances to times
     }
 
     fun paceBetweenDistances(fromMeters: Double, toMeters: Double): Int? {
@@ -147,14 +154,14 @@ internal class HikeReview(
     }
 
     private fun movingTimeAt(meters: Double): Double {
-        val last = movingTimeByDistance.last()
-        if (meters >= last.first) return last.second.toDouble()
-        val index = movingTimeByDistance.binarySearchBy(meters) { it.first }
-        if (index >= 0) return movingTimeByDistance[index].second.toDouble()
+        val (distances, times) = movingTimeByDistance
+        if (meters >= distances.last()) return times.last().toDouble()
+        val index = distances.binarySearch(meters)
+        if (index >= 0) return times[index].toDouble()
         val next = -index - 1
-        val (start, startTime) = movingTimeByDistance[next - 1]
-        val (end, endTime) = movingTimeByDistance[next]
-        return startTime + (endTime - startTime) * ((meters - start) / (end - start))
+        val prev = next - 1
+        val fraction = (meters - distances[prev]) / (distances[next] - distances[prev])
+        return times[prev] + (times[next] - times[prev]) * fraction
     }
 
     fun hourIndex(timeMs: Long): Int = if (timeMs < nextHour) 0 else ((timeMs - nextHour) / HOUR_MS + 1).toInt()

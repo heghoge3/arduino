@@ -40,13 +40,13 @@ internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerRev
     val count = (meters / METERS_PER_KILOMETER).toInt()
     val interruptions = mutableSetOf<Int>()
     val boundaries = mutableSetOf<Int>()
-    var end: Long? = null
+    var end = startMs
     var distance = 0.0
     for (sample in activitySamples()) {
         if (sample.startMs >= sample.endMs || !sample.meters.isFinite() || sample.meters < 0 ||
-            sample.startMs < (end ?: startMs) || sample.endMs > endMs
+            sample.startMs < end || sample.endMs > endMs
         ) return null
-        if (end != null && sample.startMs != end && distance > 0.0) {
+        if (sample.startMs != end && distance > 0.0) {
             val at = distance.alignKilometer()
             val index = (at / METERS_PER_KILOMETER).toInt()
             if (at % METERS_PER_KILOMETER == 0.0) boundaries += index else interruptions += index
