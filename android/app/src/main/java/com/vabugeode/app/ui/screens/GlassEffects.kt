@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import com.vabugeode.app.data.switchValue
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -64,7 +65,11 @@ private enum class Effect(val title: String, val default: Boolean = true) {
 private fun rememberEffects(): Set<Effect> {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("home-glass", Context.MODE_PRIVATE) }
-    fun read() = Effect.entries.filterTo(mutableSetOf()) { prefs.getBoolean(it.name, it.default) }
+    fun read(): Set<Effect> = buildSet {
+        for (effect in Effect.entries) {
+            if (prefs.switchValue(effect.name, effect.default)) add(effect)
+        }
+    }
     var effects by remember(prefs) { mutableStateOf(read()) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> effects = read() }
