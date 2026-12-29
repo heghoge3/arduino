@@ -18,6 +18,8 @@ struct Host {
   std::string payload;
   void (*afterClock)()=nullptr;
   unsigned skipClocks=0;
+  unsigned failStarts=0;
+  void (*duringStart)()=nullptr;
 } host;
 uint32_t millis(){
   const auto now=host.now;
@@ -100,7 +102,16 @@ struct NimBLEAdvertising {
   bool start(unsigned duration){
     ++host.starts;
     assert(!duration);
+    if (host.failStarts) {
+      --host.failStarts;
+      return false;
+    }
     host.active=true;
+    if (host.duringStart) {
+      auto callback=host.duringStart;
+      host.duringStart=nullptr;
+      callback();
+    }
     return true;
   }
 };

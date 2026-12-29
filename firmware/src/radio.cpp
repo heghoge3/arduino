@@ -20,7 +20,7 @@ struct CmdItem {
 };
 
 bool g_init = false;
-volatile State g_state = State::OFF;
+std::atomic<State> g_state{State::OFF};
 uint32_t g_idleSince = 0;
 bool g_live = false;
 bool g_statusOnly = false;
@@ -31,6 +31,8 @@ bool g_pairing = false;
 volatile uint16_t g_conn = 0xFFFF;
 int g_bondsAtConnect = 0;
 uint32_t g_advUntilMs = 0;
+uint32_t g_advRetryAt = 0;
+uint8_t g_advFailures = 0;
 std::atomic<uint32_t> g_lastRxMs{0};
 uint32_t g_windowUntilMs = 0;
 uint32_t g_pairUntilMs = 0;
@@ -160,12 +162,39 @@ bool ensureInit() {
   return true;
 }
 
-void startAdv(uint16_t intervalMs) {
+bool reserveAdv(State target) {
+  State current=g_state.load();
+  if (current==State::CONNECTED || (target==State::BEACON && current==State::WINDOW)) return false;
+  // A fast onConnect() must win even if it runs inside the stack's start().
+  if (!ensureInit() || !g_state.compare_exchange_strong(current,target)) return false;
+  g_advFailures=0;
+  return true;
+}
+
+void startAdv(State target) {
+  const bool window=target==State::WINDOW;
+  const uint16_t intervalMs=window ? WINDOW_ADV_INTERVAL_MS : BEACON_ADV_INTERVAL_MS;
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-  adv->stop();
+  if (adv->isAdvertising()) adv->stop();
+  if (g_state!=target) return;
+  buildAdv(g_lastBeacon);
   adv->setMinInterval(advUnits(intervalMs));
   adv->setMaxInterval(advUnits(intervalMs + 10));
-  adv->start(0);
+  if (g_state!=target) return;
+  if (adv->start(0) || adv->isAdvertising()) {
+    g_advFailures=0;
+    return;
+  }
+  // A busy or unsynced host gets two nonblocking retries. Never restart
+  // the original beacon, connection or pairing deadline.
+  constexpr uint16_t retryMs[2][2]={{50,100},{250,750}}; // beacon, window
+  if (++g_advFailures<3) {
+    g_advRetryAt=millis()+retryMs[window][g_advFailures-1];
+  } else if (g_state.compare_exchange_strong(target,State::OFF)) {
+    g_idleSince=millis();
+    g_pairing=false;
+    LOGW(M_BLE,"Не удалось запустить вещание BLE");
+  }
 }
 
 bool stopAdv() {
@@ -188,46 +217,41 @@ bool connected() { return g_state == State::CONNECTED; }
 bool live() { return connected() && g_live; }
 bool wantsStatus() { return connected() && (g_live || g_statusOnly); }
 bool secured() { return connected() && g_secured; }
-bool windowOpen() { return g_state == State::WINDOW; }
+bool windowOpen() { return g_state==State::WINDOW && !g_advFailures; }
 bool pairingOpen() {
   return windowOpen() && g_pairing && int32_t(millis()-g_pairUntilMs)<0;
 }
 
 void beacon(const proto::Beacon& b) {
-  if (g_state == State::CONNECTED || g_state == State::WINDOW) return;
-  if (!ensureInit()) return;
+  if (!reserveAdv(State::BEACON)) return;
   g_lastBeacon = b;
-  buildAdv(b);
-  startAdv(BEACON_ADV_INTERVAL_MS);
-  g_state = State::BEACON;
+  startAdv(State::BEACON);
   g_advUntilMs = millis() + BEACON_BURST_MS;
 }
 
 void openWindow(const proto::Beacon& b, bool pairing) {
   if (g_state == State::CONNECTED) return;
-  if (!pairing && pairingOpen()) {
+  if (!pairing && g_state==State::WINDOW && g_pairing && int32_t(millis()-g_pairUntilMs)<0) {
     // Alerts refresh discoverability for our phone, but must neither end
     // nor renew the user's original two-minute pairing permission.
     g_windowUntilMs = millis() + WINDOW_MS;
     updateBeacon(b);
     return;
   }
-  if (!ensureInit()) return;
+  if (!reserveAdv(State::WINDOW)) return;
   g_lastBeacon = b;
   g_lastBeacon.flags |= proto::B_WINDOW;
-  buildAdv(g_lastBeacon);
-  startAdv(WINDOW_ADV_INTERVAL_MS);
-  g_state = State::WINDOW;
   g_windowUntilMs = millis() + WINDOW_MS;
   g_pairUntilMs = g_windowUntilMs;
   g_pairing = pairing;
+  startAdv(State::WINDOW);
 }
 
 void updateBeacon(const proto::Beacon& b) {
   if (g_state != State::BEACON && g_state != State::WINDOW) return;
   g_lastBeacon = b;
   if (g_state == State::WINDOW) g_lastBeacon.flags |= proto::B_WINDOW;
-  buildAdv(g_lastBeacon);
+  if (!g_advFailures) buildAdv(g_lastBeacon);
 }
 
 void poll() {
@@ -256,7 +280,7 @@ void poll() {
         if (!stopAdv() || g_state != State::BEACON) break;
         g_idleSince = now;
         g_state = State::OFF;
-      }
+      } else if (g_advFailures && int32_t(now-g_advRetryAt)>=0) startAdv(State::BEACON);
       break;
     case State::WINDOW:
       if (g_pairing && int32_t(now-g_pairUntilMs)>=0) g_pairing=false;
@@ -265,7 +289,7 @@ void poll() {
         g_idleSince = now;
         g_state = State::OFF;
         g_pairing = false;
-      }
+      } else if (g_advFailures && int32_t(now-g_advRetryAt)>=0) startAdv(State::WINDOW);
       break;
     case State::CONNECTED: {
       // A packet can arrive on the BLE task between poll's clock read and
