@@ -330,6 +330,32 @@ class StatusFreshnessTest {
         assertFalse(r.statusFresh.value)
     }
 
+    @Test fun unknownPressureHistoryIsDistinctFromSteadyPressure() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList())
+        runCurrent(); r.connect(); runCurrent()
+        g.packet("info"); runCurrent()
+        val sample = com.vabugeode.app.demo.DemoDevice(backgroundScope, autoStart = false)
+            .apply { restart(historyMin = 0, live = false) }.statusMsg(0)
+        listOf(null, 0.0, -3.4, null).forEachIndexed { index, trend ->
+            val bytes = Codec.encode(sample.copy(seq = index, trend3h = trend))
+            g.incoming.emit(Packet(Channel.STATUS, bytes))
+            runCurrent()
+            val actual = checkNotNull(r.status.value).env.pressureTrend3h
+            if (trend == null) assertTrue(actual.isNaN()) else assertEquals(trend, actual, .001)
+        }
+    }
+
+    @Test fun virtualBarometerWaitsThreeHoursAndEncodesUnknownAsNoData() = runTest {
+        val device = com.vabugeode.app.demo.DemoDevice(backgroundScope, autoStart = false)
+        for (minutes in listOf(0, 60, 179, 180, 240)) {
+            device.restart(historyMin = minutes, live = false)
+            val snapshot = Codec.decodeMsg(Codec.encode(device.statusMsg(minutes))) as StatusMsg
+            if (minutes < 180) assertNull(snapshot.trend3h)
+            else assertTrue(snapshot.trend3h?.isFinite() == true)
+        }
+    }
+
     @Test fun returningBeforeQueuedByeCancelsQuietAndDisconnect() = runTest {
         val g = Gadget()
         val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })

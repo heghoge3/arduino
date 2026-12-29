@@ -1786,7 +1786,7 @@ class ProtocolDeviceRepository(
             env = EnvState(
                 tempRaw = tempRaw ?: Double.NaN, tempCorr = tempCorr ?: Double.NaN,
                 humidity = humidity, pressureHpa = pressureHpa,
-                altBaro = altBaro ?: Double.NaN, pressureTrend3h = trend3h ?: 0.0,
+                altBaro = altBaro ?: Double.NaN, pressureTrend3h = trend3h ?: Double.NaN,
                 relativeAltitudeM = relativeAltitudeM,
             ),
             power = PowerState(

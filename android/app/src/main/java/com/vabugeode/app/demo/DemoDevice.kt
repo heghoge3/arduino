@@ -45,7 +45,6 @@ import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -620,7 +619,8 @@ class DemoDevice(
             pressureHpa = p, altBaro = altBaro,
             // Тренд погоды — по давлению, приведённому к уровню моря, иначе подъёмы и спуски выглядят как «непогода».
             // В прошивке приведение будет по барометрической высоте с калибровкой.
-            pressureTrend3h = seaLevelPressure() - seaLevelPressure(max(startMs, simMs - 3 * HOUR)),
+            pressureTrend3h = if (simMs - startMs >= 3 * HOUR)
+                seaLevelPressure() - seaLevelPressure(simMs - 3 * HOUR) else Double.NaN,
         )
     }
 
@@ -729,7 +729,7 @@ class DemoDevice(
             altGps = g.altGps, speedKmh = if (st.mode == PowerMode.MOVING) g.speedKmh.coerceAtLeast(0.0) else 0.0,
             courseDeg = g.courseDeg,
             tempRaw = st.env.tempRaw, tempCorr = st.env.tempCorr, humidity = st.env.humidity,
-            pressureHpa = st.env.pressureHpa, altBaro = st.env.altBaro, trend3h = st.env.pressureTrend3h,
+            pressureHpa = st.env.pressureHpa, altBaro = st.env.altBaro, trend3h = st.env.pressureTrend3h.takeIf { it.isFinite() },
             battMv = (st.power.voltage * 1000).toInt(), battMa = st.power.currentMa,
             battPct = st.power.percent, usedMah = st.power.usedMah.toInt(),
             steps = st.steps.toLong(), headingDeg = st.headingDeg, distanceM = (st.distanceKm * 1000).toLong(),
