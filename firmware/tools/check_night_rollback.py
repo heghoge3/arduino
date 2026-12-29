@@ -79,6 +79,10 @@ REQUIRES = {
     "F134": {"F83"},  # Both revise the INFO payload table.
     "F141": {"F82"},  # Compass recovery extends the independent BME rescan.
     "F153": {"F55"},  # Satellite count now follows the GPS power transition.
+    # Recording, return-menu and LCD-failure checks share pairing input and the host fixture.
+    "F170": {"F132"},
+    "F172": {"F132"},
+    "F174": {"F132"},
     "F165": {"F145"},  # Shared radio window test for an alert during pairing.
     "F161": {"F28", "F89"},  # Awake timer and the neighbouring final flush before deep sleep.
     "F157": {"F123"},  # Both extract and test the GPS commands.
