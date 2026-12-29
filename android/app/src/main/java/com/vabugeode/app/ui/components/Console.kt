@@ -1,6 +1,8 @@
 package com.vabugeode.app.ui.components
 
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.TargetBasedAnimation
+import androidx.compose.animation.core.VectorConverter
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
@@ -28,10 +30,18 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -42,13 +52,21 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.ui.theme.Palette
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 
 internal fun Modifier.recessedDisplay() = drawWithCache {
     val bow = 3.dp.toPx()
@@ -215,6 +233,60 @@ internal fun HeaderLabel(value: String, style: TextStyle, color: Color, modifier
     }
 }
 
+// Keep the original brightness curve, but ask for frames only during the
+// two bursts. The recording lamp is steady for 6.29 s of each 7.4 s cycle.
+private val lampCurve = TargetBasedAnimation(
+    animationSpec = keyframes {
+        durationMillis = 7_400
+        1f at 1_400
+        0.83f at 1_540
+        1f at 1_730
+        0.91f at 1_950
+        1f at 2_080
+        1f at 5_400
+        0.86f at 5_570
+        1f at 5_830
+    },
+    typeConverter = Float.VectorConverter,
+    initialValue = 1f,
+    targetValue = 1f,
+)
+
+@Composable
+private fun recordingFlicker(): FloatState {
+    val light = remember { mutableFloatStateOf(1f) }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        val duration = coroutineContext[MotionDurationScale]
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            var elapsed = 0L
+            var last = withFrameNanos { it }
+            while (true) {
+                val scale = duration?.scaleFactor ?: 1f
+                if (scale <= 0f) {
+                    light.floatValue = 1f
+                    snapshotFlow { duration?.scaleFactor ?: 1f }.first { it > 0f }
+                    last = withFrameNanos { it }
+                    elapsed = 0L
+                    continue
+                }
+                val wait = when (val ms = elapsed / 1_000_000L) {
+                    in 0L until 1_400L -> 1_400L - ms
+                    in 2_080L until 5_400L -> 5_400L - ms
+                    in 5_830L until 7_400L -> 7_400L - ms + 1_400L
+                    else -> 0L
+                }
+                if (wait > 0L) delay((wait * scale).toLong())
+                val now = withFrameNanos { it }
+                elapsed = (elapsed + ((now - last) / scale.toDouble()).toLong()) % lampCurve.durationNanos
+                last = now
+                light.floatValue = lampCurve.getValueFromNanos(elapsed)
+            }
+        }
+    }
+    return light
+}
+
 @Composable
 internal fun SignalLamp(
     color: Color,
@@ -235,32 +307,20 @@ internal fun SignalLamp(
         } else tween(200),
         label = "lamp brightness",
     )
-    val pulse = if (pulsing) {
+    val dynamic = pulsing || (flickering && lit)
+    var visible by remember { mutableStateOf(true) }
+    val active = dynamic && visible &&
+        LocalLifecycleOwner.current.lifecycle.currentStateAsState().value == Lifecycle.State.RESUMED
+    val pulse = if (pulsing && active) {
         rememberInfiniteTransition(label = "lamp pulse").animateFloat(
             0.55f, 1f,
             infiniteRepeatable(tween(950), RepeatMode.Reverse),
             label = "lamp pulse",
         )
     } else null
-    val flicker = if (flickering && lit) {
-        rememberInfiniteTransition(label = "recording lamp").animateFloat(
-            initialValue = 1f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(keyframes {
-                durationMillis = 7_400
-                1f at 1_400
-                0.83f at 1_540
-                1f at 1_730
-                0.91f at 1_950
-                1f at 2_080
-                1f at 5_400
-                0.86f at 5_570
-                1f at 5_830
-            }),
-            label = "recording lamp flicker",
-        )
-    } else null
-    Canvas(Modifier.size(16.dp)) {
+    val flicker = if (active && flickering && lit) recordingFlicker() else null
+    val size = Modifier.size(16.dp)
+    Canvas(if (dynamic) size.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty } else size) {
         val intensity = brightness.value * (pulse?.value ?: 1f) * (flicker?.value ?: 1f)
         val halo = 8.dp.toPx()
         val lens = 4.dp.toPx()
