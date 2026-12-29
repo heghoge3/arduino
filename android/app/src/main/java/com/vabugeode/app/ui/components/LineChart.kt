@@ -121,16 +121,21 @@ internal fun LineChart(
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
 
-    val all = series.flatMap { it.points }
+    val pointCount = series.sumOf { it.points.size }
     val readingTimeLabel = readingTimeMs?.let { "Замер · ${Fmt.dayMonth(it)}, ${Fmt.time(it)}" }
-    if (all.size < 2 && recentScale == null) {
+    if (pointCount < 2 && recentScale == null) {
         if (readingTimeLabel != null) Text(readingTimeLabel, color = Palette.TextDim, fontSize = 11.sp)
         else Canvas(modifier) {}
         return
     }
-    val fullStart = recentScale?.startMs ?: timeBounds?.first ?: all.minOf { it.first }
+    val fullStart = recentScale?.startMs ?: timeBounds?.first ?: remember(series) {
+        series.asSequence().flatMap { it.points }.minOf { it.first }
+    }
     val minimumDuration = if (timeBounds == null) 60_000L else 1L
-    val latestEnd = max(recentScale?.endMs ?: timeBounds?.last ?: all.maxOf { it.first }, fullStart + minimumDuration)
+    val end = recentScale?.endMs ?: timeBounds?.last ?: remember(series) {
+        series.asSequence().flatMap { it.points }.maxOf { it.first }
+    }
+    val latestEnd = max(end, fullStart + minimumDuration)
     // Keep an inspected window stable when new telemetry extends the right edge.
     val inspectable = readingTimeMs != null
     var viewport by if (inspectable) {
@@ -168,10 +173,12 @@ internal fun LineChart(
     val timeTicks = remember(t0, t1, zone, showAxes) {
         if (showAxes) chartTimeTicks(t0, t1, zone) else emptyList()
     }
-    val visibleSeries = series.map { it.copy(points = chartWindowPoints(it.points, t0, t1)) }
-    val visible = visibleSeries.flatMap { it.points }
-    var vMin = visible.minOfOrNull { it.second } ?: 0.0
-    var vMax = visible.maxOfOrNull { it.second } ?: 1.0
+    val window = remember(series, t0, t1, restarts, holdLevel) {
+        val curves = series.map { it.copy(points = chartWindowPoints(it.points, t0, t1)) }
+        ChartWindow(curves, restarts, holdLevel)
+    }
+    var vMin = window.minimum
+    var vMax = window.maximum
     if (vMax - vMin < 1e-6) { vMin -= 1; vMax += 1 }
     val padV = (vMax - vMin) * 0.12
     vMin -= padV; vMax += padV
@@ -474,7 +481,10 @@ internal fun LineChart(
         val stepped = recentScale != null
         val edge = if (stepped) 2.dp.toPx() else 0f
         clipRect(left = left - edge, top = top, right = left + (w + edge) * reveal.value, bottom = top + h) {
-            visibleSeries.forEach { s -> drawSeries(s, maxPts, ::x, ::y, top + h, restarts, compact = !showAxes, stepped = stepped || holdLevel, holdLevel = holdLevel) }
+            window.samples(maxPts).forEach { (s, pts) ->
+                drawSeries(s, pts, ::x, ::y, top + h, compact = !showAxes,
+                    stepped = stepped || holdLevel, holdLevel = holdLevel)
+            }
         }
 
         // Ползунок
@@ -564,18 +574,41 @@ private fun DrawScope.drawOscilloscopeBackground(left: Float, top: Float, width:
     drawRect(Color(0xFF6A8B87).copy(alpha = 0.26f), origin, bounds, style = Stroke(width = 1.dp.toPx()))
 }
 
+// The cursor and reveal change every frame, but the samples depend only on
+// the visible data, recording breaks, step mode and usable pixel width.
+private class ChartWindow(
+    private val curves: List<ChartSeries>,
+    private val restarts: List<Long>,
+    private val holdLevel: Boolean,
+) {
+    val minimum = curves.asSequence().flatMap { it.points }.minOfOrNull { it.second } ?: 0.0
+    val maximum = curves.asSequence().flatMap { it.points }.maxOfOrNull { it.second } ?: 1.0
+    private var limit = -1
+    private var cached = emptyList<Pair<ChartSeries, List<ChartPt>>>()
+
+    fun samples(maxPts: Int): List<Pair<ChartSeries, List<ChartPt>>> {
+        if (limit == maxPts) return cached
+        val samples = curves.map { it to downsample(it.points, maxPts, restarts, holdLevel) }
+        // Every discontinuity must survive sampling. Draw extreme fragmentation
+        // intact without retaining a second copy of the recording.
+        if (samples.sumOf { it.second.size } <= 4096) {
+            limit = maxPts
+            cached = samples
+        }
+        return samples
+    }
+}
+
 private fun DrawScope.drawSeries(
     s: ChartSeries,
-    maxPts: Int,
+    pts: List<ChartPt>,
     x: (Long) -> Float,
     y: (Double) -> Float,
     baseY: Float,
-    restarts: List<Long>,
     compact: Boolean,
     stepped: Boolean,
     holdLevel: Boolean,
 ) {
-    val pts = downsample(s.points, maxPts, restarts, holdLevel)
     if (pts.isEmpty()) return
     pts.forEachIndexed { index, point ->
         if ((index == 0 || point.breakBefore) && (index == pts.lastIndex || pts[index + 1].breakBefore)) {
