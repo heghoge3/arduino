@@ -258,6 +258,26 @@ class ArchiveSessionTest {
         assertFalse(lastProgress.complete)
     }
 
+    @Test fun damagedStagingPrefixRestartsInsteadOfPublishingOrGettingStuck() = runTest {
+        for (damage in listOf("DELETE FROM archive_stage WHERE seq=7",
+                "UPDATE archive_stage SET seq=99 WHERE seq=7")) {
+            db.clearAllTables()
+            starts.clear()
+            verified = 0
+            broken = true
+            sync()
+            assertEquals(32, dao.stagedCount(device, hike))
+            db.openHelper.writableDatabase.execSQL(damage)
+            broken = false
+            starts.clear()
+            sync()
+            assertEquals(listOf(0, 32), starts)
+            assertEquals(1, verified)
+            assertTrue(lastProgress.complete)
+            assertEquals(0, dao.stagedCount(device, hike))
+        }
+    }
+
     @Test fun cancelAndDeleteAfterEvictionAreDeviceScoped() = runTest {
         sync()
         kind=3

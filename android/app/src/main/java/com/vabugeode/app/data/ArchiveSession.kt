@@ -130,7 +130,14 @@ internal class ArchiveSession(
         if (saved?.complete == true) check(row.complete)
         if (row.acknowledged) return
         if (!row.complete) {
-            if (row.received == 0) dao.clearStage(device, row.hike)
+            // Resume only from a contiguous staged prefix. A stale cursor would otherwise
+            // skip missing samples or leave the same hike stuck on every reconnect.
+            if (row.received != 0 && (row.received !in 1..(row.points + row.marks) ||
+                    !dao.hasStagedPrefix(device, row.hike, row.received))) {
+                row = entry
+            }
+            // savePage replaces the previous staging area atomically on its first page.
+            if (row.points + row.marks == 0) dao.clearStage(device, row.hike)
             while (row.received < row.points + row.marks) {
                 if (dao.deletedForBackup(device, row.hike)) return
                 val records = page(row)
