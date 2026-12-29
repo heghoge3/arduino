@@ -33,6 +33,12 @@ class ImprintPlaybackTest {
         shadowOf(app).assertNoBroadcastListenersOfActionRegistered(app, AudioManager.ACTION_AUDIO_BECOMING_NOISY)
     }
 
+    @org.junit.After fun finishSnapshotNotifications() {
+        // These player tests write Compose state without a Compose test rule.
+        // Drain the pending global write before Robolectric resets the main looper.
+        ShadowLooper.idleMainLooper()
+    }
+
     @Test fun aSecondTapBeforeTheCoroutineStartsCannotLeaveAStuckStopButton() = runBlocking {
         var calls = 0
         val player = ImprintPlayback(this) {
