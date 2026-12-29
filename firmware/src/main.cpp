@@ -1953,7 +1953,12 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if (probe && (parkRadio || !inputsReleased() || forceS!=motionprobe::SleepSeconds ||
       !radio::settledForSleep(millis()) || probeAllowed()!=motionprobe::Result::None)) return;
   if(powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask()))return;
+  // A platform fault must not retry (and log) on every 2 ms loop.
+  // The ordinary awake loop still handles OFF, buttons and recording.
+  constexpr uint32_t retryMs=5000;
   if(!powergate::retainForSleep()){
+    ++g_campStats.failures;
+    g_awake.extend(millis(),retryMs);
     LOGE(M_PWR,"HOLD не удержан: сон отменён");return;
   }
   const uint32_t serviceStart=millis();
@@ -1981,22 +1986,20 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
                    !radio::settledForSleep(millis()))) return;
   const auto timer = esp_sleep_enable_timer_wakeup(parkRadio ? campsleep::RadioSleepUs : (uint64_t)sleepS * 1000000ULL);
   // Кнопки (замыкают на GND) и прерывание движения MPU6050 (активный HIGH)
-  rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_A);
-  rtc_gpio_pullup_en((gpio_num_t)PIN_BTN_B);
-  rtc_gpio_pulldown_dis((gpio_num_t)PIN_BTN_A);
-  rtc_gpio_pulldown_dis((gpio_num_t)PIN_BTN_B);
+  const auto pullHigh=[](int pin) {
+    return rtc_gpio_pullup_en(gpio_num_t(pin))==ESP_OK &&
+           rtc_gpio_pulldown_dis(gpio_num_t(pin))==ESP_OK;
+  };
   const uint64_t sliderMask=powergate::sliderWakeMask();
-  if(sliderMask){
-    rtc_gpio_pullup_en((gpio_num_t)PIN_POWER_SWITCH);
-    rtc_gpio_pulldown_dis((gpio_num_t)PIN_POWER_SWITCH);
-  }
+  const bool inputsReady=pullHigh(PIN_BTN_A) && pullHigh(PIN_BTN_B) &&
+                         (!sliderMask || pullHigh(PIN_POWER_SWITCH));
   const auto ext = esp_sleep_enable_ext1_wakeup((1ULL << PIN_BTN_A) | (1ULL << PIN_BTN_B) | sliderMask, ESP_EXT1_WAKEUP_ANY_LOW);
-  if (timer!=ESP_OK || ext!=ESP_OK ||
+  if (!inputsReady || timer!=ESP_OK || ext!=ESP_OK ||
       esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON)!=ESP_OK) {
     if (timer==ESP_OK) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_TIMER);
     if (ext==ESP_OK) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_EXT1);
     ++g_campStats.failures;
-    g_lightFailed=true;
+    g_awake.extend(millis(),retryMs);
     LOGW(M_PWR,"sleep wake setup failed");
     return;
   }
