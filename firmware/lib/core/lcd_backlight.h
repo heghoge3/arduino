@@ -34,6 +34,8 @@ template<class Output> class Driver {
   }
   bool sleep() {
     if (!ready_ || !set(false)) return false;
+    // The RTC latch persists between naps until set(true) releases it.
+    if (held_) return true;
     if (!output_.holdOff()) return fail();
     held_ = true;
     return true;

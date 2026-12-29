@@ -1,4 +1,5 @@
 #include <unity.h>
+#include <stdio.h>
 #include "lcd_backlight.h"
 
 // Model the output latch separately from the retained physical pin. A release
@@ -6,7 +7,7 @@
 struct Pin {
   bool latch = false, physical = true, held = true, initialized = false;
   bool fault = false, flash = false;
-  int onWrites = 0;
+  int onWrites = 0, holds = 0;
   uint32_t now() { return 0; }
   bool prepareOff() {
     if (fault) return false;
@@ -30,6 +31,7 @@ struct Pin {
     return true;
   }
   bool holdOff() {
+    ++holds;
     if (fault) return false;
     held = true;
     return physical;
@@ -91,8 +93,27 @@ void failed_io_disables_light_until_reinitialization() {
   TEST_ASSERT_TRUE(d.begin());
   TEST_ASSERT_TRUE(p.physical);
 }
+void repeated_naps_retain_off_once_and_release_only_on_demand() {
+  Pin p; Driver d(p);
+  TEST_ASSERT_TRUE(d.begin());
+  TEST_ASSERT_TRUE(d.set(true));
+  for (int i=0;i<36000;i++) {
+    TEST_ASSERT_TRUE(d.sleep());
+    TEST_ASSERT_TRUE(d.set(false));
+    TEST_ASSERT_TRUE(p.held && p.physical && !p.flash);
+  }
+  printf("36,000 consecutive naps: %d RTC hold calls\n",p.holds);
+  TEST_ASSERT_EQUAL(1,p.holds);
+  TEST_ASSERT_TRUE(d.set(true));
+  TEST_ASSERT_TRUE(d.on() && !p.held && !p.physical && !p.flash);
+  TEST_ASSERT_TRUE(d.sleep());
+  TEST_ASSERT_EQUAL(2,p.holds);
+  TEST_ASSERT_TRUE(p.held && p.physical);
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(repeated_naps_retain_off_once_and_release_only_on_demand);
   RUN_TEST(boot_is_dark_even_with_stale_low_latch);
   RUN_TEST(sleep_and_in_process_wake_preserve_off_before_release);
   RUN_TEST(deep_sleep_reset_restores_off_without_automatic_light);
