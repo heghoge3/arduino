@@ -207,14 +207,44 @@ class ProtocolDeviceRepository(
         it.fwMajor > 0 || it.fwMinor > 1 || (it.fwMinor == 1 && it.fwPatch >= 51)
     } == true
 
-    /** Подробный журнал на гаджете (отладка). Отправляется при каждом подключении */
-    // The local logger has its own default. Old devices do not report the
-    // debug flag, so only a saved choice can override it on connection.
+    // A preference changed in the emulator must never configure the real device.
+    // Null means that the user has not selected a logging mode for this source.
     var debugLog: Boolean? = null
-        set(v) {
-            field = v
-            if (v != null && link.value == LinkState.CONNECTED && currentPeerKnown) send(Cmd.SetDebug(v))
+        set(value) {
+            field = value
+            if (transport.key != VIRTUAL_ID) syncLoggingChoice()
         }
+    var demoDebugLog: Boolean? = null
+        set(value) {
+            field = value
+            if (transport.key == VIRTUAL_ID) syncLoggingChoice()
+        }
+
+    private fun loggingChoice() = if (transport.key == VIRTUAL_ID) demoDebugLog else debugLog
+
+    private fun syncLoggingChoice() {
+        val wanted = loggingChoice() ?: return
+        if (!currentPeerKnown || link.value != LinkState.CONNECTED || !_firmwareConfirmed.value) return
+        if (!supportsOptions()) {
+            // Legacy firmware has no readable debug flag.
+            send(Cmd.SetDebug(wanted))
+            return
+        }
+        // On capable firmware wait for the full options report. This avoids
+        // a write on every handshake and provides a known value after a refusal.
+        val epoch = connectionEpoch
+        val reported = deviceOptions.value ?: return
+        if (reported.debug == wanted && !settingBusy.value) return
+        scope.launch {
+            val ok = changeSetting(Cmd.SetDebug(wanted)) {
+                epoch == connectionEpoch && loggingChoice() == wanted &&
+                    deviceOptions.value?.debug?.let { it != wanted } == true && supportsOptions()
+            }
+            if (ok && epoch == connectionEpoch) {
+                _deviceOptions.value = deviceOptions.value?.copy(debug = wanted)
+            }
+        }
+    }
 
     /** Позиция телефона для проверки подмены (lat, lon, точность м). null — нет разрешения или данных. */
     var phonePosition: (() -> PhoneLocation.Fix?)? = null
@@ -1892,6 +1922,7 @@ class ProtocolDeviceRepository(
         }
         // Unsolicited short packets follow other commands. They carry no new
         // options, so keep the last valid answer until this connection ends.
+        val firstOptions = supportsOptions() && m.options != null && _deviceOptions.value == null
         if (!supportsOptions()) _deviceOptions.value = null
         else m.options?.let { _deviceOptions.value = it }
         m.tempOffset100?.let { temperatureOffset100.value=it }
@@ -1909,7 +1940,6 @@ class ProtocolDeviceRepository(
         } else if (handshake && supportsPdr()) {
             send(selected)
         }
-        if (handshake) debugLog?.let { send(Cmd.SetDebug(it)) }
         val newHike = m.hikeStartUtc != hikeStartSec
         if (newHike) {
             stopArchive()
@@ -1957,6 +1987,7 @@ class ProtocolDeviceRepository(
                     _pdrSettings.value = _pdrSettings.value.copy(strideCm = wanted)
             }
         }
+        if (firstOptions || (handshake && !supportsOptions())) syncLoggingChoice()
         if (firstInfo || newHike) {
             if (m.hikeStartUtc == null) syncArchive()
         } else requestLog()

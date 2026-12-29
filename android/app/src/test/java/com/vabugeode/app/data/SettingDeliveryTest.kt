@@ -43,7 +43,7 @@ class SettingDeliveryTest {
         override suspend fun send(data: ByteArray): Boolean {
             val cmd = Codec.decodeCmd(data)
             if (cmd is Cmd.PdrSettings) mounts += cmd
-            if (cmd !is Cmd.TemperatureOffset && cmd !is Cmd.SetStart && cmd !is Cmd.SetStride && cmd !is Cmd.SetIntervals) return true
+            if (cmd !is Cmd.TemperatureOffset && cmd !is Cmd.SetStart && cmd !is Cmd.SetStride && cmd !is Cmd.SetIntervals && cmd !is Cmd.SetDebug) return true
             writes += cmd
             result?.let { packet(AckMsg(Codec.cmdCode(data), it)) }
             delay(10) // Device notification can beat Android's write callback.
@@ -272,5 +272,81 @@ class SettingDeliveryTest {
         assertFalse(r.changeIntervals(7, 31, initial, session))
         assertEquals(listOf(Cmd.SetIntervals(2, 3600), Cmd.SetIntervals(1, 3600)), p.writes)
         assertTrue(p.mounts.isEmpty())
+    }
+
+    @Test fun detailedLogUsesTheReportedValueAndWaitsForConfirmation() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.debugLog = true
+        r.connect()
+        advanceTimeBy(50)
+        p.packet(strideInfo())
+        advanceTimeBy(100)
+        assertTrue(p.writes.isEmpty())
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        assertEquals(listOf(Cmd.SetDebug(true)), p.writes)
+        assertEquals(true, r.deviceOptions.value?.debug)
+        r.debugLog = true
+        r.demoDebugLog = false
+        advanceTimeBy(100)
+        assertEquals(1, p.writes.size)
+        p.result = Proto.ACK_BUSY
+        r.debugLog = false
+        advanceTimeBy(100)
+        assertEquals(true, r.deviceOptions.value?.debug)
+        p.result = Proto.ACK_OK
+        r.debugLog = false
+        advanceTimeBy(100)
+        assertEquals(false, r.deviceOptions.value?.debug)
+        assertEquals(3, p.writes.size)
+        r.disconnect()
+        advanceTimeBy(100)
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        assertEquals(3, p.writes.size)
+    }
+
+    @Test fun secondLogToggleDuringWriteIsNotLost() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.connect()
+        advanceTimeBy(50)
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        r.debugLog = true
+        advanceTimeBy(2)
+        r.debugLog = false
+        advanceTimeBy(100)
+        assertEquals(listOf(Cmd.SetDebug(true), Cmd.SetDebug(false)), p.writes)
+        assertEquals(false, r.deviceOptions.value?.debug)
+    }
+
+    @Test fun lostDebugAckDoesNotInventTheDeviceModeOrRetryOnTheSameLink() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        r.connect()
+        advanceTimeBy(50)
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        p.result = null
+        r.debugLog = true
+        advanceTimeBy(5_000)
+        assertEquals(false, r.deviceOptions.value?.debug)
+        r.debugLog = true
+        advanceTimeBy(100)
+        assertEquals(listOf(Cmd.SetDebug(true)), p.writes)
+        r.disconnect()
+        advanceTimeBy(100)
+        assertNull(r.deviceOptions.value)
+        p.result = Proto.ACK_OK
+        r.connect()
+        advanceTimeBy(100)
+        p.packet(strideInfo(111))
+        advanceTimeBy(100)
+        assertEquals(true, r.deviceOptions.value?.debug)
+        assertEquals(2, p.writes.size)
     }
 }
