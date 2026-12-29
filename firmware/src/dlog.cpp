@@ -45,6 +45,43 @@ volatile bool g_errPending = false;
 bool g_attached = false;
 uint32_t g_nOld = 0, g_nAll = 0;
 
+// Only a row that actually reported a short write can be completed in place.
+// An unrelated tail (card replacement, prior power loss) stays untouched.
+RTC_DATA_ATTR uint32_t g_tornSeq = logbuf::NO_SEQ, g_tornIndex = 0;
+
+bool matchesTail(uint32_t offset, const uint8_t* row, size_t count) {
+  File r = SD.open(LOG_BIN, FILE_READ);
+  uint8_t old[REC];
+  bool ok = r && r.size() == offset + count && r.seek(offset) &&
+            r.read(old, count) == count && memcmp(old, row, count) == 0;
+  r.close();
+  return ok;
+}
+
+bool finishTail(File& bin, uint32_t end, const uint8_t* row) {
+  // After reattaching, records() can already count a completed write that
+  // returned a short length. Never append a duplicate in that case.
+  if (g_nAll != g_tornIndex && g_nAll != g_tornIndex + 1) return false;
+  const uint64_t base = uint64_t(g_tornIndex) * REC;
+  if (end < base || end > base + REC || base + REC > UINT32_MAX) return false;
+  size_t used = end - base;
+  if (used) {
+    bin.close();
+    if (!matchesTail(base, row, used)) return false;
+    if (used < REC) {
+      bin = SD.open(LOG_BIN, FILE_APPEND);
+      if (!bin || !bin.seek(0, SeekEnd) || bin.position() != end) return false;
+    }
+  }
+  if (used < REC) {
+    bin.write(row + used, REC - used);  // Closed readback decides, including a second short return.
+    bin.close();
+    if (!matchesTail(base, row, REC)) return false;
+  }
+  g_nAll = g_tornIndex;
+  return true;
+}
+
 uint32_t records(const char* path) {
   if (!SD.exists(path)) return 0;
   File f = SD.open(path, FILE_READ);
@@ -97,7 +134,10 @@ void cleanup() {
 }  // namespace
 
 void begin(uint32_t sleptMs) {
-  if (!g_ring.valid()) g_ring.init();
+  if (!g_ring.valid()) {
+    g_ring.init();
+    g_tornSeq = logbuf::NO_SEQ;
+  }
   if (g_upMagic != UP_MAGIC || esp_reset_reason() == ESP_RST_POWERON) {
     g_upMagic = UP_MAGIC;
     g_upBase = 0;
@@ -164,6 +204,7 @@ uint32_t pending() { return g_ring.pending(); }
 
 bool flushForShutdown() {
   flush();
+  if (g_tornSeq != logbuf::NO_SEQ) flush();  // A single bounded retry before HOLD release.
   if(!g_attached || !storage::sdOk())return false;
   portENTER_CRITICAL(&g_mux);
   const bool drained=g_ring.pending()==0;
@@ -192,6 +233,7 @@ void flush() {
     g_cnt.sdFail++;
     return;
   }
+  bool checkEnd = true;
   File txt;
   char curDay[12] = "";
   uint32_t done = 0;
@@ -207,7 +249,24 @@ void flush() {
       uint8_t rec[REC] = {0};
       size_t len = proto::encodeLog(l, rec + 1, REC - 1);
       rec[0] = (uint8_t)len;
-      if (!len || bin.write(rec, REC) != REC) break;
+      if (!len) break;
+      bool recovered = false;
+      if (checkEnd) {
+        if (!bin) bin = SD.open(LOG_BIN, FILE_APPEND);
+        if (!bin || !bin.seek(0, SeekEnd)) break;
+        const size_t end = bin.position();
+        if (l.seq == g_tornSeq) {
+          if (!finishTail(bin, end, rec)) break;
+          recovered = true;
+        } else if (end != uint64_t(g_nAll) * REC) break;
+        checkEnd = recovered;  // A repaired row was closed before verification.
+      }
+      if (!recovered && bin.write(rec, REC) != REC) {
+        g_tornSeq = l.seq;
+        g_tornIndex = g_nAll;
+        break;
+      }
+      g_tornSeq = logbuf::NO_SEQ;
       g_nAll++;
       char day[12];
       if (l.time) logbuf::dayName(l.time, day, sizeof(day));
@@ -235,7 +294,7 @@ void flush() {
   portEXIT_CRITICAL(&g_mux);
   if (done < n) g_cnt.sdFail++;
   else g_errPending = false;
-  if (g_nAll * REC > ROTATE_BYTES) {
+  if (done == n && g_nAll * REC > ROTATE_BYTES) {
     SD.remove(LOG_OLD);
     SD.rename(LOG_BIN, LOG_OLD);
     g_nOld = g_nAll;
