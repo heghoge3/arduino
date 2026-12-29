@@ -19,6 +19,7 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.lifecycle.viewModelScope
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -2260,6 +2261,81 @@ class ScreenshotTest {
         }
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("За поход").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun deviceSignalRequiresConfirmation() = deviceSignal(1f, "normal", send = true)
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
+    fun deviceSignalDisappearsOnDisconnect() = deviceSignal(2f, "large", send = false)
+
+    private fun deviceSignal(scale: Float, name: String, send: Boolean) {
+        RuntimeEnvironment.setFontScale(scale)
+        val app = RuntimeEnvironment.getApplication()
+        val key = "AA:BB:CC:DD:EE:01"
+        Shadows.shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN,
+            Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.POST_NOTIFICATIONS)
+        val bluetooth = app.getSystemService(android.bluetooth.BluetoothManager::class.java)
+        Shadows.shadowOf(bluetooth.adapter).setState(android.bluetooth.BluetoothAdapter.STATE_ON)
+        app.getSharedPreferences("link", 0).edit().putString("source", "GADGET")
+            .putString("gadget", key).commit()
+        val vm = AppViewModel(app)
+        val gadget = com.vabugeode.app.data.HikeLifecycleTest.Gadget()
+        var writes = 0
+        val wire = object : com.vabugeode.app.transport.Transport by gadget {
+            override val key = "AA:BB:CC:DD:EE:01"
+            override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+                if (Codec.decodeCmd(data) != com.vabugeode.app.protocol.Cmd.Find)
+                    return gadget.sendOnce(data, allowed, submitted)
+                if (!allowed()) return false
+                writes++
+                submitted()
+                gadget.emit(com.vabugeode.app.protocol.AckMsg(6, 0))
+                return true
+            }
+        }
+        compose.mainClock.autoAdvance = false
+        vm.repo.use(wire)
+        vm.link.selectedId.value = key
+        vm.link.selectedName.value = "ПОЛИМЕР"
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.runOnIdle {
+            vm.repo.use(wire)
+            vm.repo.connect()
+        }
+        fun waitFor(predicate: () -> Boolean) {
+            compose.waitUntil(20_000) {
+                ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
+                compose.mainClock.advanceTimeBy(100)
+                predicate()
+            }
+        }
+        waitFor { vm.repo.firmwareConfirmed.value }
+        compose.onNodeWithText("Устройство").performClick()
+        waitFor { compose.onAllNodesWithContentDescription("Найти по звуку").fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(400)
+        capture("find-$name")
+        compose.onNodeWithContentDescription("Найти по звуку").assertIsDisplayed().performClick()
+        waitFor { compose.onAllNodesWithText("Подать сигнал").fetchSemanticsNodes().isNotEmpty() }
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(950)
+        compose.onNodeWithText("Подать сигнал").assertIsDisplayed()
+        capture("find-confirm-$name", withDialog = true)
+        org.junit.Assert.assertEquals(0, writes)
+        if (!send) {
+            compose.runOnIdle { gadget.disconnect() }
+            waitFor { compose.onAllNodesWithText("Подать сигнал").fetchSemanticsNodes().isEmpty() }
+            compose.onNodeWithContentDescription("Найти по звуку").assertDoesNotExist()
+            org.junit.Assert.assertEquals(0, writes)
+            return
+        }
+        compose.onNodeWithText("Подать сигнал").performClick()
+        waitFor { compose.onAllNodesWithContentDescription("Прибор принял команду").fetchSemanticsNodes().isNotEmpty() }
+        org.junit.Assert.assertEquals(1, writes)
+        compose.mainClock.advanceTimeBy(400)
+        capture("find-sent-$name")
     }
 
     @Test

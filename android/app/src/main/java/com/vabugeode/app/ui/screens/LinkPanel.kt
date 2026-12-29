@@ -102,6 +102,18 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
                     Text(display.title, style = MaterialTheme.typography.labelMedium, color = color)
                 }
             }
+            val device = selectedId
+            if (showIndicators && source == Source.GADGET && link == LinkState.CONNECTED &&
+                device != null && device == vm.repo.currentTransport.key) {
+                val confirmed by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
+                val visible by vm.repo.appVisible.collectAsStateWithLifecycle()
+                if (confirmed && visible && vm.repo.supportsEconomy()) {
+                    val session = vm.repo.targetSession
+                    androidx.compose.runtime.key(device, session) {
+                        DeviceSignalButton { vm.repo.ringConnectedDevice(device, session) }
+                    }
+                }
+            }
         }
         if (showIndicators) {
             val status by vm.repo.status.collectAsStateWithLifecycle()
