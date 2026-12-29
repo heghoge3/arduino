@@ -43,7 +43,7 @@ void ensureStorage() {}
 void flushCamp() {}
 void readEnvAndPower() {}
 void updateAltitude(uint32_t) {}
-void logPoint(bool=false,bool gap=false) { if (gap) ++gaps; }
+void logPoint(bool gap=false) { if (gap) ++gaps; }
 void resumeRecording(bool enabled) { ++resumed; P.recording=enabled; }
 void applySettings() {}
 void limitRecordingDeadlines() {}

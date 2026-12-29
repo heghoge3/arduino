@@ -82,7 +82,8 @@ struct {
   size_t putUChar(const char*,uint8_t value) { rec=value; return 1; }
   uint32_t getULong(const char*,uint32_t) { return 1; }
 } g_prefs;
-struct { void append(const proto::Point&) {} } g_navigationTrack;
+unsigned sentAnchors,navAnchors;
+struct { void append(const proto::Point& p) { if (p.startAnchor) ++navAnchors; } } g_navigationTrack;
 uint32_t g_navigationHike,g_lastEnvMs,g_lastResyncS,g_lastSelftestMs,g_altitudeGpsTime,g_tick,g_timerSampleMs;
 bool g_gpsDiagnostic,g_fixAnnounced,g_sdError,g_sampleWithRadio,g_sampleWithGps,g_firstPowerTick;
 GpsOverride g_consoleGps;
@@ -93,7 +94,10 @@ void ensureStorage() {}
 // An already restored active hike. Storage retry faults have their own suite.
 [[maybe_unused]] bool restoreSavedTrack(bool) { return true; }
 void saveRecordCheckpoint() {}
-void sendPacketEvent(const uint8_t*,size_t) {}
+void sendPacketEvent(const uint8_t* bytes,size_t length) {
+  proto::Point p{};
+  if (proto::decodePoint(bytes,length,p) && p.startAnchor) ++sentAnchors;
+}
 void onClockJump(int32_t) { assert(false); }
 void updateSun() {}
 bool altitudeMpuQuiet(uint32_t) { return false; }
@@ -375,7 +379,7 @@ void altitudeAcrossRestart() {
     N.env={true,15,15,75,995,132,34};
     P.recording=automatic;
     H.phase=automatic ? hike::ACTIVE : hike::RECOVERY;
-    logPoint(false,true);
+    logPoint(true);
     flushCamp();
     H.phase=hike::ACTIVE;
     resumeRecording(true);
@@ -405,13 +409,11 @@ void sameSecondAnchor() {
   start();
   while(t<6) tick();
   N.now=clockx::now();
-  N.src=4;
-  N.lat=50;
-  N.lon=20;
-  N.haveLat=true;
-  logPoint(true);
-  P.nextLogAt=N.now+P.power.logIntervalS();
-  P.spoof.setManualReference(50,20,clockx::uptimeS());
+  proto::Command c{};
+  c.time=hikeId;
+  c.lat7=500000000;
+  c.lon7=200000000;
+  assert(commitStart(c)==proto::ACK_OK);
   while(t<12) tick();
   assert(records(10)==1);
   assert(readAt(1).startAnchor && readAt(1).time==hikeId+6);
@@ -674,7 +676,14 @@ void powerChanges() {
 }
 }
 
+#include "start_anchor.inc"
+
 int main() {
+  if (std::getenv("GPS_ANCHOR_ONLY")) {
+    fakePsram=!std::getenv("GPS_NO_PSRAM");
+    manualStartSuite();
+    return 0;
+  }
   if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
   if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
   if(std::getenv("GPS_PAUSE_ONLY")) { pauseDuringJump(); return 0; }
@@ -694,6 +703,7 @@ int main() {
   preservePulseRecovery();
   powerSchedule();
   powerChanges();
+  manualStartSuite();
   puts("PASS: pulses, timeout, lost signals, pause, frequency, camp, wake, tunnel, jumps");
   return 0;
 }

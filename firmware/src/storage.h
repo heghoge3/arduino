@@ -69,6 +69,10 @@ void renameHike(uint32_t newStart);
 bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError=nullptr);
 // Outside the RTC camp queue, retry an interrupted binary append exactly once.
 bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra);
+// A manual point is published only on binary SD readback. A refused write
+// leaves the old prefix intact. An uncertain tail must block further appends.
+enum class StartWrite { Stored, CsvWarning, Refused, Uncertain };
+StartWrite appendStartPoint(const proto::Point& p,const CsvExtra& extra);
 uint32_t pointCount();
 bool readPoint(uint32_t index, proto::Point& out);
 // firstPointSince / firstMarkSince: UINT32_MAX означает ошибку чтения.

@@ -836,27 +836,28 @@ void flushCamp() {
   dlog::flush();
 }
 
-void logPoint(bool startAnchor=false, bool gap=false) {
-  if (measurementsPaused()) return;
-  if (H.phase!=hike::ACTIVE && !gap) return;
+proto::Point makeTrackPoint(bool gap,const proto::Command* anchor=nullptr) {
+  const bool startAnchor=anchor!=nullptr;
   proto::Point p{};
   p.time = N.now;
   bool paused = gap || !P.recording;
-  const bool haveGps = !paused && N.gpsOn && N.fix && N.haveLat && P.haveGood &&
+  const bool haveGps = !startAnchor && !paused && N.gpsOn && N.fix && N.haveLat && P.haveGood &&
       !N.spoof && !N.recovering && N.src == 1 && gps::fixFresh();
   // На паузе (едем на машине и т. п.) — только датчики: без координат, в трек и километраж не идёт
-  bool havePdr = false;
-  double lat = paused ? 0 : ((haveGps || havePdr || startAnchor) ? N.lat : (P.haveGood ? P.goodLat : 0));
-  double lon = paused ? 0 : ((haveGps || havePdr || startAnchor) ? N.lon : (P.haveGood ? P.goodLon : 0));
-  p.lat7 = (lat || lon) ? c7(lat) : 0;
-  p.lon7 = (lat || lon) ? c7(lon) : 0;
-  p.src = paused ? proto::SRC_PAUSE : (haveGps ? 1 : (havePdr ? 2 : 0));
+  if (anchor) {
+    p.lat7=anchor->lat7;
+    p.lon7=anchor->lon7;
+  } else if (!paused && (haveGps || P.haveGood)) {
+    p.lat7=c7(haveGps?N.lat:P.goodLat);
+    p.lon7=c7(haveGps?N.lon:P.goodLon);
+  }
+  p.src=paused ? proto::SRC_PAUSE : (haveGps?1:0);
   p.startAnchor=startAnchor;
   p.policy2=true;p.uncertain=!paused&&!startAnchor&&N.recovering;
   p.measurementGap=!gap && P.measurementGapPending;
   p.breakBefore=gap || p.measurementGap || (haveGps&&P.gpsBreakPending);
-  p.spoof = !paused && N.spoof;
-  p.spoofMask = !paused?N.spoofMask:0;
+  p.spoof = !startAnchor && !paused && N.spoof;
+  p.spoofMask = !startAnchor && !paused?N.spoofMask:0;
   if (p.spoof || p.uncertain) {
     const nmea::Fix& f = gps::parser().fix();
     p.spoofLat7 = c7(f.lat);
@@ -894,9 +895,26 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   p.steps = P.stepDet.count();
   p.heading10 = (uint16_t)lroundf(N.courseDeg * 10);
   p.speed10 = haveGps ? (uint16_t)lroundf(N.speedKmh * 10) : 0;
+  return p;
+}
 
-  bool camp = !startAnchor && (paused || P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
-              (P.power.state() == logic::ECONOMY && !P.power.moving()));
+void publishTrackPoint(const proto::Point& p) {
+  if (g_navigationHike == H.id) g_navigationTrack.append(p);
+  if(p.src==1&&!g_sdError)P.gpsBreakPending=false;
+  if(p.measurementGap&&!g_sdError)P.measurementGapPending=false;
+  if (radio::live() || p.startAnchor) {
+    uint8_t b[proto::POINT_ALT_SIZE];
+    sendPacketEvent(b, proto::encodePoint(p, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled));
+  }
+}
+
+void logPoint(bool gap=false) {
+  if (measurementsPaused()) return;
+  if (H.phase!=hike::ACTIVE && !gap) return;
+  const auto p=makeTrackPoint(gap);
+  const bool paused=p.src==proto::SRC_PAUSE;
+  bool camp = paused || P.power.state() == logic::CAMP || P.power.state() == logic::CRITICAL ||
+              (P.power.state() == logic::ECONOMY && !P.power.moving());
   if (camp) {
     // На стоянке копим в RTC-памяти — SD не трогаем на каждой записи
     if (P.campN>=CAMP_BUF) flushCamp();
@@ -937,13 +955,59 @@ void logPoint(bool startAnchor=false, bool gap=false) {
       saveRecordCheckpoint();
     }
   }
-  if (g_navigationHike == H.id) g_navigationTrack.append(p);
-  if(haveGps&&!g_sdError)P.gpsBreakPending=false;
-  if(p.measurementGap&&!g_sdError)P.measurementGapPending=false;
-  if (radio::live() || startAnchor) {
-    uint8_t b[proto::POINT_ALT_SIZE];
-    sendPacketEvent(b, proto::encodePoint(p, b, sizeof(b), radio::altitudePackets() && P.altitudeEnabled));
+  publishTrackPoint(p);
+}
+
+uint8_t commitStart(const proto::Command& c) {
+  if (H.phase!=hike::ACTIVE || !H.id || H.id!=P.hikeStart || c.time!=H.id ||
+      !P.recording || g_incompleteRestore || g_sdError ||
+      (N.src==1 && N.fix && !N.spoof)) return proto::ACK_BUSY;
+  ensureStorage();
+  if (!storage::sdOk() || storage::hikeStart()!=H.id) return proto::ACK_BUSY;
+  flushCamp();
+  if (P.campN || g_sdError || !storage::verifyClosedCheckpoint()) return proto::ACK_BUSY;
+
+  // A repeated GATT write can reach us before the next tick. An ordinary
+  // measurement in the same second must not hide a new manual reference.
+  if (P.startAnchor && P.lastPointTime==N.now &&
+      c7(P.startLat)==c.lat7 && c7(P.startLon)==c.lon7) {
+    const auto n=storage::pointCount();
+    proto::Point prior{};
+    if (!n || !storage::readPoint(n-1,prior)) return proto::ACK_BUSY;
+    if (prior.startAnchor && prior.time==N.now && prior.lat7==c.lat7 && prior.lon7==c.lon7)
+      return proto::ACK_OK;
   }
+  const auto p=makeTrackPoint(false,&c);
+  const auto status=storage::appendStartPoint(p,{N.courseDeg,N.pwr.currentMa});
+  if (status==storage::StartWrite::Refused || status==storage::StartWrite::Uncertain) {
+    if (status==storage::StartWrite::Uncertain) g_sdError=true;
+    dlog::counters().sdFail++;
+    LOGW(M_SD,"запись ручной привязки на SD не подтверждена");
+    return proto::ACK_BUSY;
+  }
+  if (status==storage::StartWrite::CsvWarning) {
+    dlog::counters().sdFail++;
+    LOGW(M_SD,"ручная привязка на SD, ошибка CSV");
+  }
+  P.startAnchor=true;
+  P.startLat=p.lat7/1e7;
+  P.startLon=p.lon7/1e7;
+  N.lat=P.startLat;
+  N.lon=P.startLon;
+  N.haveLat=true;
+  N.src=4;
+  P.lastPointTime=p.time;
+  P.spoof.setManualReference(P.startLat,P.startLon,clockx::uptimeS());
+  P.gpsBreakPending=true;
+  N.recovering=false;
+  N.spoof=false;
+  N.spoofMask=0;
+  P.distance.breakGeometry();
+  P.nextLogAt=N.now+P.power.logIntervalS();
+  publishTrackPoint(p);
+  saveRecordCheckpoint();
+  LOGI(M_SYS,"старт задан пользователем");
+  return proto::ACK_OK;
 }
 
 marks::Result addMark(uint8_t type, const char* text, uint8_t textLen) {
@@ -1157,7 +1221,7 @@ void recoverColdBoot() {
     if (N.now>tail && (!powergate::sliderProfile() || powergate::switchOn()) &&
         hike::canAutoResume(H,N.now,last,clockx::trusted())) {
       P.recording=true;
-      logPoint(false,true);
+      logPoint(true);
       P.recording=false;
       flushCamp();
       if (!g_sdError && !P.campN && storage::verifyClosedCheckpoint()) {
@@ -1219,7 +1283,7 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     if (action==hike::FINISH && H.phase==hike::ACTIVE && N.now>P.lastPointTime) logPoint();
     if (action==hike::RESUME) {
       if (!restoreSavedTrack(true)) { cardError=true; return proto::ACK_BUSY; }
-      logPoint(false,true);
+      logPoint(true);
     }
     flushCamp();
     if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
@@ -1515,17 +1579,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       }
       break;
     case proto::CMD_SET_START:
-      if (c.time!=P.hikeStart || !P.recording || (N.src==1 && N.fix && !N.spoof)) { res=proto::ACK_BUSY; break; }
-      P.startAnchor=true; P.startLat=c.lat7/1e7; P.startLon=c.lon7/1e7;
-      N.lat=P.startLat; N.lon=P.startLon; N.haveLat=true; N.src=4;
-      logPoint(true); flushCamp();
-      if(g_sdError||P.campN||!storage::sdOk()){P.startAnchor=false;N.src=0;res=proto::ACK_BUSY;break;}
-      P.spoof.setManualReference(P.startLat,P.startLon,clockx::uptimeS());
-      P.gpsBreakPending=true;N.recovering=false;N.spoof=false;N.spoofMask=0;
-      P.distance.breakGeometry();
-      P.nextLogAt=N.now+P.power.logIntervalS();
-      saveRecordCheckpoint();
-      LOGI(M_SYS,"старт задан пользователем");
+      res=commitStart(c);
       break;
     case proto::CMD_PDR_SETTINGS:
       if (!settingstore::commit(g_prefs,{

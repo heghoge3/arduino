@@ -31,8 +31,8 @@ bool trusted() { return true; }
 uint32_t now() { return hikeId+20; }
 }
 bool coldStartPaused() { return paused; }
-void logPoint(bool start,bool gap) {
-  assert(!start && gap);
+void logPoint(bool gap) {
+  assert(gap);
   ++gaps;
 }
 bool saveLifecycle(const hike::State& value) { H=value; return true; }

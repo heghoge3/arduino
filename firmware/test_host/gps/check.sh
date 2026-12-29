@@ -3,7 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 d="$(mktemp -d)"
-trap 'rm -f "$d/tick.inc" "$d/gps"; rmdir "$d"' EXIT
+trap 'rm -f "$d/start-command.inc" "$d/tick.inc" "$d/gps"; rmdir "$d"' EXIT
+sed -n '/^    case proto::CMD_SET_START:/,/^      break;$/p' src/main.cpp > "$d/start-command.inc"
+test -s "$d/start-command.inc"
 sed -n '
   /^int16_t s16(/,/^int32_t c7(/p
   /^proto::Status makeStatus() {/,/^}/p
@@ -11,7 +13,10 @@ sed -n '
   /^void updateAltitude(/,/^}/p
   /^void onFix() {/,/^}/p
   /^void flushCamp() {/,/^}/p
+  /^proto::Point makeTrackPoint(/,/^}/p
+  /^void publishTrackPoint(/,/^}/p
   /^void logPoint(.* {/,/^}/p
+  /^uint8_t commitStart(/,/^}/p
   /^void resumeRecording(.* {/,/^}/p
   /^uint8_t commitMeasurementRecording(.* {/,/^}/p
   /^void applyGpsPower(.* {/,/^}/p

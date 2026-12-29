@@ -447,7 +447,7 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
     g_pointTail = Tail::Attempted;
     const bool written = b.write(pkt, width) == width;
     b.close();
-    if (!written || (retry && !verified(width))) return false;
+    if (!written || ((retry || p.startAnchor) && !verified(width))) return false;
   } else {
     b.close();
     // Only resume our own interrupted append in this session. A pre-existing
@@ -494,7 +494,7 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
   const bool copied = c && n > 0 && size_t(n) < sizeof(line) && c.println(line) == (size_t)n + 2;
   c.close();
   if (!copied && verifiedOnError) {
-    if (!verified(width)) return false;
+    if (!p.startAnchor && !verified(width)) return false;
     *verifiedOnError = true;
   }
   if (g_campAttempt.hike == g_hike && g_campAttempt.index == g_sdPointCount)
@@ -509,6 +509,36 @@ bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra) {
   // A hike in progress has no camp queue to retry this sample after a
   // transient failure. Never retry a committed binary row after a CSV error.
   return g_sd && g_trackReady && g_pointTail != Tail::Clean && appendPoint(p, extra);
+}
+
+StartWrite appendStartPoint(const proto::Point& p, const CsvExtra& extra) {
+  if (!p.startAnchor || p.src || !g_hike || !g_sd || !g_trackReady ||
+      g_pointTail!=Tail::Clean || g_ramPointCount!=g_sdPointCount) return StartWrite::Refused;
+
+  // Unlike automatic samples an unconfirmed manual anchor must not enter
+  // a later BLE sync. Preserve the overwritten slot even without PSRAM.
+  const uint32_t index=g_ramPointCount;
+  const bool full=index-g_ramPointBase >= (g_ramPoints ? RAM_POINTS:1);
+  uint8_t prior[proto::POINT_ALT_SIZE];
+  if (full) memcpy(prior,pointSlot(index),sizeof(prior));
+  bool verified=false;
+  bool saved=appendPoint(p,extra,&verified);
+  if (!saved && !verified && g_sd && g_trackReady && g_pointTail!=Tail::Clean)
+    saved=appendPoint(p,extra,&verified);
+  if (saved) return StartWrite::Stored;
+  if (verified) return StartWrite::CsvWarning;
+
+  g_ramPointCount=index;
+  if (full) memcpy(pointSlot(index),prior,sizeof(prior));
+  g_pointTail=Tail::Clean;
+  File f=SD.open(g_trackBin,FILE_READ);
+  const bool unchanged=f && f.size()==uint64_t(index)*pointWidth();
+  f.close();
+  if (unchanged) return StartWrite::Refused;
+  // Never erase a partial, foreign or possibly complete row, or let a
+  // different sample finish its bytes without a successful reopen.
+  g_trackReady=false;
+  return StartWrite::Uncertain;
 }
 
 uint32_t pointCount() { return useRamPoints() ? g_ramPointCount : g_sdPointCount; }
