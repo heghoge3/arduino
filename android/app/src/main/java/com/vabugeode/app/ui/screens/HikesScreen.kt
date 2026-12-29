@@ -681,7 +681,13 @@ private fun HikeDetail(
             afterSummary = {
                 if (current && !completed) HikeControls(vm.repo, compactOnHome = h.phase == HikeStateMsg.ACTIVE)
             },
-            compare = { if (protected && completed) ComparePanel(vm, h) },
+            compare = {
+                if (protected && completed) ComparePanel(vm, h)
+                if (completed && deletionSending == null && LocalFinishStage.current == FinishStage.DONE) {
+                    val history by vm.hikes.collectAsStateWithLifecycle()
+                    HikeVersus(h, history.orEmpty(), vm.repo.currentTransport.key, currentStart?.div(1000L))
+                }
+            },
             journal = {
                 if (note != null && photo != null) SavedJournal(note, photo)
             },
