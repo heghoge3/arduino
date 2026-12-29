@@ -7,7 +7,6 @@ trap 'rm -f "$d/test" "$d"/*.inc; rmdir "$d"' EXIT
 sed -n '/^void loadSettings() {/,/^}/p' src/main.cpp > "$d/load.inc"
 test -s "$d/load.inc"
 sed -n '
-  /^void saveSettings() {/,/^}/p
   /^bool saveTimeZone(/,/^}/p
   /^bool saveDebugSetting(/,/^}/p
 ' src/main.cpp > "$d/save.inc"
@@ -18,6 +17,15 @@ sed -n '
   /^    case proto::CMD_SET_DEBUG:/,/^      break;$/p
 ' src/main.cpp > "$d/single.inc"
 test -s "$d/single.inc"
+sed -n '
+  /^    case proto::CMD_SET_GPS_MODE:/,/^      break;$/p
+  /^    case proto::CMD_SET_INTERVALS:/,/^      break;$/p
+  /^    case proto::CMD_CALIB_ALT:/,/^      break;$/p
+  /^    case proto::CMD_PDR_SETTINGS:/,/^      break;$/p
+' src/main.cpp > "$d/group.inc"
+test -s "$d/group.inc"
+sed -n '/^bool saveCalibration(/,/^}/p' src/main.cpp > "$d/altitude.inc"
+test -s "$d/altitude.inc"
 for case in test_host/settings/*_test.cpp; do
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -Itest_host/settings -Iinclude -Isrc -Ilib/core \
     -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof}.cpp -o "$d/test" "$@"

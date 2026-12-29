@@ -157,22 +157,6 @@ void loadSettings() {
   dlog::setDebug(S.debug);
 }
 
-void saveSettings() {
-  g_prefs.putUChar("gm", S.gpsMode);
-  g_prefs.putUShort("gp", S.gpsPulseS);
-  g_prefs.putUShort("bs", S.beaconS);
-  g_prefs.putUShort("lm", S.logMovingS);
-  g_prefs.putUShort("lc", S.logCampS);
-  g_prefs.putShort("tz", S.tzMin);
-  g_prefs.putFloat("sl", S.seaLevelHpa);
-  g_prefs.putBool("bc", S.baroCalibrated);
-  g_prefs.putBool("dbg", S.debug);
-  g_prefs.putShort("tempOff",S.tempOffset100);
-  g_prefs.putFloat("stride", S.strideM);
-  g_prefs.putFloat("heading", S.headingOffset);
-  g_prefs.putBool("cmpflip", S.compassInverted);
-}
-
 bool saveTimeZone(int16_t zone) {
   if (!settingstore::writeSigned(g_prefs,"tz",zone)) return false;
   S.tzMin=zone;
@@ -503,6 +487,22 @@ void updateSun() {
   if (!N.haveLat) return;
   uint32_t t;
   N.sunsetUtc = sun::sunset(N.now, N.lat, N.lon, t) ? t : 0;
+}
+
+bool saveCalibration(int16_t dm) {
+  auto sample=N.env;
+  if (measurementsPaused() || !sensors::calibrateAltitude(dm/10.0f,sample)) return false;
+  const float sea=sensors::seaLevel();
+  using settingstore::Edit;
+  if (!settingstore::commit(g_prefs,{
+      Edit::real("sl",S.seaLevelHpa,sea),{"bc",Edit::U8,S.baroCalibrated,1}})) {
+    sensors::setSeaLevel(S.seaLevelHpa);
+    return false;
+  }
+  N.env=sample;
+  S.seaLevelHpa=sea;
+  S.baroCalibrated=true;
+  return true;
 }
 
 void updatePressureTrend() {
@@ -1424,21 +1424,19 @@ void handleCommand(const uint8_t* data, size_t len) {
       break;
     }
     case proto::CMD_SET_INTERVALS:
-      S.logMovingS = c.a;
-      S.logCampS = c.b;
-      saveSettings();
-      applySettings();
-      limitRecordingDeadlines();
+      if (!settingstore::commit(g_prefs,{
+          {"lm",settingstore::Edit::U16,S.logMovingS,c.a},
+          {"lc",settingstore::Edit::U16,S.logCampS,c.b}})) res=proto::ACK_BUSY;
+      else if (S.logMovingS!=c.a || S.logCampS!=c.b) {
+        S.logMovingS=c.a;
+        S.logCampS=c.b;
+        applySettings();
+        limitRecordingDeadlines();
+      }
       break;
     case proto::CMD_CALIB_ALT:
-      if (measurementsPaused() || !sensors::calibrateAltitude(c.altDm / 10.0f, N.env)) {
-        res=proto::ACK_BUSY;
-        break;
-      }
-      updatePressureTrend();
-      S.seaLevelHpa = sensors::seaLevel();
-      S.baroCalibrated = true;
-      saveSettings();
+      if (saveCalibration(c.altDm)) updatePressureTrend();
+      else res=proto::ACK_BUSY;
       break;
     case proto::CMD_CALIB_COMPASS:
       res=proto::ACK_UNSUPPORTED; // экономная сборка, наработки — в archive/inertial-pdr-0.1.15
@@ -1465,8 +1463,15 @@ void handleCommand(const uint8_t* data, size_t len) {
       LOGI(M_SYS,"старт задан пользователем");
       break;
     case proto::CMD_PDR_SETTINGS:
-      S.strideM = c.a / 100.0f; S.headingOffset = c.altDm / 10.0f; S.compassInverted = c.flag;
-      saveSettings();
+      if (!settingstore::commit(g_prefs,{
+          settingstore::Edit::real("stride",S.strideM,c.a/100.0f),
+          settingstore::Edit::real("heading",S.headingOffset,c.altDm/10.0f),
+          {"cmpflip",settingstore::Edit::U8,S.compassInverted,c.flag}})) res=proto::ACK_BUSY;
+      else {
+        S.strideM=c.a/100.0f;
+        S.headingOffset=c.altDm/10.0f;
+        S.compassInverted=c.flag;
+      }
       break;
     case proto::CMD_BLACKLIST_V2:
     case proto::CMD_BLACKLIST: {
@@ -1504,11 +1509,16 @@ void handleCommand(const uint8_t* data, size_t len) {
     case proto::CMD_BYE:
       break;  // рвём после ACK
     case proto::CMD_SET_GPS_MODE:
-      if (S.gpsMode != c.flag) P.pulse = logic::GpsPulse{};
-      S.gpsMode = c.flag;
-      S.gpsPulseS = c.a;
-      saveSettings();
-      applySettings();
+      // Store the interval before allowing a new pulse mode to start.
+      if (!settingstore::commit(g_prefs,{
+          {"gp",settingstore::Edit::U16,S.gpsPulseS,c.a},
+          {"gm",settingstore::Edit::U8,S.gpsMode,c.flag}})) res=proto::ACK_BUSY;
+      else if (S.gpsMode!=c.flag || S.gpsPulseS!=c.a) {
+        if (S.gpsMode!=c.flag) P.pulse=logic::GpsPulse{};
+        S.gpsMode=c.flag;
+        S.gpsPulseS=c.a;
+        applySettings();
+      }
       break;
     case proto::CMD_SET_RADIO:
       if (!settingstore::write16(g_prefs,"bs",c.a)) res=proto::ACK_BUSY;

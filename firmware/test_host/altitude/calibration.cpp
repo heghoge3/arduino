@@ -2,6 +2,8 @@
 // with an injected BME reading. No connected device or files required.
 #include "sensors.h"
 #include "config.h"
+#include "setting_store.h"
+#include "../settings/Preferences.h"
 #include "proto.h"
 #include <cassert>
 #include <cmath>
@@ -11,24 +13,21 @@ using std::isfinite;
 
 struct Settings { float seaLevelHpa; bool baroCalibrated; } S;
 struct Snapshot { sensors::Env env; } N;
-struct {
-  float sl;
-  float getFloat(const char*, float) const { return sl; }
-  bool getBool(const char*, bool) const { return true; }
-} g_prefs;
+Preferences g_prefs;
 bool paused;
 unsigned saves, reads;
 bool measurementsPaused() { return paused; }
-void updatePressureTrend() {}
-void saveSettings() { ++saves; }
+void updatePressureTrend() { ++saves; }
 namespace sensors {
 float g_seaLevel;
 Env next;
 Env readEnv() { ++reads; return next; }
+void setSeaLevel(float value) { g_seaLevel=value; }
 float seaLevel() { return g_seaLevel; }
 #include "calibrate.inc"
 }  // namespace sensors
 
+#include "altitude.inc"
 uint8_t command(int16_t dm) {
   struct { int16_t altDm; } c{dm};
   uint8_t res = proto::ACK_OK;
@@ -79,11 +78,11 @@ int main() {
   assert(command(560) == proto::ACK_BUSY && S.baroCalibrated && saves == checked);
   assert(g_seaLevel == last && S.seaLevelHpa == last);
   for (float bad : {NAN, INFINITY, -INFINITY, 0.f, -1.f}) {
-    g_prefs.sl = bad;
+    g_prefs.putFloat("sl",bad);
     load();
     assert(S.seaLevelHpa == DEF_SEA_LEVEL_HPA && !S.baroCalibrated);
   }
-  g_prefs.sl = last;
+  g_prefs.putFloat("sl",last);
   load();
   assert(S.seaLevelHpa == last && S.baroCalibrated);
   std::puts("PASS: missing, invalid and paused, 20 valid calibrations and persisted settings");
