@@ -121,7 +121,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Palette.Bg.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Palette.Bg.toArgb()),
         )
-        if(intent.getBooleanExtra("achievements",false))achievementRequest++
+        // A recreated activity restores the screen chosen after the notification was opened.
+        if (savedInstanceState == null && intent.getBooleanExtra("achievements", false)) achievementRequest++
         setContent { VabuTheme { App(openAchievements = achievementRequest) } }
     }
     override fun onNewIntent(intent:android.content.Intent){
