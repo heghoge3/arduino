@@ -201,18 +201,21 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
             resolver.journalThumbnail(current, provider = !store.isImported(current), metadata = exif)
         }
     }
+    // Read the latest state in the owner composition. The dialog has its own composition.
+    val image = preview
+    val details = metadata
     AlertDialog(
         onDismissRequest = { close() },
         title = { Text("Фото похода") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                preview?.let {
+                image?.let {
                     Image(it.asImageBitmap(), "Снимок", Modifier.fillMaxWidth().height(160.dp))
                 }
-                if (metadata?.coordinates == true) PhotoLocationNotice()
+                if (details?.coordinates == true) PhotoLocationNotice()
                 if (changing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = Palette.Warn) }
-                TextButton(enabled = metadata != null, onClick = {
+                TextButton(enabled = details != null, onClick = {
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(current, "image/*")

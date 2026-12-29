@@ -99,7 +99,10 @@ class JournalLocationTest {
         checkNotice()
         compose.onNodeWithText("Сохранить фото").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Отмена").performClick()
-        compose.mainClock.advanceTimeBy(350)
+        waitFor { compose.onAllNodesWithContentDescription("Снимок").fetchSemanticsNodes().isNotEmpty() }
+        checkNotice()
+        compose.onNodeWithText("Закрыть").performClick()
+        waitFor { compose.onAllNodesWithText("Закрыть").fetchSemanticsNodes().isEmpty() }
         assertArrayEquals(original, file.readBytes())
         assertEquals(uri, store.read())
     }
