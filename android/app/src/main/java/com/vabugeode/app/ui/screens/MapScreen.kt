@@ -168,21 +168,50 @@ private const val STYLE_URL = "https://tiles.openfreemap.org/styles/dark"
 // A style that needs no downloaded sources. MapLibre can still draw the route and pins.
 internal const val TRACK_ONLY_STYLE = """{"version":8,"sources":{},"layers":[{"id":"background","type":"background","paint":{"background-color":"#101b21"}}]}"""
 
+/** Both the live map and archived hikes must be able to draw without a remote style. */
 @Composable
-private fun hasInternet(context: Context): Boolean {
-    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) } ?: return true
-    fun connected() = manager.getNetworkCapabilities(manager.activeNetwork)
-        ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
-    var online by remember(manager) { mutableStateOf(connected()) }
-    DisposableEffect(manager) {
+internal fun mapNeedsTrackOnly(context: Context, mode: BaseMap, hasScheme: Boolean): Boolean =
+    mode == BaseMap.SCHEME && !hasScheme && !hasInternet(context)
+
+@Composable
+internal fun hasInternet(context: Context): Boolean {
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) } ?: return false
+    var online by remember(manager) { mutableStateOf(false) }
+    androidx.lifecycle.compose.LifecycleStartEffect(manager) {
+        var listening = true
+        var current: Network? = null
         val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-                online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+            override fun onAvailable(network: Network) {
+                if (listening) current = network
             }
-            override fun onLost(network: Network) { online = connected() }
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (listening && network == current) {
+                    online = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+                }
+            }
+            override fun onLost(network: Network) {
+                if (listening && network == current) {
+                    current = null
+                    online = false
+                }
+            }
         }
-        manager.registerDefaultNetworkCallback(callback)
-        onDispose { manager.unregisterNetworkCallback(callback) }
+        // Keep start, stop and callbacks on the main thread. A queued callback can outlive unregister.
+        val registered = try {
+            manager.registerDefaultNetworkCallback(callback, android.os.Handler(android.os.Looper.getMainLooper()))
+            true
+        } catch (_: RuntimeException) {
+            // Access can be restricted or Android's per-app callback limit reached.
+            false
+        }
+        online = try {
+            current = manager.activeNetwork
+            manager.getNetworkCapabilities(current)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        } catch (_: SecurityException) { false }
+        onStopOrDispose {
+            listening = false
+            if (registered) runCatching { manager.unregisterNetworkCallback(callback) }
+        }
     }
     return online
 }
@@ -793,7 +822,7 @@ internal fun TrackMap(
     }
 
     // Подложка: спутник или схема (офлайн-файлы), без файлов — онлайн-схема
-    if (liveMap) LaunchedEffect(context) { withContext(Dispatchers.IO) { OfflineMap.refresh(context) } }
+    LaunchedEffect(context) { withContext(Dispatchers.IO) { OfflineMap.refresh(context) } }
     val schemeState by OfflineMap.state(OfflineMap.Kind.SCHEME).collectAsStateWithLifecycle()
     val satelliteState by OfflineMap.state(OfflineMap.Kind.SATELLITE).collectAsStateWithLifecycle()
     val scheme = schemeState as? OfflineMap.State.Ready
@@ -804,8 +833,8 @@ internal fun TrackMap(
     var mode by (sharedBaseMap ?: localBaseMap)
     if (!hasSat) mode = BaseMap.SCHEME
     else if (!hasScheme && mode == BaseMap.HYBRID) mode = BaseMap.SATELLITE
-    val offline = liveMap && mode == BaseMap.SCHEME && !hasScheme && !hasInternet(context)
-    val noScheme = schemeState is OfflineMap.State.None
+    val offline = mapNeedsTrackOnly(context, mode, hasScheme)
+    val noScheme = !hasScheme || schemeState is OfflineMap.State.None
     var unreadable by remember(mode, scheme, satellite) { mutableStateOf(false) }
     var chooseFile by remember { mutableStateOf(false) }
     if (chooseFile) HikeConfirmationSheet({ chooseFile = false }) {
@@ -824,7 +853,7 @@ internal fun TrackMap(
                 }
             } catch (_: java.io.IOException) { null }
         }
-        unreadable = liveMap && json == null && (hasScheme || mode != BaseMap.SCHEME)
+        unreadable = json == null && (hasScheme || mode != BaseMap.SCHEME)
         val builder = when {
             json != null -> Style.Builder().fromJson(json)
             offline || unreadable -> Style.Builder().fromJson(TRACK_ONLY_STYLE)
