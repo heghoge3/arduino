@@ -924,7 +924,9 @@ void resumeRecording(bool routeEnabled) {
   P.distance.update(N.now,P.stepDet.count(),false,false,0,0,0,S.strideM);
   P.haveGood=false;
   P.gpsBreakPending=true;
-  P.spoof.forgetLastGood();
+  // A manual pause keeps its monotonic clock and the GPS quarantine.
+  // Recovery after a power cycle explicitly clears the old reference.
+  P.spoof.interruptMeasurements();
   P.nextLogAt=N.now+1;
 }
 
@@ -1025,6 +1027,7 @@ void recoverColdBoot() {
       flushCamp();
       if (!g_sdError && !P.campN && storage::verifyClosedCheckpoint()) {
         if (saveLifecycle(hike::afterBoot(H,true,true))) {
+          P.spoof.forgetLastGood();
           resumeRecording(true);
           LOGI(M_SYS,"поход продолжен после перезапуска, с последней точки %lu с", (unsigned long)(N.now-last));
         }
@@ -1091,6 +1094,7 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     }
   } else if (action==hike::RESUME) {
     g_prefs.putBool("rec",true);
+    P.spoof.forgetLastGood();
     resumeRecording(true);
     LOGI(M_SYS,"поход продолжен после прерывания; время разрыва неизвестно");
   } else {

@@ -99,6 +99,8 @@ class Detector {
       lastGoodValid_=true;lastGoodLat_=lat;lastGoodLon_=lon;lastGoodTime_=time;
     }
   }
+  // A pause breaks a candidate series, never the quarantine or its reference.
+  void interruptMeasurements() { stillValid_=false; cleanCount_=0; }
   // Забыть последнюю достоверную точку (эмуляция перенесла трек — иначе это «невозможный скачок»)
   void forgetLastGood() { if(modern()){untrusted_=false;episode_=false;cleanCount_=0;} lastGoodValid_ = false; stillValid_ = false; }
   // Часы переставили на d секунд: сдвинуть запомненные моменты (иначе «возраст» точек врёт)
