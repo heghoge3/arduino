@@ -12,6 +12,7 @@ import android.bluetooth.BluetoothProfile
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
 import java.util.UUID
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
@@ -99,6 +100,45 @@ class BleTransportTest {
         runCurrent()
         cb.onServicesDiscovered(g, 0)
         runCurrent()
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun abandonedGattClosesWhenOwnerIsClearedBeforeDisconnectCallback() = runTest {
+        val (t, g, stack, cb, _, d) = startSubscriptions()
+        for (descriptor in d) {
+            cb.onDescriptorWrite(g, descriptor, 0)
+            runCurrent()
+        }
+        assertEquals(LinkState.CONNECTED, t.state.value)
+        // The user changed devices, then closed the screen. onCleared only sees the new one.
+        t.disconnect()
+        backgroundScope.cancel()
+        runCurrent()
+        assertTrue(stack.isClosed)
+        assertEquals(LinkState.DISCONNECTED, t.state.value)
+        cb.onConnectionStateChange(g, 133, BluetoothProfile.STATE_DISCONNECTED)
+        assertNull(t.retryInMs())
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun missingDisconnectCallbackUsesOneTimeoutAndLeavesNextAttemptAlone() = runTest {
+        val (t, g, stack, cb, _, d) = startSubscriptions()
+        for (descriptor in d) {
+            cb.onDescriptorWrite(g, descriptor, 0)
+            runCurrent()
+        }
+        t.disconnect()
+        advanceTimeBy(1_000)
+        t.disconnect()
+        advanceTimeBy(999)
+        assertFalse(stack.isClosed)
+        advanceTimeBy(2)
+        assertTrue(stack.isClosed)
+        t.connect()
+        cb.onConnectionStateChange(g, 133, BluetoothProfile.STATE_DISCONNECTED)
+        advanceTimeBy(3_000)
+        assertEquals(LinkState.CONNECTING, t.state.value)
+        t.close()
     }
 
     @Config(shadows = [DelayedGatt::class])

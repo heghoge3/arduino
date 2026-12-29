@@ -58,6 +58,7 @@ class BleTransport(
     private var cmdChar: BluetoothGattCharacteristic? = null
     private var setupJob: Job? = null
     private var connectTimeoutJob: Job? = null
+    private var disconnectTimeoutJob: Job? = null
 
     // GATT в Android выполняет одну операцию за раз: следующая — только после ответа на предыдущую
     private val opLock = Mutex()
@@ -288,6 +289,8 @@ class BleTransport(
     private fun cleanup(g: BluetoothGatt, disconnect: Boolean = false) {
         if (g !== gatt) return
         gatt = null
+        disconnectTimeoutJob?.cancel()
+        disconnectTimeoutJob = null
         connectTimeoutJob?.cancel()
         connectTimeoutJob = null
         setupJob?.cancel()
@@ -341,6 +344,7 @@ class BleTransport(
     @Synchronized
     override fun disconnect() {
         val g = gatt ?: return
+        if (disconnectTimeoutJob != null) return
         // Do not let a pending CCCD retry publish CONNECTED after the user
         // has left this device. No session or BYE exists during setup.
         if (state.value == LinkState.CONNECTING) {
@@ -356,11 +360,12 @@ class BleTransport(
             cleanup(g)
             return
         }
-        // Если система не пришлёт «отключено» — закрываем сами.
-        scope.launch {
-            delay(2000)
-            cleanup(g)
-        }
+        if (g !== gatt) return
+        // Старый прибор уже не виден onCleared после смены источника. Закрываем GATT
+        // и по таймауту, и при отмене scope, даже если таймер ещё не успел стартовать.
+        val timeout = scope.launch { delay(2_000) }
+        disconnectTimeoutJob = timeout
+        timeout.invokeOnCompletion { cleanup(g) }
     }
 
     override suspend fun send(data: ByteArray): Boolean = sendCommand(data, null)
