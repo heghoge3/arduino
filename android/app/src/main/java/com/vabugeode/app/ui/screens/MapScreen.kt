@@ -433,6 +433,11 @@ internal fun MapScreen(
         creationName = if (goals.key != null) draft?.name.orEmpty() else null
         draft = null
     }
+    val ruler = key(selectedDevice.key, start) { rememberRuler() }
+    // A tap is owned by at most one tool, including during a sheet transition.
+    val availableRuler = ruler.takeUnless { showMarks || showGoals || creating || editor != null }
+    LaunchedEffect(availableRuler, ruler) { if (availableRuler == null) ruler.close() }
+    BackHandler(enabled = availableRuler?.active == true, onBack = ruler::close)
     BackHandler(enabled = picking, onBack = ::cancelPick)
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
         // MapLibre actions occupy 48 dp each, with 10 dp gaps and 12 dp outer padding.
@@ -451,6 +456,7 @@ internal fun MapScreen(
             me = currentPoint?.let { it.lat to it.lon }, cameraSession = selectedDevice.key to start,
             cursor = cursor, sharedBaseMap = baseMap, liveMarker = marker, bottomOverlayPx = readoutHeight,
             goalPlan = goals, focusGoal = focusGoal, onFocused = { focusGoal = null },
+            ruler = availableRuler,
             onPickPoint = if (picking && editor != null) { lat, lon ->
                 if (draft === editor && lat in -90.0..90.0 && lon in -180.0..180.0) {
                     draft = editor.copy(lat = lat.goalText(), lon = lon.goalText(), picking = false)
@@ -462,7 +468,15 @@ internal fun MapScreen(
                         modifier = Modifier.align(Alignment.TopStart).padding(10.dp).fillMaxWidth(0.7f)
                             .background(Palette.Bg.copy(alpha = 0.9f)).padding(8.dp),
                         style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
-                } else if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(10.dp))
+                } else {
+                    val top = Modifier.align(Alignment.TopStart).padding(start = 10.dp, top = 10.dp, end = 74.dp)
+                    if (availableRuler?.active == true) RulerBar(ruler, top.readingPanelSurface())
+                    else Row(top, horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier.weight(1f, fill = false))
+                        if (availableRuler != null) RulerButton(ruler::start, Modifier.readingPanelSurface())
+                    }
+                }
             },
         )
         // On small screens the readings scroll. Keep field actions outside that scroll area.
@@ -489,7 +503,7 @@ internal fun MapScreen(
             targetLabel = targetLabel.takeUnless { compactActions },
             onTarget = ::cancelPick,
         )
-        if (compactActions && (goals.key != null || targetLabel != null)) {
+        if (compactActions && availableRuler?.active != true && (goals.key != null || targetLabel != null)) {
             val bottom = with(LocalDensity.current) { readoutHeight.toDp() }
             Row(Modifier.align(Alignment.BottomStart).padding(start = 12.dp, bottom = bottom + 6.dp)
                 .readingPanelSurface().testTag("compact-field-actions")) {
@@ -1107,8 +1121,9 @@ internal fun TrackMap(
         onFocused()
     }
     // Следование за позицией
-    LaunchedEffect(map, follow, me, cameraBottomPx) {
-        if (follow && me != null) {
+    val measuring = ruler?.active == true
+    LaunchedEffect(map, follow, me, cameraBottomPx, measuring) {
+        if (!measuring && follow && me != null) {
             map?.animateCamera(centerMapPosition(LatLng(me.first, me.second), 15.5, cameraBottomPx), 400)
         }
     }
@@ -1157,7 +1172,7 @@ internal fun TrackMap(
                         Icon(Icons.Filled.ZoomOutMap, "Весь трек")
                     }
                 }
-                if (me != null) {
+                if (me != null && !measuring) {
                     SmallFloatingActionButton(
                         onClick = { follow = !follow },
                         containerColor = if (follow) Palette.Geo else Palette.SurfaceHigh,

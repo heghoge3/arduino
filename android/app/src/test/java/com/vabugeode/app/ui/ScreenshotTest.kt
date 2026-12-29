@@ -1196,6 +1196,55 @@ class ScreenshotTest {
         waitForMap { vm.demo.hikeTarget == 60.151 to 30.015 && !vm.repo.settingBusy.value }
     }
 
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xxhdpi")
+    fun measureOnLiveMapBeforeCreatingMark() = measureWithoutMark("normal")
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun measureOnLiveMapWithLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        measureWithoutMark("large")
+    }
+
+    private fun measureWithoutMark(size: String) {
+        val vm = startedMap()
+        waitForMap { vm.repo.track.value.count { it.src == com.vabugeode.app.model.PositionSource.GPS } >= 3 }
+        val before = vm.hikeGoals.plan.value
+        compose.mainClock.advanceTimeBy(1000)
+        capture("ruler-live-entry-$size")
+        compose.onNodeWithContentDescription("Линейка").assertIsDisplayed().performClick()
+        compose.onNodeWithText("Коснитесь карты").assertIsDisplayed()
+        val ground = compose.onNodeWithTag("replay-ground")
+        fun tap(x: Float, y: Float) = ground.performTouchInput {
+            click(androidx.compose.ui.geometry.Offset(width * x, height * y))
+        }
+        tap(.20f, .34f)
+        compose.onNodeWithText("Ещё одна точка").assertIsDisplayed()
+        tap(.40f, .26f)
+        tap(.68f, .32f)
+        compose.onNodeWithContentDescription("Измерено").assertIsDisplayed()
+        capture("ruler-live-path-$size")
+        fun open(text: String) {
+            compose.onNodeWithText(text).performScrollTo().performClick()
+            compose.mainClock.advanceTimeBy(750)
+        }
+        if (size == "large") {
+            compose.onNodeWithContentDescription("Метки и цели").assertDoesNotExist()
+            compose.onNodeWithContentDescription("Закрыть линейку").performClick()
+            compose.onNodeWithContentDescription("Метки и цели").assertIsDisplayed().performClick()
+            compose.mainClock.advanceTimeBy(750)
+        } else open("Метки и цели")
+        open("Новая метка")
+        open("Выбрать на карте")
+        compose.onNodeWithContentDescription("Линейка").assertDoesNotExist()
+        compose.onNodeWithContentDescription("Измерено").assertDoesNotExist()
+        compose.onNodeWithText("Коснитесь карты для выбора точки").assertIsDisplayed()
+        org.junit.Assert.assertEquals(before.savedMarks, vm.hikeGoals.plan.value.savedMarks)
+        org.junit.Assert.assertEquals(before.goals, vm.hikeGoals.plan.value.goals)
+        org.junit.Assert.assertEquals(before.key, vm.hikeGoals.plan.value.key)
+    }
+
     private fun startedMap(): AppViewModel {
         compose.mainClock.autoAdvance = false
         val app = RuntimeEnvironment.getApplication()
