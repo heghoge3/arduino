@@ -158,7 +158,7 @@ void phase_hike_and_revision_must_match_each_command() {
   --c.revision;
   ++s.checksum;
   TEST_ASSERT_EQUAL(proto::ACK_BUSY, apply());
-  for (int phase = hike::IDLE; phase <= hike::ERROR; ++phase) {
+  for (unsigned phase = hike::IDLE; phase <= hike::ERROR; ++phase) {
     if (phase == hike::ACTIVE) continue;
     s = state(phase);
     c.time = s.id;
