@@ -268,6 +268,7 @@ void onClockJump(int32_t d) {
   P.pulse.shiftTime(d);
   P.alerts.shiftTime(d);
   P.spoof.shiftTime(d);
+  P.distance.shiftTime(d);
   // Записанное с включения по неверным часам — туда же (иначе в приложении данные «из будущего»,
   // а докачка «с последней точки» пропускает новые). Телефон шлёт время первой командой, до докачки
   if (H.phase != hike::ENDED && (d > 60 || d < -60) && g_shiftFromPoint != NO_SHIFT) {
@@ -862,9 +863,7 @@ void restoreSavedPoint(const proto::Point& p) {
       P.altitudeEstimate.correctionM = g_altitudeRecovery.correctionM;
     }
   }
-  bool gps=p.src==1&&!p.spoof&&!p.uncertain;
-  if(p.breakBefore)P.distance.breakGeometry();
-  P.distance.update(p.time,p.steps,p.src!=proto::SRC_PAUSE,gps,p.lat7/1e7,p.lon7/1e7,p.hdop10/10.0f,S.strideM);
+  const bool gps=P.distance.restorePoint(p,S.strideM);
   P.stepDet.setCount(p.steps);
   if (p.startAnchor) { P.startAnchor=true; P.startLat=p.lat7/1e7; P.startLon=p.lon7/1e7; }
   if (gps) { P.haveGood=true; P.goodLat=p.lat7/1e7; P.goodLon=p.lon7/1e7; P.goodTime=p.time; P.startAnchor=false; P.spoof.restoreLastGood(P.goodLat,P.goodLon,p.time); }
