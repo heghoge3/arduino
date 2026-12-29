@@ -198,7 +198,12 @@ internal fun ImprintSheet(art: ImprintArt, onClose: () -> Unit) {
         else exposure.snapTo(1f)
     }
     val side = (LocalConfiguration.current.screenHeightDp * .38f).dp.coerceIn(208.dp, 304.dp)
-    HikeConfirmationSheet(onClose) {
+    val playback = rememberImprintPlayback(print)
+    fun close() {
+        playback.stop()
+        onClose()
+    }
+    HikeConfirmationSheet(::close) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text("Отпечаток похода", style = MaterialTheme.typography.titleLarge)
@@ -209,7 +214,7 @@ internal fun ImprintSheet(art: ImprintArt, onClose: () -> Unit) {
                 if (playing) Icon(Icons.Filled.Pause, "Остановить волны", tint = Palette.TextDim)
                 else Icon(Icons.Filled.PlayArrow, "Включить волны", tint = Palette.Geo)
             }
-            IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть отпечаток", tint = Palette.TextDim) }
+            IconButton(onClick = ::close) { Icon(Icons.Filled.Close, "Закрыть отпечаток", tint = Palette.TextDim) }
         }
         Column(Modifier.fillMaxWidth().recessedDisplay().padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             ImprintPicture(art, Modifier.size(side).testTag("imprint-dial")
@@ -253,6 +258,7 @@ internal fun ImprintSheet(art: ImprintArt, onClose: () -> Unit) {
                 }
             }
         }
+        ImprintSoundButton(playback)
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             val trail = if (print.path.isEmpty()) "Ромб в центре означает, что трек не записан."
                 else "Белая линия в центре повторяет твой маршрут."
