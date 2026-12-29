@@ -5,6 +5,11 @@ import com.vabugeode.app.model.MarkType
 import com.vabugeode.app.protocol.*
 import com.vabugeode.app.transport.*
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.ThreadContextElement
+import kotlinx.coroutines.plus
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -35,6 +40,114 @@ class StatusFreshnessTest {
                 hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()))
         }
         fun controls() = sent.filter { it is Cmd.Record || it is Cmd.Mark || it == Cmd.Clap }
+    }
+
+    /** Count resumed coroutine segments, not Android device wakeups. */
+    private class Resumes : ThreadContextElement<Unit>, AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<Resumes>
+        var count = 0
+        override fun updateThreadContext(context: CoroutineContext) { count++ }
+        override fun restoreThreadContext(context: CoroutineContext, oldState: Unit) = Unit
+    }
+
+    @Test fun noRepositoryPollingDuringAnOfflineHourAndLiveTimersReturnOnce() = runTest {
+        val resumes = Resumes()
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope + resumes, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repeat(2) {
+            val before = resumes.count
+            advanceTimeBy(3_600_000)
+            runCurrent()
+            assertEquals("idle resumes", 0, resumes.count - before)
+            r.connect()
+            runCurrent()
+            g.packet("status")
+            runCurrent()
+            assertTrue(r.statusFresh.value)
+            r.foreground = false // suppress recovery commands, keep the periodic session and INFO
+            g.sent.clear()
+            advanceTimeBy(30_001)
+            runCurrent()
+            assertFalse(r.statusFresh.value)
+            assertEquals(1, g.sent.count { it is Cmd.Session })
+            assertEquals(1, g.sent.count { it == Cmd.GetInfo })
+            r.disconnect()
+            runCurrent()
+        }
+    }
+
+    @Test fun lateMapSnapshotCannotLeakIntoNextDeviceAndNewMarkStillAppears() = runTest {
+        switchDuringPreview(replaceDevice = true)
+    }
+
+    @Test fun lateMapSnapshotCannotLeakIntoNextHikeOnSameDevice() = runTest {
+        switchDuringPreview(replaceDevice = false)
+    }
+
+    private suspend fun TestScope.switchDuringPreview(replaceDevice: Boolean) {
+        val deferred = ArrayDeque<Runnable>()
+        val worker = object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) { deferred.addLast(block) }
+        }
+        val a = Gadget("A")
+        val r = ProtocolDeviceRepository(backgroundScope, a, emptyList(), trackContext = worker)
+        r.connect()
+        runCurrent()
+        a.packet("info")
+        a.packet("point_spoof")
+        advanceTimeBy(151)
+        assertEquals(1, deferred.size)
+        val current = if (replaceDevice) {
+            val b = Gadget("B")
+            r.use(b)
+            r.connect()
+            runCurrent()
+            b
+        } else {
+            val next = InfoMsg(0, 1, 21, 1, 10, 100, 90, 0, 123L, emptyList())
+            a.incoming.emit(Packet(Channel.EVENT, Codec.encode(next)))
+            runCurrent()
+            assertEquals(123_000L, r.hikeStartMs.value)
+            a
+        }
+        current.packet("mark")
+        runCurrent()
+        deferred.removeFirst().run()
+        runCurrent()
+        advanceTimeBy(151)
+        assertTrue(r.track.value.isEmpty())
+        deferred.removeFirst().run()
+        runCurrent()
+        assertTrue(r.track.value.isEmpty())
+        assertEquals(1, r.marks.value.size)
+        assertTrue(deferred.isEmpty())
+    }
+
+    @Test fun largeTransferPublishesDeferredLastSampleEvenWhenPacketsStop() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        g.packet("info")
+        runCurrent()
+        assertTrue(r.stats.value.syncing)
+        val demo = com.vabugeode.app.demo.DemoDevice(backgroundScope, autoStart = false)
+        demo.restart(historyMin = 20, live = false)
+        val sample = demo.recorded().first.first()
+        suspend fun emit(n: Int) {
+            g.incoming.emit(Packet(Channel.EVENT, Codec.encode(sample.copy(timeUtc = sample.timeUtc + n))))
+        }
+        repeat(10_000) { emit(it) }
+        advanceTimeBy(151)
+        assertEquals(10_000, r.track.value.size)
+        emit(10_000)
+        g.packet("mark")
+        advanceTimeBy(151)
+        assertEquals(10_000, r.track.value.size)
+        assertEquals(1, r.marks.value.size)
+        advanceTimeBy(1_000)
+        assertEquals(10_001, r.track.value.size)
     }
 
     @Test fun connectionAndHistoryCannotMakeCachedStatusLive() = runTest {

@@ -52,7 +52,10 @@ import com.vabugeode.app.store.HikeStateRow
 import com.vabugeode.app.store.HikePendingRow
 import com.vabugeode.app.store.LogSyncRow
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -174,6 +177,9 @@ class ProtocolDeviceRepository(
     private var lastSatsBytes: ByteArray? = null
     private var lastInfoBytes: ByteArray? = null
     private var lastSavedMs = 0L
+    private var receivedForSelectedDevice = false
+    // Только под persistLock. Не теряем владельца снимка при ошибке записи и смене прибора.
+    private val pendingStates = linkedMapOf<String, StateToSave>()
     private var savedWithStatus = false
     private val pendingPoints = ArrayList<PointRow>()
     private val pendingMarks = ArrayList<MarkRow>()
@@ -360,8 +366,16 @@ class ProtocolDeviceRepository(
     // Во время построения снимка на рабочем потоке поступление новых пакетов продолжается.
     private var points = ConcurrentSkipListMap<Long, TrackPoint>()
     private var markMap = ConcurrentSkipListMap<Int, Mark>()
+    private val previewRequests = Channel<Unit>(Channel.CONFLATED)
     private var dirtyPoints = false
     private var dirtyMarks = false
+
+    private fun requestPreview(trackChanged: Boolean = false, marksChanged: Boolean = false) {
+        if ((!trackChanged || dirtyPoints) && (!marksChanged || dirtyMarks)) return
+        dirtyPoints = dirtyPoints || trackChanged
+        dirtyMarks = dirtyMarks || marksChanged
+        previewRequests.trySend(Unit)
+    }
 
     private fun clearSamples() {
         points = ConcurrentSkipListMap()
@@ -512,46 +526,51 @@ class ProtocolDeviceRepository(
     private var markReply: CompletableDeferred<Int?>? = null
     private var lastMarkBeforeWrite = 0
 
+    private val storeRetryNeeded = MutableStateFlow(false)
+
+    /** Разрыв отменяет таймер. Повторное подключение начинает новый период без догоняющих команд. */
+    private fun pollConnected(periodMs: Long, action: () -> Unit) = scope.launch {
+        link.collectLatest { state ->
+            if (state != LinkState.CONNECTED) return@collectLatest
+            while (isActive) {
+                delay(periodMs)
+                if (link.value == LinkState.CONNECTED) action()
+            }
+        }
+    }
+
     init {
         attach(initialTransport)
-        scope.launch {
-            while (isActive) {
-                delay(1_000)
-                val wasFresh = _statusFresh.value
-                _statusFresh.value = hasFreshStatus()
-                if (!_statusFresh.value) refreshLive()
-                if ((wasFresh && !_statusFresh.value) || accelerometer.expired(elapsedMs())) refreshChecks()
-            }
+        pollConnected(1_000) {
+            val wasFresh = _statusFresh.value
+            _statusFresh.value = hasFreshStatus()
+            if (!_statusFresh.value) refreshLive()
+            if ((wasFresh && !_statusFresh.value) || accelerometer.expired(elapsedMs())) refreshChecks()
         }
         // Самопроверка на устройстве идёт раз в минуту — INFO перезапрашиваем, чтобы не устаревал
-        scope.launch {
-            while (isActive) {
-                delay(30_000)
-                if (link.value == LinkState.CONNECTED) send(Cmd.GetInfo)
-            }
-        }
+        pollConnected(30_000) { send(Cmd.GetInfo) }
         // «Телефон тут»: без команд 60 с устройство само рвёт связь (gadget-logic.md, 1.3)
-        scope.launch {
-            while (isActive) {
-                delay(20_000)
-                if (link.value == LinkState.CONNECTED) sendSession()
-            }
-        }
-        // Запись в базу пачками раз в секунду
+        pollConnected(20_000) { sendSession() }
+        // Не переписываем восстановленный кэш в простое. Финальная запись при разрыве
+        // принудительная, при ошибке её нужно повторить даже без нового соединения.
         if (store != null) scope.launch {
+            val writing = combine(link, storeRetryNeeded) { state, retry -> state == LinkState.CONNECTED || retry }
             while (isActive) {
-                delay(1000)
-                flushPending()
+                if (link.value != LinkState.CONNECTED && !storeRetryNeeded.value) writing.first { it }
+                delay(1_000)
+                if (link.value == LinkState.CONNECTED || storeRetryNeeded.value) flushPending()
             }
         }
         scope.launch {
-            while (isActive) {
+            for (request in previewRequests) {
                 delay(150)
                 // Ограничиваем только промежуточные снимки большой выгрузки.
                 // Запись в Room, подсчёт пакетов и метки продолжаются независимо.
                 val sync = historySync
                 val deferPreview = sync != null && !sync.trackDone && track.value.size >= 10_000 &&
                     sync.lastPreviewAt?.let { elapsedMs() - it < 1_000 } == true
+                // Даже если поток пакетов остановится, отложенный снимок должен выйти.
+                if (dirtyPoints && deferPreview) previewRequests.trySend(Unit)
                 if (dirtyPoints && !deferPreview) {
                     dirtyPoints = false
                     sync?.lastPreviewAt = elapsedMs()
@@ -618,6 +637,7 @@ class ProtocolDeviceRepository(
         logSeq = 0L
         resetLogTransfer()
         lastSavedMs = 0L
+        receivedForSelectedDevice = false
         lastSeenMs.value = null
         lastStatusBytes = null
         lastSatsBytes = null
@@ -720,8 +740,7 @@ class ProtocolDeviceRepository(
         if (transport !== target || target.key != key || hike != hikeStartSec) return
         points = loaded
         markMap = loadedMarks
-        dirtyPoints = true
-        dirtyMarks = true
+        requestPreview(trackChanged = true, marksChanged = true)
     }
 
     // Capture the owner and all its readings together, before dispatch or suspension.
@@ -731,23 +750,22 @@ class ProtocolDeviceRepository(
     )
 
     private fun stateToSave() = StateToSave(
-        transport.key, hikeStartSec, lastStatusBytes, lastSatsBytes, lastInfoBytes, lastSeenMs.value, connectionEpoch,
+        transport.key, hikeStartSec, lastStatusBytes, lastSatsBytes, lastInfoBytes,
+        lastSeenMs.value.takeIf { receivedForSelectedDevice }, connectionEpoch,
     )
-
-    private var storeErrorShown = false
 
     private suspend fun flushPending(force: Boolean = false, snapshot: StateToSave = stateToSave()): Boolean {
         return try {
             persist(force = force, snapshot = snapshot)
-            storeErrorShown = false
+            storeRetryNeeded.value = false
             true
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!storeErrorShown) {
+            if (!storeRetryNeeded.value) {
                 AppLog.e("STORE", "Не удалось записать данные: ${e.javaClass.simpleName}")
                 _notices.tryEmit("Данные не сохранены. Проверьте свободное место на телефоне")
-                storeErrorShown = true
+                storeRetryNeeded.value = true
             }
             false
         }
@@ -758,6 +776,11 @@ class ProtocolDeviceRepository(
     ) = persistLock.withLock {
         val dao = store ?: return@withLock
         val key = snapshot.key
+        val firstStatus = !savedWithStatus && snapshot.status != null
+        if (key != "none" && snapshot.seen != null &&
+            (force || firstStatus || key in pendingStates || System.currentTimeMillis() - lastSavedMs > 30_000)) {
+            pendingStates[key] = snapshot
+        }
         val pts: List<PointRow>
         val mks: List<MarkRow>
         val lgs: List<GadgetLogRow>
@@ -779,14 +802,14 @@ class ProtocolDeviceRepository(
             }
             throw e
         }
-        if (key == "none") return@withLock
-        val seen = snapshot.seen ?: return@withLock
-        val firstStatus = !savedWithStatus && snapshot.status != null
-        if (force || firstStatus || System.currentTimeMillis() - lastSavedMs > 30_000) {
-            dao.saveState(key, snapshot.hike, snapshot.status, snapshot.sats, snapshot.info, seen)
-            if (transport.key == key && connectionEpoch == snapshot.epoch) {
+        val states = pendingStates.values.iterator()
+        while (states.hasNext()) {
+            val item = states.next()
+            dao.saveState(item.key, item.hike, item.status, item.sats, item.info, checkNotNull(item.seen))
+            states.remove()
+            if (transport.key == item.key && connectionEpoch == item.epoch) {
                 lastSavedMs = System.currentTimeMillis()
-                savedWithStatus = snapshot.status != null
+                savedWithStatus = item.status != null
             }
         }
     }
@@ -1124,8 +1147,7 @@ class ProtocolDeviceRepository(
 
     fun setBlacklistRadius(index: Int, radiusM: Int) {
         require(index in blacklist.value.indices && radiusM in 100..50000)
-        dirtyPoints = true
-        dirtyMarks = true
+        requestPreview(trackChanged = true, marksChanged = true)
         blacklist.value = blacklist.value.mapIndexed { i, p -> if (i == index) p.copy(radiusM = radiusM) else p }
         if (link.value == LinkState.CONNECTED) {
             send(blacklistCommand())
@@ -1387,6 +1409,7 @@ class ProtocolDeviceRepository(
         if(msg is AckMsg && msg.cmd in 0x30..0x35 && msg.result==Proto.ACK_UNSUPPORTED)ota.unsupported()
         val s = stats.value
         stats.value = s.copy(packetsIn = s.packetsIn + 1, bytesIn = s.bytesIn + p.data.size)
+        receivedForSelectedDevice = true
         lastSeenMs.value = System.currentTimeMillis()
         // STATUS, POINT и LOG идут потоком — в журнал пишем не каждый, иначе он забьётся
         val noisy = msg is PointMsg || msg is LogMsg || (msg is StatusMsg && msg.seq % 10 != 0)
@@ -1441,7 +1464,7 @@ class ProtocolDeviceRepository(
                     }
                 }
                 val mark = msg.toMark()
-                if (markMap.put(msg.id, mark) != mark) dirtyMarks = true
+                if (markMap.put(msg.id, mark) != mark) requestPreview(marksChanged = true)
                 if (msg.id > lastMarkBeforeWrite) _markDelivery.compareAndSet(MarkDelivery.AWAITING_ROW, MarkDelivery.IDLE)
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingMarks += MarkRow(transport.key, h, msg.id, p.data) } }
             }
@@ -1459,7 +1482,7 @@ class ProtocolDeviceRepository(
                 // Поздняя выгрузка старой записи не должна затереть эту привязку.
                 if (points[msg.timeUtc*1000]?.src==PositionSource.START && !msg.startAnchor) return
                 val sample = msg.toTrackPoint()
-                if (points.put(msg.timeUtc * 1000, sample) != sample) dirtyPoints = true
+                if (points.put(msg.timeUtc * 1000, sample) != sample) requestPreview(trackChanged = true)
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingPoints += PointRow(transport.key, h, msg.timeUtc, p.data) } }
             }
             is SyncDoneMsg -> {

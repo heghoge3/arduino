@@ -58,6 +58,109 @@ class StoreReliabilityTest {
         }
     }
 
+    @Test fun restoredDeviceIsNotWrittenBackUntilNewDataArrives() = runTest {
+        val g = Gadget()
+        val saved = GadgetRow(g.key, null, null, null, null, 123L)
+        dao.putGadget(saved)
+        // Count real SQLite mutations independently of the Kotlin DAO wrapper.
+        val memory = db.openHelper.writableDatabase
+        memory.execSQL("CREATE TABLE state_writes (device TEXT)")
+        memory.execSQL("CREATE TRIGGER count_write AFTER UPDATE OF lastSeenMs ON gadgets " +
+            "BEGIN INSERT INTO state_writes VALUES (NEW.device); END")
+        fun writes() = memory.query("SELECT COUNT(*) FROM state_writes").use { it.moveToFirst(); it.getInt(0) }
+        val store = object : Fixture(dao) {
+            override suspend fun gadget(device: String) = saved
+            override suspend fun logThrough(device: String): Long? = null
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        assertEquals(123L, r.lastSeenMs.value)
+        advanceTimeBy(60_000)
+        runCurrent()
+        assertEquals(0, writes())
+        r.connect()
+        runCurrent()
+        g.packet("status")
+        advanceTimeBy(1_001)
+        runCurrent()
+        assertEquals(1, writes())
+        assertNotNull(dao.gadget(g.key)?.status)
+        r.disconnect()
+        runCurrent()
+        assertEquals(2, writes())
+        advanceTimeBy(3_600_000)
+        runCurrent()
+        assertEquals(2, writes())
+    }
+
+    @Test fun failedFinalStatusWriteIsRetriedOfflineEvenInsideTheNormalThirtySecondWindow() = runTest {
+        val g = Gadget()
+        val store = object : Fixture(dao) {
+            var full = false
+            override suspend fun updateState(device: String, hike: Long?, status: ByteArray?, sats: ByteArray?,
+                                             info: ByteArray?, seen: Long): Int {
+                if (full) throw SQLiteFullException("full")
+                return dao.updateState(device, hike, status, sats, info, seen)
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        g.packet("status")
+        advanceTimeBy(1_001)
+        val first = dao.gadget(g.key)!!.status!!
+        store.full = true
+        g.packet("status_no_data")
+        runCurrent()
+        r.disconnect()
+        runCurrent()
+        assertArrayEquals(first, dao.gadget(g.key)!!.status)
+        store.full = false
+        advanceTimeBy(1_001)
+        assertFalse(first.contentEquals(dao.gadget(g.key)!!.status))
+    }
+
+    @Test fun failedDisconnectThenDeviceSwitchRetriesOriginalStateAndLeavesIdleCacheUntouched() = runTest {
+        val a = Gadget("A")
+        val b = Gadget("B")
+        val cached = GadgetRow("B", null, byteArrayOf(7), null, null, 123L)
+        dao.putGadget(cached)
+        val store = object : Fixture(dao) {
+            var full = false
+            val persisted = mutableListOf<String>()
+            override suspend fun gadget(device: String) = cached.takeIf { device == "B" }
+            override suspend fun updateState(device: String, hike: Long?, status: ByteArray?, sats: ByteArray?,
+                                             info: ByteArray?, seen: Long): Int {
+                if (full) throw SQLiteFullException("full")
+                val count = dao.updateState(device, hike, status, sats, info, seen)
+                if (count > 0) persisted += device
+                return count
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, a, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        a.packet("status")
+        advanceTimeBy(1_001)
+        val first = dao.gadget("A")!!.status!!
+        store.persisted.clear()
+        store.full = true
+        a.packet("status_no_data")
+        runCurrent()
+        r.disconnect()
+        runCurrent()
+        r.use(b)
+        runCurrent()
+        assertEquals(123L, r.lastSeenMs.value)
+        assertArrayEquals(first, dao.gadget("A")!!.status)
+        store.full = false
+        advanceTimeBy(2_001)
+        assertEquals(listOf("A"), store.persisted)
+        assertFalse(first.contentEquals(dao.gadget("A")!!.status))
+        assertArrayEquals(cached.status, dao.gadget("B")!!.status)
+        assertEquals(123L, dao.gadget("B")!!.lastSeenMs)
+    }
+
     @Test fun secondBeaconArrivingLateDoesNotRewindLastKnownLocation() = runBlocking {
         dao.saveBeacon("A", byteArrayOf(1), 5000, 60.0, 30.0, 20)
         dao.saveBeacon("A", byteArrayOf(2), 4000, null, null, null)
