@@ -211,12 +211,36 @@ interface StoreDao {
     @Query("DELETE FROM archive_sync WHERE device=:device AND hike=:hike")
     suspend fun clearArchive(device: String, hike: Long)
 
+    // A reply may be delayed while the owner cancels, deletes or imports another
+    // revision. Never advance or recreate a cursor that this page no longer owns.
+    @Query("""UPDATE archive_sync SET received=:next
+        WHERE device=:device AND hike=:hike AND revision=:revision AND ended=:ended
+        AND points=:points AND marks=:marks AND received=:expected AND complete=0 AND acknowledged=0
+        AND NOT EXISTS (SELECT 1 FROM archive_deletes d WHERE d.device=:device AND d.hike=:hike)""")
+    suspend fun advancePage(device: String, hike: Long, revision: Long, ended: Long,
+        points: Int, marks: Int, expected: Int, next: Int): Int
+
     @Transaction
-    suspend fun savePage(row: ArchiveRow, records: List<ArchiveRecord>) {
-        if (row.received == records.size) clearStage(row.device, row.hike)
-        stageRecords(records)
-        saveArchive(row)
+    suspend fun savePage(row: ArchiveRow, records: List<ArchiveRecord>, initial: ArchiveRow?) {
+        val expected = row.received - records.size
+        if (expected == 0) {
+            check(initial?.complete != true && archive(row.device, row.hike) == initial)
+            check(!deletedForBackup(row.device, row.hike))
+            clearStage(row.device, row.hike)
+            saveArchive(row)
+        } else {
+            check(advancePage(row.device, row.hike, row.revision, row.ended,
+                row.points, row.marks, expected, row.received) == 1)
+        }
+        if (records.isNotEmpty()) stageRecords(records)
     }
+
+    @Query("""UPDATE archive_sync SET acknowledged=1
+        WHERE device=:device AND hike=:hike AND revision=:revision AND ended=:ended
+        AND points=:points AND marks=:marks AND received=points+marks AND complete=1
+        AND NOT EXISTS (SELECT 1 FROM archive_deletes d WHERE d.device=:device AND d.hike=:hike)""")
+    suspend fun acknowledgeArchive(device: String, hike: Long, revision: Long, ended: Long,
+        points: Int, marks: Int): Int
 
     // Same-second manual anchors win over ordinary samples.
     @Query("INSERT OR REPLACE INTO points(device,hike,ts,data) SELECT device,hike,recordKey,data FROM archive_stage WHERE device=:device AND hike=:hike AND kind=0 ORDER BY anchor,seq")
@@ -244,6 +268,7 @@ interface StoreDao {
 
     @Transaction
     suspend fun publishArchive(row: ArchiveRow, state: HikeStateRow): Boolean {
+        check(archive(row.device, row.hike) == row && !deletedForBackup(row.device, row.hike))
         check(row.received == row.points + row.marks && stagedCount(row.device, row.hike) == row.received)
         if (stagedMarks(row.device, row.hike) != row.marks || hasDuplicateSamples(row.device, row.hike)) {
             // Discard only the invalid staging area. A later sync must fetch fresh pages.
@@ -251,7 +276,6 @@ interface StoreDao {
             clearArchive(row.device, row.hike)
             return false
         }
-        check(!deletedForBackup(row.device, row.hike))
         publishPoints(row.device, row.hike)
         publishMarks(row.device, row.hike)
         touchHikes(listOf(HikeContent(row.device, row.hike)))

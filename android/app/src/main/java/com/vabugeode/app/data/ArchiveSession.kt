@@ -169,12 +169,12 @@ internal class ArchiveSession(
                 row = entry
             }
             // savePage replaces the previous staging area atomically on its first page.
-            if (row.points + row.marks == 0) dao.clearStage(device, row.hike)
+            if (row.points + row.marks == 0) dao.savePage(row, emptyList(), saved)
             while (row.received < row.points + row.marks) {
                 if (dao.deletedForBackup(device, row.hike)) return
                 val records = page(row)
                 row = row.copy(received = row.received + records.size)
-                dao.savePage(row, records)
+                dao.savePage(row, records, saved)
                 progress(state.copy(message="Записей получено ${row.received} из ${row.points + row.marks}"))
             }
             if (dao.deletedForBackup(device, row.hike)) return
@@ -186,7 +186,7 @@ internal class ArchiveSession(
         }
         // A lost ACK repeats only VERIFIED, never the download.
         check(command(ArchiveWire.VERIFIED, row))
-        dao.saveArchive(row.copy(complete=true, acknowledged=true))
+        check(dao.acknowledgeArchive(device, row.hike, row.revision, row.ended, row.points, row.marks) == 1)
     }
 
     suspend fun run(current: Long?): Set<Long> {
