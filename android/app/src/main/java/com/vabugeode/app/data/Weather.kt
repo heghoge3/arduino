@@ -67,12 +67,13 @@ object Weather {
         place?.trim()?.takeIf { it.isNotEmpty() && !coordinateLabel.matches(it) }
 
     fun cached(ctx: Context): Forecast? {
-        val p = ctx.getSharedPreferences(PREFS, 0)
-        val json = p.getString("json", null) ?: return null
+        // A bad optional preference must not hide otherwise usable offline days.
+        val stored = ctx.getSharedPreferences(PREFS, 0).all
+        val json = stored["json"] as? String ?: return null
         return runCatching {
-            parse(json, p.getLong("at", 0), readablePlace(p.getString("place", null)))
-                .copy(locationMs = p.getLong("location_at", 0).takeIf { it > 0 },
-                    locationKey = p.getString("forecast_location", null))
+            parse(json, stored["at"] as? Long ?: 0L, readablePlace(stored["place"] as? String))
+                .copy(locationMs = (stored["location_at"] as? Long)?.takeIf { it > 0 },
+                    locationKey = stored["forecast_location"] as? String)
         }.getOrNull()
     }
 
