@@ -109,6 +109,22 @@ void saved_pressure_and_correction_survive_a_restart_and_clock_change() {
   TEST_ASSERT_DOUBLE_WITHIN(0.001, 35, update(restored, 20, 40).relativeM);
 }
 
+void unrepresentable_height_never_sets_or_extends_a_gps_series() {
+  altitude::Filter filter;
+  for (uint32_t t = 0; t <= 30; t += 10) update(filter,t,0,99999);
+  TEST_ASSERT_TRUE(std::isnan(filter.checkpoint().gpsDatumM));
+  for (uint32_t t = 40; t <= 60; t += 10) update(filter,t,0,90);
+  TEST_ASSERT_EQUAL_FLOAT(90,filter.checkpoint().gpsDatumM);
+  for (uint32_t t = 70; t <= 120; t += 10) {
+    const auto sample=update(filter,t,0,-99999);
+    TEST_ASSERT_FALSE(sample.gpsCorrection);
+    TEST_ASSERT_EQUAL_FLOAT(0,sample.relativeM);
+  }
+  TEST_ASSERT_FALSE(update(filter,130,0,95).gpsCorrection);
+  TEST_ASSERT_FALSE(update(filter,140,0,95).gpsCorrection);
+  TEST_ASSERT_TRUE(update(filter,150,0,95).gpsCorrection);
+}
+
 }  // namespace
 
 int main() {
@@ -120,5 +136,6 @@ int main() {
   RUN_TEST(quiet_mpu_cannot_hold_height_during_a_fast_vertical_move_or_a_data_gap);
   RUN_TEST(invalid_pressure_has_no_estimate_and_cannot_be_the_start);
   RUN_TEST(saved_pressure_and_correction_survive_a_restart_and_clock_change);
+  RUN_TEST(unrepresentable_height_never_sets_or_extends_a_gps_series);
   return UNITY_END();
 }

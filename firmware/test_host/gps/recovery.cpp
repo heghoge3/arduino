@@ -86,7 +86,8 @@ void saveRecordCheckpoint() {}
 void sendPacketEvent(const uint8_t*,size_t) {}
 void onClockJump(int32_t) { assert(false); }
 void updateSun() {}
-void updateAltitude(uint32_t) {}
+bool altitudeMpuQuiet(uint32_t) { return false; }
+bool saveAltitudeCheckpoint() { return true; }
 void updateAlerts(uint8_t) {}
 void readEnvAndPower() {}
 void saveLoadProfile() {}
@@ -112,6 +113,8 @@ void fix(Signal signal) {
   snprintf(body,sizeof(body),"GNGGA,%s.000,%s,N,02000.0000,E,%d,08,%.1f,%s,M,0,M,,",
            epoch,signal==Mismatch?"5100.0000":lat,signal==Void?0:1,signal==Poor?6.0:1.0,gpsHeight);
   assert(nmea::buildCommand(body,line,sizeof(line)));
+  Serial1.input+=line;
+  assert(nmea::buildCommand("GPGSA,A,3,03,06,09,12,15,18,,,,,,,1.6,0.8,1.3,1",line,sizeof(line)));
   Serial1.input+=line;
   gps::poll();
 }
@@ -141,6 +144,7 @@ void start(uint16_t period=60,uint16_t interval=10,uint8_t pct=80,bool altitude=
   P.power.update(hikeId-1,pct,0);
   P.recording=true;
   P.altitudeEnabled=altitude;
+  g_altitudeGpsTime=0;
   P.stepDet.setCount(10);
   P.nextLogAt=hikeId;
   P.lastFlushAt=hikeId;
@@ -259,7 +263,39 @@ void absoluteAltitudeRange() {
   gpsHeight="12";
 }
 
+void invalidGpsSeries() {
+  struct Case { const char* gps; int16_t raw; };
+  const Case cases[] = {
+    {"99999",proto::NA16}, {"-99999",proto::NA16}, {"1099511627776",proto::NA16},
+    {"32767.5",proto::NA16}, {"-32767.5",proto::NA16},
+    {"32767",32767}, {"-32767",-32767}, {"8848.9",8849}, {"-430",-430}
+  };
+  for (const auto& test:cases) {
+    start(0,10,80,true);
+    N.env={true,16,16,80,1000,90,35};
+    gpsHeight=test.gps;
+    while(t<60) tick();
+    flushCamp();
+    const auto p=readAt(storage::pointCount()-1);
+    const bool usable=test.raw!=proto::NA16;
+    assert(N.src==1 && N.fix && !N.spoof && N.altValid==usable);
+    assert(p.src==1 && p.rawGpsAltM==test.raw);
+    assert(!!(p.altitudeFlags&proto::ALT_GPS_USED)==usable);
+    assert(isfinite(P.altitudeFilter.checkpoint().gpsDatumM)==usable);
+    if (!usable) {
+      // After a minute of invalid heights, normal fixes must establish
+      // their own datum, not drive a fictitious descent for the next hour.
+      gpsHeight="90";
+      while(t<3660) tick();
+      assert(P.altitudeFilter.checkpoint().gpsDatumM==90);
+      assert(P.altitudeEstimate.relativeM==0 && P.altitudeEstimate.correctionM==0);
+    }
+  }
+  gpsHeight="12";
+}
+
 void periods() {
+  invalidGpsSeries();
   absoluteAltitudeRange();
   for (bool altitude:{false,true}) {
     for(unsigned period:{15,30,60,120,300,600}) {

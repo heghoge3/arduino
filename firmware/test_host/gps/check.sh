@@ -8,6 +8,7 @@ sed -n '
   /^int16_t s16(/,/^int32_t c7(/p
   /^proto::Status makeStatus() {/,/^}/p
   /^void limitRecordingDeadlines() {/,/^}/p
+  /^void updateAltitude(/,/^}/p
   /^void onFix() {/,/^}/p
   /^void flushCamp() {/,/^}/p
   /^void logPoint(.* {/,/^}/p

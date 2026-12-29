@@ -77,7 +77,7 @@ bool Filter::updateStationary(const Sample& sample, double barometricM, uint32_t
 }
 
 bool Filter::correctWithGps(double gpsMslM, double barometricM, uint32_t elapsedS, bool movingOrUnconfirmed) {
-  if (!std::isfinite(gpsMslM)) {
+  if (!representableGpsHeight(gpsMslM)) {
     gpsCount_ = 0;
     return false;
   }

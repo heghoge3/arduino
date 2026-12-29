@@ -712,11 +712,13 @@ void onFix() {
     if (!P.haveGood || spoof::distanceM(P.goodLat,P.goodLon,f.lat,f.lon)>fmaxf(5,f.hdop*3)) {
       P.haveGood=true; P.goodLat=f.lat; P.goodLon=f.lon;
     }
-    P.goodAlt=f.altM; P.goodTime=N.now;
+    // Retain the original GGA for spoof diagnostics above. Only a
+    // representable height may be published or used for drift correction.
+    N.altValid = f.altValid && altitude::representableGpsHeight(f.altM);
+    N.altGps = N.altValid ? f.altM : NAN;
+    P.goodAlt=N.altGps; P.goodTime=N.now;
     P.startAnchor=false;
     N.src = 1;
-    N.altValid = f.altValid;
-    N.altGps = f.altM;
     N.speedKmh = f.speedKmh;
     N.courseDeg = f.courseDeg;
     N.lat = f.lat;
@@ -800,7 +802,8 @@ void logPoint(bool startAnchor=false, bool gap=false) {
     p.altCorrection10 = s16(P.altitudeEstimate.correctionM, 10);
     p.altitudeFlags = P.altitudeFlags;
     if (fresh) {
-      if (fix.altValid) p.rawGpsAltM = s16(fix.altM, 1);
+      if (fix.altValid && altitude::representableGpsHeight(fix.altM))
+        p.rawGpsAltM = s16(fix.altM, 1);
       if (parser.verticalQualityFresh(ms)) {
         p.gpsFixType = fix.fixType;
         if (fix.haveVdop && fix.vdop > 0) p.vdop10 = hdop10(fix.vdop);

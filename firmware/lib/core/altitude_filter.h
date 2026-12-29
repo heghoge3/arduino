@@ -5,6 +5,12 @@
 
 namespace altitude {
 
+// Keep the signed whole-metre extent of the raw POINT altitude field.
+// A malformed but finite GGA must not establish a permanent GPS datum.
+inline bool representableGpsHeight(double metres) {
+  return metres >= -32767.0 && metres <= 32767.0;
+}
+
 struct Config {
   uint32_t maxGapS = 120;
   uint32_t stillForS = 60;
