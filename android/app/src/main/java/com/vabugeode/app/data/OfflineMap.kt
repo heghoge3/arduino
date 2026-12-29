@@ -141,6 +141,7 @@ object OfflineMap {
         while (n < head.size) {
             val r = input.read(head, n, head.size - n)
             if (r < 0) break
+            if (r == 0) throw IOException("Не удалось прочитать карту")
             n += r
         }
         return head.copyOf(n)
@@ -224,12 +225,12 @@ object OfflineMap {
         val tmp = File(dir(ctx), kind.fileName + ".tmp")
         return runCatching {
             val resolver = ctx.contentResolver
-            val total = resolver.openAssetFileDescriptor(uri, "r")?.use { it.length }?.takeIf { it > 0 } ?: -1L
             val dst = file(ctx, kind)
             dir(ctx).mkdirs()
             st.value = State.Copying(0f)
             var imported: MbTiles.Info? = null
-            resolver.openInputStream(uri)?.use { input ->
+            val copying = currentCoroutineContext()
+            val fmt = readMapDocument(resolver, uri) { input, total ->
                 val head = readHead(input)
                 val fmt = detect(head)
                 when (kind) {
@@ -244,9 +245,10 @@ object OfflineMap {
                     var done = head.size.toLong()
                     var lastShown = 0L
                     while (true) {
-                        currentCoroutineContext().ensureActive()
+                        copying.ensureActive()
                         val n = input.read(buf)
                         if (n < 0) break
+                        if (n == 0) throw IOException("Не удалось прочитать карту")
                         out.write(buf, 0, n)
                         done += n
                         if (total > 0 && done - lastShown > (1 shl 22)) {
@@ -256,16 +258,17 @@ object OfflineMap {
                     }
                     out.fd.sync()
                 }
-                if (fmt == Format.MBTILES && !containsRaster(tmp)) {
-                    throw IOException("В карте нет доступных снимков. Проверьте исходный файл")
-                }
                 if (total > 0 && tmp.length() != total) throw IOException("Файл карты скопирован не полностью")
-                val valid = if (fmt == Format.MBTILES) {
-                    imported = MbTiles.fix(tmp)
-                    imported != null
-                } else validPmTiles(tmp)
-                if (!valid) throw IOException("Карта повреждена или пуста. Проверьте исходный файл")
-            } ?: throw IOException("Не удалось открыть файл")
+                fmt
+            }
+            if (fmt == Format.MBTILES && !containsRaster(tmp)) {
+                throw IOException("В карте нет доступных снимков. Проверьте исходный файл")
+            }
+            val valid = if (fmt == Format.MBTILES) {
+                imported = MbTiles.fix(tmp)
+                imported != null
+            } else validPmTiles(tmp)
+            if (!valid) throw IOException("Карта повреждена или пуста. Проверьте исходный файл")
             currentCoroutineContext().ensureActive()
             publishCopy(kind, tmp, dst, imported)
             dst.length()
