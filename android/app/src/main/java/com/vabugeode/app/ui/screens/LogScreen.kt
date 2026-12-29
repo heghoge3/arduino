@@ -3,7 +3,6 @@ package com.vabugeode.app.ui.screens
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,11 +16,24 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import com.vabugeode.app.ui.components.ConsoleKey
+import com.vabugeode.app.ui.components.readingPanelSurface
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -89,7 +101,7 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    val filters = listOf("Всё", "Устройство", "Телефон")
+    val filters = listOf("Все", "Прибор", "Телефон")
     val lines = key(device, source, problems) {
         val feed = remember { vm.logLines(device, source, problems) }
         val items by feed.collectAsStateWithLifecycle(initialValue = emptyList())
@@ -137,76 +149,113 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
             },
         )
     }
+    val options by vm.repo.deviceOptions.collectAsStateWithLifecycle()
+    val busy by vm.repo.settingBusy.collectAsStateWithLifecycle()
+    val connected by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
+    val differs = options?.debug?.let { it != debug } == true
+    val scaled = LocalDensity.current.fontScale > 1.3f
+
     Column(Modifier.fillMaxSize().padding(contentPadding)) {
-        Column(
-            Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                TermButton("← Диагностика", Palette.TextDim, onClick = onClose)
-                Spacer(Modifier.weight(1f))
-                TermButton(if (sharing) "Готовим…" else "↗ Поделиться", Palette.Geo) {
-                    if (!sharing) snapshot = lines
-                }
+            IconButton(onClick = onClose) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к диагностике", tint = Palette.TextDim)
             }
-            if (failure) Text("Не удалось подготовить файл или открыть меню отправки. Попробуйте ещё раз.",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.Bad)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                filters.forEachIndexed { i, t ->
-                    TermButton(t, Palette.Geo, selected = source == i) { source = i }
-                }
-                TermButton("Только проблемы", Palette.Warn, selected = problems) { problems = !problems }
+            Text("Журнал", Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+            IconToggleButton(checked = problems, onCheckedChange = { problems = it }) {
+                Icon(Icons.Default.Warning, "Только проблемы", tint = if (problems) Palette.Warn else Palette.TextDim)
             }
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Подробный журнал (отладка)", style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
-                    Text(
-                        "Устройство пишет снимок состояния раз в минуту вместо 10 и все команды. На батарею почти не влияет.",
-                        style = MaterialTheme.typography.labelSmall, color = Palette.TextFaint,
-                    )
-                }
-                Switch(
-                    checked = debug, onCheckedChange = vm::setDebugLog,
-                    colors = SwitchDefaults.colors(checkedTrackColor = Palette.Geo, checkedThumbColor = Palette.Bg),
-                )
+            IconButton(onClick = { snapshot = lines }, enabled = !sharing) {
+                if (sharing) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                else Icon(Icons.Default.Share, "Поделиться журналом", tint = Palette.Geo)
             }
-        }
-        Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
-        if (lines.isEmpty()) {
-            Text(
-                "Пусто. Журнал устройства приходит при каждом подключении.",
-                style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim, modifier = Modifier.padding(16.dp),
-            )
         }
         LazyColumn(
             Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 16.dp),
         ) {
-            items(lines, key = { it.key }) { l -> LogLineRow(l) }
+            item {
+                Row(Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline).padding(2.dp)) {
+                    filters.forEachIndexed { index, text ->
+                        val active = source == index
+                        val weight = if (scaled) listOf(1f, 1.8f, 2f)[index] else 1f
+                        ConsoleKey(Palette.Geo, { source = index }, Modifier.weight(weight), selected = active) {
+                            Text(text, style = MaterialTheme.typography.labelMedium,
+                                color = if (active) Palette.Geo else Palette.TextDim)
+                        }
+                    }
+                }
+                if (failure) Text("Не удалось подготовить файл или открыть меню отправки. Попробуйте ещё раз.",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.Bad)
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Подробный журнал", style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                        val mode = when {
+                            !connected -> "Прибор не подключён"
+                            options == null -> "Режим прибора неизвестен"
+                            busy && differs -> "Проверяем настройку…"
+                            differs -> if (debug) "Только на телефоне" else "Только на приборе"
+                            debug -> "В пути · 1 мин, стоянка · 5 мин"
+                            else -> "Снимки прибора · 10 мин"
+                        }
+                        Text(mode, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    }
+                    Switch(
+                        checked = debug, onCheckedChange = vm::setDebugLog, enabled = !busy,
+                        modifier = Modifier.semantics { contentDescription = "Подробный журнал" },
+                        colors = SwitchDefaults.colors(checkedTrackColor = Palette.Geo, checkedThumbColor = Palette.Bg),
+                    )
+                }
+                if (differs && !busy) {
+                    ConsoleKey(Palette.Geo, { vm.setDebugLog(debug) },
+                        Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline)) {
+                        Text(if (debug) "Включить на приборе" else "Выключить на приборе",
+                            style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
+                Spacer(Modifier.height(8.dp))
+                if (problems) Text("Только проблемы", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
+            }
+            if (lines.isEmpty()) item {
+                Text(
+                    if (problems) "Проблем не найдено" else "Нет записей по этому фильтру",
+                    style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
+                    modifier = Modifier.padding(vertical = 16.dp),
+                )
+            }
+            items(lines, key = { it.key }) { l -> LogLineRow(l, scaled) }
         }
     }
 }
 
 @Composable
-private fun LogLineRow(l: LogText.Line) {
-    val color = levelColor(l.level)
-    Row(Modifier.padding(vertical = 3.dp)) {
-        Column(Modifier.width(78.dp)) {
-            Text(
-                if (l.timeMs > 0) Fmt.timeSec(l.timeMs) + (if (l.timeOk) "" else "?") else "+${l.uptimeSec ?: 0}с",
-                style = MaterialTheme.typography.labelSmall, color = Palette.TextDim,
-            )
-            Text(
-                (if (l.gadget) "УСТР " else "ТЕЛ ") + l.tag,
-                style = MaterialTheme.typography.labelSmall,
-                color = if (l.gadget) Palette.Geo else Palette.Pressure,
-            )
+private fun LogLineRow(l: LogText.Line, scaled: Boolean) {
+    val time = if (l.timeMs > 0) Fmt.timeSec(l.timeMs) + (if (l.timeOk) "" else "?") else "+${l.uptimeSec ?: 0}с"
+    val tag = (if (l.gadget) "УСТР " else "ТЕЛ ") + l.tag
+    val tint = if (l.gadget) Palette.Geo else Palette.Pressure
+    val message = (if (l.level <= 1) "${LogText.levelChar(l.level)} " else "") + l.text
+    if (scaled) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
+            Text("$time · $tag", style = MaterialTheme.typography.labelSmall, color = tint)
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = levelColor(l.level))
         }
-        Spacer(Modifier.width(8.dp))
-        Text(
-            (if (l.level <= 1) "${LogText.levelChar(l.level)} " else "") + l.text,
-            style = MaterialTheme.typography.bodyMedium, color = color, modifier = Modifier.weight(1f),
-        )
+    } else {
+        Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+            Column(Modifier.width(78.dp)) {
+                Text(time, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+                Text(tag, style = MaterialTheme.typography.labelSmall, color = tint)
+            }
+            Spacer(Modifier.width(8.dp))
+            Text(message, style = MaterialTheme.typography.bodyMedium, color = levelColor(l.level),
+                modifier = Modifier.weight(1f))
+        }
     }
 }
 

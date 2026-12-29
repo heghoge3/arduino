@@ -493,7 +493,7 @@ class ScreenshotTest {
             compose.mainClock.advanceTimeBy(100)
         }
         shot("10_log")
-        compose.onNodeWithText("← Диагностика").performClick()
+        compose.onNodeWithContentDescription("Назад к диагностике").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Свернуть датчики").assertExists()
         compose.onNodeWithContentDescription("Назад к устройству").performClick()
