@@ -130,7 +130,7 @@ object Weather {
         val lon = round(fix.lon * 100) / 100
         val location = String.format(Locale.US, "latitude=%.2f&longitude=%.2f", lat, lon)
         try {
-            if (!PhoneLocation.permitted(ctx)) return@withContext null
+            if (!fix.stillPermitted(ctx)) return@withContext null
             // Per-read timeouts alone reset after every trickle of bytes.
             val body = withTimeoutOrNull(20_000L) {
                 val c = open(URL(requestUrl(location)))
@@ -140,7 +140,7 @@ object Weather {
                     // Cancelling await() reaches disconnect() on IO even if the child
                     // is still blocked waiting for HTTP headers or body bytes.
                     async {
-                        if (!PhoneLocation.permitted(ctx)) return@async null
+                        if (!fix.stillPermitted(ctx)) return@async null
                         readBody(c)
                     }.await()
                 } finally {
@@ -150,7 +150,7 @@ object Weather {
             currentCoroutineContext().ensureActive()
             val now = System.currentTimeMillis()
             val parsed = parse(body, now, null)
-            if (!parsed.complete(now) || !PhoneLocation.permitted(ctx)) return@withContext null
+            if (!parsed.complete(now) || !fix.stillPermitted(ctx)) return@withContext null
             val prefs = ctx.getSharedPreferences(PREFS, 0)
             // The reverse geocoder may use the network. The same rounded
             // request point needs only one successful lookup per day.
@@ -162,7 +162,7 @@ object Weather {
             val place = resolved ?: previous
             val f = parsed.copy(locationMs = locationMs, locationKey = location, place = place)
             currentCoroutineContext().ensureActive()
-            if (!PhoneLocation.permitted(ctx)) return@withContext null
+            if (!fix.stillPermitted(ctx)) return@withContext null
             prefs.edit().putString("json", body).putLong("at", now)
                 .putLong("place_at", if (resolved != null) now else namedAt ?: 0L)
                 .putLong("location_at", locationMs).putString("place", place).putString("forecast_location", location).apply()

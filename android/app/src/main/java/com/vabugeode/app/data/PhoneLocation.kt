@@ -57,7 +57,8 @@ object PhoneLocation {
 
     @Suppress("DEPRECATION")
     internal suspend fun networkFix(ctx: Context, blacklist: List<BlacklistPoint>, maxAccuracyM: Float): Fix? {
-        if (!permitted(ctx)) return null
+        val precise = ctx.hasPreciseLocation()
+        if (!precise && !permitted(ctx)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         val source = LocationManager.NETWORK_PROVIDER
         var active: LocationListener? = null
@@ -68,10 +69,13 @@ object PhoneLocation {
                     val listener = object : LocationListener {
                         override fun onLocationChanged(location: Location) {
                             if (!result.isActive) return
-                            val accepted = permitted(ctx) && selectCached(
+                            val preciseNow = ctx.hasPreciseLocation()
+                            // A queued result may have been collected before a downgrade.
+                            val allowed = preciseNow || (!precise && permitted(ctx))
+                            val accepted = allowed && selectCached(
                                 listOf(source to location), blacklist, 30_000, maxAccuracyM,
                             ) != null
-                            result.resume(if (accepted) location.asFix(source) else null)
+                            result.resume(if (accepted) location.asFix(source, preciseNow) else null)
                         }
 
                         override fun onProviderDisabled(provider: String) {
