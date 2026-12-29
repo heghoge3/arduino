@@ -126,26 +126,27 @@ internal class MotionCursor(
     }
 
     fun meters(index: Int): Double {
-        if (index !in first..last) measure(index)
         val a = track[index - 1]
         val b = track[index]
+        // A stationary pair always cuts a span. Skip lookahead and trigonometry.
+        if (b.steps == a.steps && !(a.speedKmh >= 1.0 && b.speedKmh >= 1.0)) return 0.0
+        if (index !in first..last) measure(index)
         return if (metersPerMs > 0) metersPerMs * (b.tsUtcMs - a.tsUtcMs)
         else (b.steps - a.steps) * estimate
     }
 
-    /** Null denotes missing evidence, zero requires a measured stop. */
-    fun recorded(index: Int, hasSteps: Boolean): Double? {
+    /** NaN means unknown. Keep a primitive result for long recordings with frequent fixes. */
+    fun recorded(index: Int, counter: StepEvidence): Double {
         val a = track[index - 1]
         val b = track[index]
-        if (!continuousForPace(a, b)) return null
+        if (!continuousForPace(a, b)) return Double.NaN
         val distance = meters(index)
-        if (distance > 0 || hasSteps) return distance
+        if (distance > 0 || b.steps > 0) return distance
         val stationary = a.src == PositionSource.GPS && b.src == PositionSource.GPS &&
             a.isRoutePoint() && b.isRoutePoint() && a.speedKmh in 0.0..<1.0 && b.speedKmh in 0.0..<1.0
-        return if (stationary) 0.0 else null
+        return if (stationary || counter.availableAt(index)) 0.0 else Double.NaN
     }
 }
-
 
 /**
  * Нулевой счётчик без GPS подтверждает стоянку только если дальше на том же
@@ -182,7 +183,8 @@ internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, s
         val b = track[i]
         val duration = minOf(b.tsUtcMs, end) - maxOf(a.tsUtcMs, start)
         if (duration <= 0) continue
-        val meters = motion.recorded(i, counter.availableAt(i)) ?: continue
+        val meters = motion.recorded(i, counter)
+        if (!meters.isFinite()) continue
         if (meters > 0) {
             movingMs += duration
             distance += meters * duration / (b.tsUtcMs - a.tsUtcMs)

@@ -207,10 +207,10 @@ internal fun reviewHike(
     for (i in 1 until track.size) {
         val from = track[i - 1]
         val to = track[i]
-        val meters = motion.recorded(i, counter.availableAt(i))
+        val meters = motion.recorded(i, counter)
         val a = maxOf(from.tsUtcMs, startMs)
         val b = minOf(to.tsUtcMs, endMs)
-        if (b <= a || meters == null) {
+        if (b <= a || !meters.isFinite()) {
             finishStop()
             continue
         }
