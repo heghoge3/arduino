@@ -13,9 +13,10 @@
 #include "hike_state.h"
 #include "hike_navigation.h"
 #include "altitude_filter.h"
+#include "pressure_trend.h"
 #include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x5642473F;  // RTC snapshot with the rolling step window.
+constexpr uint32_t PERSIST_MAGIC = 0x56424740;  // RTC snapshot retains pressure sample intervals.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки NVS. Общие поля меняются с прибора и по BLE.
@@ -72,9 +73,8 @@ struct Persist {
   uint32_t lastPointTime;
 
   // Тренд давления: отсчёты раз в 15 мин за 3 ч
-  float pressHist[13];
+  pressure::History pressHist;
   uint32_t pressHistAt;
-  uint8_t pressHistN;
 
   bool altitudeEnabled = false;
   bool altitudeQuietSleep = false;

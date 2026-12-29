@@ -443,15 +443,7 @@ void updateSun() {
 }
 
 void updatePressureTrend() {
-  if (!N.env.ok) return;
-  // Раз в 15 мин кладём давление в историю (13 отсчётов = 3 ч)
-  if (P.pressHistN == 0 || N.now - P.pressHistAt >= 900) {
-    if (P.pressHistN < 13) P.pressHistN++;
-    for (int i = P.pressHistN - 1; i > 0; i--) P.pressHist[i] = P.pressHist[i - 1];
-    P.pressHist[0] = N.env.pressHpa;
-    P.pressHistAt = N.now;
-  }
-  N.trend3h = P.pressHistN >= 5 ? N.env.pressHpa - P.pressHist[P.pressHistN - 1] : NAN;
+  N.trend3h = N.env.ok ? P.pressHist.observe(N.now, N.env.pressHpa, P.pressHistAt) : NAN;
 }
 
 void readEnvAndPower() {

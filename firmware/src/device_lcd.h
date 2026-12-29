@@ -309,7 +309,7 @@ inline void weather(U8G2& d) {
     snprintf(b,sizeof(b),"%.0f %s",options::pressure(N.env.pressHpa,S.pressureUnit),S.pressureUnit ? "мм рт.ст." : "гПа");
     d.drawUTF8(0,46,b);
   }
-  if (isfinite(N.trend3h) && P.pressHistN>=13) snprintf(b,sizeof(b),"%+.1f за 3 ч",options::pressure(N.trend3h,S.pressureUnit));
+  if (isfinite(N.trend3h)) snprintf(b,sizeof(b),"%+.1f за 3 ч",options::pressure(N.trend3h,S.pressureUnit));
   else snprintf(b,sizeof(b),"Коплю тренд");
   right(d,46,b);
 }
