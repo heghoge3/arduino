@@ -466,24 +466,29 @@ internal fun LineChart(
         if (solarMarkers.isNotEmpty()) {
             var sunLabelRight = Float.NEGATIVE_INFINITY
             var sunIconRight = Float.NEGATIVE_INFINITY
-            for (e in solarMarkers) {
+            for ((i, e) in solarMarkers.withIndex()) {
                 val rising = e.kind == SunSchedule.Kind.SUNRISE
                 val c = if (rising) Palette.Sunrise else Palette.SunsetSun
                 val xs = x(e.timeMs)
                 val r = (if (showAxes) 4.5f else 3.5f).dp.toPx()
-                if (xs - 2 * r < sunIconRight) continue
-                sunIconRight = xs + 2 * r
+                // Пунктир относится к реальному времени даже при тесной паре значков.
                 drawLine(
                     c.copy(alpha = 0.48f), Offset(xs, top), Offset(xs, top + h), strokeWidth = 1.2.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
                 )
+                val prev = solarMarkers.getOrNull(i - 1)?.let { x(it.timeMs) }
+                val next = solarMarkers.getOrNull(i + 1)?.let { x(it.timeMs) }
+                val icon = solarMarkerCenter(xs, prev, next, size.width, 5f * r, left)
+                if (icon - 2.2f * r < sunIconRight) continue
+                sunIconRight = icon + 2.2f * r
                 val horizon = if (showAxes) top - 3.dp.toPx() else top + r * 2.4f
-                drawSun(xs, horizon, r, c, rising)
+                drawSun(icon, horizon, r, c, rising)
                 if (showAxes) {
                     // Время — над солнышком, по центру; налезает на соседнее — пропускаем
                     val tl = measurer.measure(Fmt.time(e.timeMs), TextStyle(color = c, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
                     if (tl.size.width > size.width) continue
-                    val tx = (xs - tl.size.width / 2).coerceIn(0f, size.width - tl.size.width)
+                    val label = solarMarkerCenter(xs, prev, next, size.width, tl.size.width + 6.dp.toPx(), left)
+                    val tx = (label - tl.size.width / 2).coerceIn(0f, size.width - tl.size.width)
                     if (tx > sunLabelRight + 4.dp.toPx()) {
                         drawText(tl, topLeft = Offset(tx, horizon - r * 2.2f - tl.size.height))
                         sunLabelRight = tx + tl.size.width
@@ -548,6 +553,23 @@ private fun recentTimeLabel(ms: Long): String = when {
 }
 
 private val NIGHT = Color(0x4A2A2F66)
+
+/** Короткий день или ночь. Раздвигаем только тесную пару по сторонам от её середины.
+ * Если сразу три события слишком близки, остаётся обычная защита от наложения. */
+internal fun solarMarkerCenter(
+    x: Float, prev: Float?, next: Float?, width: Float, slot: Float, axis: Float = 0f,
+): Float {
+    // Значок не должен попадать на верхнюю подпись вертикальной оси.
+    val start = maxOf(0f, axis - slot / 2)
+    if (width - start < 2 * slot) return x
+    val left = prev?.takeIf { x - it < slot }
+    val right = next?.takeIf { it - x < slot }
+    return when {
+        left != null && right == null -> ((left + x) / 2).coerceIn(start + slot, width - slot) + slot / 2
+        right != null && left == null -> ((x + right) / 2).coerceIn(start + slot, width - slot) - slot / 2
+        else -> x
+    }
+}
 
 /** Солнышко на линии горизонта: половина диска, лучи и стрелка вверх (восход) или вниз (закат) */
 private fun DrawScope.drawSun(cx: Float, horizon: Float, r: Float, c: Color, rising: Boolean) {
