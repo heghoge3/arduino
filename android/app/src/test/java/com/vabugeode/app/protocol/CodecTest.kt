@@ -197,6 +197,30 @@ class CodecTest {
         assertEquals(log, Codec.utf8Limited(log + "🌲", Proto.MAX_LOG_TEXT).decodeToString())
     }
 
+    @Test fun nonFiniteClimateValuesUseTheSameMissingCodesAsTheInstrument() {
+        for (invalid in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            val empty = status.copy(tempRaw = invalid, tempCorr = invalid, altBaro = invalid,
+                trend3h = invalid, humidity = invalid, pressureHpa = invalid)
+            assertArrayEquals(Codec.encode(empty.copy(tempRaw = null, tempCorr = null, altBaro = null,
+                trend3h = null, humidity = 0.0, pressureHpa = 0.0)), Codec.encode(empty))
+            val beacon = BeaconMsg(1, 0, 0, invalid, 80, 0, invalid, 0, 0, 0)
+            assertArrayEquals(Codec.encodeBeacon(beacon.copy(tempCorr = null, pressureHpa = null)),
+                Codec.encodeBeacon(beacon))
+            val point = PointMsg(1793000000, null, null, 0, false, 0, null, null,
+                invalid, invalid, invalid, invalid, invalid, invalid, 4000, 80, 0, null, 0, 0.0, 0.0)
+            assertArrayEquals(Codec.encode(point.copy(tempRaw = null, tempCorr = null,
+                humidity = 0.0, pressureHpa = 0.0, altBaro = null, altGps = null)), Codec.encode(point))
+        }
+    }
+
+    @Test fun legacyAbsoluteHeightNeverInventsAFlatSummit() {
+        for (alt in listOf(-3276.8, -3276.7, 0.0, 3276.7, 3276.71, 4200.4, 8848.9)) {
+            val decoded = Codec.decodeMsg(Codec.encode(status.copy(altGps = alt, altBaro = alt))) as StatusMsg
+            assertEquals(alt.takeIf { it in -3276.7..3276.7 }, decoded.altGps)
+            assertEquals(decoded.altGps, decoded.altBaro)
+        }
+    }
+
     @Test
     fun beaconRoundTrip() {
         val m = BeaconMsg(1, 0b101, 2, -3.5, 14, 0, null, 1_793_000_000, 0xFFFF, 255)

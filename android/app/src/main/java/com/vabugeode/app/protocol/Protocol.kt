@@ -480,12 +480,11 @@ object Codec {
             u8(m.satsUsed); u8(m.satsView); u8(hdop(m.hdop))
             coord(m.lat); coord(m.lon)
             u8(m.src); u8(m.spoofMask)
-            i16(scaledOrNa(m.altGps, 10.0))
+            i16(absoluteHeightDm(m.altGps))
             u16(scaled(m.speedKmh, 10.0)); u16(scaled(m.courseDeg, 10.0))
             i16(scaledOrNa(m.tempRaw, 100.0)); i16(scaledOrNa(m.tempCorr, 100.0))
-            u16(scaled(m.humidity, 100.0))
-            u32((m.pressureHpa * 100).roundToLong())
-            i16(scaledOrNa(m.altBaro, 10.0)); i16(scaledOrNa(m.trend3h, 100.0))
+            climate(m.humidity, m.pressureHpa)
+            i16(absoluteHeightDm(m.altBaro)); i16(scaledOrNa(m.trend3h, 100.0))
             u16(m.battMv); i16(scaled(m.battMa, 10.0)); u8(m.battPct); u16(m.usedMah)
             u32(m.steps); u16(if (m.headingDeg.isFinite()) scaled(m.headingDeg, 10.0) else 65535); u32(m.distanceM)
             u16(scaled(m.hoursLeft, 10.0)); u16(m.seq); u8(m.alerts)
@@ -530,8 +529,8 @@ object Codec {
             u8(m.spoofMask)
             coord(m.spoofLat); coord(m.spoofLon)
             i16(scaledOrNa(m.tempRaw, 100.0)); i16(scaledOrNa(m.tempCorr, 100.0))
-            u16(scaled(m.humidity, 100.0)); u32((m.pressureHpa * 100).roundToLong())
-            i16(scaledOrNa(m.altBaro, 10.0)); i16(scaledOrNa(m.altGps, 10.0))
+            climate(m.humidity, m.pressureHpa)
+            i16(absoluteHeightDm(m.altBaro)); i16(absoluteHeightDm(m.altGps))
             u16(m.battMv); u8(m.battPct); u8(m.sats); u8(hdop(m.hdop))
             u32(m.steps); u16(if (m.headingDeg.isFinite()) scaled(m.headingDeg, 10.0) else 65535); u16(scaled(m.speedKmh, 10.0))
             m.altitude?.let {
@@ -669,7 +668,7 @@ object Codec {
         w.u8(Proto.VERSION); w.u8(Proto.BEACON_TAG)
         w.u8(m.mode); w.u8(m.flags); w.u8(m.alerts)
         w.i16(scaledOrNa(m.tempCorr, 100.0)); w.u8(m.battPct); w.u8(m.satsUsed)
-        w.u16(m.pressureHpa?.let { scaled(it, 10.0) } ?: 0)
+        w.u16(m.pressureHpa?.takeIf(Double::isFinite)?.let { scaled(it, 10.0) } ?: 0)
         w.u32(m.lastRecordUtc); w.u16(m.hikeId); w.u8(m.counter)
         return buf.array()
     }
@@ -742,8 +741,16 @@ object Codec {
     }
 
     private fun scaled(v: Double, k: Double): Int = (v * k).roundToInt()
+    private fun Writer.climate(humidity: Double, pressure: Double) {
+        u16(if (humidity.isFinite()) scaled(humidity, 100.0) else 0)
+        u32(if (pressure.isFinite()) (pressure * 100).roundToLong() else 0L)
+    }
+
+    private fun absoluteHeightDm(metres: Double?): Int =
+        scaledOrNa(metres?.takeIf { it in -3276.7..3276.7 }, 10.0)
+
     private fun scaledOrNa(v: Double?, k: Double): Int =
-        if (v == null) Proto.NA16 else (v * k).roundToInt().coerceIn(-32767, 32767)
+        if (v == null || !v.isFinite()) Proto.NA16 else (v * k).roundToInt().coerceIn(-32767, 32767)
     private fun hdop(v: Double?): Int = if (v == null) Proto.HDOP_NA else (v * 10).roundToInt().coerceIn(0, 254)
 
     /** Точный размер перед отправкой. Незавершённую пару UTF-16 не заменяем знаком вопроса. */
