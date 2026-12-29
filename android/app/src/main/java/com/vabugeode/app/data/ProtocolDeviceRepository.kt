@@ -1835,10 +1835,7 @@ class ProtocolDeviceRepository(
             }
             is AlertMsg -> {
                 // Подмену всплывашкой не показываем — она видна на Главной и на карте
-                val fresh = msg.fresh and Proto.AL_SPOOF.inv()
-                if (fresh != 0) {
-                    AppLog.w("ALERT", "тревога: ${alertText(fresh)}, заряд ${msg.battPct}%")
-                }
+                alertLogMessage(msg)?.let { AppLog.w("ALERT", it) }
             }
             is LogMsg -> {
                 logTransfer?.let {
@@ -2243,6 +2240,13 @@ class ProtocolDeviceRepository(
             Proto.CMD_SYNC_LOG -> "SYNC_LOG"
             Proto.CMD_SET_DEBUG -> "SET_DEBUG"
             else -> "0x%02X".format(code)
+        }
+
+        internal fun alertLogMessage(msg: AlertMsg): String? {
+            val fresh = msg.fresh and Proto.AL_SPOOF.inv()
+            if (fresh == 0) return null
+            val charge = if (msg.battPct in 0..100) "заряд ${msg.battPct}%" else "заряд неизвестен"
+            return "тревога: ${alertText(fresh)}, $charge"
         }
 
         fun alertText(mask: Int) = buildList {
