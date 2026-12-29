@@ -165,4 +165,43 @@ class GoalRoadbookUiTest {
         compose.onNodeWithContentDescription("Действия с точкой 1").performScrollTo().performClick()
         compose.onNodeWithText("Сделать следующей").assertIsDisplayed()
     }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun narrowReordersKeepEachNameArrowsAndDistanceInSequence() {
+        RuntimeEnvironment.setFontScale(2f)
+        var order by androidx.compose.runtime.mutableStateOf(route)
+        compose.setContent { VabuTheme {
+            HikeGoalsSheet(order, { id, delta ->
+                val goals = order.goals.toMutableList()
+                val index = goals.indexOfFirst { it.id == id }
+                java.util.Collections.swap(goals, index, index + delta)
+                order = order.copy(goals = goals)
+            }, { _, _ -> }, {}, null, {}, {})
+        } }
+        fun checkOrder(ids: String) {
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(600)
+            assertEquals(ids, order.goals.joinToString("") { it.id.toString() })
+            val positions = mutableListOf<Float>()
+            for ((index, point) in order.goals.withIndex()) {
+                if (index > 0) {
+                    val previous = order.goals[index - 1]
+                    positions += compose.onNodeWithTag("leg-${previous.id}-${point.id}").getUnclippedBoundsInRoot().top.value
+                }
+                positions += compose.onNodeWithText(point.name).getUnclippedBoundsInRoot().top.value
+                val up = compose.onNodeWithContentDescription("Поднять точку ${index + 1}")
+                val down = compose.onNodeWithContentDescription("Опустить точку ${index + 1}")
+                val line = up.getUnclippedBoundsInRoot().top
+                assertEquals(line, down.getUnclippedBoundsInRoot().top)
+                positions += line.value
+            }
+            org.junit.Assert.assertTrue("Goals $ids have tops $positions", positions.zipWithNext().all { (a,b) -> a < b })
+        }
+        checkOrder("123")
+        for ((move, ids) in listOf(2 to "213", 3 to "231", 2 to "321", 3 to "312", 2 to "132", 3 to "123")) {
+            compose.onNodeWithContentDescription("Поднять точку $move").performScrollTo().performClick()
+            checkOrder(ids)
+        }
+    }
 }

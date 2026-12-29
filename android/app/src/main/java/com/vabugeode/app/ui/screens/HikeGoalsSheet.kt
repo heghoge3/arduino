@@ -194,78 +194,82 @@ internal fun HikeGoalsSheet(
         val sideArrows = LocalConfiguration.current.screenWidthDp >= 180 + 156 * LocalDensity.current.fontScale
         var iconFor by remember(plan.key) { mutableStateOf<Int?>(null) }
         var menuFor by remember(plan.key) { mutableStateOf<Int?>(null) }
+        // A leg, the point and its controls must move as one layout node.
+        // The leading leg appears or disappears when a point crosses the first position.
         plan.goals.forEachIndexed { index, goal -> key(goal.id) {
-            if (index > 0) LegDistance(plan.goals[index - 1], goal)
-            val active = goal.id == activeId
-            val id = goal.id
-            val number = index + 1
-            @Composable fun ReorderButtons() {
-                IconButton(enabled = index > 0, onClick = { onMove(id, -1) }) {
-                    Icon(Icons.Filled.KeyboardArrowUp, "Поднять точку $number")
-                }
-                IconButton(enabled = index < plan.goals.lastIndex, onClick = { onMove(id, 1) }) {
-                    Icon(Icons.Filled.KeyboardArrowDown, "Опустить точку $number")
-                }
-            }
-            Row(Modifier.fillMaxWidth().readingPanelSurface(if (active) Palette.Geo else Palette.TextDim)
-                .padding(vertical = if (sideArrows && plan.goals.size > 1) 3.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { iconFor = if (iconFor == id) null else id }, modifier = Modifier.semantics {
-                    contentDescription = "Значок точки $number"
-                }) {
-                    Text(goal.icon.glyph, style = MaterialTheme.typography.titleLarge,
-                        color = if (active) Palette.Geo else Palette.TextDim)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    if (goal.name.isNotEmpty()) Text(goal.name, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
-                    Text(when {
-                        goal.reached -> "Точка $number · пройдена"
-                        active -> "Точка $number · активная"
-                        else -> "Точка $number"
-                    }, style = MaterialTheme.typography.labelLarge, color = if (active) Palette.Geo else Palette.TextDim)
-                    Text(Fmt.coord(goal.lat, goal.lon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    if (active) fix?.directionTo(goal)?.let {
-                        Text(it.description(), style = MaterialTheme.typography.labelMedium, color = if (active) Palette.Geo else Palette.Text)
+            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (index > 0) LegDistance(plan.goals[index - 1], goal)
+                val active = goal.id == activeId
+                val id = goal.id
+                val number = index + 1
+                @Composable fun ReorderButtons() {
+                    IconButton(enabled = index > 0, onClick = { onMove(id, -1) }) {
+                        Icon(Icons.Filled.KeyboardArrowUp, "Поднять точку $number")
+                    }
+                    IconButton(enabled = index < plan.goals.lastIndex, onClick = { onMove(id, 1) }) {
+                        Icon(Icons.Filled.KeyboardArrowDown, "Опустить точку $number")
                     }
                 }
-                if (sideArrows && plan.goals.size > 1) Column { ReorderButtons() }
-                Box {
-                    IconButton(onClick = { menuFor = id }) { Icon(Icons.Filled.MoreVert, "Действия с точкой $number") }
-                    DropdownMenu(expanded = menuFor == id, onDismissRequest = { menuFor = null }) {
-                        if (actions != null) {
-                            if (!active) DropdownMenuItem(
-                                text = { Text(if (goal.reached) "Пройти ещё раз" else "Сделать следующей") },
-                                onClick = { menuFor = null; actions.navigate(id) })
-                            DropdownMenuItem(text = { Text("Показать на карте") }, onClick = { menuFor = null; actions.locate(goal) })
-                            if (actions.project != null) DropdownMenuItem(text = { Text("Точка по азимуту") },
-                                onClick = { menuFor = null; origin = goal })
-                            DropdownMenuItem(text = { Text("Переименовать") }, onClick = { menuFor = null; editing = id })
+                Row(Modifier.fillMaxWidth().readingPanelSurface(if (active) Palette.Geo else Palette.TextDim)
+                    .padding(vertical = if (sideArrows && plan.goals.size > 1) 3.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = { iconFor = if (iconFor == id) null else id }, modifier = Modifier.semantics {
+                        contentDescription = "Значок точки $number"
+                    }) {
+                        Text(goal.icon.glyph, style = MaterialTheme.typography.titleLarge,
+                            color = if (active) Palette.Geo else Palette.TextDim)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (goal.name.isNotEmpty()) Text(goal.name, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                        Text(when {
+                            goal.reached -> "Точка $number · пройдена"
+                            active -> "Точка $number · активная"
+                            else -> "Точка $number"
+                        }, style = MaterialTheme.typography.labelLarge, color = if (active) Palette.Geo else Palette.TextDim)
+                        Text(Fmt.coord(goal.lat, goal.lon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                        if (active) fix?.directionTo(goal)?.let {
+                            Text(it.description(), style = MaterialTheme.typography.labelMedium, color = if (active) Palette.Geo else Palette.Text)
                         }
-                        DropdownMenuItem(text = { Text("Скопировать координаты") }, onClick = {
-                            menuFor = null
-                            copyPrivateCoordinates(context, "${goal.lat.goalText()}, ${goal.lon.goalText()}")
-                        })
-                        DropdownMenuItem(text = { Text("Убрать точку $number", color = Palette.Bad) },
-                            onClick = { menuFor = null; pendingRemoval = id })
+                    }
+                    if (sideArrows && plan.goals.size > 1) Column { ReorderButtons() }
+                    Box {
+                        IconButton(onClick = { menuFor = id }) { Icon(Icons.Filled.MoreVert, "Действия с точкой $number") }
+                        DropdownMenu(expanded = menuFor == id, onDismissRequest = { menuFor = null }) {
+                            if (actions != null) {
+                                if (!active) DropdownMenuItem(
+                                    text = { Text(if (goal.reached) "Пройти ещё раз" else "Сделать следующей") },
+                                    onClick = { menuFor = null; actions.navigate(id) })
+                                DropdownMenuItem(text = { Text("Показать на карте") }, onClick = { menuFor = null; actions.locate(goal) })
+                                if (actions.project != null) DropdownMenuItem(text = { Text("Точка по азимуту") },
+                                    onClick = { menuFor = null; origin = goal })
+                                DropdownMenuItem(text = { Text("Переименовать") }, onClick = { menuFor = null; editing = id })
+                            }
+                            DropdownMenuItem(text = { Text("Скопировать координаты") }, onClick = {
+                                menuFor = null
+                                copyPrivateCoordinates(context, "${goal.lat.goalText()}, ${goal.lon.goalText()}")
+                            })
+                            DropdownMenuItem(text = { Text("Убрать точку $number", color = Palette.Bad) },
+                                onClick = { menuFor = null; pendingRemoval = id })
+                        }
                     }
                 }
-            }
-            if (iconFor == id) {
-                Row(Modifier.fillMaxWidth().selectableGroup().readingPanelSurface()) {
-                    for (icon in GoalIcon.entries) {
-                        ConsoleKey(Palette.Geo, { iconFor = null; onChangeIcon(id, icon) },
-                            Modifier.weight(1f), selected = goal.icon == icon) {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(icon.glyph, color = Palette.Geo)
-                                Text(icon.title, style = MaterialTheme.typography.labelLarge, color = Palette.Text)
+                if (iconFor == id) {
+                    Row(Modifier.fillMaxWidth().selectableGroup().readingPanelSurface()) {
+                        for (icon in GoalIcon.entries) {
+                            ConsoleKey(Palette.Geo, { iconFor = null; onChangeIcon(id, icon) },
+                                Modifier.weight(1f), selected = goal.icon == icon) {
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(icon.glyph, color = Palette.Geo)
+                                    Text(icon.title, style = MaterialTheme.typography.labelLarge, color = Palette.Text)
+                                }
                             }
                         }
                     }
                 }
-            }
-            if (!sideArrows && plan.goals.size > 1) {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Порядок", Modifier.weight(1f), color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
-                    ReorderButtons()
+                if (!sideArrows && plan.goals.size > 1) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Порядок", Modifier.weight(1f), color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+                        ReorderButtons()
+                    }
                 }
             }
         } }
