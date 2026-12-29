@@ -123,7 +123,11 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     /** One explicit edit, in tap order. Keep the rest of the route and never send a device command. */
     fun useMarks(key: HikeGoalKey, marks: List<Mark>, first: Boolean, icon: GoalIcon): Boolean {
         val old = current.value
-        if (old.key != key || marks.isEmpty() || marks.any { !it.canNavigate ||
+        if (old.key != key || marks.isEmpty()) return false
+        // A pending action can outlive a hidden start or device record. An existing goal
+        // made from it remains valid, but the stale selection cannot change the route.
+        val hidden = if (marks.any { !it.isPlanned }) hidden(key) else emptySet()
+        if (marks.any { !it.canNavigate || it.recordKey in hidden ||
                 it.isPlanned && it !in old.savedMarks || it.id == START_MARK && it.tsUtcMs / 1000 != key.hike }) return false
         val ids = marks.mapTo(mutableSetOf()) { it.id }
         if (ids.size != marks.size) return false
