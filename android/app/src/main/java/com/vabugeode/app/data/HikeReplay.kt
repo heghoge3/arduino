@@ -201,9 +201,15 @@ private fun estimateReplayGap(samples: List<TrackPoint>, stride: Double): Replay
     val distanceLimit = if (steps > 0) steps * 1.5 + 50 else elapsed * (20.0 / 3600) + 50
     if (chord <= maxOf(5.0, noise) || chord > distanceLimit) return null
 
-    val movingMs = if (steps > 0) (1 until samples.size).sumOf { i ->
-        if (samples[i].steps > samples[i - 1].steps) samples[i].tsUtcMs - samples[i - 1].tsUtcMs else 0L
-    } else elapsed
+    // GPS может отсутствовать долго. Сквозь пропуск самих измерений
+    // не прокладываем даже приблизительный путь.
+    var movingMs = 0L
+    for (i in 1 until samples.size) {
+        val dt = samples[i].tsUtcMs - samples[i - 1].tsUtcMs
+        if (dt !in 1..MAX_SAMPLE_GAP_MS) return null
+        if (steps == 0 || samples[i].steps > samples[i - 1].steps) movingMs += dt
+    }
+    if (movingMs <= 0) return null
     val speed = (if (steps > 0) steps * stride else chord) * 3600 / movingMs
     val dx = Math.toRadians(longitudeDelta(start.lon, end.lon))
     val startY = mercatorY(start.lat)
