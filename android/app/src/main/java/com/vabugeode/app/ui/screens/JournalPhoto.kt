@@ -7,6 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Photo
 import androidx.compose.material3.*
@@ -168,7 +170,11 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
         AlertDialog(
             onDismissRequest = ::cancel,
             title = { Text(if (replaceLast) "Заменить единственную копию фото?" else "Убрать фото из похода?") },
-            text = { PhotoRemovalWarning(store, copying) { copying = it } },
+            text = {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    PhotoRemovalWarning(store, copying) { copying = it }
+                }
+            },
             confirmButton = {
                 TextButton(enabled = !copying, onClick = {
                     if (replaceLast) {
@@ -186,22 +192,27 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
     }
     // Смена фото сразу убирает прежнее превью, ещё до запуска загрузки новой миниатюры.
     var preview by remember(current) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var metadata by remember(current) { mutableStateOf<JournalExif?>(null) }
     LaunchedEffect(current) {
+        val resolver = context.contentResolver
+        val exif = withContext(Dispatchers.IO) { resolver.journalExif(current) }
+        metadata = exif
         preview = withContext(Dispatchers.IO) {
-            context.contentResolver.journalThumbnail(current, provider = !store.isImported(current))
+            resolver.journalThumbnail(current, provider = !store.isImported(current), metadata = exif)
         }
     }
     AlertDialog(
         onDismissRequest = { close() },
         title = { Text("Фото похода") },
         text = {
-            Column {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
                 preview?.let {
                     Image(it.asImageBitmap(), "Снимок", Modifier.fillMaxWidth().height(160.dp))
                 }
+                if (metadata?.coordinates == true) PhotoLocationNotice()
                 if (changing) LinearProgressIndicator(Modifier.fillMaxWidth())
                 error?.let { Text(it, color = Palette.Warn) }
-                TextButton(onClick = {
+                TextButton(enabled = metadata != null, onClick = {
                     try {
                         context.startActivity(Intent(Intent.ACTION_VIEW).apply {
                             setDataAndType(current, "image/*")
@@ -225,6 +236,11 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
 }
 
 
+@Composable
+private fun PhotoLocationNotice() {
+    Text("В фото есть координаты.", color = Palette.Warn, style = MaterialTheme.typography.bodyMedium)
+}
+
 internal enum class PhotoRemoval { EXTERNAL, SHARED, LAST_COPY }
 
 @Composable
@@ -235,7 +251,12 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
         PhotoRemoval.SHARED -> Text("Фото сохранится в других походах.", color = Palette.TextDim)
         PhotoRemoval.LAST_COPY -> {
             val resolver = LocalContext.current.contentResolver
-            val mime = remember(source) { resolver.getType(source) ?: "application/octet-stream" }
+            val mime = remember(source) {
+                try { resolver.getType(source) } catch (_: RuntimeException) { null } ?: "application/octet-stream"
+            }
+            val metadata by produceState<JournalExif?>(null, source) {
+                value = withContext(Dispatchers.IO) { resolver.journalExif(source) }
+            }
             val scope = rememberCoroutineScope()
             var saved by rememberSaveable(source) { mutableStateOf<Boolean?>(null) }
             val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { destination ->
@@ -262,12 +283,13 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
             }
             Column {
                 Text("Фото из резервной копии удалится из приложения.", color = Palette.Warn)
+                if (metadata?.coordinates == true) PhotoLocationNotice()
                 when {
                     copying -> Text("Сохраняем фото…")
                     saved == true -> Text("Отдельная копия сохранена", color = Palette.Good)
                     else -> {
                         if (saved == false) Text("Не удалось сохранить фото", color = Palette.BadText)
-                        TextButton(onClick = {
+                        TextButton(enabled = metadata != null, onClick = {
                             try {
                                 export.launch("Полимер.${source.lastPathSegment?.substringAfterLast('.') ?: "img"}")
                             } catch (_: android.content.ActivityNotFoundException) {

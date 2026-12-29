@@ -29,17 +29,29 @@ internal fun ContentResolver.decodeJournalSample(uri: Uri): Bitmap? {
     }
 }
 
-private fun ContentResolver.journalOrientation(uri: Uri): Int = try {
-    openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) } ?: 1
+internal data class JournalExif(val orientation: Int = 1, val coordinates: Boolean = false)
+
+// Only keep presence of the tags, never the coordinates themselves. A provider may redact EXIF.
+internal fun ContentResolver.journalExif(uri: Uri): JournalExif = try {
+    openInputStream(uri)?.use { input ->
+        val exif = ExifInterface(input)
+        JournalExif(
+            exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, 1),
+            exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE) != null &&
+                exif.getAttribute(ExifInterface.TAG_GPS_LONGITUDE) != null,
+        )
+    } ?: JournalExif()
 } catch (_: Exception) {
-    1
+    JournalExif()
 } catch (_: OutOfMemoryError) {
-    1
+    JournalExif()
 }
 
 // Providers can return a ready-to-display thumbnail. Never rotate one a second time.
 // Imported files and providers without thumbnails need sampling and EXIF correction.
-internal fun ContentResolver.journalThumbnail(uri: Uri, provider: Boolean): Bitmap? {
+internal fun ContentResolver.journalThumbnail(
+    uri: Uri, provider: Boolean, metadata: JournalExif = journalExif(uri),
+): Bitmap? {
     if (provider && Build.VERSION.SDK_INT >= 29) {
         try {
             return loadThumbnail(uri, Size(768, 768), null)
@@ -51,7 +63,7 @@ internal fun ContentResolver.journalThumbnail(uri: Uri, provider: Boolean): Bitm
     }
     val raw = decodeJournalSample(uri) ?: return null
     val transform = Matrix()
-    when (journalOrientation(uri)) {
+    when (metadata.orientation) {
         ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> transform.setScale(-1f, 1f)
         ExifInterface.ORIENTATION_ROTATE_180 -> transform.setRotate(180f)
         ExifInterface.ORIENTATION_FLIP_VERTICAL -> transform.setScale(1f, -1f)
