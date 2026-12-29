@@ -93,6 +93,24 @@ class ReplayClockUiTest {
         compose.onNodeWithText("Момент на треке").assertIsDisplayed()
     }
 
+    @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)
+    @Test fun aTapThenIndividualDigitsReplacesThePresetButKeepsSubsequentCaretEdits() {
+        var jump: Long? = null
+        compose.setContent {
+            VabuTheme { ReplayClockSheet(0, 86_399_999, 13 * 3600000L, java.time.ZoneOffset.UTC, {}) { jump = it } }
+        }
+        val text = compose.onNodeWithTag("replay-clock-input")
+        text.performTouchInput { click(center) }
+        compose.mainClock.advanceTimeBy(300)
+        for (c in "0815") text.performTextInput(c.toString())
+        compose.onNodeWithText("Показать").assertIsEnabled().performClick()
+        assertEquals(29_700_000L, jump)
+        text.performTextInputSelection(androidx.compose.ui.text.TextRange(2, 4))
+        text.performTextInput("30")
+        compose.onNodeWithText("Показать").performClick()
+        assertEquals(30_600_000L, jump)
+    }
+
     @Test fun digitFormattingTracksEveryCursorPositionIncludingPastedTimes() {
         for ((raw, display) in mapOf("0" to "0", "08" to "08", "815" to "8:15", "0015" to "00:15",
                 "81529" to "8:15:29", "081529" to "08:15:29", "8:15" to "8:15", "1234567" to "1234567")) {

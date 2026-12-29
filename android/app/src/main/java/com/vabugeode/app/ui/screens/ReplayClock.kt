@@ -12,6 +12,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
@@ -58,9 +60,19 @@ internal fun ReplayClockSheet(
     val cursor = Instant.ofEpochMilli(selected).atZone(zone)
     var day by rememberSaveable(start, zone.id) { mutableLongStateOf(cursor.toLocalDate().toEpochDay()) }
     val chosen = LocalDate.ofEpochDay(day)
-    fun timeField(text: String) = TextFieldValue(text, selection = TextRange(0, text.length))
+    fun timeField(text: String) = TextFieldValue(text, selection = TextRange(text.length))
     var input by rememberSaveable(start, zone.id, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(timeField(cursor.format(editClock)))
+    }
+    val focusManager = LocalFocusManager.current
+    var focused by remember { mutableStateOf(false) }
+    var replace by rememberSaveable(start, zone.id) { mutableStateOf(true) }
+    // A real tap first moves the caret. Select the preset after that, only on initial focus.
+    LaunchedEffect(focused, replace) {
+        if (focused && replace) {
+            input = input.copy(selection = TextRange(0, input.text.length))
+            replace = false
+        }
     }
     var fromPhoto by rememberSaveable(start, zone.id) { mutableStateOf(false) }
     var exact by rememberSaveable(start, zone.id) { mutableStateOf<Long?>(null) }
@@ -96,7 +108,9 @@ internal fun ReplayClockSheet(
                     moment.date !in first..last -> error = "Снимок вне похода"
                     else -> {
                         day = moment.date.toEpochDay()
+                        focusManager.clearFocus()
                         input = timeField(moment.time)
+                        replace = true
                         exact = moment.instant
                         fromPhoto = true
                     }
@@ -117,13 +131,17 @@ internal fun ReplayClockSheet(
         }
         OutlinedTextField(
             input, onValueChange = {
-                if (it.text != input.text) manual()
+                if (it.text != input.text) {
+                    replace = false
+                    manual()
+                }
                 input = if (it.text.length <= 24) it else TextFieldValue(it.text.take(24))
             }, enabled = !reading,
             label = { Text("Время") }, placeholder = { Text("ЧЧ:ММ") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             visualTransformation = ClockDigits,
-            singleLine = true, modifier = Modifier.fillMaxWidth().testTag("replay-clock-input"),
+            singleLine = true, modifier = Modifier.fillMaxWidth().testTag("replay-clock-input")
+                .onFocusChanged { focused = it.isFocused },
             textStyle = MaterialTheme.typography.titleLarge, isError = result.problem != null && input.text.length >= 4,
         )
         val range = if (dayStart > dayEnd) "Такого дня нет в этом часовом поясе"
