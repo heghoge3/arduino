@@ -191,16 +191,32 @@ class WatchService : Service() {
             StoreDb.get(this@WatchService).dao().rememberBeacon(this@WatchService, g)
         }
         val previous = prefs.notifiedAlerts
-        prefs.processAlerts(g.beacon.alerts, ::notifyAlerts)
-        if (previous != 0 && prefs.notifiedAlerts == 0) clearAlert(this)
+        val active = g.beacon.alerts
+        // New bits trigger sound, but one shared notification must describe all current faults.
+        prefs.processAlerts(active) { notifyAlerts(active) }
+        val posted = prefs.notifiedAlerts
+        if (previous == posted) return
+        if (posted == 0) clearAlert(this)
+        else if (posted and previous.inv() == 0 && prefs.phoneAlerts && alertStillVisible()) {
+            // Quietly remove a resolved fault without reviving an alert the user dismissed.
+            notifyAlerts(posted, quiet = true)
+        }
     }
 
-    private fun notifyAlerts(fresh: Int): Boolean {
+    private fun alertStillVisible(): Boolean = try {
+        getSystemService(NotificationManager::class.java).activeNotifications.any {
+            it.id == NOTIF_ALERT && it.tag == null && it.notification.channelId == CH_ALERTS
+        }
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun notifyAlerts(active: Int, quiet: Boolean = false): Boolean {
         if (!canNotify(this, CH_ALERTS)) return false
         val text = buildList {
-            if (fresh and Proto.AL_CRIT_BATT != 0) add("Критический заряд устройства. Подключите питание.")
-            else if (fresh and Proto.AL_LOW_BATT != 0) add("Низкий заряд устройства (< 15 %)")
-            if (fresh and Proto.AL_SD_ERROR != 0) add("Ошибка карты SD. Проверьте сохранение записи.")
+            if (active and Proto.AL_CRIT_BATT != 0) add("Критический заряд устройства. Подключите питание.")
+            else if (active and Proto.AL_LOW_BATT != 0) add("Низкий заряд устройства (< 15 %)")
+            if (active and Proto.AL_SD_ERROR != 0) add("Ошибка карты SD. Проверьте сохранение записи.")
         }.joinToString("\n")
         val n = NotificationCompat.Builder(this, CH_ALERTS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
@@ -209,6 +225,8 @@ class WatchService : Service() {
             .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setOnlyAlertOnce(quiet)
+            .setSilent(quiet)
             .setContentIntent(openApp(this))
             .setAutoCancel(true)
             .build()

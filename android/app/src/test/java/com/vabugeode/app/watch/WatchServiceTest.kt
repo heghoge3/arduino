@@ -288,6 +288,95 @@ class WatchServiceTest {
         }
     }
 
+    private fun currentAlert() = shadowOf(manager).allNotifications.singleOrNull { it.channelId == WatchService.CH_ALERTS }
+
+    private fun alertText(): String = requireNotNull(currentAlert()).extras
+        .getCharSequence(android.app.Notification.EXTRA_BIG_TEXT).toString()
+
+    @Test
+    @Config(sdk = [34, 35])
+    fun aSecondProblemKeepsAllActiveAlertsAndPartialClearUpdatesSilently() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1, Proto.AL_SD_ERROR)
+            assertTrue(alertText().contains("Ошибка карты SD"))
+            emit(a, 2, Proto.AL_SD_ERROR or Proto.AL_LOW_BATT)
+            assertTrue(alertText().contains("Ошибка карты SD"))
+            assertTrue(alertText().contains("Низкий заряд"))
+            val both = currentAlert()
+            emit(a, 3, Proto.AL_SD_ERROR or Proto.AL_LOW_BATT)
+            assertSame(both, currentAlert())
+            emit(a, 4, Proto.AL_LOW_BATT)
+            assertTrue(alertText().contains("Низкий заряд"))
+            assertFalse(alertText().contains("Ошибка карты SD"))
+            assertTrue(currentAlert()!!.flags and android.app.Notification.FLAG_ONLY_ALERT_ONCE != 0)
+            emit(a, 5, 0)
+            assertNull(currentAlert())
+            emit(a, 6, Proto.AL_SD_ERROR)
+            assertTrue(alertText().contains("Ошибка карты SD"))
+            assertEquals(0, currentAlert()!!.flags and android.app.Notification.FLAG_ONLY_ALERT_ONCE)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34, 35])
+    fun oldCriticalWarningCannotRemainWhenOnlyTheSdAlertIsActive() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1, Proto.AL_CRIT_BATT or Proto.AL_SD_ERROR)
+            assertTrue(alertText().contains("Критический заряд"))
+            emit(a, 2, Proto.AL_SD_ERROR)
+            assertTrue(alertText().contains("Ошибка карты SD"))
+            assertFalse(alertText().contains("Критический заряд"))
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34, 35])
+    fun partialClearMustNotResurfaceADismissedAlert() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1, Proto.AL_SD_ERROR or Proto.AL_LOW_BATT)
+            val id = manager.activeNotifications.single { it.notification.channelId == WatchService.CH_ALERTS }.id
+            manager.cancel(id)
+            emit(a, 2, Proto.AL_SD_ERROR)
+            assertNull(currentAlert())
+            emit(a, 3, Proto.AL_SD_ERROR or Proto.AL_CRIT_BATT)
+            assertTrue(alertText().contains("Ошибка карты SD"))
+            assertTrue(alertText().contains("Критический заряд"))
+        }
+    }
+
+    @Test
+    @Config(sdk = [34, 35])
+    fun permissionRestoredAfterALaterWarningPostsTheWholeCurrentSetOnlyOnce() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            emit(a, 1, Proto.AL_SD_ERROR)
+            shadowOf(app).denyPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            val both = Proto.AL_LOW_BATT or Proto.AL_SD_ERROR
+            emit(a, 2, both)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+            shadowOf(app).grantPermissions(Manifest.permission.POST_NOTIFICATIONS)
+            emit(a, 3, both)
+            assertEquals(both, WatchPrefs(app).notifiedAlerts)
+            assertTrue(alertText().contains("Низкий заряд"))
+            assertTrue(alertText().contains("Ошибка карты SD"))
+            val posted = currentAlert()
+            emit(a, 4, both)
+            assertSame(posted, currentAlert())
+        }
+    }
+
     @Test fun blockedAlertsChannelDoesNotCountAsDelivered() {
         prepare()
         manager.createNotificationChannel(NotificationChannel(WatchService.CH_ALERTS, "test", NotificationManager.IMPORTANCE_NONE))
