@@ -1264,13 +1264,13 @@ class ProtocolDeviceRepository(
                 _notices.tryEmit("Команда похода не отправлена. Проверьте связь и состояние похода")
                 false
             } else if (target!==transport || epoch!=connectionEpoch || result==null) {
-                _notices.tryEmit("Результат не подтверждён. Подключитесь и проверьте состояние похода; команда не будет повторена автоматически.")
+                _notices.tryEmit("Нет ответа. Проверьте поход на приборе. Повтора не будет.")
                 false
             } else {
                 store?.clearHikePending(target.key)
                 if (target === transport) lifecyclePending.value=false
                 if (result.result!=Proto.ACK_OK) {
-                    _notices.tryEmit("Действие не выполнено: состояние изменилось, устройство занято или данные не удалось сохранить. Проверьте SD и повторите после обновления.")
+                    _notices.tryEmit("Не выполнено. Проверьте SD и состояние похода.")
                     false
                 } else {
                     // The live header shows start, pause and resume. An ACK cannot guarantee ongoing SD writes.
@@ -1282,7 +1282,7 @@ class ProtocolDeviceRepository(
             }
         } catch (e: Exception) {
             if (e is CancellationException) throw e
-            _notices.tryEmit("Не удалось подтвердить операцию похода. Проверьте состояние после подключения.")
+            _notices.tryEmit("Нет подтверждения. Проверьте поход после подключения.")
             false
         } finally {
             lifecycleReply = null
@@ -1866,7 +1866,7 @@ class ProtocolDeviceRepository(
                     store?.clearHikePending(key)
                     unreadableIntent = false
                     lifecyclePending.value = false
-                    _notices.tryEmit("Состояние похода проверено на устройстве")
+                    _notices.tryEmit("Состояние похода обновлено")
                 }
             }
             is StatusMsg -> {
