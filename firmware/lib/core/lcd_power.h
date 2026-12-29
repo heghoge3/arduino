@@ -12,6 +12,11 @@ template<class Backend> class Controller {
   State state() const { return state_; }
   uint8_t attempts() const { return attempts_; }
 
+  bool failed() const {
+    return state_ == State::GateFailed || state_ == State::InitFailed ||
+           state_ == State::TxFailed || (state_ == State::NoAddress && attempts_ >= 2);
+  }
+
   bool probeDue() const {
     if (state_ == State::Settling) return b_.settled();
     return state_ == State::NoAddress && attempts_ == 1 &&

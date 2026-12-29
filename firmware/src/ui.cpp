@@ -199,6 +199,9 @@ Button poll(bool actionsBlocked) {
   const Button event = g_controls.poll(digitalRead(PIN_BTN_A)==LOW,
                                        digitalRead(PIN_BTN_B)==LOW, now,
                                        actionsBlocked || changed || pairChanged || starting);
+  // A failed wake cannot produce a visible frame. Waiting for the idle
+  // timeout here would let every retry key extend a black screen forever.
+  if (g_screenOn && !g_displayOk && displayPower.failed()) g_controls.abortWake();
   if (g_screenOn != g_controls.active()) {
     g_screenOn=g_controls.active();
     if (g_screenOn) {

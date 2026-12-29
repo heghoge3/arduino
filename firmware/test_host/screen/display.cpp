@@ -100,16 +100,17 @@ namespace {
 U8G2 oled;
 struct LcdBackend {
   bool powered(){return board.on;}
-  bool powerOn(){board.on=true;board.onAt=millis();++board.powers;return true;}
+  int fault=0; // 1 ambiguous probe, 2 failed init, 3 gate
+  bool powerOn(){if(fault==3)return false;board.on=true;board.onAt=millis();++board.powers;return true;}
   void powerOff(){board.on=false;}
   bool settled(){return board.on && millis()-board.onAt>=LCD_POWER_SETTLE_MS;}
   uint32_t now(){return millis();}
   unsigned frames=0,softAcks=0;
   bool gm=true;
-  uint8_t probe(){assert(settled());return board.soft?0:0x3f;}
-  bool nacksOnly(){return board.soft;}
-  bool initialize(uint8_t){return true;}
-  bool initializeSoft(){return true;}
+  uint8_t probe(){assert(settled());return board.soft||fault==1?0:0x3f;}
+  bool nacksOnly(){return board.soft && fault!=1;}
+  bool initialize(uint8_t){return fault!=2;}
+  bool initializeSoft(){return fault!=2;}
   bool gmTransfer(bool,bool){
     assert(settled());
     if(board.fail)return false;
@@ -318,6 +319,57 @@ void confirmInterrupted() {
     assert(!ui::anyHeld() && board.sounds.empty());
   }
 }
+void failedWake() {
+  unsigned total=0,bad=0;
+  for (bool soft : {false,true}) for (bool blocked : {false,true})
+    for (bool hold : {false,true}) for (int failure=0;failure<4;++failure) {
+      start(hike::ACTIVE,soft,UINT32_MAX-900);
+      const auto home=board.shown;
+      if (failure==0) {
+        ui::g_menu.page=Page::Finish;
+        ui::draw();
+        if (hold) { poll(10,false,true); poll(30,false,true); }
+        board.fail=true;
+        if (hold) assert(poll(300,false,true)==Key::NONE);
+        else ui::draw();
+        board.fail=false;
+        assert(!board.on && !ui::g_displayOk);
+      } else {
+        assert(poll(16000)==Key::NONE && !board.on);
+        ui::lcdBackend.fault=failure;
+        poll(10,false,true,blocked); poll(30,false,true,blocked);
+        if (!hold) {poll(10,false,false,blocked); poll(30,false,false,blocked);}
+        poll(500,false,hold,blocked);
+        if (failure==1) {
+          assert(board.on && ui::lcdAttempts()==1);
+          poll(2999,false,hold,blocked);
+          assert(board.on && ui::lcdAttempts()==1);
+          poll(1,false,hold,blocked);
+          assert(ui::lcdAttempts()==2);
+        }
+        ui::lcdBackend.fault=0;
+      }
+      const auto powers=board.powers, sent=board.sent;
+      for (int i=0;i<20;++i) {
+        assert(poll(100,false,hold,blocked)==Key::NONE);
+        ui::draw(true);
+        assert(!ui::buttonPressed());
+      }
+      ++total;
+      const bool stuck=ui::screenActive() || board.on || board.powers!=powers ||
+          board.sent!=sent || ui::g_menu.confirming();
+      assert(poll(10)==Key::NONE && poll(30)==Key::NONE);
+      assert(!ui::anyHeld());
+      // A new wake is allowed only after a stable release.
+      assert(poll(10,true)==Key::NONE && poll(30,true)==Key::NONE);
+      assert(poll(500,true)==Key::NONE && poll(1600,true)==Key::NONE);
+      if (stuck || board.powers!=powers+1 || !board.on || board.shown!=home ||
+          ui::g_menu.page!=Page::Home || !board.sounds.empty()) ++bad;
+    }
+  fprintf(stderr,"LCD failure: %u delayed or incorrect wakes in %u cases\n",bad,total);
+  assert(!bad);
+}
+
 void compassLock() {
   for (bool calibration : {false,true}) {
     start();
@@ -455,5 +507,6 @@ int main(){
   stableScreens();
   changedPixels();
   pairingChanges();
+  failedWake();
   puts("PASS: timeout, wake, live pixels, transfer failure, locks, interrupted confirmations, compass");
 }
