@@ -92,6 +92,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "checkpoint", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP),
             ).commit()
         },
+        uptimeMs = android.os.SystemClock::uptimeMillis,
         initialWalkingSpeedKmh = emulatorPrefs.getFloat("walking-kmh", DemoDevice.DEFAULT_WALKING_KMH.toFloat()).toDouble(),
         initialRestMode = EmulatorRestMode.entries.firstOrNull { it.name == emulatorPrefs.getString("rest-mode", null) }
             ?: EmulatorRestMode.SCENARIO,
@@ -194,6 +195,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         bleTransport = { id, name -> BleTransport(app, viewModelScope, id, name) },
         selectionChanged = { WatchService.sync(app, it) },
     )
+
+    init {
+        viewModelScope.launch {
+            link.source.collect { demo.setSelected(it == Source.EMULATOR) }
+        }
+    }
 
     private val achievementStride = pdrSettings.map {it.strideCm/100.0}
         .stateIn(viewModelScope, SharingStarted.Eagerly, pdrSettings.value.strideCm/100.0)

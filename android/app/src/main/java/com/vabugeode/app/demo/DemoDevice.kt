@@ -37,6 +37,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -71,6 +72,7 @@ class DemoDevice(
     private val storage: EmulatorStorage? = null,
     initialWalkingSpeedKmh: Double = DEFAULT_WALKING_KMH,
     initialRestMode: EmulatorRestMode = EmulatorRestMode.SCENARIO,
+    private val uptimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
 
     private val zone = ZoneId.of("Europe/Moscow")
@@ -178,6 +180,10 @@ class DemoDevice(
     private var savedCheckpoint:ByteArray?=null
     private val autoResumeWindowMs = 3_600_000L
 
+    private val selected = MutableStateFlow(true)
+
+    internal fun setSelected(value: Boolean) { selected.value = value }
+
     init { if(autoStart) boot() }
 
     private fun runClock() {
@@ -185,7 +191,17 @@ class DemoDevice(
         job=scope.launch {
             while(isActive){
                 delay(TICK_MS)
-                val tick=TICK_MS*speed.value
+                val phase = lifecycle.value.phase
+                val idle = phase == HikeStateMsg.IDLE || phase == HikeStateMsg.ENDED
+                // The idle simulator only advances its clock. While a real device is
+                // selected, skip periodic status generation and synchronous snapshots.
+                // Keep recording, manual pauses, recovery and power loss running.
+                val ticks = if (!selected.value && powered.value && idle) {
+                    val since = uptimeMs()
+                    selected.first { it }
+                    1 + (uptimeMs() - since).coerceAtLeast(0) / TICK_MS
+                } else 1L
+                val tick = ticks * TICK_MS * speed.value
                 if(powered.value){
                     advance(tick);scriptedMarks();publish()
                     if(simMs-checkpointAt>=300_000){checkpoint();checkpointAt=simMs}
