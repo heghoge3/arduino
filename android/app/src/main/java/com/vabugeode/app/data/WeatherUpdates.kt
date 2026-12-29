@@ -53,10 +53,15 @@ internal class WeatherUpdates(
                 Weather.markPreviousPlace(context)
             }
             if (!manual && same && now - previous.fetchedMs in 0L until 30 * 60_000L &&
-                previous.hasRecentLocation(now) && previous.complete(now)
+                previous.complete(now)
             ) {
-                state.value = State.IDLE
-                return
+                val local = if (previous.hasRecentLocation(now)) previous
+                    else Weather.confirmPlace(context, previous, fix, now)
+                if (local != null) {
+                    forecast.value = local
+                    state.value = State.IDLE
+                    return
+                }
             }
             val retry = failedFix
             if (!manual && retry != null && failedAt?.let { elapsed - it < RETRY_MS } == true &&

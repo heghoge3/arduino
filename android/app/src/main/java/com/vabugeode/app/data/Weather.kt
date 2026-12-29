@@ -90,6 +90,17 @@ object Weather {
         ).flatten().mapNotNull(::readablePlace).firstOrNull()
     }
 
+    /** A local fix can confirm the area. It cannot change when the forecast was downloaded. */
+    internal fun confirmPlace(ctx: Context, previous: Forecast, fix: PhoneLocation.Fix, now: Long): Forecast? {
+        if (fix.ageMs !in 0L until 5 * 60_000L || !fix.stillPermitted(ctx)) return null
+        val prefs = ctx.getSharedPreferences(PREFS, 0)
+        val stored = prefs.all
+        if (stored["forecast_location"] != previous.locationKey || stored["at"] != previous.fetchedMs) return null
+        val at = now - fix.ageMs
+        prefs.edit().putLong("location_at", at).apply()
+        return previous.copy(locationMs = at)
+    }
+
     internal fun markPreviousPlace(ctx: Context) {
         // Do not let rain from the previous city reappear after an offline restart.
         ctx.getSharedPreferences(PREFS, 0).edit().remove("location_at").apply()
