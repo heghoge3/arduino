@@ -65,8 +65,7 @@ bool g_storageReady = false;
 bool g_sdError = false;
 GpsOverride g_consoleGps;
 uint32_t g_bootMs = 0;
-uint32_t g_motionCheckUntil = 0;
-uint32_t g_awakeUntil = 0;       // не спать до (окно после включения и т. п.)
+campsleep::AwakeTimer g_awake;
 uint32_t g_lastAccelMs = 0, g_lastSecondMs = 0;
 uint32_t g_lastEnvMs = 0, g_lastSelftestMs = 0;
 RTC_DATA_ATTR uint32_t g_lastResyncS = 0;
@@ -1801,14 +1800,14 @@ campsleep::Action sleepAction(uint32_t ms) {
   (void)ms;
   return Action::Awake;
 #else
-  if (compassusb::active() || ota::exclusive() || keyTest ||
+  if (g_awake.active(ms) || compassusb::active() || ota::exclusive() || keyTest ||
       (powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask())))
     return Action::Awake;
   const bool resting = measurementsPaused() || P.power.state() == logic::CAMP ||
       P.power.state() == logic::CRITICAL || (P.power.state() == logic::ECONOMY && !P.power.moving());
   if (!resting || radio::state()!=radio::State::OFF || gps::isOn() || ui::busy() ||
-      ui::screenActive() || ui::anyHeld() || !inputsReleased() || g_sync.active || g_archive.active() ||
-      int32_t(ms-g_motionCheckUntil)<0 || int32_t(ms-g_awakeUntil)<0) return Action::Awake;
+      ui::screenActive() || ui::anyHeld() || !inputsReleased() || g_sync.active || g_archive.active())
+    return Action::Awake;
   for (const auto& job : g_syncWait) if (job.active) return Action::Awake;
   const bool recording = H.phase==hike::ACTIVE && P.recording;
   const bool low = P.power.low() || P.power.critical();
@@ -2119,7 +2118,7 @@ void console() {
       continue;
     }
     // Кто-то сидит в мониторе порта — 10 мин не уходим в глубокий сон (иначе USB пропадёт)
-    if ((int32_t)(millis() + 600000 - g_awakeUntil) > 0) g_awakeUntil = millis() + 600000;
+    g_awake.extend(millis(), 600000);
     if(!strcmp(line,"ota provision")){Serial.println(ota::provision()?"V2 OTA commissioned":"OTA commissioning refused");continue;}
     if(ota::exclusive()){Serial.println("OTA busy");continue;}
     if (compassusb::command(line, measurementsPaused())) continue;
@@ -2545,7 +2544,7 @@ void setup() {
   if (cold || wake == ESP_SLEEP_WAKEUP_EXT0 || !sensors::presence().mpu) P.altitudeQuietSleep = false;
   if (!probeWake && !bootPaused && wake == ESP_SLEEP_WAKEUP_EXT0) {
     sensors::clearMotion();
-    g_motionCheckUntil = millis() + 30000;  // считаем шаги 30 с: вдруг пошли
+    g_awake.extend(millis(), 30000);  // считаем шаги 30 с: вдруг пошли
   }
   gps::begin();
   int wakePin = -1;
@@ -2600,10 +2599,10 @@ void setup() {
     if (!bootPaused) readEnvAndPower();
     recoverColdBoot();
     // После включения 2 мин окно подключения (без сопряжения новых) и не спим
-    g_awakeUntil = millis() + 120000;
+    g_awake.extend(millis(), 120000);
     radio::openWindow(makeBeacon(), false);
   } else if (wake == ESP_SLEEP_WAKEUP_EXT1) {
-    g_awakeUntil = millis() + 3000;  // дать кнопке отработать
+    g_awake.extend(millis(), 3000);  // дать кнопке отработать
   }
   if (!cold && !bootPaused) {
     if (wake == ESP_SLEEP_WAKEUP_TIMER && !probeWake) g_timerSampleMs = millis();

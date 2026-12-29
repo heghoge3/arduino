@@ -60,6 +60,27 @@ void stillness_requires_fresh_uninterrupted_samples() {
   m.reset();
   TEST_ASSERT_FALSE(m.quiet(12000));
 }
+void expired_wake_timer_never_reactivates_after_weeks_of_uptime() {
+  AwakeTimer wake;
+  TEST_ASSERT_FALSE(wake.active(0x80000000u));
+  wake.extend(10,120000);
+  TEST_ASSERT_TRUE(wake.active(120009));
+  TEST_ASSERT_FALSE(wake.active(120010));
+  TEST_ASSERT_FALSE(wake.active(0x80000000u + 120010));
+  TEST_ASSERT_FALSE(wake.active(UINT32_MAX));
+  TEST_ASSERT_FALSE(wake.active(10)); // full millis rollover
+  const uint32_t start=UINT32_MAX-4000;
+  wake.extend(start,30000); // motion
+  wake.extend(start+500,3000); // button cannot shorten an existing hold
+  TEST_ASSERT_TRUE(wake.active(start+29999));
+  wake.extend(start+29999,600000); // console extends the old hold
+  TEST_ASSERT_TRUE(wake.active(start+29999+599999));
+  TEST_ASSERT_FALSE(wake.active(start+29999+600000));
+  wake.extend(0x90000000u,3000);
+  TEST_ASSERT_TRUE(wake.active(0x90000000u+2999));
+  TEST_ASSERT_FALSE(wake.active(0x90000000u+3000));
+}
+
 void deadlines_preserve_steps_and_recording_across_wrap() {
   TEST_ASSERT_EQUAL(38000,napUs(1000,1000,1000));
   TEST_ASSERT_EQUAL(8000,napUs(1990,1990,1000));
@@ -141,6 +162,7 @@ int main() {
   RUN_TEST(never_timer_only_during_normal_polling_recording);
   RUN_TEST(previous_sleep_paths_are_retained);
   RUN_TEST(stillness_requires_fresh_uninterrupted_samples);
+  RUN_TEST(expired_wake_timer_never_reactivates_after_weeks_of_uptime);
   RUN_TEST(deadlines_preserve_steps_and_recording_across_wrap);
   RUN_TEST(light_time_keeps_fractions_and_early_wake);
   RUN_TEST(first_two_steps_survive_quiet_rebase);

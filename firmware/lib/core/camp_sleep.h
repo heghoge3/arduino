@@ -7,6 +7,25 @@ constexpr uint32_t SampleMs = 40;
 constexpr uint32_t QuietMs = 3000;
 constexpr uint32_t RadioSleepUs = 30000;
 
+// Button, motion, startup and USB console all veto sleep for bounded
+// periods. Retire a completed hold even while other work keeps us awake.
+// An expired absolute signed deadline would become "future" after 2^31 ms.
+class AwakeTimer {
+ public:
+  bool active(uint32_t now) {
+    if (now - started_ >= duration_) duration_ = 0;
+    return duration_ != 0;
+  }
+  void extend(uint32_t now, uint32_t duration) {
+    if (!active(now) || duration > duration_ - (now - started_)) {
+      started_ = now;
+      duration_ = duration;
+    }
+  }
+ private:
+  uint32_t started_ = 0, duration_ = 0;
+};
+
 enum class Action { Awake, Deep, ParkRadio, Light };
 
 // Bluetooth OFF only means that advertising has stopped. A brief, ordinary
