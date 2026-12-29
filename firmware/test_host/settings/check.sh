@@ -6,6 +6,18 @@ d="$(mktemp -d)"
 trap 'rm -f "$d/test" "$d"/*.inc; rmdir "$d"' EXIT
 sed -n '/^void loadSettings() {/,/^}/p' src/main.cpp > "$d/load.inc"
 test -s "$d/load.inc"
+sed -n '
+  /^void saveSettings() {/,/^}/p
+  /^bool saveTimeZone(/,/^}/p
+  /^bool saveDebugSetting(/,/^}/p
+' src/main.cpp > "$d/save.inc"
+sed -n '
+  /^    case proto::CMD_SET_TIME: {/,/^    }/p
+  /^    case proto::CMD_TEMP_OFFSET:/,/^      break;$/p
+  /^    case proto::CMD_SET_RADIO:/,/^      break;$/p
+  /^    case proto::CMD_SET_DEBUG:/,/^      break;$/p
+' src/main.cpp > "$d/single.inc"
+test -s "$d/single.inc"
 for case in test_host/settings/*_test.cpp; do
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -Itest_host/settings -Iinclude -Isrc -Ilib/core \
     -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof}.cpp -o "$d/test" "$@"

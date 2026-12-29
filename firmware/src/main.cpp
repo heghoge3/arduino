@@ -24,6 +24,7 @@
 #include "config.h"
 #include "compass_usb.h"
 #include "current_sync.h"
+#include "setting_store.h"
 #include "dlog.h"
 #include "gps.h"
 #include "gps_override.h"
@@ -170,6 +171,22 @@ void saveSettings() {
   g_prefs.putFloat("stride", S.strideM);
   g_prefs.putFloat("heading", S.headingOffset);
   g_prefs.putBool("cmpflip", S.compassInverted);
+}
+
+bool saveTimeZone(int16_t zone) {
+  if (!settingstore::writeSigned(g_prefs,"tz",zone)) return false;
+  S.tzMin=zone;
+  return true;
+}
+
+bool saveDebugSetting(bool enabled) {
+  if (!settingstore::write8(g_prefs,"dbg",enabled)) return false;
+  if (S.debug!=enabled) {
+    S.debug=enabled;
+    dlog::setDebug(enabled);
+    LOGI(M_SYS, "подробный журнал: %s", S.debug ? "вкл" : "выкл");
+  }
+  return true;
 }
 
 void applySettings() {
@@ -1338,10 +1355,8 @@ void handleCommand(const uint8_t* data, size_t len) {
       else LOGD(M_RTC, "время с телефона: сдвиг %+ld с", delta);
       clockx::setFromPhone(c.time);
       if (delta) onClockJump((int32_t)delta);
-      if (c.tzMin != S.tzMin) {
-        S.tzMin = c.tzMin;
-        saveSettings();
-      }
+      // Correct UTC even when the display timezone cannot be saved.
+      if (!saveTimeZone(c.tzMin)) res=proto::ACK_BUSY;
       break;
     }
     case proto::CMD_PHONE_POS_V2:
@@ -1429,8 +1444,12 @@ void handleCommand(const uint8_t* data, size_t len) {
       res=proto::ACK_UNSUPPORTED; // экономная сборка, наработки — в archive/inertial-pdr-0.1.15
       break;
     case proto::CMD_TEMP_OFFSET:
-      S.tempOffset100=c.altDm; sensors::setTemperatureOffset(c.altDm); saveSettings();
-      if (!measurementsPaused()) readEnvAndPower();
+      if (!settingstore::writeSigned(g_prefs,"tempOff",c.altDm)) res=proto::ACK_BUSY;
+      else if (S.tempOffset100!=c.altDm) {
+        S.tempOffset100=c.altDm;
+        sensors::setTemperatureOffset(c.altDm);
+        if (!measurementsPaused()) readEnvAndPower();
+      }
       break;
     case proto::CMD_SET_START:
       if (c.time!=P.hikeStart || !P.recording || (N.src==1 && N.fix && !N.spoof)) { res=proto::ACK_BUSY; break; }
@@ -1492,9 +1511,11 @@ void handleCommand(const uint8_t* data, size_t len) {
       applySettings();
       break;
     case proto::CMD_SET_RADIO:
-      S.beaconS = c.a;
-      saveSettings();
-      limitRecordingDeadlines();
+      if (!settingstore::write16(g_prefs,"bs",c.a)) res=proto::ACK_BUSY;
+      else if (S.beaconS!=c.a) {
+        S.beaconS=c.a;
+        limitRecordingDeadlines();
+      }
       break;
     case proto::CMD_SYNC_TRACK:
     case proto::CMD_SYNC_MARKS:
@@ -1502,12 +1523,7 @@ void handleCommand(const uint8_t* data, size_t len) {
       startSync(c.code, c.time, c.logLimit);
       break;
     case proto::CMD_SET_DEBUG:
-      if (S.debug != (bool)c.flag) {
-        S.debug = c.flag;
-        dlog::setDebug(S.debug);
-        saveSettings();
-        LOGI(M_SYS, "подробный журнал: %s", S.debug ? "вкл" : "выкл");
-      }
+      if (!saveDebugSetting(c.flag)) res=proto::ACK_BUSY;
       break;
     case proto::CMD_ACK_ALERT:
       P.alerts.ack(c.flag);
@@ -2385,10 +2401,9 @@ void console() {
       Serial.printf("журнал: сброшено %lu, осталось %lu, всего на SD %lu строк\n", (unsigned long)(n - dlog::pending()),
                     (unsigned long)dlog::pending(), (unsigned long)dlog::syncEnd());
     } else if (!strcmp(line, "debug on") || !strcmp(line, "debug off")) {
-      S.debug = !strcmp(line, "debug on");
-      dlog::setDebug(S.debug);
-      saveSettings();
-      Serial.printf("подробный журнал: %s\n", S.debug ? "вкл" : "выкл");
+      if (saveDebugSetting(!strcmp(line, "debug on")))
+        Serial.printf("подробный журнал: %s\n", S.debug ? "вкл" : "выкл");
+      else Serial.println("Не удалось сохранить режим журнала");
     } else if (!strcmp(line, "st")) {
       Serial.printf("t=%lu доверие=%d режим=%u запись=%d T=%.2f/%.2f P=%.1f H=%.0f U=%.3fВ I=%.1fмА %u%% шаги=%lu\n",
                     (unsigned long)N.now, clockx::trusted(), P.power.state(), P.recording, N.env.tempRaw,

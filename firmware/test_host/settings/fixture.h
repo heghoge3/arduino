@@ -1,5 +1,6 @@
 #pragma once
 #include "Preferences.h"
+#include "setting_store.h"
 #include "app.h"
 #include "hike_target.h"
 #include <cstdio>

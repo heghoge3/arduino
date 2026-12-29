@@ -18,7 +18,10 @@ uint32_t now() { return current; }
 void setFromPhone(uint32_t time) { ++timeWrites; current=time; }
 }
 void onClockJump(int32_t delta) { ++jumps; applied=delta; }
-void saveSettings() { ++settings; }
+bool saveTimeZone(int16_t zone) {
+  if (zone!=S.tzMin) { ++settings; S.tzMin=zone; }
+  return true;
+}
 #define LOGI(...) ((void)0)
 #define LOGW(...) ((void)0)
 #define LOGD(...) ((void)0)
