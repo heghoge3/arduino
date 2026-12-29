@@ -79,7 +79,10 @@ internal fun GoalDirection.description(): String {
     return when {
         nearbyOctant != null -> "Рядом · ${metres.roundToInt()}\u00a0м\u00a0${Fmt.compass(nearbyOctant * 45.0)}"
         metres <= GOAL_RADIUS_M -> "Рядом · $distance"
-        trueBearing != null -> "$distance · $trueBearing° ${Fmt.compass(trueBearing.toDouble())}"
+        trueBearing != null -> {
+            val value = distance.replace(' ', '\u00a0')
+            "$value · $trueBearing°\u00a0${Fmt.compass(trueBearing.toDouble())}"
+        }
         else -> distance
     }
 }

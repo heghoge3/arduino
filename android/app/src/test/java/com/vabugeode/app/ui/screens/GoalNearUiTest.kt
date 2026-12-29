@@ -63,4 +63,9 @@ class GoalNearUiTest {
         compose.onNodeWithText(text).performScrollTo().assertIsDisplayed()
         capture("goal-near-far")
     }
+
+    @Test fun bearingAndDistanceEachKeepTheirOwnUnitAtLineBreaks() {
+        assertEquals("323\u00a0м · 180°\u00a0Ю", com.vabugeode.app.data.GoalDirection(323.0, 180).description())
+        assertEquals("27,45\u00a0км · 270°\u00a0З", com.vabugeode.app.data.GoalDirection(27_450.0, 270).description())
+    }
 }
