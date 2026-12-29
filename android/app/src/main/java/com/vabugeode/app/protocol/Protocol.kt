@@ -122,6 +122,8 @@ object Proto {
     const val SESSION_LIVE = 1
     const val SESSION_ALTITUDE = 2
     const val INFO_ALTITUDE_TRACK = 0x80
+    const val INFO_DEVICE_OPTIONS = 0x40
+    const val INFO_OPTIONS_MIN_MTU = 91
 }
 
 /** Ошибка разбора пакета: неверная версия, длина или тип. */
@@ -175,6 +177,11 @@ data class SatsMsg(val sats: List<SatMsg>) : DeviceMsg
 
 data class CheckMsg(val id: Int, val level: Int, val code: Int, val addr: Int)
 
+data class DeviceOptions(
+    val movingSec: Int, val campSec: Int, val headingOffset10: Int,
+    val inverted: Boolean, val debug: Boolean,
+)
+
 data class InfoMsg(
     val fwMajor: Int,
     val fwMinor: Int,
@@ -191,6 +198,7 @@ data class InfoMsg(
     val beaconS: Int = 30,
     val tempOffset100: Int? = null,
     val strideCm: Int? = null,
+    val options: DeviceOptions? = null,
 ) : DeviceMsg
 
 data class MarkMsg(
@@ -317,6 +325,7 @@ sealed interface Cmd {
         data class Entry(val lat: Double, val lon: Double, val radiusM: Int)
     }
     data object GetInfo : Cmd
+    data object ReadOptions : Cmd
     data class Session(val live: Boolean, val includeAltitude: Boolean = false, val statusOnly: Boolean = false, val includePower: Boolean = false) : Cmd
     data object Bye : Cmd
     data class SetGpsMode(val pulse: Boolean, val pulseS: Int) : Cmd
@@ -378,6 +387,7 @@ object Codec {
         }
         Cmd.AchievementChime -> packet(Proto.CMD_ACHIEVEMENT, 0) {}
         Cmd.GetInfo -> packet(Proto.CMD_GET_INFO, 0) {}
+        Cmd.ReadOptions -> packet(Proto.CMD_GET_INFO, 1) { u8(1) }
         is Cmd.Session -> packet(Proto.CMD_SESSION, 1) {
             u8((if (cmd.live) Proto.SESSION_LIVE else 0) or (if (cmd.includeAltitude) Proto.SESSION_ALTITUDE else 0)
                 or (if (cmd.statusOnly) Proto.SESSION_STATUS_ONLY else 0)
@@ -446,7 +456,11 @@ object Codec {
                 if (n > Proto.MAX_BLACKLIST) throw ProtocolException("Слишком длинный чёрный список: $n")
                 Cmd.Blacklist(List(n) { Cmd.Blacklist.Entry(r.coordRaw(), r.coordRaw(), r.u16()) }, code == Proto.CMD_BLACKLIST_V2)
             }
-            Proto.CMD_GET_INFO -> Cmd.GetInfo
+            Proto.CMD_GET_INFO -> when {
+                !r.buf.hasRemaining() -> Cmd.GetInfo
+                r.u8() == 1 -> Cmd.ReadOptions
+                else -> throw ProtocolException("Неверный формат запроса настроек")
+            }
             Proto.CMD_SESSION -> r.u8().let { flags ->
                 Cmd.Session(flags and Proto.SESSION_LIVE != 0, flags and Proto.SESSION_ALTITUDE != 0, flags and Proto.SESSION_STATUS_ONLY != 0,
                     flags and Proto.SESSION_POWER != 0)
@@ -509,7 +523,11 @@ object Codec {
                 sats.forEach { u8(it.system); u8(it.prn); u8(it.snr); u8(if (it.used) 1 else 0) }
             }
         }
-        is InfoMsg -> packet(Proto.MSG_INFO, 27 + 4 * m.checks.size + if (m.tempOffset100 != null && m.strideCm != null) 4 else 0) {
+        is InfoMsg -> packet(Proto.MSG_INFO, 27 + 4 * m.checks.size + when {
+            m.options != null -> 11
+            m.tempOffset100 != null && m.strideCm != null -> 4
+            else -> 0
+        }) {
             u8(m.fwMajor); u8(m.fwMinor); u8(m.fwPatch); u8(m.chip)
             u32(m.uptimeSec); u32(m.sdTotalMb); u32(m.sdFreeMb); u8(m.gnssMask)
             u32(m.hikeStartUtc ?: 0)
@@ -517,6 +535,11 @@ object Codec {
             u8(m.checks.size)
             m.checks.forEach { u8(it.id); u8(it.level); u8(it.code); u8(it.addr) }
             if (m.tempOffset100 != null && m.strideCm != null) { i16(m.tempOffset100); u16(m.strideCm) }
+            m.options?.let {
+                require(m.tempOffset100 != null && m.strideCm != null && m.gnssMask and Proto.INFO_DEVICE_OPTIONS != 0)
+                u16(it.movingSec); u16(it.campSec); i16(it.headingOffset10)
+                u8((if (it.debug) 1 else 0) or (if (it.inverted) 2 else 0))
+            }
         }
         is MarkMsg -> {
             val t = utf8Limited(m.text)
@@ -612,10 +635,20 @@ object Codec {
                 val checks = List(n) { CheckMsg(r.u8(), r.u8(), r.u8(), r.u8()) }
                 // Both values are on the wire together. Discard only the damaged
                 // field so its neighbour and the rest of the report remain usable.
-                val extended = r.buf.remaining() == 4
+                val full = r.buf.remaining() == 11 && gnss and Proto.INFO_DEVICE_OPTIONS != 0
+                val extended = full || r.buf.remaining() == 4
                 val offset = if (extended) r.i16().takeIf { it in -2000..2000 } else null
                 val stride = if (extended) r.u16().takeIf { it in 30..150 } else null
-                InfoMsg(ma, mi, pa, chip, up, tot, free, gnss, hike, checks, gpsMode, pulse, beacon, offset, stride)
+                val options = if (full) {
+                    val moving = r.u16()
+                    val camp = r.u16()
+                    val heading = r.i16()
+                    val flags = r.u8()
+                    if (moving in 1..3600 && camp in 1..3600 && heading in -1800..1800 && flags in 0..3)
+                        DeviceOptions(moving, camp, heading, flags and 2 != 0, flags and 1 != 0)
+                    else null
+                } else null
+                InfoMsg(ma, mi, pa, chip, up, tot, free, gnss, hike, checks, gpsMode, pulse, beacon, offset, stride, options)
             }
             Proto.MSG_MARK -> {
                 val id = r.u16(); val t = r.u32(); val mt = r.u8()

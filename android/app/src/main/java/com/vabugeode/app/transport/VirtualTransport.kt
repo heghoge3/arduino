@@ -139,8 +139,8 @@ class VirtualTransport(
         emit(Channel.EVENT, AckMsg(code, result))
         when (cmd) {
             is Cmd.DeleteHike -> emit(Channel.EVENT, HikeResultMsg(code, result, cmd.hike))
-            Cmd.GetInfo -> {
-                emit(Channel.EVENT, device.infoMsg())
+            Cmd.GetInfo, Cmd.ReadOptions -> {
+                emit(Channel.EVENT, device.infoMsg(withOptions = cmd == Cmd.ReadOptions))
                 emit(Channel.EVENT,device.stateMessage())
             }
             is Cmd.HikeEnd -> if(result==Proto.ACK_OK){

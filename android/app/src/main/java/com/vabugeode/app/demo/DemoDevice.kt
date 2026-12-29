@@ -3,6 +3,7 @@ package com.vabugeode.app.demo
 import com.vabugeode.app.astro.SunCalc
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.DeviceOptions
 import com.vabugeode.app.data.toTrackPoint
 import com.vabugeode.app.data.toMark
 import java.io.ByteArrayInputStream
@@ -780,7 +781,9 @@ class DemoDevice(
         }
     )
 
-    fun infoMsg(): InfoMsg {
+    private var pdr = Cmd.PdrSettings(75, 0, false)
+
+    fun infoMsg(withOptions: Boolean = false): InfoMsg {
         val st = current ?: run { publish(); current!! }
         val g = st.gps
         val gpsCheck = when {
@@ -792,7 +795,13 @@ class DemoDevice(
         return InfoMsg(
             fwMajor = 0, fwMinor = 1, fwPatch = 40, chip = 1,
             uptimeSec = (simMs - startMs) / 1000,
-            sdTotalMb = 7580, sdFreeMb = archive.freeMb(this), gnssMask = 0b11,
+            sdTotalMb = 7580, sdFreeMb = archive.freeMb(this), gnssMask = 0b11 or Proto.INFO_DEVICE_OPTIONS,
+            tempOffset100 = if (withOptions) 0 else null,
+            strideCm = if (withOptions) pdr.strideCm else null,
+            options = if (withOptions) DeviceOptions(
+                (movingIntervalMs / 1000).toInt(), (idleIntervalMs / 1000).toInt(),
+                pdr.headingOffset10, pdr.inverted, debug,
+            ) else null,
             hikeStartUtc = lifecycle.value.hike.takeIf{it>0},
             checks = listOf(
                 CheckMsg(1, 0, 0, 0x3F),
@@ -916,10 +925,13 @@ class DemoDevice(
             }
             is Cmd.CalibAlt -> {}
             is Cmd.CalibCompass -> {}
-            is Cmd.PdrSettings -> {}
+            is Cmd.PdrSettings -> {
+                if (cmd.strideCm !in 30..150 || cmd.headingOffset10 !in -1800..1800) return Proto.ACK_BAD_ARGS
+                pdr = cmd
+            }
             is Cmd.TemperatureOffset, is Cmd.SetStart -> return Proto.ACK_UNSUPPORTED
             is Cmd.Blacklist -> blacklist = cmd.points
-            Cmd.GetInfo, is Cmd.SyncTrack, is Cmd.SyncMarks, is Cmd.SyncLog -> {} // ответы шлёт транспорт
+            Cmd.GetInfo, Cmd.ReadOptions, is Cmd.SyncTrack, is Cmd.SyncMarks, is Cmd.SyncLog -> {} // ответы шлёт транспорт
             is Cmd.SetDebug -> debug = cmd.on
             is Cmd.Session, Cmd.Bye -> {} // режим сеанса ведёт транспорт
             is Cmd.SetGpsMode, is Cmd.SetRadio, is Cmd.AckAlert -> {}
