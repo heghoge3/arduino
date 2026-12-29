@@ -85,6 +85,7 @@ REQUIRES = {
     "F172": {"F132"},
     "F174": {"F132"},
     "F175": {"F126"},  # The first visible frame uses the same display/button harness.
+    "F184": {"F91", "F110"},  # updateSun shared a boundary with GPS altitude and calibration.
     "F180": {"F132"},  # Both target and pairing handlers update the active page.
     "F165": {"F145"},  # Shared radio window test for an alert during pairing.
     "F161": {"F28", "F89"},  # Awake timer and the neighbouring final flush before deep sleep.
