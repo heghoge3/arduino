@@ -10,6 +10,16 @@ struct SyncJob {
   uint8_t what = 0;
   uint32_t idx = 0, end = 0, sent = 0;
   uint8_t logLimit = 0;
+  uint16_t logDelayMs = 0;
+  uint32_t logFailedAt = 0;
+
+  // radio::sendEvent already retried five times. Back off only this
+  // diagnostic job, so a busy phone does not reread one SD row all minute.
+  void delayLog(uint32_t now) {
+    logFailedAt = now;
+    if (logDelayMs < 400) logDelayMs = logDelayMs ? logDelayMs * 2 : 25;
+  }
+  bool logReady(uint32_t now) const { return now - logFailedAt >= logDelayMs; }
 
   bool logOnly() const { return what == proto::CMD_SYNC_LOG; }
   bool blocksChange(bool finishing) const { return active && !(finishing && logOnly()); }
@@ -23,6 +33,7 @@ struct SyncJob {
   bool push(const uint8_t* bytes, size_t size, Send send) {
     if (size) {
       if (!send(bytes, size)) return false;  // Retry this index after BLE congestion.
+      logDelayMs = 0;
       ++sent;
     } else if (what != proto::CMD_SYNC_LOG) {
       // A diagnostic log can have holes. Track and mark streams must not.

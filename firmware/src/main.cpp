@@ -1218,6 +1218,7 @@ void pumpSync() {
     }
     return;
   }
+  if (g_sync.logOnly() && !g_sync.logReady(millis())) return;
   // A full LOG is 17 header bytes and up to 80 UTF-8 bytes.
   static_assert(proto::MAX_PACKET >= 17 + proto::MAX_LOG_TEXT, "LOG packet truncated");
   uint8_t b[proto::MAX_PACKET];
@@ -1234,12 +1235,19 @@ void pumpSync() {
       proto::Mark m;
       if (storage::readMark(g_sync.idx, m)) n = proto::encodeMark(m, b, sizeof(b));
     }
-    if (g_sync.epoch != radio::clientEpoch() || !g_sync.push(b, n, radio::sendEvent)) break;
+    if (g_sync.epoch != radio::clientEpoch()) break;
+    if (!g_sync.push(b, n, radio::sendEvent)) {
+      if (g_sync.logOnly()) g_sync.delayLog(millis());
+      break;
+    }
   }
   if (g_sync.idx >= g_sync.end) {
     // SYNC_DONE тоже не терять: без него приложение считает, что выгрузка ещё идёт
-    if (g_sync.epoch != radio::clientEpoch() ||
-        !radio::sendEvent(b, proto::encodeSyncDone(g_sync.what, g_sync.doneCount(), b, sizeof(b)))) return;
+    if (g_sync.epoch != radio::clientEpoch()) return;
+    if (!radio::sendEvent(b, proto::encodeSyncDone(g_sync.what, g_sync.doneCount(), b, sizeof(b)))) {
+      if (g_sync.logOnly()) g_sync.delayLog(millis());
+      return;
+    }
     if (g_sync.failed) LOGW(M_SD,"Неполная выгрузка 0x%02X",g_sync.what);
     if (!g_sync.logOnly() || (!g_sync.logLimit && g_sync.sent))
       LOGD(M_BLE, "выгрузка 0x%02X: %lu записей", g_sync.what, (unsigned long)g_sync.sent);
