@@ -468,6 +468,16 @@ interface StoreDao {
         touchHikes(rows.mapTo(linkedSetOf()) { HikeContent(it.device, it.hike) }.toList())
     }
 
+    // Import compares strictly sorted packet keys in batches small enough for SQLite.
+    @Query("SELECT ts FROM points WHERE device=:device AND hike=:hike AND ts IN (:keys)")
+    suspend fun existingPointKeys(device: String, hike: Long, keys: List<Long>): List<Long>
+
+    @Query("SELECT id FROM marks WHERE device=:device AND hike=:hike AND id IN (:keys)")
+    suspend fun existingMarkKeys(device: String, hike: Long, keys: List<Int>): List<Int>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM hike_states WHERE device=:device AND hike=:hike)")
+    suspend fun hasHikeState(device: String, hike: Long): Boolean
+
     @Query("SELECT COUNT(*) FROM marks WHERE device=:device AND hike=:hike")
     suspend fun markCount(device: String, hike: Long): Int
 

@@ -186,44 +186,45 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                         val source = present[original to hike]
                         val blocked = local == null && !includeDeleted &&
                             ((source == null && dao.deletedForBackup(original, hike)) || dao.deletedForBackup(device, hike))
-                        // Never overwrite a device row. A longer backup may recover a partial sync
-                        // into the local namespace. For an existing local copy only fill gaps.
+                        // A longer log can still be missing keys from a shorter backup.
+                        // Preserve the original and never overwrite a local edit on conflict.
                         val missingJournal = source != null && local == null && (
                             (name.isNotEmpty() && name != names[original to hike]) ||
                             (note.isNotEmpty() && note != notes.getString("$original/$hike", null)) ||
                             (selected && !dao.isAchievementHike(original, hike))
                         )
-                        val add = !blocked && local == null && (original to hike) !in pairedAliases &&
-                            (source == null || count > source.n || missingJournal)
-                        val extend = local != null && count > local.n
+                        val skip = blocked || (local == null && (original to hike) in pairedAliases)
+                        val missingEnd = !skip && end != null &&
+                            !dao.hasHikeState(if (local != null) device else original, hike)
+                        var mode = when {
+                            skip -> ImportMode.SKIP
+                            local != null -> ImportMode.MERGE
+                            source == null || count > source.n || missingJournal || missingEnd -> ImportMode.COPY
+                            else -> ImportMode.COMPARE
+                        }
+                        val start = if (mode == ImportMode.COMPARE) offset() else 0L
+                        val changed = readTrack(count, original, device, hike, mode)
+                        if (mode == ImportMode.COMPARE && changed) {
+                            seek(start)
+                            mode = ImportMode.COPY
+                            readTrack(count, original, device, hike, mode)
+                        }
+                        val add = mode == ImportMode.COPY
                         if (add) {
                             dao.clearRestoredDeletion(device, hike)
-                            if (end != null) dao.putHikeState(HikeStateRow(device, hike, end.revision, state))
                             if (name.isNotEmpty()) dao.putHike(HikeRow(device, hike, name))
+                            if (selected && !dao.isAchievementHike(original, hike)) {
+                                dao.includeAchievementHike(device, hike)
+                            }
                         }
+                        if ((add || missingEnd) && end != null) {
+                            dao.putHikeState(HikeStateRow(device, hike, end.revision, state))
+                        }
+                        if (changed) dao.touchHikes(listOf(HikeContent(device, hike)))
                         attachments += if (add) Attachment("$device/$hike", note) else null
-                        var last = -1L
-                        batches(count, add || extend, {
-                            val ts = (Codec.decodeMsg(it) as PointMsg).timeUtc
-                            require(ts > last)
-                            last = ts
-                            PointRow(device, hike, ts, it)
-                        }, dao::addMissingPoints)
-                        val marks = bounded(MAX_MARKS)
-                        val extendMarks = local != null && marks > dao.markCount(device, hike)
-                        last = -1
-                        batches(marks, add || extend || extendMarks, {
-                            val id = (Codec.decodeMsg(it) as MarkMsg).id
-                            require(id > last)
-                            last = id.toLong()
-                            MarkRow(device, hike, id, it)
-                        }, dao::addMissingMarks)
-                        if (add && selected && !dao.isAchievementHike(original, hike)) {
-                            dao.includeAchievementHike(device, hike)
-                        }
                         when {
                             blocked -> deleted++
-                            !add && !extend && !extendMarks -> existing++
+                            !add && !changed && !missingEnd -> existing++
                         }
                     }
                     val known = dao.achievementUnlocks().map { it.id }.toSet()
@@ -294,12 +295,50 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
     private fun DataInputStream.bounded(max: Int) = readInt().also { require(it in 0..max) }
     private fun DataInputStream.packet() = ByteArray(bounded(512)).also { readFully(it) }
 
-    private suspend fun <T> DataInputStream.batches(
-        count: Int, add: Boolean, decode: (ByteArray) -> T, insert: suspend (List<T>) -> Unit,
-    ) {
+    private enum class ImportMode { SKIP, COPY, COMPARE, MERGE }
+
+    /** Validate every packet, including skipped entries. COPY and MERGE only write local keys. */
+    private suspend fun DataInputStream.readTrack(
+        count: Int, original: String, device: String, hike: Long, mode: ImportMode,
+    ): Boolean {
+        val against = if (mode == ImportMode.COMPARE) original else device
+        var last = -1L
+        val points = batches(count, mode, { raw ->
+            val ts = (Codec.decodeMsg(raw) as PointMsg).timeUtc
+            require(ts > last)
+            last = ts
+            PointRow(device, hike, ts, raw)
+        }, PointRow::ts, { dao.existingPointKeys(against, hike, it) }, dao::insertMissingPoints)
+        last = -1
+        val marks = batches(bounded(MAX_MARKS), mode, { raw ->
+            val id = (Codec.decodeMsg(raw) as MarkMsg).id
+            require(id > last)
+            last = id.toLong()
+            MarkRow(device, hike, id, raw)
+        }, MarkRow::id, { dao.existingMarkKeys(against, hike, it) }, dao::insertMissingMarks)
+        return points || marks
+    }
+
+    private suspend fun <T, K> DataInputStream.batches(
+        count: Int, mode: ImportMode, decode: (ByteArray) -> T, key: (T) -> K,
+        existing: suspend (List<K>) -> List<K>, insert: suspend (List<T>) -> Unit,
+    ): Boolean {
+        var changed = false
         for (start in 0 until count step 512) {
             val rows = List(minOf(512, count - start)) { decode(packet()) }
-            if (add) insert(rows)
+            if (mode == ImportMode.SKIP || (mode == ImportMode.COMPARE && changed)) continue
+            if (mode == ImportMode.COPY) {
+                insert(rows)
+            } else {
+                val found = existing(rows.map(key))
+                if (found.size == rows.size) continue
+                if (mode == ImportMode.MERGE) {
+                    val keys = found.toHashSet()
+                    insert(rows.filterNot { key(it) in keys })
+                }
+            }
+            changed = true
         }
+        return changed
     }
 }
