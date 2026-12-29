@@ -115,6 +115,7 @@ uint32_t g_revision=0, g_phase=0, g_progressAt=0;
 bool g_recording=false, g_splashVisible=false, g_progressVisible=false;
 compasspage::View g_compassFrame;
 uint32_t g_compassDrawAt=0;
+uint32_t g_pairEpoch=0;
 
 void resetMenu() {
   editor.cancel();
@@ -161,6 +162,10 @@ Button poll(bool actionsBlocked) {
   // BLE may change pause without a new hike revision. Drop the entire pending
   // gesture so an old "resume" can never pause a newly resumed recording.
   const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
+  // The known phone can reconnect while B is held on "New phone?".
+  // Even a connection that came and went during a frame disarms that hold.
+  const bool pairChanged=g_menu.page==Page::Pair && (radio::connected() ||
+      radio::pairingOpen() || radio::clientEpoch()!=g_pairEpoch);
   // Do not leave a frozen navigation arrow on screen during an exclusive operation.
   if (changed || actionsBlocked) bookmark.clear();
   // Clear stale bearings and confirmations. A diagnostic key test need
@@ -169,12 +174,15 @@ Button poll(bool actionsBlocked) {
       g_menu.confirming() || (g_menu.page==Page::Compass && !compassusb::pageCalibrating())))) {
     resetMenu();
     if (g_screenOn && g_displayOk) draw();
+  } else if (pairChanged) {
+    g_menu.page=Page::Phone;
+    if (g_screenOn && g_displayOk) draw();
   }
   const uint32_t now=millis();
   const bool starting=g_screenOn && (!g_displayOk || g_splashVisible);
   const Button event = g_controls.poll(digitalRead(PIN_BTN_A)==LOW,
                                        digitalRead(PIN_BTN_B)==LOW, now,
-                                       actionsBlocked || changed || starting);
+                                       actionsBlocked || changed || pairChanged || starting);
   if (g_screenOn != g_controls.active()) {
     g_screenOn=g_controls.active();
     if (g_screenOn) {
@@ -250,9 +258,11 @@ Button menuButton(Button e) {
     draw();
     return Button::NONE;
   }
-  if (page==Page::Phone && e==Button::B_SHORT &&
-      (radio::connected() || radio::pairingOpen())) {
-    g_menu.home(); play(Sound::Home); draw(); return Button::NONE;
+  if (page==Page::Phone && e==Button::B_SHORT) {
+    g_pairEpoch=radio::clientEpoch();
+    if (radio::connected() || radio::pairingOpen()) {
+      g_menu.home(); play(Sound::Home); draw(); return Button::NONE;
+    }
   }
   const bool usedCompass=g_menu.usesCompass();
   const auto before=g_menu;

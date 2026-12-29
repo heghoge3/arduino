@@ -454,11 +454,13 @@ inline void batteryPage(U8G2& d) {
 inline void phone(U8G2& d) {
   head(d,"ТЕЛЕФОН","Bluetooth");
   const bool connected=radio::connected(), pairing=radio::pairingOpen();
+  const bool ready=connected && radio::secured();
   normal(d);
-  center(d,27,connected ? (radio::secured() ? "На связи" : "Подключение") :
+  center(d,27,connected ? (ready ? "На связи" : "Подключение") :
           pairing ? "Жду новый телефон" : radio::windowOpen() ? "Жду свой телефон" : "Нет связи");
   small(d);
-  center(d,42,connected ? (radio::live() ? "Передаю данные" : "Связь установлена") :
+  center(d,42,connected ? (!ready ? "Проверяю телефон" :
+                            radio::live() ? "Передаю данные" : "Связь установлена") :
           pairing ? "Открой приложение" : "Можно добавить новый");
 }
 

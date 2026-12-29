@@ -26,7 +26,8 @@ struct Board {
   uint32_t ms=1000;
   bool a=false,b=false,on=false,soft=false,fail=false,connected=false,calibrating=false;
   unsigned sent=0,opens=0,closes=0,powers=0;
-  uint32_t onAt=0;
+  uint32_t onAt=0,epoch=0;
+  bool secured=false,pairing=false;
   Frame shown{};
   std::vector<ui::Sound> sounds;
 } board;
@@ -67,8 +68,9 @@ float navigationHeading(){return NAN;}
 }
 namespace radio {
 bool connected(){return board.connected;}
-bool secured(){return false;}
-bool pairingOpen(){return false;}
+uint32_t clientEpoch(){return board.epoch;}
+bool secured(){return board.secured;}
+bool pairingOpen(){return board.pairing;}
 bool windowOpen(){return false;}
 bool live(){return false;}
 }
@@ -286,6 +288,46 @@ void compassLock() {
 }
 }
 
+namespace {
+void pairingChanges() {
+  for (int reason=0;reason<3;++reason) {
+    start();
+    ui::g_menu.page=Page::Phone;
+    ui::draw();
+    auto shortB=[](){
+      poll(10,false,true); poll(30,false,true); poll(50); poll(30);
+      assert(ui::g_menu.page==Page::Pair);
+    };
+    shortB();
+    poll(10,false,true); poll(30,false,true); poll(1000,false,true);
+    const auto stale=board.shown;
+    if (reason==0) { board.connected=true; ++board.epoch; }
+    if (reason==1) board.epoch+=2; // came and went during a long frame
+    if (reason==2) board.pairing=true;
+    assert(poll(20,false,true)==Key::NONE);
+    if (board.connected) { board.connected=false; ++board.epoch; }
+    board.pairing=false;
+    assert(poll(500,false,true)==Key::NONE); // never reopen on the stale hold
+    assert(ui::g_menu.page==Page::Phone && board.shown!=stale);
+    poll(10); poll(30);
+    assert(!ui::anyHeld());
+    shortB();
+    poll(10,false,true); poll(30,false,true);
+    assert(poll(1500,false,true)==Key::PAIR);
+  }
+  start();
+  ui::g_menu.page=Page::Phone;
+  board.connected=true;
+  ui::draw();
+  const auto pending=board.shown;
+  board.secured=true;
+  ui::draw(true);
+  bool changed=false;
+  for (int x=0;x<128;++x) changed|=pending[128*5+x]!=board.shown[128*5+x];
+  assert(changed); // checking a phone is not a confirmed connection
+}
+}
+
 int main(){
   u8g2_Setup_st7567_jlx12864_f(ui::oled.getU8g2(),U8G2_R0,u8x8_dummy_cb,u8x8_dummy_cb);
   ui::oled.clearBuffer();
@@ -295,5 +337,6 @@ int main(){
   cancelProgress();
   stableScreens();
   changedPixels();
+  pairingChanges();
   puts("PASS: timeout, wake, live pixels, transfer failure, locks, interrupted confirmations, compass");
 }
