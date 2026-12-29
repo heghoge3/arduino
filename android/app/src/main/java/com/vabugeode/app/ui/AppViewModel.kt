@@ -57,7 +57,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import java.time.Instant
 import java.time.ZoneId
-import kotlin.math.roundToInt
 import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.data.loadMarks
 import com.vabugeode.app.data.loadTrack
@@ -510,26 +509,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         refreshWatch()
     }
 
-    /**
-     * Восходы, закаты и сумерки на весь поход (и на сутки вперёд) по текущей позиции.
-     * Координаты округляем до ~10 км, время — до часа, чтобы не пересчитывать на каждый шаг.
-     */
+    /** Восходы и закаты на весь поход и ближайшие сутки по известной позиции. */
     val sun: StateFlow<SunSchedule?> = combine(repo.hikeStartMs, repo.status) { start, st ->
-        val lat = st?.lat ?: return@combine null
-        val lon = st.lon ?: return@combine null
-        listOf((start ?: st.timeUtcMs) / HOUR, st.timeUtcMs / HOUR, (lat * 10).roundToInt().toLong(), (lon * 10).roundToInt().toLong())
+        solarWindow(start, st)
     }
-        .distinctUntilChanged()
-        .map { k ->
-            k ?: return@map null
-            SunSchedule.compute(k[0] * HOUR, (k[1] + 36) * HOUR, k[2] / 10.0, k[3] / 10.0)
-        }
+        .distinctUntilChanged { a, b -> a === b || (a != null && b != null && a.covers(b)) }
+        .map { it?.calculate() }
         .flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
-
-    private companion object {
-        const val HOUR = 3_600_000L
-    }
 }
 
 // Unknown legacy values must not silently recreate demo hikes removed by the user.
