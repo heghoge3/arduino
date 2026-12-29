@@ -23,6 +23,7 @@ import com.vabugeode.app.protocol.CheckMsg
 import com.vabugeode.app.protocol.Cmd
 import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.protocol.InfoMsg
+import com.vabugeode.app.protocol.DeviceOptions
 import com.vabugeode.app.protocol.MarkMsg
 import com.vabugeode.app.protocol.PointMsg
 import com.vabugeode.app.protocol.Proto
@@ -233,8 +234,17 @@ class ProtocolDeviceRepository(
     private val _notices = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val notices: SharedFlow<String> = _notices
 
-    // INFO exposes stride, but not heading or inversion. An observed stride must
-    // never turn into a phone override of all three calibration fields.
+    // Only the current link can advertise the optional INFO extension. A
+    // stored report or a previous device must never enable a new wire command.
+    private val _deviceOptions = MutableStateFlow<DeviceOptions?>(null)
+    val deviceOptions: StateFlow<DeviceOptions?> = _deviceOptions
+    private fun supportsOptions(): Boolean {
+        val peer = transport
+        return currentPeerKnown && (lastInfo?.gnssMask ?: 0) and Proto.INFO_DEVICE_OPTIONS != 0 &&
+            (peer !is BleTransport || peer.negotiatedMtu >= Proto.INFO_OPTIONS_MIN_MTU)
+    }
+
+    // Reading the stride and heading never creates a user override.
     private val defaultPdr = Cmd.PdrSettings(75, 0, false)
     private val _pdrSettings = MutableStateFlow(defaultPdr)
     val pdrSettings: StateFlow<Cmd.PdrSettings> = _pdrSettings
@@ -671,6 +681,7 @@ class ProtocolDeviceRepository(
         statusReceivedAt = null
         _statusFresh.value = false
         _firmwareConfirmed.value = false
+        _deviceOptions.value = null
         val previous = stateToSave()
         scope.launch { flushPending(force = true, snapshot = previous) }
         transport.disconnect()
@@ -970,6 +981,7 @@ class ProtocolDeviceRepository(
                     accelerometer.reset(keepConfirmedFailure = true)
                     _statusFresh.value = false
                     _firmwareConfirmed.value = false
+                    _deviceOptions.value = null
                 }
                 link.value = st
                 if(st!=was)ota.connection(st==LinkState.CONNECTED)
@@ -1150,6 +1162,8 @@ class ProtocolDeviceRepository(
                         elapsedMs() - queuedAt >= RECOVERY_INTERVAL_MS)) return@launch
                 // Re-evaluate the live/quiet choice after waiting behind other BLE writes.
                 if (cmd is Cmd.Session) bytes = Codec.encode(session())
+                // Upgrade an existing request, including the periodic refresh.
+                if (cmd == Cmd.GetInfo && !ota.busy && supportsOptions()) bytes = Codec.encode(Cmd.ReadOptions)
                 if (cmd is Cmd.SyncLog && !canReadLog()) {
                     logTransfer = null
                     clearLogProgress()
@@ -1582,7 +1596,7 @@ class ProtocolDeviceRepository(
             when (msg) {
                 is MarkMsg -> "Скрыто"
                 is StatusMsg -> {
-                    // All v1 STATUS variants have the same 12-byte prefix followed
+                    // All v2 STATUS variants have the same 12-byte prefix followed
                     // by lat/lon i32. Leave the other bytes available for diagnosis.
                     p.data.copyOfRange(0, 12).toHex() + " ** ** ** ** ** ** ** ** " +
                         p.data.copyOfRange(20, p.data.size).toHex()
@@ -1729,7 +1743,9 @@ class ProtocolDeviceRepository(
             is AckMsg -> {
                 if (msg.cmd == Proto.CMD_BLACKLIST_V2 && currentPeerKnown && readSettingsAfterZones) {
                     readSettingsAfterZones = false
-                    if (pdrOverride == null && lastInfo?.strideCm == null && !ota.busy &&
+                    val missing = if (supportsOptions()) _deviceOptions.value == null
+                        else pdrOverride == null && lastInfo?.strideCm == null
+                    if (missing && !ota.busy &&
                         (msg.result == Proto.ACK_OK || msg.result == Proto.ACK_BUSY)) {
                         awaitingSettingsSince = elapsedMs()
                         send(Cmd.GetInfo)
@@ -1778,10 +1794,15 @@ class ProtocolDeviceRepository(
         if (handshake) {
             temperatureOffset100.value = null
             val shortInfo = supportsEconomy() && m.strideCm == null
-            readSettingsAfterZones = shortInfo && pdrOverride == null
+            readSettingsAfterZones = if (supportsOptions()) m.options == null
+                else shortInfo && pdrOverride == null
             if (shortInfo && pdrOverride != null) awaitingSettingsSince = elapsedMs()
             send(blacklistCommand())
         }
+        // Unsolicited short packets follow other commands. They carry no new
+        // options, so keep the last valid answer until this connection ends.
+        if (!supportsOptions()) _deviceOptions.value = null
+        else m.options?.let { _deviceOptions.value = it }
         m.tempOffset100?.let { temperatureOffset100.value=it }
         if (handshake || (supportsGpsPolicy2() && !settingsReply)) sendPhoneEvidence()
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
@@ -1790,8 +1811,9 @@ class ProtocolDeviceRepository(
         if (selected == null) {
             val stride = m.strideCm
             if (supportsEconomy() && stride != null && stride in 30..150) {
-                _pdrSettings.value = defaultPdr.copy(strideCm = stride)
-            } else if (handshake && !supportsEconomy()) {
+                val actual = _deviceOptions.value
+                _pdrSettings.value = Cmd.PdrSettings(stride, actual?.headingOffset10 ?: 0, actual?.inverted ?: false)
+            } else if (handshake) {
                 _pdrSettings.value = defaultPdr
             }
         } else if (handshake && supportsPdr()) {

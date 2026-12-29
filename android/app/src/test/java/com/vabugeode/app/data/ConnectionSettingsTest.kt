@@ -25,8 +25,10 @@ class ConnectionSettingsTest {
             sent += Codec.decodeCmd(data)
             return true
         }
-        suspend fun info(patch: Int, stride: Int? = null) {
-            val info = InfoMsg(0, 1, patch, 1, 20, 7600, 7500, 0, 1793000000, emptyList(),
+        suspend fun info(patch: Int, stride: Int? = null, options: DeviceOptions? = null,
+                         capable: Boolean = options != null) {
+            val info = InfoMsg(0, 1, patch, 1, 20, 7600, 7500,
+                if (capable) Proto.INFO_DEVICE_OPTIONS else 0, 1793000000, emptyList(), options = options,
                 tempOffset100 = stride?.let { -350 }, strideCm = stride)
             incoming.emit(Packet(Channel.EVENT, Codec.encode(info)))
         }
@@ -189,5 +191,72 @@ class ConnectionSettingsTest {
             r.disconnect()
             advanceTimeBy(100)
         }
+    }
+
+    @Test fun optionsUseAnExistingRequestAndNeverLeakToAnotherConnection() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList(),
+            elapsedMs = { testScheduler.currentTime })
+        var reads = 0
+        r.phonePosition = { reads++; PhoneLocation.Fix(60.0, 30.0, 20, 1_000, 1) }
+        val actual = DeviceOptions(13, 144, -120, inverted = true, debug = false)
+        r.connect()
+        advanceTimeBy(300)
+        peer.info(62, capable = true)
+        advanceTimeBy(200)
+        assertNull(r.deviceOptions.value)
+        val ack = AckMsg(Proto.CMD_BLACKLIST_V2, Proto.ACK_OK)
+        repeat(2) { peer.incoming.emit(Packet(Channel.EVENT, Codec.encode(ack))) }
+        advanceTimeBy(100)
+        assertEquals(1, peer.sent.count { it == Cmd.GetInfo })
+        assertEquals(1, peer.sent.count { it == Cmd.ReadOptions })
+        peer.info(62, 109, actual)
+        advanceTimeBy(100)
+        assertEquals(1, reads)
+        assertEquals(actual, r.deviceOptions.value)
+        assertEquals(Cmd.PdrSettings(109, -120, true), r.pdrSettings.value)
+        peer.info(62, 110, capable = true)
+        advanceTimeBy(100)
+        assertEquals(actual, r.deviceOptions.value)
+        assertEquals(Cmd.PdrSettings(110, -120, true), r.pdrSettings.value)
+        r.refreshInfo()
+        advanceTimeBy(100)
+        assertEquals(2, peer.sent.count { it == Cmd.ReadOptions })
+        val changed = actual.copy(movingSec = 20, debug = true)
+        peer.info(62, 110, changed)
+        advanceTimeBy(100)
+        assertEquals(changed, r.deviceOptions.value)
+        assertTrue(peer.sent.none { it is Cmd.PdrSettings || it is Cmd.SetDebug })
+        r.disconnect()
+        advanceTimeBy(100)
+        assertNull(r.deviceOptions.value)
+        peer.sent.clear()
+        r.connect()
+        advanceTimeBy(300)
+        peer.info(62, 104)
+        advanceTimeBy(100)
+        r.refreshInfo()
+        advanceTimeBy(100)
+        assertTrue(peer.sent.none { it == Cmd.ReadOptions })
+        assertEquals(Cmd.PdrSettings(104, 0, false), r.pdrSettings.value)
+    }
+
+    @Test fun explicitPhoneCalibrationStillReadsOtherDeviceOptions() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList())
+        r.setPdrSettings(102, 80, true)
+        r.connect()
+        advanceTimeBy(300)
+        peer.info(62, capable = true)
+        advanceTimeBy(200)
+        val ack = AckMsg(Proto.CMD_BLACKLIST_V2, Proto.ACK_BUSY)
+        peer.incoming.emit(Packet(Channel.EVENT, Codec.encode(ack)))
+        advanceTimeBy(100)
+        assertEquals(1, peer.sent.count { it == Cmd.ReadOptions })
+        val actual = DeviceOptions(5, 120, 0, false, false)
+        peer.info(62, 98, actual)
+        advanceTimeBy(100)
+        assertEquals(actual, r.deviceOptions.value)
+        assertEquals(Cmd.PdrSettings(102, 80, true), r.pdrSettings.value)
     }
 }
