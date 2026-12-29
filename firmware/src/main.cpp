@@ -55,6 +55,8 @@ Snapshot N;
 namespace {
 
 RTC_DATA_ATTR uint8_t g_rtcBlob[sizeof(Persist)];
+// Appended after RTC_NOINIT on S3. Keep the saved hike and journal layout.
+RTC_SLOW_ATTR uint64_t g_achievementUntilUs=0;
 
 Preferences g_prefs;
 
@@ -195,6 +197,7 @@ void initPersist() {
   memset(g_rtcBlob, 0, sizeof(g_rtcBlob));
   P = Persist();
   g_charge = {};
+  g_achievementUntilUs = 0;
   P.magic = PERSIST_MAGIC;
   P.recording = false;
 }
@@ -1577,12 +1580,14 @@ void handleCommand(const uint8_t* data, size_t len) {
       ui::play(ui::Sound::Find);
       break;
     case proto::CMD_ACHIEVEMENT: {
-      static uint32_t lastSound = 0;
-      const uint32_t nowMs = millis();
+      // millis() restarts even after the 30 ms radio parking sleep.
+      constexpr uint64_t cooldownUs = 60000000;
+      const uint64_t nowUs = esp_rtc_get_time_us();
+      const bool cooling = g_achievementUntilUs > nowUs && g_achievementUntilUs - nowUs <= cooldownUs;
       if (!P.recording || P.power.state() == logic::CRITICAL || !ui::soundReady() || ui::busy() ||
-          (lastSound && nowMs - lastSound < 60000)) { res = proto::ACK_BUSY; break; }
+          cooling) { res = proto::ACK_BUSY; break; }
       ui::play(ui::Sound::Award);
-      lastSound = nowMs;
+      g_achievementUntilUs = nowUs + cooldownUs;
       break;
     }
     case proto::CMD_SET_INTERVALS:

@@ -5,6 +5,8 @@
 #include "sound_player.h"
 #include <cassert>
 #include <cstdlib>
+#include <cstdio>
+#include <initializer_list>
 
 struct { uint8_t sound; } S;
 struct Power {
@@ -18,6 +20,10 @@ struct {
   unsigned failure=0,notified=0;
 } board;
 uint32_t millis(){return board.ms;}
+// millis and ordinary static variables restart on deep wake. The slow
+// counter and the RTC deadline survive, irrespective of civil time.
+uint64_t rtcBaseUs=0,g_achievementUntilUs=0;
+uint64_t esp_rtc_get_time_us(){ return rtcBaseUs+uint64_t(board.ms)*1000; }
 constexpr int OUTPUT=1,HIGH=1,LOW=0;
 void pinMode(int,int){}
 void digitalWrite(int pin,int level){assert(pin==PIN_BUZZER);board.tone=level;}
@@ -63,13 +69,52 @@ void xSemaphoreGive(SemaphoreHandle_t lock){
 }
 #include "sound.inc"
 
-uint8_t command(proto::CmdCode code){
+template<unsigned Boot=0> uint8_t command(proto::CmdCode code){
   uint8_t res=proto::ACK_OK;
   switch (code) {
 #include "commands.inc"
     default: std::abort();
   }
   return res;
+}
+void cooldown(){
+  for(uint64_t startUs:{0ULL,1234567ULL,4294967296000ULL-30000000ULL,8640000000000ULL}){
+    for(uint32_t delayUs:{1000000u,31000000u,59999000u,59999999u,60000000u,60000001u}){
+      board.ms=0;
+      rtcBaseUs=startUs;
+      g_achievementUntilUs=0;
+      assert(command<1>(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
+      ui::stopSound();
+      // Same RTC deadline, new ordinary RAM, second connection.
+      rtcBaseUs+=delayUs;
+      const uint8_t expected=delayUs<60000000 ? proto::ACK_BUSY : proto::ACK_OK;
+      const auto got=command<2>(proto::CMD_ACHIEVEMENT);
+      if(got!=expected)
+        std::fprintf(stderr,"after deep wake: gap %u us, ACK=%u, expected %u\n",delayUs,got,expected);
+      assert(got==expected && ui::busy()==(expected==proto::ACK_OK));
+      ui::stopSound();
+      if(expected==proto::ACK_BUSY){
+        rtcBaseUs=startUs+60000000;
+        assert(command<3>(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
+        ui::stopSound();
+      }
+    }
+  }
+  g_achievementUntilUs=0;
+  board.ms=UINT32_MAX-499;
+  rtcBaseUs=0;
+  assert(command<4>(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
+  ui::stopSound();
+  board.ms=0;
+  rtcBaseUs=(1ULL<<32)*1000;
+  assert(command<4>(proto::CMD_ACHIEVEMENT)==proto::ACK_BUSY);
+  board.ms=59500;
+  assert(command<4>(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
+  ui::stopSound();
+  // A stale or corrupted deadline must never silence the instrument forever.
+  g_achievementUntilUs=UINT64_MAX;
+  assert(command<5>(proto::CMD_ACHIEVEMENT)==proto::ACK_OK);
+  ui::stopSound();
 }
 int main(int argc,char** argv){
   assert(argc==3);
@@ -110,4 +155,5 @@ int main(int argc,char** argv){
   assert(ui::player.active()==ui::Sound::Find && board.tone && board.rgb);
   ui::stopSound();
   assert(!ui::busy() && !board.tone && !board.rgb && !board.held);
+  cooldown();
 }
