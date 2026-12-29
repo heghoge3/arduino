@@ -4,6 +4,8 @@ import android.content.Context
 import com.vabugeode.app.log.AppLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -97,29 +99,42 @@ object Weather {
             "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max" +
             "&wind_speed_unit=ms&timezone=auto&forecast_days=$DAYS"
 
-    internal suspend fun refresh(ctx: Context, fix: PhoneLocation.Fix): Forecast? = withContext(Dispatchers.IO) {
+    internal suspend fun refresh(
+        ctx: Context,
+        fix: PhoneLocation.Fix,
+        open: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection },
+    ): Forecast? = withContext(Dispatchers.IO) {
         val locationMs = System.currentTimeMillis() - fix.ageMs
         val lat = round(fix.lat * 100) / 100
         val lon = round(fix.lon * 100) / 100
         val location = String.format(Locale.US, "latitude=%.2f&longitude=%.2f", lat, lon)
         try {
-            val c = URL(requestUrl(location)).openConnection() as HttpURLConnection
-            val body = try {
-                c.connectTimeout = 8000
-                c.readTimeout = 8000
-                c.inputStream.bufferedReader().use { it.readText() }
-            } finally {
-                c.disconnect()
-            }
+            if (!PhoneLocation.permitted(ctx)) return@withContext null
+            val body = coroutineScope {
+                val c = open(URL(requestUrl(location)))
+                try {
+                    c.connectTimeout = 8000
+                    c.readTimeout = 8000
+                    // Cancelling await() reaches disconnect() on IO even if the child
+                    // is still blocked waiting for HTTP headers or body bytes.
+                    async {
+                        if (!PhoneLocation.permitted(ctx)) return@async null
+                        c.inputStream.bufferedReader().use { it.readText() }
+                    }.await()
+                } finally {
+                    c.disconnect()
+                }
+            } ?: return@withContext null
             currentCoroutineContext().ensureActive()
             val now = System.currentTimeMillis()
             val parsed = parse(body, now, null)
-            if (!parsed.complete(now)) return@withContext null
+            if (!parsed.complete(now) || !PhoneLocation.permitted(ctx)) return@withContext null
             val prefs = ctx.getSharedPreferences(PREFS, 0)
             val place = placeName(ctx, lat, lon) ?: readablePlace(prefs.getString("place", null))
                 .takeIf { prefs.getString("forecast_location", null) == location }
             val f = parsed.copy(locationMs = locationMs, locationKey = location, place = place)
             currentCoroutineContext().ensureActive()
+            if (!PhoneLocation.permitted(ctx)) return@withContext null
             prefs.edit().putString("json", body).putLong("at", now)
                 .putLong("location_at", locationMs).putString("place", place).putString("forecast_location", location).apply()
             AppLog.d("WEATHER", "прогноз обновлён")
