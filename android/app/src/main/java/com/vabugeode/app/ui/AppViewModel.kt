@@ -130,17 +130,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             hikeGoals.followTargets(repo)
         }
         viewModelScope.launch {
-            val session = combine(repo.lifecycle, repo.lifecycleFresh) { state, fresh -> state to fresh }
+            val session = combine(repo.lifecycle, repo.lifecycleFresh, repo.lifecyclePending) { state, fresh, pending ->
+                Triple(state, fresh, pending)
+            }
+            var pendingSample: com.vabugeode.app.model.DeviceStatus? = null
             combine(repo.hikeStartMs, session, repo.status, repo.statusFresh, repo.link) { start, sessionState, sample, fresh, link ->
-                val (state, stateFresh) = sessionState
+                val (state, stateFresh, pending) = sessionState
                 val hike = start?.div(1000)?.takeIf { id ->
                     id > 0 && (state?.let { it.hike == id && it.phase == HikeStateMsg.ACTIVE } ?: (sample?.recording == true))
                 }
                 val key = hike?.let { HikeGoalKey(repo.currentTransport.key, it) }
                 val sessionConfirmed = if (repo.supportsLifecycle()) stateFresh && state != null else true
+                // A pending FINISH may already have succeeded. Neither advance the route
+                // nor reuse the withheld sample when the next snapshot clears the interlock.
+                val blocked = pending || repo.lifecyclePending.value
+                if (blocked) pendingSample = sample
+                val held = pendingSample
+                val repeated = held != null && held.timeUtcMs == sample?.timeUtcMs &&
+                    held.statusSequence == sample.statusSequence
+                if (!blocked && !repeated) pendingSample = null
                 // The device keeps its original hike ID even after correcting a bad RTC.
-                val fix = if (key != null && fresh && sessionConfirmed && link == LinkState.CONNECTED &&
-                    sample?.recording == true
+                val fix = if (!blocked && !repeated && key != null && fresh && sessionConfirmed &&
+                    link == LinkState.CONNECTED && sample?.recording == true
                 ) sample.navigationFix() else null
                 key to fix
             }.collect { (key, fix) ->

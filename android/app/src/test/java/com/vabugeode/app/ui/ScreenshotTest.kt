@@ -1870,6 +1870,43 @@ class ScreenshotTest {
         compose.onNodeWithTag("review-glass").assertDoesNotExist()
     }
 
+    private fun arrivalAroundPendingCommand(twoPending: Boolean) {
+        val vm = activeHome(freezeClock = true)
+        val state = checkNotNull(vm.repo.status.value)
+        val key = checkNotNull(vm.hikeGoals.plan.value.key)
+        val goals = vm.hikeGoals
+        fun sample(seq: Int) {
+            compose.runOnIdle {
+                vm.repo.status.value = state.copy(
+                    timeUtcMs = state.timeUtcMs + 1000L * seq, statusSequence = seq,
+                    lat = 60.0 + seq * 0.00001, lon = 30.0, recording = true,
+                    positionSource = com.vabugeode.app.model.PositionSource.GPS,
+                    gps = state.gps.copy(fix = GpsFix.FIX_3D, satsUsed = 7, hdop = 1.0,
+                        spoof = false, uncertain = false, spoofMask = 0), alerts = 0,
+                )
+            }
+            ShadowLooper.idleMainLooper()
+        }
+        compose.runOnIdle {
+            goals.add(key, 60.0, 30.0, GoalIcon.CIRCLE, "Лагерь")
+            vm.repo.lifecyclePending.value = true
+        }
+        sample(1)
+        if (twoPending) sample(2)
+        org.junit.Assert.assertEquals(1, goals.plan.value.activeId)
+        org.junit.Assert.assertFalse(goals.plan.value.clearPending)
+        compose.runOnIdle { vm.repo.lifecyclePending.value = false }
+        ShadowLooper.idleMainLooper()
+        sample(3)
+        org.junit.Assert.assertEquals(1, goals.plan.value.activeId)
+        sample(4)
+        org.junit.Assert.assertTrue(goals.plan.value.goals.single().reached)
+    }
+
+    @Test fun noAutomaticArrivalWhileTheFinishResultIsUnknown() = arrivalAroundPendingCommand(true)
+
+    @Test fun thePendingFixDoesNotCountAsANewSampleWhenTheHikeIsConfirmed() = arrivalAroundPendingCommand(false)
+
     private fun activeHome(scale: Float = 1f, seedHistory: Boolean = false, freezeClock: Boolean = false): AppViewModel {
         if (scale != 1f) RuntimeEnvironment.setFontScale(scale)
         val app = RuntimeEnvironment.getApplication()
