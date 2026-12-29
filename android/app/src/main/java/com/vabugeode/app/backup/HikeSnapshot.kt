@@ -9,6 +9,7 @@ import com.vabugeode.app.protocol.Codec
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.protocol.MarkMsg
 import com.vabugeode.app.protocol.PointMsg
+import com.vabugeode.app.protocol.Proto
 import com.vabugeode.app.store.*
 import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.flow.first
@@ -93,6 +94,35 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         return result
     }
 
+    // With a smaller MTU the same measurement arrives without its nine-byte
+    // altitude extension. Never splice samples or replace a conflicting value.
+    private fun PointRow.completes(short: PointRow): Boolean {
+        if (short.data.size != Proto.POINT_SIZE || data.size != Proto.POINT_ALT_SIZE) return false
+        if (!short.data.indices.all { short.data[it] == data[it] }) return false
+        return (Codec.decodeMsg(data) as PointMsg).altitude?.relativeM != null
+    }
+
+    private suspend fun exportPoints(
+        device: String, other: String?, hike: Long, after: Long, size: Int,
+    ): List<PointRow> {
+        val page = dao.backupPoints(device, other, hike, after, size)
+        if (other == null) return page
+        val short = page.filter { it.device == device && it.data.size == Proto.POINT_SIZE }
+        if (short.isEmpty()) return page
+        val local = dao.pointBatch(other, hike, short.map { it.ts }).associateBy { it.ts }
+        return page.map { row -> local[row.ts]?.takeIf { it.completes(row) } ?: row }
+    }
+
+    private suspend fun completePointKeys(device: String, hike: Long, rows: List<PointRow>): List<Long> {
+        val times = rows.map { it.ts }
+        if (rows.none { it.data.size == Proto.POINT_ALT_SIZE }) return dao.existingPointKeys(device, hike, times)
+        val current = dao.pointBatch(device, hike, times).associateBy { it.ts }
+        return rows.mapNotNull { incoming ->
+            val saved = current[incoming.ts] ?: return@mapNotNull null
+            saved.ts.takeUnless { incoming.completes(saved) }
+        }
+    }
+
     // Keyset paging keeps the heap bounded on multi-day hikes. Validate the exact
     // packet keys accepted by restore before an automatic export enters rotation.
     private suspend fun <T> DataOutputStream.writeRecords(
@@ -139,7 +169,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     writePacket(entry.ended ?: byteArrayOf())
                     val points = entry.key.n + (other?.let { dao.extraPoints(device, it, hike) } ?: 0)
                     require(points in 0..MAX_POINTS && (points > 0 || entry.ended != null))
-                    writeRecords(points, { after, n -> dao.backupPoints(device, other, hike, after, n) },
+                    writeRecords(points, { after, n -> exportPoints(device, other, hike, after, n) },
                         PointRow::ts, PointRow::data) { (Codec.decodeMsg(it) as PointMsg).timeUtc }
                     val marks = dao.markCount(device, hike) + (other?.let { dao.extraMarks(device, it, hike) } ?: 0)
                     require(marks in 0..MAX_MARKS)
@@ -360,20 +390,23 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
             require(ts > last)
             last = ts
             PointRow(device, hike, ts, raw)
-        }, PointRow::ts, { dao.existingPointKeys(against, hike, it) }, dao::insertMissingPoints)
+        }, PointRow::ts, { completePointKeys(against, hike, it) }) { rows ->
+            // The transaction keeps the comparison and this local-only write together.
+            if (mode == ImportMode.MERGE) dao.replacePoints(rows) else dao.insertMissingPoints(rows)
+        }
         last = -1
         val marks = batches(bounded(MAX_MARKS), mode, { raw ->
             val id = (Codec.decodeMsg(raw) as MarkMsg).id
             require(id > last)
             last = id.toLong()
             MarkRow(device, hike, id, raw)
-        }, MarkRow::id, { dao.existingMarkKeys(against, hike, it) }, dao::insertMissingMarks)
+        }, MarkRow::id, { dao.existingMarkKeys(against, hike, it.map(MarkRow::id)) }, dao::insertMissingMarks)
         return points || marks
     }
 
     private suspend fun <T, K> DataInputStream.batches(
         count: Int, mode: ImportMode, decode: (ByteArray) -> T, key: (T) -> K,
-        existing: suspend (List<K>) -> List<K>, insert: suspend (List<T>) -> Unit,
+        existing: suspend (List<T>) -> List<K>, insert: suspend (List<T>) -> Unit,
     ): Boolean {
         var changed = false
         for (start in 0 until count step 512) {
@@ -382,7 +415,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
             if (mode == ImportMode.COPY) {
                 insert(rows)
             } else {
-                val found = existing(rows.map(key))
+                val found = existing(rows)
                 if (found.size == rows.size) continue
                 if (mode == ImportMode.MERGE) {
                     val keys = found.toHashSet()
