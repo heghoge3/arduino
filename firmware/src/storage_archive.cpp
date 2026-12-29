@@ -189,6 +189,9 @@ ArchiveEntry nextArchive(uint32_t after,const hike::State& current) {
   uint32_t id=current.phase==hike::ENDED && current.id>after ? current.id : 0;
   if (!sdOk() || !hike::valid(current) || !nextId(after,id,false)) e.state=FAILED;
   else if (id) {
+    // The directory scan succeeded. A bad sidecar must not hide newer hikes.
+    // FAILED with no ID is reserved for an unreliable directory/card.
+    e.id=id;
     Result t=tombstone(id,e);
     if (t==ERROR || (t==PRESENT && id==current.id) ||
         (t==ABSENT && !available(id,&current,e))) e.state=FAILED;

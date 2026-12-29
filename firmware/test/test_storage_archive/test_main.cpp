@@ -148,8 +148,32 @@ void reject_corruption_and_never_report_io_error_as_empty() {
   TEST_ASSERT_FALSE(deleteHike(100));
 }
 
+void bad_sidecar_keeps_its_cursor_but_card_failure_does_not() {
+  const auto current=seed(opened);
+  seed(100); seed(200);
+  writeBytes("tracks/100.end","?",1);
+  writeBytes("tracks/200.del","?",1);
+  const auto first=nextArchive(0,current);
+  TEST_ASSERT_EQUAL(4,first.state);
+  TEST_ASSERT_EQUAL(100,first.id);
+  const auto second=nextArchive(first.id,current);
+  TEST_ASSERT_EQUAL(4,second.state);
+  TEST_ASSERT_EQUAL(200,second.id);
+  const auto good=nextArchive(second.id,current);
+  TEST_ASSERT_EQUAL(1,good.state);
+  TEST_ASSERT_EQUAL(opened,good.id);
+  TEST_ASSERT_TRUE(fs::exists("tracks/100.end"));
+  TEST_ASSERT_TRUE(fs::exists("tracks/200.end"));
+  TEST_ASSERT_FALSE(fs::exists("tracks/100.ack"));
+  card=false;
+  const auto failure=nextArchive(0,current);
+  TEST_ASSERT_EQUAL(4,failure.state);
+  TEST_ASSERT_EQUAL(0,failure.id);
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(bad_sidecar_keeps_its_cursor_but_card_failure_does_not);
   RUN_TEST(read_mixed_history_and_nvs_without_switching_live_hike);
   RUN_TEST(deletion_survives_retry_and_protects_current);
   RUN_TEST(reclaim_only_oldest_verified_and_preserve_eviction_reason);
