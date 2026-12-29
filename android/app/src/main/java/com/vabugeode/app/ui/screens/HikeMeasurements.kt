@@ -219,7 +219,7 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
                     }
                 } else {
                     LineChart(
-                        series = current.series, modifier = Modifier.fillMaxWidth().height(222.dp),
+                        series = current.series, modifier = Modifier.fillMaxWidth().heightIn(min = 222.dp),
                         unit = selected.unit, digits = selected.digits, sun = sun, bands = data.bands,
                         compactHeader = header, timeBounds = timeBounds, sampleBreaks = current.breaks,
                         cursorTime = { player?.time },

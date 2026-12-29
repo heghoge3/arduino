@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
@@ -298,7 +299,11 @@ internal fun LineChart(
                 controls()
             }
         }
-    Canvas(Modifier.weight(1f).fillMaxWidth().then(gestureMod).semantics {
+    // В архиве при переносе подписей растёт шапка. Графику оставляем
+    // те же 174 dp, что и при одной строке и панели управления в 48 dp.
+    val plot = if (interactive && showAxes && compactHeader != null) Modifier.height(174.dp)
+        else Modifier.weight(1f)
+    Canvas(plot.fillMaxWidth().then(gestureMod).semantics {
         contentDescription = if (recentSpan != null) "График температуры за ${recentTimeLabel(recentSpan)}" else "График"
         val zoomLabel = "Масштаб ${Fmt.num(viewport.zoom, 1)}"
         stateDescription = when {
