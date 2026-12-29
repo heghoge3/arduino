@@ -42,8 +42,11 @@ bool Distance::restorePoint(const proto::Point& p, float stride) {
   // A geometry break alone keeps steps. An interruption of measurements
   // (or a missing first sample) provides no baseline for a step delta.
   const bool recording=p.src!=proto::SRC_PAUSE;
+  // Same bound as Android plausibleSteps: one extra second for POINT timestamps.
+  // The earlier duration and reset checks bound both unsigned subtractions.
   const bool interrupted=!previousRecorded_ || p.measurementGap || p.time<time_ ||
-      p.time-time_>MAX_SAMPLE_GAP_S || p.steps<steps_;
+      p.time-time_>MAX_SAMPLE_GAP_S || p.steps<steps_ ||
+      p.steps-steps_>6u*(p.time-time_+1u);
   if (interrupted || p.breakBefore) breakGeometry();
   if (interrupted || p.time==time_) steps_=p.steps;
 

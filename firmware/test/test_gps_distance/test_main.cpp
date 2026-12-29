@@ -1,3 +1,4 @@
+#include <initializer_list>
 #include <unity.h>
 #include "walk_distance.h"
 #include "proto.h"
@@ -121,6 +122,31 @@ void archive_rejects_non_gps_anchors_and_handles_unknown_hdop() {
 }
 }
 
+void archive_ignores_impossible_step_jumps_and_reanchors_once() {
+  for (uint32_t seconds : {1u, 5u, 30u, 120u, 330u}) {
+    const uint32_t limit = 6 * (seconds + 1);
+    for (uint32_t steps : {limit, limit + 1, 0x7fffffffu, 0xffffffffu}) {
+      walking::Distance d;
+      auto start=point(100,0);
+      auto after=point(100+seconds,steps);
+      auto next=point(101+seconds,steps+1);
+      start.src=after.src=next.src=0;
+      d.restorePoint(start,.75f);
+      d.restorePoint(after,.75f);
+      const double allowed=steps==limit?steps*.75:0.0;
+      TEST_ASSERT_DOUBLE_WITHIN(.001,allowed,d.meters());
+      d.restorePoint(next,.75f);
+      TEST_ASSERT_DOUBLE_WITHIN(.001,allowed+(steps==0xffffffffu?0:.75),d.meters());
+    }
+  }
+  walking::Distance d;
+  d.restorePoint(point(100,0),.75f);
+  d.restorePoint(point(101,13,9000),.75f);
+  TEST_ASSERT_DOUBLE_WITHIN(.001,0,d.meters());
+  d.restorePoint(point(111,23,10000),.75f);
+  TEST_ASSERT_DOUBLE_WITHIN(.01,11.1195,d.meters());
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(sparse_samples_use_steps_even_if_both_ends_have_gps);
@@ -131,5 +157,6 @@ int main() {
   RUN_TEST(archived_missing_pair_cannot_draw_a_line_to_the_origin);
   RUN_TEST(archive_break_keeps_steps_but_gaps_and_resets_do_not);
   RUN_TEST(archive_rejects_non_gps_anchors_and_handles_unknown_hdop);
+  RUN_TEST(archive_ignores_impossible_step_jumps_and_reanchors_once);
   return UNITY_END();
 }
