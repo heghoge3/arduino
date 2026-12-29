@@ -940,6 +940,9 @@ internal fun TrackMap(
     LaunchedEffect(style, cursor?.route, marks, gradientIndices, completed, liveMap) {
         val s = style ?: return@LaunchedEffect
         val route = cursor?.route ?: return@LaunchedEffect
+        // The live screen draws a single frame per track snapshot.
+        val timeline = if (liveMap) null else withContext(Dispatchers.Default) { ReplayLayerTimeline(route, marks) }
+        var previousTime: Long? = null
         var previousCuts: List<Long>? = null
         // Finish the active frame while retaining the latest requested time for the next frame.
         snapshotFlow { replayTime }.filterNotNull().conflate().collect { timeMs ->
@@ -947,7 +950,12 @@ internal fun TrackMap(
                 val points = route.lines[index].points
                 timeMs.coerceIn(points.first().tsMs, points.last().tsMs)
             }
-            updateReviewLayers(s, HikeMapCursor(route, timeMs, completed, liveMap), marks, gradientIndices, cuts, previousCuts)
+            val changes = timeline?.changes(previousTime, timeMs) ?: ReplayChanges.ALL
+            if (cuts != previousCuts || changes != ReplayChanges.NONE) {
+                updateReviewLayers(s, HikeMapCursor(route, timeMs, completed, liveMap), marks,
+                    gradientIndices, cuts, previousCuts, changes)
+            }
+            previousTime = timeMs
             previousCuts = cuts
         }
     }
@@ -1410,14 +1418,15 @@ private data class ReviewGradient(val feature: Feature, val color: Expression, v
 
 private data class ReviewLayers(
     val gradients: Map<Int, ReviewGradient?>,
-    val overflow: List<Feature>,
-    val pins: List<Feature>,
-    val marks: List<Feature>,
+    // null keeps the previous source, an empty list clears it.
+    val overflow: List<Feature>?,
+    val pins: List<Feature>?,
+    val marks: List<Feature>?,
 )
 
 private suspend fun updateReviewLayers(
     s: Style, cursor: HikeMapCursor, marks: List<Mark>, gradientIndices: List<Int>,
-    cuts: List<Long>, previousCuts: List<Long>?,
+    cuts: List<Long>, previousCuts: List<Long>?, changes: ReplayChanges,
 ) {
     val layers = withContext(Dispatchers.Default) {
         fun pin(point: ReplayPoint, kind: ReviewPin) = Feature.fromGeometry(Point.fromLngLat(point.lon, point.lat)).apply {
@@ -1436,8 +1445,8 @@ private suspend fun updateReviewLayers(
             }
         }
         // A bounded layer count keeps highly fragmented tracks usable. Extra fragments sample the same color scale.
-        val selected = gradientIndices.toHashSet()
-        val overflow = buildList {
+        val overflow = if (!changes.overflow) null else buildList<Feature> {
+            val selected = gradientIndices.toHashSet()
             for ((index, original) in cursor.route.lines.withIndex()) {
                 if (index in selected) continue
                 val visible = original.until(cursor.timeMs) ?: continue
@@ -1462,14 +1471,15 @@ private suspend fun updateReviewLayers(
                 }
             }
         }
-        val pins = buildList {
+        val pins = if (!changes.pins) null else buildList<Feature> {
             cursor.route.stops.filter { it.startMs <= cursor.timeMs }.forEach { stop ->
                 stop.position?.let { add(pin(ReplayPoint(stop.startMs, it.lat, it.lon), ReviewPin.STOP)) }
             }
             cursor.route.startPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, ReviewPin.START)) }
             if (!cursor.liveMap) cursor.route.endPoint?.takeIf { it.tsMs <= cursor.timeMs }?.let { add(pin(it, cursor.endPin)) }
         }
-        ReviewLayers(gradients, overflow, pins, markFeatures(marks.filter { it.tsUtcMs <= cursor.timeMs }))
+        val visibleMarks = if (changes.marks) markFeatures(marks.filter { it.tsUtcMs <= cursor.timeMs }) else null
+        ReviewLayers(gradients, overflow, pins, visibleMarks)
     }
     for ((i, gradient) in layers.gradients) {
         val id = "review-gradient-$i"
@@ -1478,9 +1488,9 @@ private suspend fun updateReviewLayers(
         )
         s.getSourceAs<GeoJsonSource>(id)?.setGeoJson(FeatureCollection.fromFeatures(listOfNotNull(gradient?.feature)))
     }
-    s.getSourceAs<GeoJsonSource>("review-route")?.setGeoJson(FeatureCollection.fromFeatures(layers.overflow))
-    s.getSourceAs<GeoJsonSource>("review-stops")?.setGeoJson(FeatureCollection.fromFeatures(layers.pins))
-    s.getSourceAs<GeoJsonSource>("marks")?.setGeoJson(FeatureCollection.fromFeatures(layers.marks))
+    layers.overflow?.let { s.getSourceAs<GeoJsonSource>("review-route")?.setGeoJson(FeatureCollection.fromFeatures(it)) }
+    layers.pins?.let { s.getSourceAs<GeoJsonSource>("review-stops")?.setGeoJson(FeatureCollection.fromFeatures(it)) }
+    layers.marks?.let { s.getSourceAs<GeoJsonSource>("marks")?.setGeoJson(FeatureCollection.fromFeatures(it)) }
 }
 
 private fun lineFeature(pts: List<Point>, src: String) =
