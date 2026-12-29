@@ -1,5 +1,6 @@
 package com.vabugeode.app.data
 
+import com.vabugeode.app.model.BlacklistPoint
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.model.PositionSource
@@ -45,10 +46,28 @@ fun TrackPoint.isRoutePoint(): Boolean = !uncertain && lat.isFinite() && lon.isF
 
 // Позиция и точки относятся к одному снимку. Даже после долгой потери GPS
 // маркер доступен сразу, пока линии карты ещё рассчитываются.
-internal class PublishedTrack(private val samples: List<TrackPoint>) : AbstractList<TrackPoint>(), RandomAccess {
+internal class PublishedTrack(
+    source: Collection<TrackPoint>,
+    zones: List<BlacklistPoint> = emptyList(),
+) : AbstractList<TrackPoint>(), RandomAccess {
+    // Take ownership once, before deriving either index. No link to the mutable
+    // map or to a previously published track survives a correction.
+    private val samples = excludeBlacklisted(source.toList(), zones)
     override val size get() = samples.size
     override fun get(index: Int) = samples[index]
     val lastGps = samples.findGpsPoint()
+
+    // STATUS changes every second. Cache only the latest suffix, never an
+    // earlier view of the same hike, and do no work until a stop is requested.
+    @Volatile private var stopIndex = -1
+    internal fun latestStopIndex(): Int {
+        if (samples.isEmpty()) return -1
+        val known = stopIndex
+        if (known >= 0) return known
+        val computed = stopStartIndex(samples, samples.lastIndex)
+        stopIndex = computed
+        return computed
+    }
 }
 
 private fun List<TrackPoint>.findGpsPoint() = lastOrNull { it.src == PositionSource.GPS && it.isRoutePoint() }

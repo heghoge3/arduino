@@ -762,7 +762,7 @@ class ProtocolDeviceRepository(
                     val source = points
                     val zones = blacklist.value
                     val snapshot = withContext(trackContext) {
-                        PublishedTrack(excludeBlacklisted(source.values.toList(), zones))
+                        PublishedTrack(source.values, zones)
                     }
                     if (source === points) track.value = snapshot
                 }

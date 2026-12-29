@@ -35,14 +35,21 @@ internal fun stoppedDurationMs(track: List<TrackPoint>, steps: Int, nowMs: Long)
     val lastIndex = track.indexOfLast { it.tsUtcMs <= nowMs }
     val last = track.getOrNull(lastIndex) ?: return null
     if (steps < 0 || last.steps != steps || nowMs - last.tsUtcMs > MAX_SAMPLE_GAP_MS || last.src == PositionSource.PAUSE) return null
+    val start = if (track is PublishedTrack && lastIndex == track.lastIndex) track.latestStopIndex()
+        else stopStartIndex(track, lastIndex)
+    return nowMs - track[start].tsUtcMs
+}
+
+internal fun stopStartIndex(track: List<TrackPoint>, lastIndex: Int): Int {
     val motion = MotionCursor(track, 0.0, reverse = true, fixedCounter = true)
-    var first = last
+    var first = track[lastIndex]
     for (index in lastIndex - 1 downTo 0) {
         val previous = track[index]
-        if (previous.steps != steps || !continuousForPace(previous, first) || motion.meters(index + 1) > 0.0) break
+        if (previous.steps != first.steps || !continuousForPace(previous, first) || motion.meters(index + 1) > 0.0)
+            return index + 1
         first = previous
     }
-    return nowMs - first.tsUtcMs
+    return 0
 }
 
 // В POINT время указано в целых секундах. Сохраняем запас в одну секунду
