@@ -86,6 +86,12 @@ internal data class HikeMeasurement(
 
 internal data class HikeMeasurementData(val measurements: List<HikeMeasurement>, val bands: List<ChartBand>)
 
+// Taps and the map must honour the same restarts as the chart drawn underneath.
+internal fun HikeMeasurementData.replayBreaks(measurement: HikeMeasurement): List<Long> {
+    val restarts = bands.filter { it.restart }.map { it.endMs }
+    return if (restarts.isEmpty()) measurement.breaks else (measurement.breaks + restarts).sorted()
+}
+
 internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): HikeMeasurementData {
     val withinHike = track.filter { it.tsUtcMs in review.startMs..review.endMs }
     val bands = chartBands(withinHike).filter { it.label != "привал" } +
@@ -181,6 +187,7 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
     }
     val timeBounds = review.startMs..review.endMs
     val current = data.measurements.first { it.kind == selected }
+    val tapBreaks = remember(data, current) { data.replayBreaks(current) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("hike-measurements")) {
         Text(
             "Замеры за поход", Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.titleMedium,
@@ -217,7 +224,7 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
                         compactHeader = header, timeBounds = timeBounds, sampleBreaks = current.breaks,
                         cursorTime = { player?.time },
                         onTimeTap = player?.let { p -> { time ->
-                            val point = com.vabugeode.app.ui.components.chartPointAt(current.points, time, current.breaks)
+                            val point = com.vabugeode.app.ui.components.chartPointAt(current.points, time, tapBreaks)
                             if (point != null) p.open(point.first)
                         } },
                         holdLevel = selected == HikeMeasurementKind.BATTERY,

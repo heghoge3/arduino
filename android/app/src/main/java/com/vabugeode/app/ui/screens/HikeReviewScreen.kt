@@ -8,7 +8,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import com.vabugeode.app.data.MAX_SAMPLE_GAP_MS
+import com.vabugeode.app.ui.components.chartPointAt
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -498,16 +498,7 @@ private fun rememberPlayback(start: Long): Playback {
     return remember(start) { Playback(time, fullscreen) }
 }
 
-private fun HikeMeasurement.near(time: Long): Double? {
-    val index = points.binarySearchBy(time) { it.first }
-    if (index >= 0) return points[index].second
-    val i = -index - 1
-    val a = points.getOrNull(i - 1)
-    val b = points.getOrNull(i)
-    if (a != null && b != null && (b.first - a.first > MAX_SAMPLE_GAP_MS || b.first in breaks)) return null
-    val nearest = listOfNotNull(a,b).minByOrNull { kotlin.math.abs(it.first - time) }
-    return nearest?.takeIf { kotlin.math.abs(it.first - time) <= MAX_SAMPLE_GAP_MS / 2 }?.second
-}
+private fun HikeMeasurement.near(time: Long): Double? = chartPointAt(points, time, breaks)?.second
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -572,7 +563,7 @@ private fun ReviewMap(
         content.measurements.measurements.filter {
             it.kind == HikeMeasurementKind.TEMPERATURE || it.kind == HikeMeasurementKind.SPEED ||
                 it.kind == HikeMeasurementKind.ALTITUDE
-        }
+        }.map { it.copy(breaks = content.measurements.replayBreaks(it)) }
     }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
