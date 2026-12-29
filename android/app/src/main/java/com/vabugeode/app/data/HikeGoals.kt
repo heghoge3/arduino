@@ -255,7 +255,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         val rows = routeRows(raw)
         val ids = mutableSetOf<Int>()
         var recovered = rows == null || prefs.contains(key.reviewKey)
-        val goals = buildList {
+        val candidates = buildList {
             if (rows == null) return@buildList
             for (i in 0 until rows.length()) {
                 val point = runCatching {
@@ -277,6 +277,15 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
                 }.getOrNull()
                 if (point != null && ids.add(point.id)) add(point) else recovered = true
             }
+        }
+        // A mark can be linked to one destination only. An ambiguous reference must
+        // not let useMarks silently replace several readable points with a single pin.
+        val seen = hashSetOf<Int>()
+        val conflicts = hashSetOf<Int>()
+        for (goal in candidates) goal.markId?.let { if (!seen.add(it)) conflicts += it }
+        val goals = if (conflicts.isEmpty()) candidates else {
+            recovered = true
+            candidates.map { if (it.markId in conflicts) it.copy(markId = null) else it }
         }
         // Keep the original payload, even when the next edit rewrites the readable rows.
         if (recovered && !prefs.contains(key.recoveryKey)) {
