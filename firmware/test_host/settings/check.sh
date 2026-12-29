@@ -26,6 +26,12 @@ sed -n '
 test -s "$d/group.inc"
 sed -n '/^bool saveCalibration(/,/^}/p' src/main.cpp > "$d/altitude.inc"
 test -s "$d/altitude.inc"
+sed -n '
+  /^bool saveLifecycle(/,/^}/p
+  /^bool readLegacyHike(/,/^}/p
+  /^void loadLifecycle(/,/^}/p
+' src/main.cpp > "$d/life.inc"
+test -s "$d/life.inc"
 for case in test_host/settings/*_test.cpp; do
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -Itest_host/settings -Iinclude -Isrc -Ilib/core \
     -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof}.cpp -o "$d/test" "$@"

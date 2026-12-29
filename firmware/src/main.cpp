@@ -7,6 +7,7 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <Preferences.h>
+#include <nvs.h>
 #include <driver/rtc_io.h>
 #include <soc/esp32s3/rtc.h>
 #include <driver/gpio.h>
@@ -240,15 +241,34 @@ bool saveLifecycle(const hike::State& candidate) {
   return ok;
 }
 
+// Preferences::isKey cannot distinguish an I/O failure from a missing
+// key. Only NVS_NOT_FOUND permits migration of a pre-lifecycle installation.
+bool readLegacyHike(uint32_t& id) {
+  if (g_prefs.isKey("life")) return false;
+  nvs_handle_t handle;
+  if (nvs_open("vabu",NVS_READONLY,&handle)!=ESP_OK) return false;
+  size_t len=0;
+  bool ok=nvs_get_blob(handle,"life",nullptr,&len)==ESP_ERR_NVS_NOT_FOUND;
+  if (ok) {
+    const auto rc=nvs_get_u32(handle,"hike",&id);
+    if (rc==ESP_ERR_NVS_NOT_FOUND) id=0;
+    else if (rc!=ESP_OK) ok=false;
+  }
+  nvs_close(handle);
+  return ok;
+}
+
 void loadLifecycle() {
-  if (g_prefs.isKey("life")) {
-    if (g_prefs.getBytesLength("life")!=sizeof(H) ||
-        g_prefs.getBytes("life",&H,sizeof(H))!=sizeof(H) || !hike::valid(H)) {
-      H=hike::State{}; H.phase=hike::ERROR; P.recording=false; return;
-    }
-  } else {
+  hike::State saved{};
+  const auto n=g_prefs.getBytes("life",&saved,sizeof(saved));
+  if (n==sizeof(saved) && hike::valid(saved)) H=saved;
+  else {
     H=hike::State{};
-    H.id=g_prefs.getULong("hike",0);
+    if (n || !readLegacyHike(H.id)) {
+      H.phase=hike::ERROR;
+      P.recording=false;
+      return;
+    }
     H.phase=H.id ? hike::RECOVERY : hike::IDLE;
     hike::seal(H);
     if (!saveLifecycle(H)) return;
