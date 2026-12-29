@@ -8,6 +8,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -28,23 +31,50 @@ internal fun NewRouteMark(
     here: (() -> Unit)?, cancel: () -> Unit, map: () -> Unit, coordinates: () -> Unit,
     preview: (Double, Double, String) -> Unit,
 ) {
-    var step by remember { mutableStateOf(NewMarkStep.SOURCE) }
-    var origin by remember { mutableStateOf<HikeGoal?>(null) }
+    var requested by rememberSaveable { mutableStateOf(NewMarkStep.SOURCE) }
+    val originSaver = remember {
+        listSaver<HikeGoal?, Any>(
+            save = { point -> if (point == null) emptyList() else listOf(point.lat, point.lon, point.name) },
+            restore = { values ->
+                HikeGoal(0, values[0] as Double, values[1] as Double, GoalIcon.CIRCLE, name = values[2] as String)
+            },
+        )
+    }
+    var origin by rememberSaveable(stateSaver = originSaver) { mutableStateOf<HikeGoal?>(null) }
     // Freeze the recorded points for the lifetime of the picker. Incoming fixes must not shift a selection.
     val recorded = remember {
         track.filter { it.src == PositionSource.GPS && it.isRoutePoint() &&
             it.tsUtcMs > 0 && (it.lat != 0.0 || it.lon != 0.0) }
     }
+    // A longer or corrected track must not silently replace the chosen fix on restore.
+    val pointSaver = remember(recorded) {
+        listSaver<Int?, Any>(
+            save = { index ->
+                index?.let(recorded::getOrNull)?.let { listOf(it.tsUtcMs, it.lat, it.lon) }.orEmpty()
+            },
+            restore = { values ->
+                recorded.indexOfFirst { it.tsUtcMs == values[0] && it.lat == values[1] && it.lon == values[2] }
+                    .takeIf { it >= 0 }
+            },
+        )
+    }
+    var sample by rememberSaveable(stateSaver = pointSaver) { mutableStateOf<Int?>(null) }
+    val step = when {
+        requested == NewMarkStep.TRACK && sample == null -> NewMarkStep.SOURCE
+        requested == NewMarkStep.BEARING && origin == null -> NewMarkStep.BASE
+        else -> requested
+    }
+    val fields = rememberSaveableStateHolder()
     fun back() {
         when (step) {
             NewMarkStep.SOURCE -> cancel()
-            NewMarkStep.BEARING -> step = NewMarkStep.BASE
-            else -> step = NewMarkStep.SOURCE
+            NewMarkStep.BEARING -> requested = NewMarkStep.BASE
+            else -> requested = NewMarkStep.SOURCE
         }
     }
     fun project(lat: Double, lon: Double, name: String) {
         origin = HikeGoal(0, lat, lon, GoalIcon.CIRCLE, name = name)
-        step = NewMarkStep.BEARING
+        requested = NewMarkStep.BEARING
     }
     if (step == NewMarkStep.BEARING) {
         BearingPointSheet(checkNotNull(origin), ::back) { lat, lon -> preview(lat, lon, "") }
@@ -72,7 +102,7 @@ internal fun NewRouteMark(
                     HorizontalDivider(color = Palette.Outline)
                     GoalLink("Ввести координаты", Icons.Filled.EditLocationAlt, coordinates)
                     HorizontalDivider(color = Palette.Outline)
-                    GoalLink("Азимут и расстояние", Icons.Filled.Explore) { step = NewMarkStep.BASE }
+                    GoalLink("Азимут и расстояние", Icons.Filled.Explore) { requested = NewMarkStep.BASE }
                     // From the preset editor, keep a local GPS draft without reopening the editor.
                     if (here == null && fix != null) {
                         HorizontalDivider(color = Palette.Outline)
@@ -80,11 +110,14 @@ internal fun NewRouteMark(
                     }
                     if (recorded.isNotEmpty()) {
                         HorizontalDivider(color = Palette.Outline)
-                        GoalLink("Из трека", Icons.Filled.Route) { step = NewMarkStep.TRACK }
+                        GoalLink("Из трека", Icons.Filled.Route) {
+                            sample = recorded.lastIndex
+                            requested = NewMarkStep.TRACK
+                        }
                     }
                 }
             }
-            NewMarkStep.BASE -> {
+            NewMarkStep.BASE -> fields.SaveableStateProvider("base") {
                 val bases = remember(marks, goals) {
                     (marks.filter { it.canNavigate }.map {
                         HikeGoal(0, it.lat!!, it.lon!!, GoalIcon.CIRCLE, name = it.text.ifBlank { it.type.title })
@@ -107,11 +140,11 @@ internal fun NewRouteMark(
                         }
                     }
                 }
-                var manual by remember { mutableStateOf(bases.isEmpty() && fix == null) }
+                var manual by rememberSaveable { mutableStateOf(bases.isEmpty() && fix == null) }
                 PanelDisclosure("Другие координаты", manual, { manual = !manual })
                 if (manual) {
-                    var lat by remember { mutableStateOf("") }
-                    var lon by remember { mutableStateOf("") }
+                    var lat by rememberSaveable { mutableStateOf("") }
+                    var lon by rememberSaveable { mutableStateOf("") }
                     fun change(value: String, north: Boolean) {
                         val pair = coordinatePair(value)
                         if (pair != null) { lat = pair.first.goalText(); lon = pair.second.goalText() }
@@ -128,7 +161,7 @@ internal fun NewRouteMark(
                 }
             }
             NewMarkStep.TRACK -> {
-                var index by remember { mutableIntStateOf(recorded.lastIndex) }
+                val index = checkNotNull(sample)
                 val point = recorded[index]
                 Column(Modifier.fillMaxWidth().recessedDisplay().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -138,12 +171,12 @@ internal fun NewRouteMark(
                 }
                 if (recorded.size > 1) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        IconButton({ index = (index - 1).coerceAtLeast(0) }, enabled = index > 0) {
+                        IconButton({ sample = sample?.minus(1)?.coerceAtLeast(0) }, enabled = index > 0) {
                             Icon(Icons.Filled.Remove, "Предыдущий замер")
                         }
-                        Slider(index.toFloat(), { index = it.roundToInt().coerceIn(recorded.indices) },
+                        Slider(index.toFloat(), { sample = it.roundToInt().coerceIn(recorded.indices) },
                             Modifier.weight(1f), valueRange = 0f..recorded.lastIndex.toFloat())
-                        IconButton({ index = (index + 1).coerceAtMost(recorded.lastIndex) }, enabled = index < recorded.lastIndex) {
+                        IconButton({ sample = sample?.plus(1)?.coerceAtMost(recorded.lastIndex) }, enabled = index < recorded.lastIndex) {
                             Icon(Icons.Filled.Add, "Следующий замер")
                         }
                     }

@@ -198,4 +198,84 @@ class LiveMarkRestoreTest {
         assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
         assertNull(vm.demo.hikeTarget)
     }
+
+    @Test fun restoreBearingFromStart() {
+        val vm = start()
+        tap("Метки и цели")
+        tap("Новая метка")
+        tap("Азимут и расстояние")
+        compose.onNode(hasAnyAncestor(isDialog()) and hasText("Старт", substring = true)).performScrollTo().performClick()
+        advance()
+        compose.onNodeWithText("Азимут, °").performTextReplacement("150")
+        compose.onNodeWithText("Расстояние, м").performTextReplacement("800")
+        advance()
+        recreate()
+        compose.onNodeWithText("150").assertExists()
+        compose.onNodeWithText("800").assertExists()
+        tap("Проверить точку")
+        tap("Сохранить на телефоне")
+        val point = vm.hikeGoals.plan.value.savedMarks.single()
+        val first = vm.repo.track.value.first { it.src == PositionSource.GPS }
+        assertEquals(800.0, com.vabugeode.app.data.distanceM(first.lat, first.lon, point.lat!!, point.lon!!), 0.02)
+        assertNull(vm.demo.hikeTarget)
+    }
+
+    @Test fun restoreManualBearingOriginBeforeAndAfterProjection() {
+        val vm = start()
+        tap("Метки и цели")
+        tap("Новая метка")
+        tap("Азимут и расстояние")
+        tap("Другие координаты")
+        compose.onNodeWithText("Широта").performTextReplacement("59.9801")
+        compose.onNodeWithText("Долгота").performTextReplacement("30.4")
+        advance()
+        recreate()
+        compose.onNodeWithText("59.9801").assertExists()
+        compose.onNodeWithText("30.4").assertExists()
+        tap("Задать азимут")
+        compose.onNodeWithText("Азимут, °").performTextReplacement("150")
+        compose.onNodeWithText("Расстояние, м").performTextReplacement("800")
+        advance()
+        recreate()
+        tap("Проверить точку")
+        tap("Сохранить на телефоне")
+        val point = vm.hikeGoals.plan.value.savedMarks.single()
+        assertEquals(800.0, com.vabugeode.app.data.distanceM(59.9801, 30.4, point.lat!!, point.lon!!), 0.02)
+        assertNull(vm.demo.hikeTarget)
+    }
+
+    @Test fun resumeTheOriginalSampleOnALongerTrackButDropACorrectedSample() {
+        val point = com.vabugeode.app.model.TrackPoint(
+            123_000L, 60.15, 30.05, 127.0, 9, 1.2, 4.0, false, 0, null, null,
+            11.0, 10.5, 65.0, 1012.0, 127.0, 3.9, 15.0, 70, 5, 0.0, PositionSource.GPS, null,
+        )
+        val next = point.copy(tsUtcMs = 125_000L, lon = 30.07)
+        val track = androidx.compose.runtime.mutableStateOf(listOf(point, next))
+        val previews = mutableListOf<Pair<Double, Double>>()
+        restore.setContent {
+            VabuTheme {
+                com.vabugeode.app.ui.screens.NewRouteMark(
+                    emptyList(), emptyList(), null, track.value, null, {}, {}, {},
+                ) { a, b, _ -> previews += a to b }
+            }
+        }
+        advance()
+        tap("Из трека")
+        compose.onNodeWithContentDescription("Предыдущий замер").performClick()
+        advance()
+        compose.runOnIdle { track.value = listOf(point.copy(tsUtcMs = 121_000L), point, next) }
+        recreate()
+        tap("Проверить точку")
+        assertEquals(listOf(point.lat to point.lon), previews)
+        compose.runOnIdle { track.value = listOf(point.copy(lat = 62.001), next) }
+        recreate()
+        compose.onNodeWithText("Проверить точку").assertDoesNotExist()
+        compose.onNodeWithText("Выбрать на карте").assertIsDisplayed()
+        assertEquals(1, previews.size)
+        tap("Из трека")
+        compose.runOnIdle { track.value = emptyList() }
+        recreate()
+        compose.onNodeWithText("Из трека").assertDoesNotExist()
+        assertEquals(1, previews.size)
+    }
 }

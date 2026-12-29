@@ -9,6 +9,8 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.Saver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -28,8 +30,9 @@ import com.vabugeode.app.ui.theme.Palette
 internal fun BearingPointSheet(
     origin: HikeGoal, onBack: () -> Unit, originNumber: Int? = null, openDraft: (Double, Double) -> Unit,
 ) {
-    var angle by remember(origin) { mutableStateOf("") }
-    var distance by remember(origin) { mutableStateOf("") }
+    val input = remember { Saver<String, String>(save = { it.takeIf { text -> text.length <= 128 } }, restore = { it }) }
+    var angle by rememberSaveable(origin, stateSaver = input) { mutableStateOf("") }
+    var distance by rememberSaveable(origin, stateSaver = input) { mutableStateOf("") }
     fun digits(text: String) = text.takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()
     val heading = digits(angle)?.takeIf { it in 0..360 }
     val metres = digits(distance)?.takeIf { it in 1..99_999 }

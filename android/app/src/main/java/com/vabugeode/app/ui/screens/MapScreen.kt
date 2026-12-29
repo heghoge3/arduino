@@ -289,8 +289,15 @@ internal fun MapScreen(
     var showGoals by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool != null && goals.key != null) }
     var addedGoal by remember(goals.key) { mutableStateOf<Int?>(null) }
     var browse by rememberSaveable(selectedDevice.key, start) { mutableStateOf(initialTool == MapTool.MARKS || goals.goals.isEmpty()) }
-    var creating by remember(goals.key) { mutableStateOf(false) }
-    var suggestedName by remember(goals.key) { mutableStateOf("") }
+    val sourceSaver = remember(goals.key) {
+        val owner = goals.key?.preferenceKey
+        listSaver<String?, String>(
+            save = { name -> if (name == null || owner == null) emptyList() else listOf(owner, name) },
+            restore = { rows -> rows.getOrNull(1)?.takeIf { rows.firstOrNull() == owner } },
+        )
+    }
+    var creationName by rememberSaveable(goals.key, stateSaver = sourceSaver) { mutableStateOf<String?>(null) }
+    val creating = creationName != null
     val choices = remember(goals.key, marks) { selectionSaver(goals.key, marks) }
     var selected by rememberSaveable(goals.key, stateSaver = choices) { mutableStateOf(emptyList<Mark>()) }
     val chosen = remember(selected, marks) { selected.filter { it in marks } }
@@ -324,14 +331,15 @@ internal fun MapScreen(
         val pin = startPin?.takeIf { it.canNavigate } ?: return
         submitMarks(listOf(pin), true)
     }
-    fun createMark() {
-        creating = true
+    fun createMark(suggestion: String = "") {
+        creationName = goalName(suggestion)
         showGoals = false
     }
     fun localDraft(lat: Double? = null, lon: Double? = null, name: String = "", pick: Boolean = false) {
         val key = goals.key ?: return
         addedGoal = null
-        creating = false
+        val suggestedName = creationName.orEmpty()
+        creationName = null
         showGoals = false
         draft = GoalDraft(key, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(),
             goalName(if (showMarks) suggestedName.ifBlank { name } else name), picking = pick)
@@ -421,8 +429,8 @@ internal fun MapScreen(
     var readoutHeight by remember { mutableIntStateOf(0) }
 
     fun cancelPick() {
+        creationName = if (goals.key != null) draft?.name.orEmpty() else null
         draft = null
-        creating = goals.key != null
     }
     BackHandler(enabled = picking, onBack = ::cancelPick)
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
@@ -501,8 +509,8 @@ internal fun MapScreen(
 
     if (creating && goals.key != null) {
         NewRouteMark(marks, goals.goals, fix?.takeUnless { current?.gps?.uncertain == true }, track,
-            cancel = { creating = false; showGoals = !showMarks },
-            here = if (showMarks) null else ({ creating = false; showMarks = true }),
+            cancel = { creationName = null; showGoals = !showMarks },
+            here = if (showMarks) null else ({ creationName = null; showMarks = true }),
             map = { localDraft(pick = true) },
             coordinates = { localDraft() },
             preview = { lat, lon, name -> localDraft(lat, lon, name) })
@@ -526,7 +534,7 @@ internal fun MapScreen(
         ) {
             MarksPanel(vm, emptyList(), start, onAdded, onClose = ::closeQuick,
                 modifier = Modifier.fillMaxWidth(), editorOnly = true,
-                onCreate = { name -> suggestedName = name; createMark() })
+                onCreate = ::createMark)
         }
     }
 
@@ -552,7 +560,7 @@ internal fun MapScreen(
                     vm.hikeGoals.deleteMark(goals.key, pin)
                 },
                 restore = if (hidden.isEmpty()) null else ({ vm.hikeGoals.restoreMarks(goals.key) }),
-                create = { suggestedName = ""; createMark() }),
+                create = { createMark() }),
             onMove = { id, offset -> vm.hikeGoals.move(goals.key, id, offset) },
             onChangeIcon = { id, icon -> vm.hikeGoals.changeIcon(goals.key, id, icon) },
             onRemove = { id -> vm.hikeGoals.remove(goals.key, id) },
