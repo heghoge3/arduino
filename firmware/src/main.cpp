@@ -715,9 +715,12 @@ void flushCamp() {
   proto::Point p;
   uint8_t saved=0;
   while (saved<P.campN) {
+    bool verifiedOnError=false;
     if (!proto::decodePoint(P.campBuf[saved],proto::POINT_ALT_SIZE,p) ||
-        !storage::appendPoint(p,storage::CsvExtra{0,NAN})) {
-      g_sdError=true; break;
+        !storage::appendPoint(p,storage::CsvExtra{0,NAN}, &verifiedOnError)) {
+      // A failed CSV copy must not enqueue a second copy of a verified POINT.
+      g_sdError=true;
+      if (!verifiedOnError) break;
     }
     saved++;
   }

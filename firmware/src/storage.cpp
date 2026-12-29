@@ -33,6 +33,9 @@ uint8_t* g_ramMarks = nullptr;
 marks::Journal g_marks;
 
 uint32_t g_sdPointCount = 0;
+enum class Tail { Clean, Pending, Attempted };
+Tail g_pointTail = Tail::Clean;
+bool useRamPoints() { return !g_sd || (g_pointTail != Tail::Clean && g_ramPoints); }
 
 
 void fileNames(uint32_t t) {
@@ -109,6 +112,7 @@ void openHike(uint32_t hikeStart) {
   g_hike = hikeStart;
   g_altitudeTrack = false;
   g_ramPointCount = g_sdPointCount = 0;
+  g_pointTail = Tail::Clean;
   g_marks = marks::Journal{};
   if (!hikeStart) return;
   if (g_sd) {
@@ -179,7 +183,7 @@ bool prepareHike(uint32_t id) {
 bool verifyClosedCheckpoint() {
   if(!g_sd)return false;
   if(!g_hike)return true;
-  if(!g_marks.ready || g_marks.fault)return false;
+  if(g_pointTail != Tail::Clean || !g_marks.ready || g_marks.fault)return false;
   auto verify=[](const char* path,uint32_t count,size_t width,const uint8_t* latest) {
     if(!SD.exists(path))return count==0;
     File f=SD.open(path,FILE_READ);
@@ -217,19 +221,56 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
   f.close(); return ok;
 }
 
-bool appendPoint(const proto::Point& p, const CsvExtra& extra) {
+bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError) {
+  if (verifiedOnError) *verifiedOnError = false;
   uint8_t pkt[proto::POINT_ALT_SIZE];
   proto::encodePoint(p, pkt, sizeof(pkt), true);
-  if (g_ramPoints) memcpy(g_ramPoints + (g_ramPointCount % RAM_POINTS) * sizeof(pkt), pkt, sizeof(pkt));
-  g_ramPointCount++;
+  // A camp flush can retry its first unsaved sample many times. Keep one
+  // RAM copy, not a duplicate for each retry. Never overtake an unsaved tail.
+  const bool retry = g_pointTail != Tail::Clean && g_ramPoints && g_ramPointCount &&
+      !memcmp(g_ramPoints + ((g_ramPointCount - 1) % RAM_POINTS) * sizeof(pkt), pkt, sizeof(pkt));
+  if (!retry) {
+    if (g_pointTail != Tail::Clean && g_ramPoints) g_sd = false;
+    if (g_ramPoints) memcpy(g_ramPoints + (g_ramPointCount % RAM_POINTS) * sizeof(pkt), pkt, sizeof(pkt));
+    g_ramPointCount++;
+  }
+  if (g_pointTail == Tail::Clean) g_pointTail = Tail::Pending;
   if (!g_sd) return false;
 
-  File b = SD.open(g_trackBin, FILE_APPEND);
-  if (!b) { g_sd = false; return false; }
   const size_t width = pointWidth();
-  bool ok = b.size() % width == 0 && b.write(pkt, width) == width;
-  b.close();
-  if (ok) g_sdPointCount++;
+  const uint64_t offset = uint64_t(g_sdPointCount) * width;
+  auto verified = [&](size_t n) {
+    File r = SD.open(g_trackBin, FILE_READ);
+    uint8_t check[proto::POINT_ALT_SIZE];
+    const bool match = r && r.size() == offset + n && r.seek(uint32_t(offset)) &&
+        r.read(check, n) == n && !memcmp(check, pkt, n);
+    r.close();
+    return match;
+  };
+  File b = SD.open(g_trackBin, FILE_APPEND);
+  if (!b) return false;
+  const size_t end = b.size();
+  if (end == offset) {
+    g_pointTail = Tail::Attempted;
+    const bool written = b.write(pkt, width) == width;
+    b.close();
+    if (!written) return false;
+  } else {
+    b.close();
+    // Only resume our own interrupted append in this session. A pre-existing
+    // partial file or different bytes are never repaired speculatively.
+    if (!retry || g_pointTail != Tail::Attempted || end < offset || end > offset + width)
+      return false;
+    const size_t prefix = end - offset;
+    if (!verified(prefix)) return false;
+    if (prefix < width) {
+      File tail = SD.open(g_trackBin, FILE_APPEND);
+      const size_t missing = width - prefix;
+      const bool written = tail && tail.size() == end && tail.write(pkt + prefix, missing) == missing;
+      tail.close();
+      if (!written || !verified(width)) return false;
+    }
+  }
 
   char ts[24], altG[12], altB[12], tr[12], tc[12], hd[8];
   isoTime(p.time, ts, sizeof(ts));
@@ -257,17 +298,22 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra) {
                   bool(p.altitudeFlags & proto::ALT_GPS_USED), p.gpsFixType, vdop, p.uncertain);
   }
   File c = SD.open(g_trackCsv, FILE_APPEND);
-  if (!c) { g_sd = false; return false; }
-  ok = ok && n > 0 && size_t(n) < sizeof(line) && c.println(line) == (size_t)n + 2;
+  const bool copied = c && n > 0 && size_t(n) < sizeof(line) && c.println(line) == (size_t)n + 2;
   c.close();
-  return ok;
+  if (!copied && verifiedOnError) {
+    if (!verified(width)) return false;
+    *verifiedOnError = true;
+  }
+  ++g_sdPointCount;
+  g_pointTail = Tail::Clean;
+  return copied;
 }
 
-uint32_t pointCount() { return g_sd ? g_sdPointCount : g_ramPointCount; }
+uint32_t pointCount() { return useRamPoints() ? g_ramPointCount : g_sdPointCount; }
 
 bool readPoint(uint32_t i, proto::Point& out) {
   uint8_t pkt[proto::POINT_ALT_SIZE];
-  if (g_sd) {
+  if (!useRamPoints()) {
     File b = SD.open(g_trackBin, FILE_READ);
     if (!b) return false;
     const size_t width = pointWidth();
@@ -282,7 +328,7 @@ bool readPoint(uint32_t i, proto::Point& out) {
 
 uint32_t firstPointSince(uint32_t utc) {
   uint32_t n = pointCount();
-  uint32_t lo = (!g_sd && g_ramPointCount > RAM_POINTS) ? g_ramPointCount - RAM_POINTS : 0, hi = n;
+  uint32_t lo = (useRamPoints() && g_ramPointCount > RAM_POINTS) ? g_ramPointCount - RAM_POINTS : 0, hi = n;
   proto::Point p;
   // Записи идут по времени — двоичный поиск
   while (lo < hi) {
@@ -301,7 +347,7 @@ uint32_t lastPointTime() {
 }
 
 void forEachPoint(void (*visit)(const proto::Point&)) {
-  if (g_sd) {
+  if (!useRamPoints()) {
     File f=SD.open(g_trackBin,FILE_READ); if (!f) return;
     uint8_t bytes[proto::POINT_ALT_SIZE]; proto::Point p{};
     const size_t width = pointWidth();

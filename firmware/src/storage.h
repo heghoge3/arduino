@@ -56,7 +56,8 @@ void shiftTimes(uint32_t fromPoint, uint32_t fromMark, int32_t d);
 void renameHike(uint32_t newStart);
 
 // false — запись на SD не удалась (тревога «ошибка SD»); в PSRAM запись есть в любом случае
-bool appendPoint(const proto::Point& p, const CsvExtra& extra);
+// On failure a camp flush may discard the item only after a binary read-back.
+bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError=nullptr);
 uint32_t pointCount();
 bool readPoint(uint32_t index, proto::Point& out);
 // firstPointSince / firstMarkSince: UINT32_MAX означает ошибку чтения.
