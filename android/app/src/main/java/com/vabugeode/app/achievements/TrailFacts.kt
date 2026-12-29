@@ -65,6 +65,40 @@ object TrailAnalyzer {
     fun gps(p: TrackPoint) = p.src==PositionSource.GPS && !p.spoof && !p.uncertain && p.sats>=4 && p.hdop in .1..5.0 &&
         p.lat.isFinite()&&p.lon.isFinite()&&p.lat in -90.0..90.0&&p.lon in -180.0..180.0
 
+    /**
+     * GPS can confirm a whole span at once. Check its still-uncredited seconds
+     * before running the local-time, temperature and day counters for each pair.
+     * Only entered from an accepted fix, so the prior fix for each consecutive
+     * candidate is exactly the preceding one. No speculative samples after a gap.
+     */
+    private class MotionProof(private val track: List<TrackPoint>) {
+        private var checkedThrough = -1
+        private var confirmed = false
+
+        fun ahead(index: Int, anchor: TrackPoint): Boolean {
+            if (index <= checkedThrough) return confirmed
+            checkedThrough = index
+            confirmed = false
+            for (j in index + 1 until track.size) {
+                val a = track[j - 1]
+                val p = track[j]
+                val dt = (p.tsUtcMs - a.tsUtcMs) / 1000.0
+                if (p.tsUtcMs - anchor.tsUtcMs > 180_000L || dt !in 1.0..180.0 ||
+                    p.breakBefore || p.measurementGap || p.steps < a.steps ||
+                    !gps(p) || !(p.speedKmh >= 1.5) || distanceM(a.lat, a.lon, p.lat, p.lon) > dt * 15 + 10
+                ) break
+                checkedThrough = j
+                val span = distanceM(anchor.lat, anchor.lon, p.lat, p.lon)
+                if (span > max(5.0, maxOf(anchor.hdop, a.hdop, p.hdop) * 3)) {
+                    confirmed = span * 3600 >= (p.tsUtcMs - anchor.tsUtcMs) * 1.5
+                    break
+                }
+            }
+            return confirmed
+        }
+    }
+
+
     fun analyze(input: List<TrackPoint>, marks: List<Mark>, hikeMs: Long, zone: ZoneId, stride: Double=.75,
                 nowMs: Long=System.currentTimeMillis()): TrailFacts {
         val track=input.filter {it.tsUtcMs>=hikeMs && it.tsUtcMs<=nowMs+300_000 && it.tsUtcMs>=1_577_836_800_000}
@@ -83,6 +117,7 @@ object TrailAnalyzer {
         val acceptedGps=mutableSetOf<Long>()
         var recordingRun=0.0; var gpsRun=0.0; var lost=0.0;var lostSteps=0.0;var firstGps:TrackPoint?=null
         var geographicAnchor:TrackPoint?=null
+        val motionProof = MotionProof(track)
         var distanceAnchor: TrackPoint? = null
         var pressureStart:TrackPoint?=null;var stableStart:TrackPoint?=null;var stableLow=0.0;var stableHigh=0.0
         val stepM=stride.takeIf {it.isFinite()&&it in .3..1.5}?:.75
@@ -147,7 +182,8 @@ object TrailAnalyzer {
             val gpsMeters = if (gpsMotion && span > noise) span else 0.0
             distanceAnchor = if (gpsMotion && gpsMeters == 0.0) origin else null
             val km=if(validPair)gpsMeters/1000 else ds*stepM/1000
-            val moving=ds>0 || (gpsMeters>0 && p.speedKmh>=1.5)
+            val moving = ds > 0 || validPair && p.speedKmh >= 1.5 &&
+                (gpsMeters > 0 || a.speedKmh >= 1.5 && motionProof.ahead(i, origin))
             add("km",km);add("recordedHours",dt/3600)
             if(moving)add("movingHours",dt/3600)
             recordingRun+=dt;peak("recordingRunHours",recordingRun/3600)
