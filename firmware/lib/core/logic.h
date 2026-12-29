@@ -108,6 +108,8 @@ class Alerts {
 
   Decision update(uint32_t now, uint8_t activeMask);
   void ack(uint8_t mask) { acked_ |= mask & active_; }
+  // Clear a confirmed recovery without consuming a repeat for other causes.
+  void clear(uint8_t mask) { active_ &= ~mask; acked_ &= active_; }
   uint8_t active() const { return active_; }
   uint8_t unacked() const { return active_ & ~acked_; }
   void shiftTime(int32_t d) { logic::shiftTime(lastWindow_, d); }

@@ -2018,6 +2018,8 @@ void secondTick(uint32_t elapsedMs) {
   N.now = clockx::now();
   if (measurementsPaused()) {
     if (sdFault()) updateAlerts(P.alerts.active() | proto::AL_SD_ERROR);
+    // A verified remount can clear SD while battery samples are still paused.
+    else P.alerts.clear(proto::AL_SD_ERROR);
     publishReadings();
     ui::draw(true);
     return;
