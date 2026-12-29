@@ -87,7 +87,8 @@ uint32_t g_altitudeAccelAt = 0;
 uint8_t g_altitudeQuietSamples = 0;
 bool g_altitudeAccelSeen = false;
 uint32_t g_altitudeGpsTime = 0;
-altitude::Checkpoint g_altitudeRecovery;
+// Preserve a failed replay across planned deep sleep; it is not a write failure.
+RTC_DATA_ATTR bool g_incompleteRestore = false;
 // Записи с этих номеров сделаны по непроверенным часам (с включения) — сдвинуть, когда придёт время
 constexpr uint32_t NO_SHIFT = 0xFFFFFFFF;
 RTC_DATA_ATTR uint32_t g_shiftFromPoint = NO_SHIFT, g_shiftFromMark = NO_SHIFT;  // переживают сон
@@ -201,6 +202,7 @@ struct EnergyCheckpoint { uint32_t hike; float used; };
 struct AltitudeCheckpoint { uint32_t hike; altitude::Checkpoint filter; };
 
 bool saveAltitudeCheckpoint() {
+  if (g_incompleteRestore) return true;
   const AltitudeCheckpoint state{P.hikeStart, P.altitudeFilter.checkpoint()};
   if (!P.altitudeEnabled || !isfinite(state.filter.startPressureHpa)) return true;
   if (g_prefs.putBytes("altitude", &state, sizeof(state)) == sizeof(state)) return true;
@@ -467,7 +469,7 @@ proto::Status makeStatus() {
   m.time = N.now;
   m.mode = P.power.state();
   m.flags = (P.recording ? proto::F_RECORDING : 0) | (N.gpsOn ? proto::F_GPS_ON : 0) | (N.spoof ? proto::F_SPOOF : 0) |
-            (clockx::trusted() ? proto::F_TIME_OK : 0) | (storage::sdOk() && !g_sdError ? proto::F_SD_OK : 0) |
+            (clockx::trusted() ? proto::F_TIME_OK : 0) | (storage::sdOk() && !g_sdError && !g_incompleteRestore ? proto::F_SD_OK : 0) |
             (P.power.low() ? proto::F_LOW_BATT : 0) | (P.alerts.unacked() ? proto::F_ALERT : 0);
   m.fix = !N.gpsOn ? 0 : (!N.fix ? 1 : (N.fixType >= 3 ? 3 : 2));
   m.satsUsed = N.satsUsed;
@@ -515,7 +517,7 @@ proto::Beacon makeBeacon() {
   b.mode = P.power.state();
   b.flags = (P.recording ? proto::B_RECORDING : 0) | (N.fix && !N.spoof && !N.recovering ? proto::B_FIX : 0) |
             (N.spoof ? proto::B_SPOOF : 0) | (clockx::trusted() ? proto::B_TIME_OK : 0) |
-            (storage::sdOk() && !g_sdError ? proto::B_SD_OK : 0);
+            (storage::sdOk() && !g_sdError && !g_incompleteRestore ? proto::B_SD_OK : 0);
   b.alerts = P.alerts.unacked();
   b.tempCorr100 = s16(N.env.tempCorr, 100);
   b.battPct = N.pwr.batteryKnown() ? N.pwr.pct : 255;
@@ -861,22 +863,53 @@ marks::Result addMark(uint8_t type, const char* text, uint8_t textLen) {
   return result;
 }
 
-void restoreSavedPoint(const proto::Point& p) {
-  if (P.altitudeEnabled) {
-    const float pressure = p.pressPa / 100.0f;
-    if (!isfinite(g_altitudeRecovery.startPressureHpa) && pressure >= 300 && pressure <= 1100)
-      g_altitudeRecovery.startPressureHpa = pressure;
-    if (p.relativeAltM != proto::NA16 && p.altCorrection10 != proto::NA16) {
-      g_altitudeRecovery.correctionM = p.altCorrection10 / 10.0f;
-      P.altitudeEstimate.relativeM = p.relativeAltM;
-      P.altitudeEstimate.correctionM = g_altitudeRecovery.correctionM;
+// Restore into a fresh accumulator. A read fault must not publish half a
+// distance or count the same steps twice when RESUME retries the pass.
+bool restoreSavedTrack(bool retry) {
+  if (retry && !g_incompleteRestore) return true;
+  if (!H.id || P.hikeStart!=H.id || P.recording || P.campN) return false;
+  if (retry) ensureStorage();
+  if (storage::hikeStart()!=H.id || !storage::sdOk() ||
+      P.altitudeEnabled!=storage::altitudeTrack()) return false;
+  if (retry && (g_sdError || !storage::pointCount() || !storage::verifyClosedCheckpoint())) return false;
+
+  walking::Distance distance;
+  auto filter=P.altitudeFilter.checkpoint();
+  auto estimate=P.altitudeEstimate;
+  uint32_t last=0, steps=0, goodTime=0;
+  bool haveGood=false, anchor=false;
+  double startLat=0,startLon=0,goodLat=0,goodLon=0;
+  const bool complete=storage::forEachPoint([&](const proto::Point& p) {
+    if (P.altitudeEnabled) {
+      const float pressure=p.pressPa/100.0f;
+      if (!isfinite(filter.startPressureHpa) && pressure>=300 && pressure<=1100)
+        filter.startPressureHpa=pressure;
+      if (p.relativeAltM!=proto::NA16 && p.altCorrection10!=proto::NA16) {
+        filter.correctionM=p.altCorrection10/10.0f;
+        estimate.relativeM=p.relativeAltM;
+        estimate.correctionM=filter.correctionM;
+      }
     }
+    const bool gps=distance.restorePoint(p,S.strideM);
+    steps=p.steps;
+    if (p.startAnchor) { anchor=true; startLat=p.lat7/1e7; startLon=p.lon7/1e7; }
+    if (gps) { haveGood=true; goodLat=p.lat7/1e7; goodLon=p.lon7/1e7; goodTime=p.time; anchor=false; }
+    last=p.time;
+  });
+  if (!complete) return false;
+  P.distance=distance;
+  P.distM=distance.meters();
+  P.stepDet.setCount(steps);
+  P.startAnchor=anchor; P.startLat=startLat; P.startLon=startLon;
+  P.haveGood=haveGood; P.goodLat=goodLat; P.goodLon=goodLon; P.goodTime=goodTime;
+  if (haveGood) P.spoof.restoreLastGood(goodLat,goodLon,goodTime);
+  P.lastPointTime=last;
+  if (P.altitudeEnabled) {
+    P.altitudeFilter.restore(filter);
+    P.altitudeEstimate=estimate;
   }
-  const bool gps=P.distance.restorePoint(p,S.strideM);
-  P.stepDet.setCount(p.steps);
-  if (p.startAnchor) { P.startAnchor=true; P.startLat=p.lat7/1e7; P.startLon=p.lon7/1e7; }
-  if (gps) { P.haveGood=true; P.goodLat=p.lat7/1e7; P.goodLon=p.lon7/1e7; P.goodTime=p.time; P.startAnchor=false; P.spoof.restoreLastGood(P.goodLat,P.goodLon,p.time); }
-  P.lastPointTime=p.time;
+  g_incompleteRestore=false;
+  return true;
 }
 
 void resumeRecording(bool routeEnabled) {
@@ -897,7 +930,7 @@ void resumeRecording(bool routeEnabled) {
 
 bool sdFault() {
   // A sleeping card has no fresh health status. Preserve its acknowledgement.
-  return g_sdError || (g_storageReady ? !storage::sdOk() : (P.alerts.active() & proto::AL_SD_ERROR));
+  return g_incompleteRestore || g_sdError || (g_storageReady ? !storage::sdOk() : (P.alerts.active() & proto::AL_SD_ERROR));
 }
 
 void updateAlerts(uint8_t active) {
@@ -920,6 +953,7 @@ void actionFailed(bool card=false) {
 uint8_t commitMeasurementRecording(bool recording) {
   if (H.phase!=hike::ACTIVE) return proto::ACK_BUSY;
   if (P.recording==recording) return proto::ACK_OK;
+  if (recording && !restoreSavedTrack(true)) return proto::ACK_BUSY;
   if (!recording) {
     ensureStorage();
     flushCamp();
@@ -967,6 +1001,7 @@ void recoverColdBoot() {
     P.recording=false;
     return;
   }
+  if (g_incompleteRestore) { saveLifecycle(recovery); return; }
   const uint32_t count=storage::pointCount();
   const uint32_t tail=storage::lastPointTime();
   uint32_t last=0;
@@ -1039,7 +1074,10 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     }
   } else {
     if (action==hike::FINISH && H.phase==hike::ACTIVE && N.now>P.lastPointTime) logPoint();
-    if (action==hike::RESUME) logPoint(false,true);
+    if (action==hike::RESUME) {
+      if (!restoreSavedTrack(true)) { cardError=true; return proto::ACK_BUSY; }
+      logPoint(false,true);
+    }
     flushCamp();
     if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
     if (action == hike::FINISH && !storage::verifyClosedCheckpoint()) { cardError=true; return proto::ACK_BUSY; }
@@ -1063,6 +1101,7 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     cardError=!storage::saveCompletion(H.id,&H,sizeof(H));
     if (cardError) LOGW(M_SD,"END в NVS; копия .end пока не записана");
     saveAltitudeCheckpoint();
+    g_incompleteRestore=false;
     LOGI(M_SYS,"поход завершён %lu",(unsigned long)H.id);
   }
   return proto::ACK_OK;
@@ -1103,7 +1142,7 @@ void startSync(uint8_t what, uint32_t since, uint8_t logLimit) {
   }
   if (what != proto::CMD_SYNC_LOG) {
     // Still deliver available PSRAM data, but never certify a partial SD snapshot.
-    j.checkSnapshot(!g_sdError && !P.campN && (!P.hikeStart || storage::verifyClosedCheckpoint()));
+    j.checkSnapshot(!g_incompleteRestore && !g_sdError && !P.campN && (!P.hikeStart || storage::verifyClosedCheckpoint()));
   }
   if (g_sync.active) g_syncWait[syncSlot(what)] = j;
   else g_sync = j;
@@ -2586,18 +2625,15 @@ void setup() {
     }
     loadBlacklist();
     P.hikeStart=H.id;
+    g_incompleteRestore=false;
     if (H.id && H.phase!=hike::ERROR) {
       storage::openHike(H.id);
       P.altitudeEnabled = storage::altitudeTrack();
       AltitudeCheckpoint altitudeState{};
       if (P.altitudeEnabled && g_prefs.getBytesLength("altitude") == sizeof(altitudeState) &&
           g_prefs.getBytes("altitude", &altitudeState, sizeof(altitudeState)) == sizeof(altitudeState) &&
-          altitudeState.hike == H.id && P.altitudeFilter.restore(altitudeState.filter)) {
-        g_altitudeRecovery = altitudeState.filter;
-      }
-      storage::forEachPoint(restoreSavedPoint);
-      if (P.altitudeEnabled) P.altitudeFilter.restore(g_altitudeRecovery);
-      P.distM=P.distance.meters();
+          altitudeState.hike == H.id) P.altitudeFilter.restore(altitudeState.filter);
+      g_incompleteRestore = !restoreSavedTrack(false) && H.phase!=hike::ENDED;
       EnergyCheckpoint energy{};
       if (g_prefs.getBytesLength("energy")==sizeof(energy)) g_prefs.getBytes("energy",&energy,sizeof(energy));
       if (energy.hike==H.id && isfinite(energy.used) && energy.used>=0) P.usedMah=energy.used;

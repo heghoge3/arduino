@@ -63,7 +63,14 @@ bool readPoint(uint32_t index, proto::Point& out);
 // firstPointSince / firstMarkSince: UINT32_MAX означает ошибку чтения.
 uint32_t firstPointSince(uint32_t utc);
 uint32_t lastPointTime();
-void forEachPoint(void (*visit)(const proto::Point&));
+// A false result means the visitor saw only a prefix or the volatile tail.
+bool visitPoints(void (*visit)(void*,const proto::Point&), void* context);
+template<class Visitor>
+bool forEachPoint(Visitor visit) {
+  return visitPoints([](void* context,const proto::Point& p) {
+    (*static_cast<Visitor*>(context))(p);
+  }, &visit);
+}
 
 // Assigns an ID only within a known history. Volatile is available for sync, never ACK_OK.
 marks::Status appendMark(proto::Mark& m);

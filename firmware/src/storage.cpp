@@ -360,17 +360,35 @@ uint32_t lastPointTime() {
   return n && readPoint(n - 1, p) ? p.time : 0;
 }
 
-void forEachPoint(void (*visit)(const proto::Point&)) {
-  if (!useRamPoints()) {
-    File f=SD.open(g_trackBin,FILE_READ); if (!f) return;
+bool visitPoints(void (*visit)(void*,const proto::Point&), void* context) {
+  if (g_sd) {
+    File f=SD.open(g_trackBin,FILE_READ); if (!f) return false;
     uint8_t bytes[proto::POINT_ALT_SIZE]; proto::Point p{};
     const size_t width = pointWidth();
-    while (f.read(bytes,width)==int(width)) { if (proto::decodePoint(bytes,width,p)) visit(p); }
+    const bool aligned = f.size() == uint64_t(g_sdPointCount) * width;
+    for (uint32_t i=0; i<g_sdPointCount; ++i) {
+      // Short reads advance the cursor. Retry once at the original offset
+      // before restoring steps/distance, never delivering a sample twice.
+      if ((f.read(bytes,width)!=int(width) &&
+          (!f.seek(i*width) || f.read(bytes,width)!=int(width))) ||
+          !proto::decodePoint(bytes,width,p)) {
+        f.close();
+        return false;
+      }
+      visit(context,p);
+    }
     f.close();
-  } else {
-    uint32_t first=g_ramPointCount>RAM_POINTS?g_ramPointCount-RAM_POINTS:0;
-    for (uint32_t i=first;i<g_ramPointCount;i++) { proto::Point p{}; if (readPoint(i,p)) visit(p); }
+    if (!useRamPoints()) return aligned;
   }
+  // With a pending append, read the prefix in one pass above, then only
+  // the new RAM suffix. Without the card, readPoint rejects stale slots.
+  const uint32_t first=g_sd ? g_sdPointCount :
+      (g_ramPointCount>RAM_POINTS ? g_ramPointCount-RAM_POINTS : 0);
+  for (uint32_t i=first; i<g_ramPointCount; ++i) {
+    proto::Point p{};
+    if (readPoint(i,p)) visit(context,p);
+  }
+  return false;
 }
 
 marks::Status appendMark(proto::Mark& m) {
