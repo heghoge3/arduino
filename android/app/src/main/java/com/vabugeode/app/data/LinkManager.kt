@@ -82,10 +82,49 @@ class LinkManager(
     fun setLocalArchive(on: Boolean) {
         if (localArchive == on) return
         localArchive = on
-        if (foreground && selectedId.value == null) {
-            if (on) _scanner.value.stop() else _scanner.value.start()
+        if (selectedId.value == null) updateDiscovery()
+    }
+
+    private val openSearches = mutableSetOf<Any>()
+    private var watchedDevice: String? = null
+    private var pauseDiscovery: Job? = null
+
+    /** Multiple windows may be showing the picker, including during rotation. */
+    internal fun requestDiscovery(): () -> Unit {
+        val owner = Any()
+        openSearches += owner
+        updateDiscovery()
+        return { if (openSearches.remove(owner)) updateDiscovery() }
+    }
+
+    internal fun setWatchedDevice(id: String?) {
+        if (watchedDevice == id) return
+        watchedDevice = id
+        updateDiscovery()
+    }
+
+    private fun canPauseDiscovery() =
+        source.value == Source.GADGET && selectedId.value != null &&
+            repo.link.value == LinkState.CONNECTED && repo.currentTransport.state.value == LinkState.CONNECTED &&
+            !_firstConnectionPending.value && watchedDevice != selectedId.value && openSearches.isEmpty()
+
+    private fun updateDiscovery() {
+        if (!foreground) return
+        val scanner = _scanner.value
+        if (!canPauseDiscovery()) {
+            pauseDiscovery?.cancel()
+            if (localArchive && selectedId.value == null) scanner.stop()
+            else if (!scanner.scanning.value) scanner.start()
+        } else if (scanner.scanning.value && pauseDiscovery?.isActive != true) {
+            // A connected device stops advertising. Let a brief link or a quick return
+            // to the picker reuse this scan rather than hitting Android's start limit.
+            pauseDiscovery = scope.launch {
+                delay(DISCOVERY_GRACE_MS)
+                if (foreground && scanner === _scanner.value && canPauseDiscovery()) scanner.stop()
+            }
         }
     }
+
     private var backgroundJob: Job? = null
     private var reconnectJob: Job? = null
 
@@ -131,13 +170,14 @@ class LinkManager(
         reconnectJob?.cancel()
         if (on) {
             repo.setLive(true)
-            if (!localArchive || selectedId.value != null) _scanner.value.start()
+            updateDiscovery()
             maybeConnect()
             reconnectJob = scope.launch {
                 // После сбоя GATT не ждём следующего 8-секундного такта. Смена состояния
                 // отменяет паузу, сворачивание отменяет и таймер, и эту подписку.
                 launch {
                     repo.link.collectLatest { state ->
+                        updateDiscovery()
                         if (state != LinkState.DISCONNECTED) return@collectLatest
                         val target = repo.currentTransport
                         val wait = (target as? GattRetry)?.retryInMs() ?: return@collectLatest
@@ -147,13 +187,18 @@ class LinkManager(
                 }
                 while (isActive) {
                     delay(RECONNECT_RETRY_MS)
-                    if (selectedId.value != null && repo.link.value == LinkState.DISCONNECTED) {
+                    // Once the first timer expires, a stable link or local-only use
+                    // needs no periodic retries. Wake immediately on the next loss.
+                    selectedId.first { it != null }
+                    repo.link.first { it == LinkState.DISCONNECTED }
+                    if (foreground && selectedId.value != null && repo.link.value == LinkState.DISCONNECTED) {
                         if (!_scanner.value.scanning.value) _scanner.value.start()
                         maybeConnect()
                     }
                 }
             }
         } else {
+            pauseDiscovery?.cancel()
             _scanner.value.stop()
             backgroundJob = scope.launch {
                 delay(QUIET_AFTER_MS)
@@ -189,6 +234,7 @@ class LinkManager(
         if(repo.ota.busy)return
         if (s == source.value) return
         AppLog.i("LINK", "источник: ${if (s == Source.EMULATOR) "эмулятор" else "устройство"}")
+        pauseDiscovery?.cancel()
         _scanner.value.stop()
         prefs.source = s
         source.value = s
@@ -204,7 +250,7 @@ class LinkManager(
             repo.use(prefs.gadgetId?.let { bleTransport(it, prefs.gadgetName ?: "vabuGEOde") } ?: NoTransport)
             _scanner.value = bleScanner()
         }
-        if (foreground) _scanner.value.start()
+        updateDiscovery()
         selectionChanged(_scanner.value)
         maybeConnect()
     }
@@ -245,12 +291,14 @@ class LinkManager(
         selectedName.value = null
         lastBeacon.value = null
         repo.use(NoTransport)
+        updateDiscovery()
         selectionChanged(_scanner.value)
     }
 
     private fun setFirstConnectionPending(pending: Boolean) {
         prefs.firstConnectionPending = pending
         _firstConnectionPending.value = pending
+        updateDiscovery()
     }
 
     fun connectNow() {
@@ -269,10 +317,11 @@ class LinkManager(
     /** Перезапустить поиск (после выдачи разрешений или включения Bluetooth) */
     fun restartScan() {
         _scanner.value.stop()
-        if (foreground && (!localArchive || selectedId.value != null)) _scanner.value.start()
+        updateDiscovery()
     }
 
     companion object {
+        private const val DISCOVERY_GRACE_MS = 10_000L
         internal const val RECONNECT_RETRY_MS = 8_000L
         const val QUIET_AFTER_MS = 30_000L
         const val BYE_AFTER_MS = 120_000L

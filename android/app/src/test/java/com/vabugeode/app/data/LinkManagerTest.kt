@@ -45,7 +45,11 @@ class LinkManagerTest {
         override val found = MutableStateFlow<Map<String, FoundGadget>>(emptyMap())
         override val scanning = MutableStateFlow(false)
         override val error = MutableStateFlow<String?>(null)
-        override fun start() { scanning.value = true }
+        var starts = 0
+        override fun start() {
+            if (!scanning.value) starts++
+            scanning.value = true
+        }
         override fun stop() { scanning.value = false }
         fun hear(id: String) {
             val b = BeaconMsg(1, 0, 0, 5.0, 80, 7, 1010.0, 0, 1, 0)
@@ -345,5 +349,103 @@ class LinkManagerTest {
         advanceTimeBy(LinkManager.BYE_AFTER_MS)
         assertTrue(rig.repo.statusFresh.value)
         assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+    }
+
+    @Test fun stableGattStopsDiscoveryAndRapidReturnsDoNotRestartIt() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A"))
+        val device = rig.transports.getValue("A")
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        device.state.value = LinkState.CONNECTED
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
+        repeat(60) {
+            rig.link.setForeground(false)
+            advanceTimeBy(40)
+            rig.link.setForeground(true)
+            advanceTimeBy(100)
+        }
+        assertEquals(1, rig.ble.starts)
+        assertEquals(1, device.connects)
+        assertFalse(rig.ble.scanning.value)
+        device.disconnect()
+        runCurrent()
+        assertTrue(rig.ble.scanning.value)
+        rig.ble.hear("A")
+        runCurrent()
+        assertEquals(2, device.connects)
+    }
+
+    @Test fun firstPairingKeepsDiscoveryUntilFreshStatusAndForgettingRestartsIt() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A", firstConnectionPending = true))
+        val device = rig.transports.getValue("A")
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        device.state.value = LinkState.CONNECTED
+        advanceTimeBy(30_000)
+        assertTrue(rig.ble.scanning.value)
+        device.emit(rig.dev.statusMsg(1))
+        advanceTimeBy(10_001)
+        assertFalse(rig.link.firstConnectionPending.value)
+        assertFalse(rig.ble.scanning.value)
+        rig.link.forget()
+        runCurrent()
+        assertTrue(rig.ble.scanning.value)
+        rig.link.setForeground(false)
+        advanceTimeBy(130_000)
+        assertFalse(rig.ble.scanning.value)
+    }
+
+    @Test fun explicitSearchAndBeaconWatchRemainActiveAcrossWindows() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A"))
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        rig.transports.getValue("A").state.value = LinkState.CONNECTED
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
+        val first = rig.link.requestDiscovery()
+        val second = rig.link.requestDiscovery()
+        first()
+        first()
+        advanceTimeBy(20_000)
+        assertTrue(rig.ble.scanning.value)
+        second()
+        advanceTimeBy(5_000)
+        rig.link.setWatchedDevice("A")
+        advanceTimeBy(20_000)
+        assertTrue(rig.ble.scanning.value)
+        assertEquals(2, rig.ble.starts)
+        rig.link.setForeground(false)
+        assertFalse(rig.ble.scanning.value)
+        rig.link.setForeground(true)
+        advanceTimeBy(20_000)
+        assertTrue(rig.ble.scanning.value)
+        rig.link.setWatchedDevice(null)
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
+    }
+
+    @Test fun quickReconnectAndSearchTogglesReuseAnActiveScan() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A"))
+        val device = rig.transports.getValue("A")
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        repeat(5) {
+            device.state.value = LinkState.CONNECTED
+            advanceTimeBy(400)
+            device.disconnect()
+            advanceTimeBy(400)
+        }
+        device.state.value = LinkState.CONNECTED
+        advanceTimeBy(100)
+        repeat(40) {
+            val release = rig.link.requestDiscovery()
+            advanceTimeBy(100)
+            release()
+            advanceTimeBy(200)
+        }
+        assertEquals(1, rig.ble.starts)
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
     }
 }

@@ -223,6 +223,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     internal val watchState = WatchService.state
 
+    init {
+        viewModelScope.launch {
+            watchState.map { it.runningId }.distinctUntilChanged().collect { link.setWatchedDevice(it) }
+        }
+    }
+
     /** Подробный журнал (отладка): гаджет пишет больше и чаще, приложение — тоже */
     val debugLog = MutableStateFlow(app.getSharedPreferences("diag", 0).getBoolean("debug", true))
 

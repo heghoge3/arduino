@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -140,10 +141,13 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     if (source == Source.GADGET && selectedId != null) {
         TextButton(onClick = {
             searchOpen = !searchOpen
-            if (searchOpen && !scanning) vm.link.restartScan()
         }) { Text(if (showSearch) "Скрыть поиск" else "Найти другое устройство") }
     }
     if (source == Source.GADGET && showSearch) {
+        DisposableEffect(vm.link) {
+            val release = vm.link.requestDiscovery()
+            onDispose(release)
+        }
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconBadge(Icons.AutoMirrored.Filled.BluetoothSearching, if (scanning) Palette.Geo else Palette.TextDim)
