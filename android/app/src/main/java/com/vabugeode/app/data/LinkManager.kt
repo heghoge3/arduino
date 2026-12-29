@@ -1,6 +1,7 @@
 package com.vabugeode.app.data
 
 import com.vabugeode.app.log.AppLog
+import com.vabugeode.app.widget.HikeProgressWidget
 import android.content.Context
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.transport.FoundGadget
@@ -33,6 +34,7 @@ interface LinkPrefs {
 }
 
 class SharedLinkPrefs(context: Context) : LinkPrefs {
+    internal val appContext: Context = context.applicationContext
     private val defaultSource = Source.GADGET
     private val sp = context.getSharedPreferences("link", Context.MODE_PRIVATE)
     override var source: Source
@@ -136,6 +138,7 @@ class LinkManager(
                 else -> NoTransport
             }
         )
+        if (prefs is SharedLinkPrefs) HikeProgressWidget.bind(prefs.appContext, scope, repo, selectedId)
         scope.launch {
             repo.statusFresh.collect { fresh ->
                 if (fresh && source.value == Source.GADGET && _firstConnectionPending.value) {
