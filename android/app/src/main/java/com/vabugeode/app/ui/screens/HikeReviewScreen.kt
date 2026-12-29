@@ -97,6 +97,10 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.GoalIcon
 import com.vabugeode.app.data.HikeGoalPlan
@@ -114,7 +118,6 @@ import com.vabugeode.app.data.mercatorY
 import com.vabugeode.app.data.reviewHike
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.data.recordKey
-import androidx.compose.runtime.collectAsState
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
@@ -185,7 +188,7 @@ internal fun HikeDetailsReview(
     val playback = rememberPlayback(review.startMs)
     val route = content.route
     val markKey = com.vabugeode.app.data.HikeGoalKey(hike.device, hike.hike)
-    val edits = markStore?.markEdits?.collectAsState()?.value
+    val edits = markStore?.markEdits?.collectAsStateWithLifecycle()?.value
     val hidden = remember(markKey, edits) { markStore?.hidden(markKey).orEmpty() }
     val allMarks = remember(data, review.startMs, review.endMs, markKey, edits) {
         val origin = com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs)
@@ -514,26 +517,38 @@ private fun ReviewMap(
     val expanded = player.expanded
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val selectedMs = player.time?.coerceIn(review.startMs, review.endMs) ?: if (intro) review.startMs else review.endMs
-    LaunchedEffect(intro, player.playing, review.endMs) {
-        if (intro) {
-            val start = withFrameNanos { it }
-            while (true) {
-                val fraction = ((withFrameNanos { it } - start) / 1_800_000_000.0).coerceIn(0.0, 1.0)
-                player.time = review.startMs + (review.durationMs * fraction).toLong()
-                if (fraction >= 1.0) break
-                kotlinx.coroutines.delay(42)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, intro, player.playing, review.startMs, review.endMs) {
+        if (!intro && !player.playing) {
+            if (!player.interrupted) player.time = null
+            return@LaunchedEffect
+        }
+        // Keep the playhead, but start a new frame interval after every resume.
+        // At 300x even a short trip to another app can skip most of the hike.
+        var introElapsed = 0L
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (intro) {
+                val start = withFrameNanos { it } - introElapsed
+                while (true) {
+                    introElapsed = withFrameNanos { it } - start
+                    val fraction = (introElapsed / 1_800_000_000.0).coerceIn(0.0, 1.0)
+                    player.time = review.startMs + (review.durationMs * fraction).toLong()
+                    if (fraction >= 1.0) break
+                    kotlinx.coroutines.delay(42)
+                }
+            } else {
+                var last = withFrameNanos { it }
+                while (player.playing) {
+                    kotlinx.coroutines.delay(64)
+                    val now = withFrameNanos { it }
+                    if (!player.playing) break
+                    val next = (player.time ?: review.startMs) + (now - last) * REPLAY_SPEED / 1_000_000
+                    last = now
+                    if (next >= review.endMs) { player.seek(null); break }
+                    player.time = next
+                }
             }
-        } else if (player.playing) {
-            var last = withFrameNanos { it }
-            while (player.playing) {
-                kotlinx.coroutines.delay(64)
-                val now = withFrameNanos { it }
-                val next = (player.time ?: review.startMs) + (now - last) * REPLAY_SPEED / 1_000_000
-                last = now
-                if (next >= review.endMs) { player.seek(null); break }
-                player.time = next
-            }
-        } else if (!player.interrupted) player.time = null
+        }
     }
     val progress = if (review.durationMs > 0) ((selectedMs - review.startMs).toDouble() / review.durationMs).toFloat() else 1f
     val cursor = HikeMapCursor(route, selectedMs, completed)
