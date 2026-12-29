@@ -3,6 +3,7 @@ package com.vabugeode.app.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -54,6 +55,18 @@ internal fun ArchiveTotalsButton(
         Icon(Icons.Filled.BarChart, "Итоги походов", Modifier.size(22.dp), tint = Palette.Geo)
     }
     if (!visible) return
+    // Keep filters and expansion with the button. The sheet owns a separate window.
+    val mixed = rows.any { it.demo } && rows.any { !it.demo }
+    var showDemo by rememberSaveable { mutableStateOf(false) }
+    val demo = if (mixed) showDemo else rows.all { it.demo }
+    val zone = ZoneId.systemDefault()
+    val periods = remember(rows, demo, zone) { ArchivePeriods(rows, demo, System.currentTimeMillis(), zone) }
+    var year by rememberSaveable(demo) { mutableStateOf<Int?>(null) }
+    val selected = year?.takeIf { it in periods.years }
+    var period by rememberSaveable { mutableStateOf(ArchivePeriod.MONTHS) }
+    var metric by rememberSaveable { mutableStateOf(SeasonMetric.DISTANCE) }
+    var expanded by rememberSaveable(demo, selected, period) { mutableStateOf<String?>(null) }
+    val scroll = rememberLazyListState()
     ModalBottomSheet(
         onDismissRequest = { visible = false },
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -64,26 +77,20 @@ internal fun ArchiveTotalsButton(
         scrimColor = Color.Black.copy(alpha = .54f),
         dragHandle = { BottomSheetDefaults.DragHandle(width = 34.dp, height = 3.dp, color = Palette.TextDim) },
     ) {
-        val mixed = rows.any { it.demo } && rows.any { !it.demo }
-        var showDemo by rememberSaveable { mutableStateOf(false) }
-        val demo = if (mixed) showDemo else rows.all { it.demo }
-        val zone = ZoneId.systemDefault()
-        val periods = remember(rows, demo, zone) { ArchivePeriods(rows, demo, System.currentTimeMillis(), zone) }
-        var year by rememberSaveable(demo) { mutableStateOf<Int?>(null) }
-        val selected = year?.takeIf { it in periods.years }
-        var seasonal by rememberSaveable { mutableStateOf(false) }
-        var metric by rememberSaveable { mutableStateOf(SeasonMetric.DISTANCE) }
-        var expanded by rememberSaveable(demo, selected, seasonal) { mutableStateOf<String?>(null) }
+        val seasonal = period == ArchivePeriod.SEASONS
         val months = remember(periods, selected) { periods.byYear(selected) }
         val total = remember(months) { ArchiveTotals(months.values.flatMap { it.hikes }) }
-        val groups = remember(months, seasonal) {
+        val calendar = remember(months, period, zone) {
+            if (period == ArchivePeriod.DAYS) archiveStartYears(months, zone) else emptyList()
+        }
+        val groups = remember(months, period) {
+            if (period == ArchivePeriod.DAYS) return@remember emptyList()
             if (seasonal) archiveSeasons(months)
             else months.map { (month, stats) -> ArchiveSlice(month.toString(), month.format(monthName), stats) }
         }
         val peak = remember(groups, metric) { (if (seasonal) metric else SeasonMetric.DISTANCE).peak(groups) }
-        val scroll = rememberLazyListState()
         LaunchedEffect(expanded) {
-            val group = expanded ?: return@LaunchedEffect
+            val group = expanded?.substringBefore(':') ?: return@LaunchedEffect
             // Wait for the expanded list to be measured. A new hike may be entirely below the fold.
             withFrameNanos { }
             val layout = scroll.layoutInfo
@@ -135,21 +142,15 @@ internal fun ArchiveTotalsButton(
                     Text("Пропущено за все годы · ${periods.skipped}. Нужны подтверждённый финиш и верные даты.",
                         style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
-                item("period-tabs") { ArchivePeriodTabs(seasonal) { seasonal = it } }
+                item("period-tabs") { ArchivePeriodTabs(period) { period = it } }
                 if (seasonal) item("season-controls") {
                     SeasonComparisonControls(
                         selected ?: periods.years.singleOrNull(), metric,
                         partial = groups.any { it.stats.measured in 1 until it.stats.hikes.size },
                     ) { metric = it }
                 }
-                for ((id, label, stats, season) in groups) {
-                    val showHikes = expanded == id
-                    item(id) {
-                        val toggle = { expanded = if (showHikes) null else id }
-                        if (season == null) MonthRow(label, stats, peak, showHikes, toggle)
-                        else SeasonRow(season, stats, metric, peak, showHikes, toggle)
-                    }
-                    if (showHikes) items(stats.hikes, key = { "trip-${it.device}|${it.hike}" }) { hike ->
+                fun LazyListScope.tripRows(trips: List<HikeSummary>) {
+                    items(trips, key = { "trip-${it.device}|${it.hike}" }) { hike ->
                         Row(Modifier.fillMaxWidth().quietClick("Открыть поход") {
                             visible = false
                             open(hike)
@@ -158,15 +159,30 @@ internal fun ArchiveTotalsButton(
                             Column(Modifier.weight(1f)) {
                                 Text(title(hike), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
                                 val day = Fmt.dayMonth(hike.startMs, zone)
-                                val date = if (seasonal && selected == null && periods.years.size > 1) {
+                                val date = if (period != ArchivePeriod.MONTHS && selected == null && periods.years.size > 1) {
                                     "$day ${Instant.ofEpochMilli(hike.startMs).atZone(zone).year}"
                                 } else day
-                                Text("$date · ${archiveDistanceLabel(hike.archiveDistance())}",
-                                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                                val km = hike.archiveDistance()
+                                if (period == ArchivePeriod.DAYS) {
+                                    CalendarTripCaption(date, Fmt.time(hike.startMs, zone), km)
+                                } else {
+                                    Text("$date · ${archiveDistanceLabel(km)}",
+                                        style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                                }
                             }
                             Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = Palette.Geo)
                         }
                     }
+                }
+                startCalendar(calendar, expanded, { expanded = it }) { tripRows(it) }
+                for ((id, label, stats, season) in groups) {
+                    val showHikes = expanded == id
+                    item(id) {
+                        val toggle = { expanded = if (showHikes) null else id }
+                        if (season == null) MonthRow(label, stats, peak, showHikes, toggle)
+                        else SeasonRow(season, stats, metric, peak, showHikes, toggle)
+                    }
+                    if (showHikes) tripRows(stats.hikes)
                 }
             }
         }

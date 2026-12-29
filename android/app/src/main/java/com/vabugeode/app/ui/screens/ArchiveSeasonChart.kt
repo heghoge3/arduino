@@ -6,6 +6,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AcUnit
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.Eco
+import androidx.compose.material.icons.filled.GridOn
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocalFlorist
@@ -29,26 +30,45 @@ import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 
+internal val ArchiveSeason.accent get() = when (this) {
+    ArchiveSeason.WINTER -> Palette.Geo
+    ArchiveSeason.SPRING -> Palette.Good
+    ArchiveSeason.SUMMER -> Palette.Warn
+    ArchiveSeason.AUTUMN -> Palette.Sunset
+}
+
+internal enum class ArchivePeriod(val label: String) {
+    MONTHS("Месяцы"), SEASONS("Сезоны"), DAYS("Дни"),
+}
+
 @Composable
-internal fun ArchivePeriodTabs(seasonal: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for (seasons in listOf(false, true)) {
-            val active = seasonal == seasons
+internal fun ArchivePeriodTabs(period: ArchivePeriod, change: (ArchivePeriod) -> Unit) {
+    val scale = LocalDensity.current.fontScale
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        for (option in ArchivePeriod.entries) {
+            val active = period == option
             val tint = if (active) Palette.Geo else Palette.TextDim
             ConsoleKey(
-                Palette.Geo, { change(seasons) },
-                Modifier.weight(1f).readingPanelSurface(if (active) Palette.Geo else Palette.Outline)
+                Palette.Geo, { change(option) },
+                Modifier.weight(if (option == ArchivePeriod.DAYS) .78f else 1f)
+                    .readingPanelSurface(if (active) Palette.Geo else Palette.Outline)
                     .clip(RoundedCornerShape(7.dp)),
                 selected = active,
             ) {
                 Row(
-                    Modifier.padding(horizontal = 6.dp, vertical = 7.dp),
-                    horizontalArrangement = Arrangement.spacedBy(7.dp, Alignment.CenterHorizontally),
+                    Modifier.padding(vertical = 7.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (seasons) Icons.Filled.WbSunny else Icons.Filled.CalendarMonth,
-                        null, Modifier.size(18.dp), tint = tint)
-                    Text(if (seasons) "Сезоны" else "Месяцы", style = MaterialTheme.typography.labelLarge, color = tint)
+                    if (scale <= 1.15f) {
+                        val icon = when (option) {
+                            ArchivePeriod.MONTHS -> Icons.Filled.CalendarMonth
+                            ArchivePeriod.SEASONS -> Icons.Filled.WbSunny
+                            ArchivePeriod.DAYS -> Icons.Filled.GridOn
+                        }
+                        Icon(icon, null, Modifier.size(18.dp), tint = tint)
+                    }
+                    Text(option.label, style = MaterialTheme.typography.labelLarge, color = tint)
                 }
             }
         }
@@ -93,11 +113,12 @@ internal fun SeasonComparisonControls(
 internal fun SeasonRow(
     season: ArchiveSeason, stats: ArchiveTotals, metric: SeasonMetric, peak: Double, expanded: Boolean, toggle: () -> Unit,
 ) {
-    val (icon, accent) = when (season) {
-        ArchiveSeason.WINTER -> Icons.Filled.AcUnit to Palette.Geo
-        ArchiveSeason.SPRING -> Icons.Filled.LocalFlorist to Palette.Good
-        ArchiveSeason.SUMMER -> Icons.Filled.WbSunny to Palette.Warn
-        ArchiveSeason.AUTUMN -> Icons.Filled.Eco to Palette.Sunset
+    val accent = season.accent
+    val icon = when (season) {
+        ArchiveSeason.WINTER -> Icons.Filled.AcUnit
+        ArchiveSeason.SPRING -> Icons.Filled.LocalFlorist
+        ArchiveSeason.SUMMER -> Icons.Filled.WbSunny
+        ArchiveSeason.AUTUMN -> Icons.Filled.Eco
     }
     val empty = stats.hikes.isEmpty()
     val fraction = metric.fraction(stats, peak)
