@@ -1793,8 +1793,15 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithContentDescription("Настройки").performClick()
         compose.mainClock.advanceTimeBy(500)
-        compose.onNodeWithText("Эмулятор V2").performScrollTo().performClick()
+        // The clock is paused for the simulated GPS stream. Scroll and let the next
+        // layout settle before touching the row, then wait for the settings page.
+        val controls = compose.onNodeWithText("Эмулятор V2").performScrollTo()
         compose.mainClock.advanceTimeBy(300)
+        controls.assertIsDisplayed().performClick()
+        compose.waitUntil(timeoutMillis = 5_000) {
+            compose.mainClock.advanceTimeBy(100)
+            compose.onAllNodesWithText("Проверка сбоев").fetchSemanticsNodes().size == 1
+        }
         compose.onNodeWithText("Проверка сбоев").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithText("Сбой и перезапуск прибора").performScrollTo().performClick()
