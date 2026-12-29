@@ -104,6 +104,11 @@ class Controls {
       if (!raw && key.down && (now-key.downAt>=longPress_ ||
                                now-key.changedAt>=longPress_+debounce_))
         key.longFired = true;
+      // Release was sampled once, then LCD/SD delayed the next poll
+      // until another press. Never count that gap towards a long hold.
+      // Keep sub-debounce chatter and already consumed holds unchanged.
+      if (raw && key.down && !key.longFired && now-key.changedAt>=debounce_)
+        key.down = false;
       key.raw = raw;
       key.changedAt = now;
     }
