@@ -1,5 +1,6 @@
 #include <unity.h>
 #include <initializer_list>
+#include <cstdio>
 #include "screen_input.h"
 
 using screeninput::Button;
@@ -89,7 +90,7 @@ void two_taps_separated_by_a_slow_poll_never_merge() {
       }
     }
   }
-  printf("two separate contacts: %u unexpected timings in %u cases\n",bad,total);
+  std::printf("two separate contacts: %u unexpected timings in %u cases\n",bad,total);
   TEST_ASSERT_EQUAL_UINT32(0,bad);
 }
 
