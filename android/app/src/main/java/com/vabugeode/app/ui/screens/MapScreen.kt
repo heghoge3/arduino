@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Route
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.material.icons.filled.Satellite
 import com.vabugeode.app.data.OfflineMap
+import com.vabugeode.app.data.SatTiles
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.hikeReplay
 import com.vabugeode.app.data.stoppedDurationMs
@@ -831,6 +832,8 @@ internal fun TrackMap(
     val hasScheme = remember(scheme) { OfflineMap.available(context, OfflineMap.Kind.SCHEME) }
     val localBaseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     var mode by (sharedBaseMap ?: localBaseMap)
+    val tileClient = remember(mapView, mode != BaseMap.SCHEME) { SatTiles.Client() }
+    DisposableEffect(tileClient) { onDispose { tileClient.close() } }
     if (!hasSat) mode = BaseMap.SCHEME
     else if (!hasScheme && mode == BaseMap.HYBRID) mode = BaseMap.SATELLITE
     val offline = mapNeedsTrackOnly(context, mode, hasScheme)
@@ -848,8 +851,8 @@ internal fun TrackMap(
             try {
                 when (mode) {
                     BaseMap.SCHEME -> if (noScheme) null else OfflineMap.styleJson(context)
-                    BaseMap.SATELLITE -> OfflineMap.satelliteStyleJson(context)
-                    BaseMap.HYBRID -> OfflineMap.satelliteStyleJson(context, hybrid = true)
+                    BaseMap.SATELLITE -> OfflineMap.satelliteStyleJson(context, tileUrl = tileClient::urlTemplate)
+                    BaseMap.HYBRID -> OfflineMap.satelliteStyleJson(context, hybrid = true, tileUrl = tileClient::urlTemplate)
                 }
             } catch (_: java.io.IOException) { null }
         }

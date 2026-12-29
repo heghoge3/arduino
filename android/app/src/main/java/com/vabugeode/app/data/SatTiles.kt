@@ -8,10 +8,7 @@ import java.io.BufferedReader
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStreamReader
-import java.net.InetAddress
-import java.net.ServerSocket
 import java.net.Socket
-import java.util.concurrent.Executors
 
 /**
  * Тайлы спутника из MBTiles через маленький HTTP-сервер на 127.0.0.1.
@@ -23,8 +20,25 @@ object SatTiles {
 
     private const val MAX_UP = 6
 
-    @Volatile private var server: ServerSocket? = null
-    private val pool = Executors.newFixedThreadPool(4)
+    private var server: LocalTileServer? = null
+    private val clients = mutableSetOf<Client>()
+
+    /** Each visible map owns a lease. An abandoned style load cannot reopen a closed layer. */
+    internal class Client : AutoCloseable {
+        private var closed = false
+
+        fun urlTemplate(file: File): String? = synchronized(SatTiles) {
+            if (closed) return@synchronized null
+            clients += this
+            SatTiles.urlTemplate(file)
+        }
+
+        override fun close() = synchronized(SatTiles) {
+            closed = true
+            if (clients.remove(this) && clients.isEmpty()) SatTiles.close()
+        }
+    }
+
     private class Layer(val file: File, val modified: Long, val bytes: Long, val id: Long, val db: SQLiteDatabase) {
         // A delayed decode must only populate the cache of its own file.
         val parents = LruCache<String, Bitmap>(24)
@@ -42,10 +56,7 @@ object SatTiles {
     @Synchronized
     fun urlTemplate(file: File): String {
         val layer = open(file)
-        val s = server ?: ServerSocket(0, 16, InetAddress.getByName("127.0.0.1")).also { srv ->
-            server = srv
-            Thread({ acceptLoop(srv) }, "sat-tiles").apply { isDaemon = true }.start()
-        }
+        val s = server?.takeUnless { it.isClosed } ?: LocalTileServer(::handle).also { server = it }
         // Метка файла в адресе: заменили файл — карта не возьмёт старые тайлы из кэша
         return "http://127.0.0.1:${s.localPort}/${layer.id}/{z}/{x}/{y}"
     }
@@ -68,6 +79,8 @@ object SatTiles {
 
     @Synchronized
     fun close() {
+        server?.close()
+        server = null
         val previous = current
         current = null
         previous?.close()
@@ -110,13 +123,6 @@ object SatTiles {
             }
         }
         return null
-    }
-
-    private fun acceptLoop(srv: ServerSocket) {
-        while (!srv.isClosed) {
-            val sock = runCatching { srv.accept() }.getOrNull() ?: continue
-            pool.execute { handle(sock) }
-        }
     }
 
     private fun handle(sock: Socket) = sock.use { s ->

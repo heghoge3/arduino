@@ -78,7 +78,11 @@ object OfflineMap {
      * Стиль «спутник»: только снимок. hybrid — гибрид: поверх снимка дороги, тропы,
      * границы и подписи из схемы (если она загружена).
      */
-    fun satelliteStyleJson(ctx: Context, hybrid: Boolean = false): String? {
+    fun satelliteStyleJson(
+        ctx: Context,
+        hybrid: Boolean = false,
+        tileUrl: (File) -> String? = SatTiles::urlTemplate,
+    ): String? {
         val f = file(ctx, Kind.SATELLITE)
         if (!f.isFile) return null
         val fmt = runCatching { detect(f.inputStream().use { readHead(it) }) }.getOrNull() ?: return null
@@ -88,7 +92,7 @@ object OfflineMap {
             Format.MBTILES -> {
                 val info = MbTiles.inspect(f) ?: return null
                 JSONObject().put("type", "raster")
-                    .put("tiles", JSONArray().put(SatTiles.urlTemplate(f)))
+                    .put("tiles", JSONArray().put(tileUrl(f) ?: return null))
                     .put("minzoom", info.minZoom).put("maxzoom", info.maxZoom)
             }
             else -> JSONObject().put("type", "raster").put("url", "pmtiles://file://" + f.absolutePath)
