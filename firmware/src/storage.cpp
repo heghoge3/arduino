@@ -29,12 +29,19 @@ char g_trackCsv[40], g_trackBin[40], g_markCsv[40], g_markBin[40];
 
 // PSRAM-копия текущего похода
 uint8_t* g_ramPoints = nullptr;
+// A failed 480 kB allocation should not disable retry of the latest
+// interrupted POINT or verification of its bytes before a safe shutdown.
+uint8_t g_sparePoint[proto::POINT_ALT_SIZE];
+uint8_t* pointSlot(uint32_t index) {
+  return g_ramPoints ? g_ramPoints + (index % RAM_POINTS) * proto::POINT_ALT_SIZE : g_sparePoint;
+}
 // Disk, BLE and the PSRAM ring share absolute indices. Reopening a hike
 // starts an empty cache AFTER the disk prefix, even if old slots remain.
 uint32_t g_ramPointBase = 0, g_ramPointCount = 0;
 uint32_t firstRamPoint() {
-  return g_ramPointCount - g_ramPointBase > RAM_POINTS
-      ? g_ramPointCount - RAM_POINTS : g_ramPointBase;
+  const uint32_t capacity=g_ramPoints ? RAM_POINTS : 1;
+  return g_ramPointCount - g_ramPointBase > capacity
+      ? g_ramPointCount - capacity : g_ramPointBase;
 }
 uint8_t* g_ramMarks = nullptr;
 marks::Journal g_marks;
@@ -42,7 +49,7 @@ marks::Journal g_marks;
 uint32_t g_sdPointCount = 0;
 enum class Tail { Clean, Pending, Attempted };
 Tail g_pointTail = Tail::Clean;
-bool useRamPoints() { return !g_sd || (g_pointTail != Tail::Clean && g_ramPoints); }
+bool useRamPoints() { return !g_sd || g_pointTail != Tail::Clean; }
 
 
 void fileNames(uint32_t t) {
@@ -238,8 +245,7 @@ bool verifyClosedCheckpoint() {
       f.read(bytes,width)==int(width) && !memcmp(bytes,latest,width);
     f.close();return ok;
   };
-  const uint8_t* point=g_ramPoints&&g_ramPointCount>g_ramPointBase
-    ?g_ramPoints+((g_ramPointCount-1)%RAM_POINTS)*proto::POINT_ALT_SIZE:nullptr;
+  const uint8_t* point=g_ramPointCount>g_ramPointBase ? pointSlot(g_ramPointCount-1) : nullptr;
   const uint8_t* mark=g_ramMarks&&g_marks.cached
     ?g_ramMarks+((g_marks.total-1)%RAM_MARKS)*MARK_REC:nullptr;
   return verify(g_trackBin,g_sdPointCount,pointWidth(),point,false) &&
@@ -299,11 +305,11 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
   proto::encodePoint(p, pkt, sizeof(pkt), true);
   // A camp flush can retry its first unsaved sample many times. Keep one
   // RAM copy, not a duplicate for each retry. Never overtake an unsaved tail.
-  const bool retry = g_pointTail != Tail::Clean && g_ramPoints && g_ramPointCount > g_ramPointBase &&
-      !memcmp(g_ramPoints + ((g_ramPointCount - 1) % RAM_POINTS) * sizeof(pkt), pkt, sizeof(pkt));
+  const bool retry = g_pointTail != Tail::Clean && g_ramPointCount > g_ramPointBase &&
+      !memcmp(pointSlot(g_ramPointCount - 1), pkt, sizeof(pkt));
   if (!retry) {
-    if (g_pointTail != Tail::Clean && g_ramPoints) g_sd = false;
-    if (g_ramPoints) memcpy(g_ramPoints + (g_ramPointCount % RAM_POINTS) * sizeof(pkt), pkt, sizeof(pkt));
+    if (g_pointTail != Tail::Clean) g_sd = false;
+    memcpy(pointSlot(g_ramPointCount), pkt, sizeof(pkt));
     g_ramPointCount++;
   }
   if (g_pointTail == Tail::Clean) g_pointTail = Tail::Pending;
@@ -393,9 +399,9 @@ bool readPoint(uint32_t i, proto::Point& out) {
     b.close();
     return ok && proto::decodePoint(pkt, width, out);
   }
-  // PSRAM: доступны только последние RAM_POINTS записей
-  if (!g_ramPoints || i >= g_ramPointCount || i < firstRamPoint()) return false;
-  return proto::decodePoint(g_ramPoints + (i % RAM_POINTS) * sizeof(pkt), sizeof(pkt), out);
+  // PSRAM keeps a ring. Without it only the last point is available.
+  if (i >= g_ramPointCount || i < firstRamPoint()) return false;
+  return proto::decodePoint(pointSlot(i), sizeof(pkt), out);
 }
 
 uint32_t firstPointSince(uint32_t utc) {
@@ -447,8 +453,7 @@ bool visitPoints(void (*visit)(void*,const proto::Point&), void* context) {
   }
   // With a pending append, read the prefix in one pass above, then only
   // the new RAM suffix. Without the card, readPoint rejects stale slots.
-  const uint32_t first=g_sd ? g_sdPointCount :
-      (g_ramPointCount>RAM_POINTS ? g_ramPointCount-RAM_POINTS : 0);
+  const uint32_t first=g_sd ? g_sdPointCount : firstRamPoint();
   for (uint32_t i=first; i<g_ramPointCount; ++i) {
     proto::Point p{};
     if (readPoint(i,p)) visit(context,p);
@@ -576,11 +581,9 @@ bool shiftFile(const char* path, size_t recSize, uint32_t from, uint32_t count,
 }  // namespace
 
 void shiftTimes(uint32_t fromPoint, uint32_t fromMark, int32_t d) {
-  if (g_ramPoints) {
-    uint32_t lo = firstRamPoint();
-    for (uint32_t i = fromPoint > lo ? fromPoint : lo; i < g_ramPointCount; i++)
-      shiftPoint(g_ramPoints + (i % RAM_POINTS) * proto::POINT_ALT_SIZE, proto::POINT_ALT_SIZE, d);
-  }
+  const uint32_t first = firstRamPoint();
+  for (uint32_t i = fromPoint > first ? fromPoint : first; i < g_ramPointCount; i++)
+    shiftPoint(pointSlot(i), proto::POINT_ALT_SIZE, d);
   if (g_ramMarks) {
     uint32_t lo = g_marks.firstInRam(RAM_MARKS);
     for (uint32_t i = fromMark > lo ? fromMark : lo; i < g_marks.total; i++)

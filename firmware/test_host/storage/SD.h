@@ -7,7 +7,8 @@
 #include <vector>
 
 using String = std::string;
-inline void* ps_malloc(size_t n) { return malloc(n); }
+inline bool fakePsram=true;
+inline void* ps_malloc(size_t n) { return fakePsram ? malloc(n) : nullptr; }
 constexpr int CARD_NONE = 0;
 constexpr const char* FILE_READ = "r";
 constexpr const char* FILE_WRITE = "w";
