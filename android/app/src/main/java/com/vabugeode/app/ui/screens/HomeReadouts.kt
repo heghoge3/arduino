@@ -300,7 +300,8 @@ private fun GpsDetails(status: DeviceStatus, info: GpsReadout) {
         if (gps.fix != GpsFix.OFF) {
             val summary = buildList {
                 if (gps.fix != GpsFix.SEARCHING) add(gps.fix.title)
-                add("${gps.satsUsed} из ${gps.satsInView} спутников")
+                if (gps.satsUsed > 0) add("В решении · ${gps.solutionCount()}")
+                else if (gps.satsInView > 0) add("Видно · ${gps.satsInView}")
                 if (gps.hdop.isFinite()) add("HDOP ${Fmt.num(gps.hdop)}")
             }
             Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)

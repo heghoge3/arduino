@@ -50,6 +50,8 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.model.DeviceInfo
 import com.vabugeode.app.model.DeviceStatus
+import com.vabugeode.app.model.GpsFix
+import com.vabugeode.app.model.GpsState
 import com.vabugeode.app.model.CheckLevel
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.Proto
@@ -268,20 +270,7 @@ private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
             )
         }
 
-        Panel {
-            SectionLabel("Спутники | ${st.gps.satsUsed} в решении из ${st.gps.satsInView}")
-            Spacer(Modifier.height(10.dp))
-            if (st.gps.satellites.isEmpty()) {
-                Text("GPS выключен или спутников не видно", color = Palette.TextDim)
-            } else {
-                SnrBars(st.gps.satellites, Modifier.fillMaxWidth().height(90.dp), showLabels = true)
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    "Похожий сигнал у пяти и более спутников может указывать на подмену GPS.",
-                    style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
-                )
-            }
-        }
+        SatelliteReadings(st.gps)
 
         Panel {
             SectionLabel("Карта SD")
@@ -297,6 +286,33 @@ private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
             } else {
                 Text("Объём карты неизвестен", color = Palette.TextDim)
             }
+        }
+    }
+}
+
+/** GGA and the full GSV cycle arrive independently. Never infer a
+ * denominator from a truncated signal chart or an older cycle. */
+internal fun GpsState.solutionCount(): String = if (satsInView > 0 && satsInView >= satsUsed)
+    "$satsUsed из $satsInView" else satsUsed.toString()
+
+@Composable
+internal fun SatelliteReadings(gps: GpsState) {
+    Panel {
+        SectionLabel("Спутники")
+        Spacer(Modifier.height(6.dp))
+        when {
+            gps.fix == GpsFix.OFF -> Text("GPS выключен", color = Palette.TextDim)
+            gps.satsUsed > 0 -> KeyValue("В решении", gps.solutionCount(), Palette.Geo)
+            gps.satsInView > 0 -> KeyValue("Видно", gps.satsInView.toString(), Palette.Geo)
+            else -> Text("Поиск спутников", color = Palette.TextDim)
+        }
+        if (gps.fix != GpsFix.OFF && gps.satellites.isNotEmpty()) {
+            SnrBars(gps.satellites, Modifier.fillMaxWidth().height(90.dp), showLabels = true)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Похожий сигнал у пяти и более спутников может указывать на подмену GPS.",
+                style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+            )
         }
     }
 }

@@ -4029,4 +4029,50 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun gpsSettingsAreasAtDoubleScale() = editObservationArea("large", 2f)
+
+    private fun satelliteReadings(label: String, scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val fix = com.vabugeode.app.model.GpsState(GpsFix.FIX_3D, 12, 0,
+            1.1, 0.0, 0.0, null, emptyList(), false, 0)
+        val withBars = fix.copy(satsInView = 16, satellites = List(16) {
+            com.vabugeode.app.model.Satellite("GPS", it + 1, (it * 7) % 39 + 10, it < 12)
+        })
+        val value = androidx.compose.runtime.mutableStateOf(fix)
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    androidx.compose.foundation.layout.Column(
+                        Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(12.dp),
+                    ) {
+                        com.vabugeode.app.ui.screens.SatelliteReadings(value.value)
+                        com.vabugeode.app.ui.screens.SatelliteReadings(withBars)
+                    }
+                }
+            }
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("12").assertIsDisplayed()
+        compose.onNodeWithText("12 из 0", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("12 из 16").assertIsDisplayed()
+        capture("satellites-$label")
+        compose.runOnIdle { value.value = fix.copy(satsInView = 10) }
+        compose.waitForIdle()
+        compose.onNodeWithText("12").assertIsDisplayed()
+        compose.runOnIdle { value.value = fix.copy(satsInView = 9, satsUsed = 0, fix = GpsFix.SEARCHING) }
+        compose.waitForIdle()
+        compose.onNodeWithText("Видно").assertIsDisplayed()
+        compose.runOnIdle { value.value = withBars.copy(fix = GpsFix.OFF) }
+        compose.waitForIdle()
+        compose.onNodeWithText("GPS выключен").assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun satellitesWithoutViewCount() = satelliteReadings("normal", 1f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun satellitesWithoutViewCountLarge() = satelliteReadings("large", 2f)
 }
