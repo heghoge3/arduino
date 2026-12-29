@@ -65,6 +65,7 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -776,17 +777,28 @@ internal fun ReviewMapHeader(
     onFit: () -> Unit,
     baseMapLabel: String? = null,
     onBaseMapChange: () -> Unit = {},
+    ruler: MapRuler? = null,
 ) {
+    if (expanded && ruler?.active == true) {
+        RulerBar(ruler)
+        HorizontalDivider(color = Palette.Outline)
+        return
+    }
     Row(
         Modifier.fillMaxWidth().padding(start = 12.dp, end = 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         BoxWithConstraints(Modifier.weight(1f)) {
-            // Reserve room for the title and leave the two map controls at full touch size.
-            val labelled = maxWidth >= 54.dp + 148.dp * LocalDensity.current.fontScale
+            val room = maxWidth - if (expanded && ruler != null) 48.dp else 0.dp
+            val labelled = room >= 54.dp + 148.dp * LocalDensity.current.fontScale
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("Маршрут", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+                val scale = LocalDensity.current.fontScale
+                val short = expanded && ruler != null && room < 48.dp + 92.dp * scale
+                if (short && room < 48.dp + 46.dp * scale) Spacer(Modifier.weight(1f))
+                else Text(if (short) "Трек" else "Маршрут", Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium, color = Palette.Text)
                 if (expanded) {
+                    if (ruler != null) RulerButton(ruler::start)
                     TextButton(
                         onClick = onFit,
                         modifier = if (labelled) Modifier else Modifier.size(48.dp),
@@ -839,6 +851,7 @@ internal fun TrackMap(
     bottomOverlayPx: Int = 0,
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
     reviewReadings: @Composable (() -> Unit)? = null,
+    ruler: MapRuler? = null,
 ) {
     val archive = cursor != null && !cursor.liveMap
     var legendHeight by remember { mutableIntStateOf(0) }
@@ -848,12 +861,12 @@ internal fun TrackMap(
         if (cursor != null) {
             Column(modifier) {
                 // The JVM preview always draws the complete bounds and has no movable camera.
-                onReviewExpand?.let { ReviewMapHeader(it, expandedReview, onFit = {}) }
+                onReviewExpand?.let { ReviewMapHeader(it, expandedReview, onFit = {}, ruler = ruler) }
                 var height by remember { mutableIntStateOf(0) }
                 Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { height = it.height }) {
                     val clear = if (archive) reviewInsets(height, reviewInsetPx, legendHeight, footerHeight)
                         else ReviewInsets(0, bottomOverlayPx)
-                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, clear.bottom, goalPlan, marks, clear.top)
+                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, clear.bottom, goalPlan, marks, clear.top, ruler)
                     if (archive) {
                         Box(Modifier.fillMaxWidth().onSizeChanged { legendHeight = it.height }, content = reviewOverlay)
                     } else reviewOverlay()
@@ -875,6 +888,7 @@ internal fun TrackMap(
         return
     }
     val pickPoint by rememberUpdatedState(onPickPoint)
+    val tool by rememberUpdatedState(ruler)
     val chooseStop by rememberUpdatedState(onStopTap)
     val latestCursor by rememberUpdatedState(cursor)
     val hitRadius = with(LocalDensity.current) { 24.dp.toPx() }
@@ -923,6 +937,11 @@ internal fun TrackMap(
             if (binding.closed) return@getMapAsync
             map = m
             m.addOnMapClickListener { point ->
+                val measuring = tool
+                if (measuring?.active == true) {
+                    measuring.tap(point.latitude, point.longitude)
+                    return@addOnMapClickListener true
+                }
                 val replay = latestCursor
                 if (chooseStop != null && replay != null) {
                     val tap = m.projection.toScreenLocation(point)
@@ -989,6 +1008,12 @@ internal fun TrackMap(
             setupLayers(s, reviewing, liveMap)
             style = s
         }
+    }
+
+    val pins = ruler?.points.orEmpty()
+    LaunchedEffect(style, pins) {
+        val current = style ?: return@LaunchedEffect
+        if (map?.style === current) updateRuler(current, pins)
     }
 
     // Обновляем слои при новых точках
@@ -1102,7 +1127,7 @@ internal fun TrackMap(
     }
     Column(modifier) {
         onReviewExpand?.let {
-            ReviewMapHeader(it, expandedReview, fit, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
+            ReviewMapHeader(it, expandedReview, fit, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap, ruler)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(reviewMapGround)) {
             key(mapView) {

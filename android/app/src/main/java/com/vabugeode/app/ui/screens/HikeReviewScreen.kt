@@ -64,6 +64,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -657,12 +660,16 @@ private fun ReviewMap(
     }
 
     if (expanded) {
-        Dialog(onDismissRequest = { player.expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val ruler = rememberRuler()
+        LaunchedEffect(ruler.active) { if (ruler.active && player.playing) player.seek(player.time) }
+        Dialog(onDismissRequest = { if (ruler.active) ruler.close() else player.expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(Modifier.fillMaxSize().background(Palette.Bg).statusBarsPadding().navigationBarsPadding().padding(10.dp)) {
                 TrackMap(
                     emptyList(), marks, Modifier.fillMaxWidth().weight(1f).readingPanelSurface(accent = Palette.TextFaint),
                     cursor = cursor, onStopTap = player::seek, onReviewExpand = { player.expanded = false }, expandedReview = true,
-                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
+                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
+                    reviewReadings = mapReadings, ruler = ruler,
                 )
                 controls()
             }
@@ -855,6 +862,7 @@ internal fun ReplayMapPreview(
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
     marks: List<Mark> = emptyList(),
     topOverlayPx: Int = 0,
+    ruler: MapRuler? = null,
 ) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
     val goalIcons = remember(cursor.liveMap) {
@@ -875,25 +883,18 @@ internal fun ReplayMapPreview(
             }
         }
     }
-    Canvas(modifier.background(reviewMapGround)) {
-        if (reference.isEmpty()) return@Canvas
-        val first = reference.first()
-        val originY = mercatorY(first.lat)
-        fun x(p: ReplayPoint) = Math.toRadians(longitudeDelta(first.lon, p.lon))
-        fun y(p: ReplayPoint) = originY - mercatorY(p.lat)
-        val minX = reference.minOf(::x)
-        val maxX = reference.maxOf(::x)
-        val minY = reference.minOf(::y)
-        val maxY = reference.maxOf(::y)
-        val inset = reviewMapInset.toPx()
-        val visibleHeight = size.height - bottomOverlayPx - topOverlayPx
-        val scale = minOf((size.width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
-            (visibleHeight - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
-        if (scale <= 0) return@Canvas
-        fun position(p: ReplayPoint) = Offset(
-            (size.width / 2 + (x(p) - (minX + maxX) / 2) * scale).toFloat(),
-            (topOverlayPx + visibleHeight / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
-        )
+    var frameSize by remember { mutableStateOf(IntSize.Zero) }
+    val inset = with(LocalDensity.current) { reviewMapInset.toPx() }
+    val view = remember(reference, frameSize, topOverlayPx, bottomOverlayPx, inset) {
+        if (reference.isEmpty()) null else PreviewFrame(reference, frameSize.width, frameSize.height,
+            topOverlayPx, bottomOverlayPx, inset)
+    }
+    val taps = if (ruler?.active == true && view != null) Modifier.pointerInput(view, ruler) {
+        detectTapGestures { view.tap(it, ruler) }
+    } else Modifier
+    Canvas(modifier.testTag("replay-ground").background(reviewMapGround).onSizeChanged { frameSize = it }.then(taps)) {
+        if (view == null || view.scale <= 0) return@Canvas
+        fun position(p: ReplayPoint) = view.position(p)
         fun path(points: List<ReplayPoint>) = Path().apply {
             points.forEachIndexed { i, point ->
                 val p = position(point)
@@ -961,5 +962,42 @@ internal fun ReplayMapPreview(
             )
         }
         liveMarker?.let { pin(it.point, it.kind) }
+        val dots = ruler?.points.orEmpty().map { position(ReplayPoint(0, it.lat, it.lon)) }
+        dots.zipWithNext { a, b ->
+            drawLine(Palette.Bg, a, b, 5.dp.toPx())
+            drawLine(Palette.Warn, a, b, 2.5.dp.toPx())
+        }
+        dots.forEach { at ->
+            drawCircle(Palette.Warn, 7.5.dp.toPx(), at)
+            drawCircle(Palette.Bg, 5.dp.toPx(), at)
+        }
+    }
+}
+
+// The JVM map uses the same fitted Mercator frame for drawing and for test taps.
+internal class PreviewFrame(
+    reference: List<ReplayPoint>, width: Int, height: Int, top: Int, bottom: Int, inset: Float,
+) {
+    private val first = reference.first()
+    private val originY = mercatorY(first.lat)
+    private fun x(p: ReplayPoint) = Math.toRadians(longitudeDelta(first.lon, p.lon))
+    private fun y(p: ReplayPoint) = originY - mercatorY(p.lat)
+    private val minX = reference.minOf(::x)
+    private val maxX = reference.maxOf(::x)
+    private val minY = reference.minOf(::y)
+    private val maxY = reference.maxOf(::y)
+    private val visibleHeight = height - bottom - top
+    val scale = minOf((width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
+        (visibleHeight - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
+    private val cx = width / 2.0 - (minX + maxX) / 2 * scale
+    private val cy = top + visibleHeight / 2.0 - (minY + maxY) / 2 * scale
+
+    fun position(p: ReplayPoint) = Offset((cx + x(p) * scale).toFloat(), (cy + y(p) * scale).toFloat())
+
+    fun tap(p: Offset, ruler: MapRuler) {
+        if (scale <= 0) return
+        val mercator = originY - (p.y - cy) / scale
+        ruler.tap(Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(mercator))),
+            first.lon + Math.toDegrees((p.x - cx) / scale))
     }
 }
