@@ -14,11 +14,12 @@ internal fun movingPace(track: List<TrackPoint>, strideMeters: Double): HikePace
     val stride = validStride(strideMeters)
     var distance = 0.0
     var movingMs = 0.0
+    val motion = MotionCursor(track, stride, reverse = true)
     for (index in track.lastIndex downTo 1) {
         val from = track[index - 1]
         val to = track[index]
         if (!continuousForPace(from, to)) continue
-        val meters = movingSampleMeters(from, to, stride)
+        val meters = motion.meters(index)
         if (meters <= 0) continue
         val included = minOf(meters, PACE_WINDOW_METERS - distance)
         movingMs += (to.tsUtcMs - from.tsUtcMs) * (included / meters)
@@ -65,11 +66,84 @@ internal fun stepsOnly(from: TrackPoint, to: TrackPoint): Boolean =
 
 internal fun validStride(meters: Double) = meters.takeIf { it in .3..1.5 } ?: .75
 
-internal fun movingSampleMeters(from: TrackPoint, to: TrackPoint, stride: Double): Double {
-    val steps = to.steps - from.steps
-    return if (steps > 0) gpsDistance(from, to) ?: steps * stride
-    else gpsMotionDistance(from, to) ?: 0.0
+/**
+ * Walk the measured pairs in order (or backwards for the last three kilometres).
+ * A one-second fix can be shorter than the GPS noise floor. Look ahead to the first
+ * confirmed displacement and divide it across its actual time, without adding the
+ * step estimate a second time. No bridging stops, pauses or missing observations.
+ */
+internal class MotionCursor(
+    private val track: List<TrackPoint>,
+    private val stride: Double,
+    private val reverse: Boolean = false,
+) {
+    private var first = 1
+    private var last = 0
+    private var metersPerMs = 0.0
+    private var lastStride = stride
+    private var estimate = stride
+
+    private fun measure(index: Int) {
+        // An unresolved tail still has real steps. Use the adjacent measured
+        // stride only within the same uninterrupted GPS run. Never persist it.
+        val adjacent = if (reverse) index == first - 1 else index == last + 1
+        val recent = if (adjacent) lastStride else stride
+        estimate = stride
+        lastStride = stride
+        first = index
+        last = index
+        metersPerMs = 0.0
+        val origin = track[if (reverse) index else index - 1]
+        var i = index
+        while (i in 1 until track.size) {
+            val from = track[i - 1]
+            val to = track[i]
+            if (!continuousForPace(from, to) || stepsOnly(from, to) ||
+                from.src != PositionSource.GPS || to.src != PositionSource.GPS ||
+                from.hdop !in 0.0..25.4 || to.hdop !in 0.0..25.4 ||
+                (to.steps == from.steps && !(from.speedKmh >= 1.0 && to.speedKmh >= 1.0))
+            ) return
+            val point = if (reverse) from else to
+            val elapsed = if (reverse) origin.tsUtcMs - point.tsUtcMs else point.tsUtcMs - origin.tsUtcMs
+            if (elapsed > MAX_ROUTE_FIX_INTERVAL_MS) return
+            if (reverse) first = i else last = i
+            val distance = distanceM(origin.lat, origin.lon, point.lat, point.lon)
+            estimate = recent
+            if (distance > maxOf(5.0, maxOf(origin.hdop, point.hdop) * 3.0)) {
+                val steps = kotlin.math.abs(point.steps - origin.steps)
+                if (steps == 0 && distance * 3600 < elapsed) return
+                // Allow centimetre rounding of the two stored coordinates.
+                if (steps > 0 && distance in (steps * .3 - .02)..(steps * 1.5 + .02)) {
+                    lastStride = (distance / steps).coerceIn(.3, 1.5)
+                }
+                metersPerMs = distance / elapsed
+                return
+            }
+            if (reverse) i-- else i++
+        }
+    }
+
+    fun meters(index: Int): Double {
+        if (index !in first..last) measure(index)
+        val a = track[index - 1]
+        val b = track[index]
+        return if (metersPerMs > 0) metersPerMs * (b.tsUtcMs - a.tsUtcMs)
+        else (b.steps - a.steps) * estimate
+    }
+
+    /** Null denotes missing evidence, zero requires a measured stop. */
+    fun recorded(index: Int, hasSteps: Boolean): Double? {
+        val a = track[index - 1]
+        val b = track[index]
+        if (!continuousForPace(a, b)) return null
+        val distance = meters(index)
+        if (distance > 0 || hasSteps) return distance
+        val stationary = a.src == PositionSource.GPS && b.src == PositionSource.GPS &&
+            a.isRoutePoint() && b.isRoutePoint() && a.speedKmh in 0.0..<1.0 && b.speedKmh in 0.0..<1.0
+        return if (stationary) 0.0 else null
+    }
 }
+
 
 private fun gpsMotionDistance(from: TrackPoint, to: TrackPoint): Double? =
     if (from.speedKmh >= 1.0 && to.speedKmh >= 1.0) gpsDistance(from, to) else null
@@ -103,19 +177,10 @@ internal class StepEvidence(private val track: List<TrackPoint>, private val end
     }
 }
 
-/** Null means an unmeasured interval. Zero needs evidence of a stop, just as in the hike review. */
-internal fun recordedMeters(a: TrackPoint, b: TrackPoint, stride: Double, hasSteps: Boolean): Double? {
-    if (!continuousForPace(a, b)) return null
-    val meters = movingSampleMeters(a, b, stride)
-    if (meters > 0 || hasSteps) return meters
-    val stationary = a.src == PositionSource.GPS && b.src == PositionSource.GPS &&
-        a.isRoutePoint() && b.isRoutePoint() && a.speedKmh in 0.0..<1.0 && b.speedKmh in 0.0..<1.0
-    return if (stationary) 0.0 else null
-}
-
 /** Single pass for the Home summary and average speed, without constructing a full review. */
 internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, strideMeters: Double): HikeActivity {
     val stride = validStride(strideMeters)
+    val motion = MotionCursor(track, stride)
     val counter = StepEvidence(track, end)
     var distance = 0.0
     var movingMs = 0L
@@ -125,7 +190,7 @@ internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, s
         val b = track[i]
         val duration = minOf(b.tsUtcMs, end) - maxOf(a.tsUtcMs, start)
         if (duration <= 0) continue
-        val meters = recordedMeters(a, b, stride, counter.availableAt(i)) ?: continue
+        val meters = motion.recorded(i, counter.availableAt(i)) ?: continue
         if (meters > 0) {
             movingMs += duration
             distance += meters * duration / (b.tsUtcMs - a.tsUtcMs)
