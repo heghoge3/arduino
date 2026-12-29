@@ -78,6 +78,8 @@ REQUIRES = {
     "F123": {"F90", "F106"},  # The shared point writer and the GPS test sequence.
     "F134": {"F83"},  # Both revise the INFO payload table.
     "F141": {"F82"},  # Compass recovery extends the independent BME rescan.
+    "F153": {"F55"},  # Satellite count now follows the GPS power transition.
+    "F157": {"F123"},  # Both extract and test the GPS commands.
 }
 def git(*args, env=None, data=None):
     return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
