@@ -321,7 +321,7 @@ internal fun SignalLamp(
     val flicker = if (active && flickering && lit) recordingFlicker() else null
     val size = Modifier.size(16.dp)
     Canvas(if (dynamic) size.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty } else size) {
-        val intensity = brightness.value * (pulse?.value ?: 1f) * (flicker?.value ?: 1f)
+        val intensity = brightness.value * (pulse?.value ?: 1f) * (flicker?.floatValue ?: 1f)
         val halo = 8.dp.toPx()
         val lens = 4.dp.toPx()
         val reflection = center - Offset(0.65.dp.toPx(), 0.75.dp.toPx())

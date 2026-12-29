@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.ComposeView
 import androidx.lifecycle.Lifecycle
@@ -65,7 +66,7 @@ class LampFrameBudgetTest {
         view.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                 Box(Modifier.clipToBounds()) {
-                    Box(Modifier.offset(y = if (hidden.value) 2000.dp else 0.dp)) {
+                    Box(Modifier.offset { if (hidden.value) IntOffset(0, 2000.dp.roundToPx()) else IntOffset.Zero }) {
                         SignalLamp(Palette.Good, lit = true, pulsing = pulse.value, flickering = !pulse.value)
                     }
                 }
