@@ -35,28 +35,38 @@ static std::string g_vectors;
 
 static void loadVectors() {
   FILE* f = fopen("../docs/protocol_vectors.json", "rb");
-  TEST_ASSERT_NOT_NULL_MESSAGE(f, "нет ../docs/protocol_vectors.json (запускать из папки firmware)");
+  TEST_ASSERT_NOT_NULL_MESSAGE(f, "Missing ../docs/protocol_vectors.json (run from firmware/)");
   char buf[4096];
   size_t n;
   g_vectors.clear();
   while ((n = fread(buf, 1, sizeof(buf), f)) > 0) g_vectors.append(buf, n);
+  const bool failed = ferror(f);
   fclose(f);
+  if (failed) g_vectors.clear();
+  TEST_ASSERT_FALSE_MESSAGE(g_vectors.empty(), "Empty or unreadable ../docs/protocol_vectors.json");
 }
 
 // Байты вектора по имени
 static size_t vec(const char* name, uint8_t* out, size_t cap) {
-  std::string key = std::string("\"") + name + "\": \"";
+  char key[96];
+  const int length = snprintf(key, sizeof(key), "\"%s\": \"", name);
+  TEST_ASSERT_TRUE(length>0 && size_t(length)<sizeof(key));
   size_t p = g_vectors.find(key);
   if (p == std::string::npos) {
     char msg[96];
-    snprintf(msg, sizeof(msg), "нет вектора %s", name);
+    snprintf(msg, sizeof(msg), "Missing vector %s", name);
     TEST_FAIL_MESSAGE(msg);
   }
-  p += key.size();
+  p += size_t(length);
+  const size_t end = g_vectors.find('"', p);
+  if (end == std::string::npos || end == p || (end - p) % 2 || (end - p) / 2 > cap ||
+      g_vectors.find_first_not_of("0123456789abcdefABCDEF", p) != end) {
+    TEST_FAIL_MESSAGE("Invalid bytes in ../docs/protocol_vectors.json");
+  }
   size_t n = 0;
-  while (g_vectors[p] != '"' && n < cap) {
+  while (p < end) {
     unsigned v;
-    sscanf(g_vectors.c_str() + p, "%2x", &v);
+    TEST_ASSERT_EQUAL_INT(1, sscanf(g_vectors.c_str() + p, "%2x", &v));
     out[n++] = static_cast<uint8_t>(v);
     p += 2;
   }
@@ -1243,7 +1253,8 @@ void test_recovery_requires_coherent_positions() {
 
 int main(int, char**) {
   UNITY_BEGIN();
-  loadVectors();
+  RUN_TEST(loadVectors);
+  if (g_vectors.empty()) return UNITY_END();
   RUN_TEST(test_status_vector);
   RUN_TEST(test_altitude_point_keeps_legacy_fields_and_decodes_both_widths);
   RUN_TEST(test_status_no_data_vector);
