@@ -421,6 +421,22 @@ void sameSecondAnchor() {
 }
 
 void pauseAndFrequencyChange() {
+  // A diagnostic ON at rest, or OFF while moving, must not override
+  // automatic power after even a short manual pause.
+  for(bool on:{false,true}) {
+    start(0);
+    if(on) P.stepDet.setCount(0);
+    g_consoleGps.set(on,millis());
+    gps::power(on);
+    tick(Silence,false);
+    assert(P.power.moving()!=on && powerPin==on && Serial1.running==on);
+    assert(commitMeasurementRecording(false)==proto::ACK_OK);
+    assert(!gps::isOn() && !powerPin && !Serial1.running);
+    tick(Silence,false);
+    assert(commitMeasurementRecording(true)==proto::ACK_OK);
+    tick(Silence,false);
+    assert(P.power.moving()!=on && powerPin!=on && Serial1.running!=on);
+  }
   start(600);
   while(t<10) tick();
   assert(records(10)==1);

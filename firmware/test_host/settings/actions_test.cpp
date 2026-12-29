@@ -1,4 +1,6 @@
 #include "fixture.h"
+#include "gps_override.h"
+GpsOverride g_consoleGps;
 #include "current_sync.h"
 #include "camp_sleep.h"
 #include "nvs.h"
@@ -105,7 +107,36 @@ void previousIdFailure() {
   assert(issue(hike::START)==proto::ACK_BUSY && !prepare);
   assert(opens==closes);
 }
+void scopedOverride() {
+  for(bool on:{false,true}) {
+    const auto stillForced=[&]() { return g_consoleGps.wanted(!on,false,1)==on; };
+    for(auto action:{hike::START,hike::RESUME,hike::FINISH}) {
+      reset(action);
+      g_consoleGps.set(on,0);
+      g_sdError=true;
+      assert(issue(action)==proto::ACK_BUSY && stillForced());
+      g_sdError=false;
+      assert(issue(action)==proto::ACK_OK && !stillForced());
+      g_consoleGps.set(on,0);
+      assert(issue(action)==proto::ACK_OK && stillForced()); // replay
+    }
+    reset(hike::RESUME);
+    assert(issue(hike::RESUME)==proto::ACK_OK);
+    for(bool recording:{false,true}) {
+      g_consoleGps.set(on,0);
+      g_prefs.denyWrite="rec";
+      assert(commitMeasurementRecording(recording)==proto::ACK_BUSY && stillForced());
+      g_prefs.denyWrite.clear();
+      assert(commitMeasurementRecording(recording)==proto::ACK_OK && !stillForced());
+      g_consoleGps.set(on,0);
+      assert(commitMeasurementRecording(recording)==proto::ACK_OK && stillForced());
+    }
+  }
+  g_consoleGps.clear();
+  puts("PASS: GPS override lifecycle, both directions, refusals and replays");
+}
 int main() {
+  scopedOverride();
   previousIdFailure();
   for (auto action:{hike::START,hike::RESUME}) {
     reset(action);

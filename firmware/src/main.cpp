@@ -1170,6 +1170,7 @@ uint8_t commitMeasurementRecording(bool recording) {
     if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
   }
   if (!settingstore::write8(g_prefs,"rec",recording)) return proto::ACK_BUSY;
+  g_consoleGps.clear(); // only a committed transition ends the current diagnostic
   N.now=clockx::now();
   if (recording) {
     sensors::begin(false);
@@ -1317,6 +1318,7 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
     if (action == hike::FINISH && !storage::verifyClosedCheckpoint()) { cardError=true; return proto::ACK_BUSY; }
   }
   if (!saveLifecycle(next)) return proto::ACK_BUSY;
+  g_consoleGps.clear();
   if (action==hike::START) {
     newHike(newId); P.nextLogAt=N.now;
     if (P.altitudeEnabled) {
@@ -1675,6 +1677,7 @@ void handleCommand(const uint8_t* data, size_t len) {
           {"gp",settingstore::Edit::U16,S.gpsPulseS,c.a},
           {"gm",settingstore::Edit::U8,S.gpsMode,c.flag}})) res=proto::ACK_BUSY;
       else if (S.gpsMode!=c.flag || S.gpsPulseS!=c.a) {
+        g_consoleGps.clear();
         if (S.gpsMode!=c.flag) P.pulse=logic::GpsPulse{};
         S.gpsMode=c.flag;
         S.gpsPulseS=c.a;

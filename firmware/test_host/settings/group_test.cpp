@@ -1,4 +1,6 @@
 #include "fixture.h"
+#include "gps_override.h"
+GpsOverride g_consoleGps;
 #include <algorithm>
 namespace sensors {
 float seaLevel() { return pressure; }
@@ -67,7 +69,30 @@ void onlyRequestedKeys(const Request& request) {
     assert(std::find(request.keys.begin(),request.keys.end(),k)!=request.keys.end());
   assert(g_prefs.getUShort("bs",0)==147);
 }
+void scopedOverride() {
+  for(bool on:{false,true}) {
+    const auto stillForced=[&]() { return g_consoleGps.wanted(!on,false,1)==on; };
+    for(auto request:{requests[0],requests[1]}) {
+      reset();
+      const bool gps=request.bytes[1]==proto::CMD_SET_GPS_MODE;
+      g_consoleGps.set(on,0);
+      g_prefs.denyWrite=request.keys.back();
+      assert(issue(request)==proto::ACK_BUSY && stillForced());
+      g_prefs.denyWrite.clear();
+      assert(issue(request)==proto::ACK_OK && stillForced()!=gps);
+      g_consoleGps.set(on,0);
+      assert(issue(request)==proto::ACK_OK && stillForced());
+      if(gps) {
+        ++request.bytes[3]; // same mode, a new pulse interval
+        assert(issue(request)==proto::ACK_OK && !stillForced());
+      }
+    }
+  }
+  g_consoleGps.clear();
+  puts("PASS: changed GPS settings release overrides, failed, unchanged and unrelated commands preserve them");
+}
 int main() {
+  scopedOverride();
   for (const auto& r:requests) {
     reset();
     g_prefs.denyWrite=r.keys.back();
