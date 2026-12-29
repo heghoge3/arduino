@@ -387,7 +387,7 @@ class BleTransport(
         val g = gatt ?: return false
         val c = cmdChar ?: return false
         // Pairing waits and retries in sendCommand could repeat a command or act on a different hike.
-        return write(g, c, data, submitted, allowed) == BluetoothGatt.GATT_SUCCESS
+        return write(g, c, submitted) { if (allowed()) data else null } == BluetoothGatt.GATT_SUCCESS
     }
 
     override suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
@@ -397,18 +397,42 @@ class BleTransport(
         if (state.value != LinkState.CONNECTED || disconnecting) return false
         val g = gatt ?: return false
         val c = cmdChar ?: return false
+        return writeWithRetries(g, c, submitted) { data } == true
+    }
+
+    /** null means the time-sensitive packet expired before submission, without a link error. */
+    internal suspend fun sendCurrent(prepare: () -> ByteArray?): Boolean? {
+        if (state.value != LinkState.CONNECTED) return false
+        val g = gatt ?: return false
+        val c = cmdChar ?: return false
+        return writeWithRetries(g, c, null, prepare)
+    }
+
+    private suspend fun writeWithRetries(
+        g: BluetoothGatt,
+        c: BluetoothGattCharacteristic,
+        submitted: (() -> Unit)?,
+        prepare: () -> ByteArray?,
+    ): Boolean? {
         var started = false
         val onAccepted: (() -> Unit)? = submitted?.let { notify ->
             { started = true; notify() }
         }
-        var st = write(g, c, data, onAccepted)
+        suspend fun attempt(): Int? {
+            var expired = false
+            val status = write(g, c, onAccepted) {
+                prepare().also { if (it == null) expired = true }
+            }
+            return status.takeUnless { expired }
+        }
+        var st = attempt() ?: return null
         // Гаджет занят выгрузкой (буферы BLE заняты уведомлениями) — короткая пауза и ещё раз
         var retry = 0
         while (active(g) && !started && st != BluetoothGatt.GATT_SUCCESS && st != TIMEOUT && st !in AUTH_ERRORS && retry < 3 && state.value == LinkState.CONNECTED) {
             retry++
             AppLog.d("GATT", "запись команды: код $st, повтор $retry")
             delay(150L * retry)
-            st = write(g, c, data, onAccepted)
+            st = attempt() ?: return null
         }
         if (st != BluetoothGatt.GATT_SUCCESS) AppLog.w("GATT", "запись команды: код $st")
         if (!active(g)) return false
@@ -430,16 +454,16 @@ class BleTransport(
                 return false
             }
             lastError.value = null
-            st = write(g, c, data, onAccepted)
+            st = attempt() ?: return null
         }
         return st == BluetoothGatt.GATT_SUCCESS
     }
 
     private suspend fun write(
-        g: BluetoothGatt, c: BluetoothGattCharacteristic, data: ByteArray, submitted: (() -> Unit)?,
-        allowed: () -> Boolean = { true },
+        g: BluetoothGatt, c: BluetoothGattCharacteristic, submitted: (() -> Unit)?,
+        prepare: () -> ByteArray?,
     ): Int = op(g, Operation.WRITE, c) {
-        if (!allowed()) return@op false
+        val data = prepare() ?: return@op false
         val accepted = if (Build.VERSION.SDK_INT >= 33) {
             g.writeCharacteristic(c, data, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothStatusCodes.SUCCESS
         } else {

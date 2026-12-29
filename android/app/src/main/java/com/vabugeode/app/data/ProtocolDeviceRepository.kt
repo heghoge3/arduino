@@ -39,6 +39,7 @@ import com.vabugeode.app.store.PointRow
 import com.vabugeode.app.store.StoreDao
 import com.vabugeode.app.store.TrackSyncRow
 import com.vabugeode.app.store.saveState
+import com.vabugeode.app.transport.BleTransport
 import com.vabugeode.app.transport.Packet
 import com.vabugeode.app.transport.NoTransport
 import com.vabugeode.app.transport.Transport
@@ -1130,13 +1131,22 @@ class ProtocolDeviceRepository(
                     return@launch
                 }
                 if (phoneFix != null) {
-                    if (visibility != visibilityEpoch || !foreground) {
-                        sendPhoneEvidence()
-                        return@launch
+                    // Android may retry inside GATT, including after a long bonding prompt.
+                    // Recheck identity, access and elapsed age at each actual write.
+                    fun prepare(): ByteArray? {
+                        if (target !== transport || epoch != connectionEpoch ||
+                            visibility != visibilityEpoch || !foreground) return null
+                        val age = phoneFix.ageMs + (elapsedMs() - queuedAt).coerceAtLeast(0)
+                        if (age !in 0L..30_000L || !phonePositionAllowed(phoneFix)) return null
+                        if (cmd is Cmd.PhoneEvidence) bytes = Codec.encode(cmd.copy(ageMs = age))
+                        return bytes
                     }
-                    val age = phoneFix.ageMs + (elapsedMs() - queuedAt).coerceAtLeast(0)
-                    if (age !in 0L..30_000L || !phonePositionAllowed(phoneFix)) return@launch
-                    if (cmd is Cmd.PhoneEvidence) bytes = Codec.encode(cmd.copy(ageMs = age))
+                    val sent = if (target is BleTransport) target.sendCurrent(::prepare)
+                        else prepare()?.let { target.send(it) }
+                    if (sent != null) return@withLock sent
+                    if (target === transport && epoch == connectionEpoch &&
+                        (visibility != visibilityEpoch || !foreground)) sendPhoneEvidence()
+                    return@launch
                 }
                 (!requireFreshStatus || (hasFreshStatus() && recordControlsAllowed())) && target.send(bytes)
             }) {

@@ -9,7 +9,12 @@ import android.bluetooth.BluetoothGattService
 import android.bluetooth.BluetoothStatusCodes
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
+import com.vabugeode.app.data.PhoneLocation
+import com.vabugeode.app.data.ProtocolDeviceRepository
 import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.protocol.Cmd
+import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.InfoMsg
 import com.vabugeode.app.protocol.Proto
 import java.util.UUID
 import kotlinx.coroutines.cancel
@@ -54,6 +59,13 @@ class BleTransportTest {
     class DelayedGatt : ShadowBluetoothGatt() {
         val writes = mutableListOf<BluetoothGattDescriptor>()
         var refusal = BluetoothStatusCodes.SUCCESS
+        val commands = mutableListOf<ByteArray>()
+
+        @Implementation(minSdk = 33)
+        override fun writeCharacteristic(c: BluetoothGattCharacteristic, value: ByteArray, type: Int): Int {
+            commands += value.copyOf()
+            return super.writeCharacteristic(c, value, type)
+        }
 
         @Implementation(minSdk = 33)
         fun writeDescriptor(descriptor: BluetoothGattDescriptor, value: ByteArray): Int {
@@ -416,5 +428,89 @@ class BleTransportTest {
         t.disconnect()
         advanceTimeBy(2_001)
         assertEquals(LinkState.DISCONNECTED, t.state.value)
+    }
+
+    private fun TestScope.beginPhoneEvidence(initialAge: Long): Pair<Setup, ProtocolDeviceRepository> {
+        val setup = startSubscriptions()
+        val (t, g, stack, cb, command, descriptors) = setup
+        descriptors.forEach { cb.onDescriptorWrite(g, it, 0); runCurrent() }
+        val repo = ProtocolDeviceRepository(backgroundScope, t, emptyList(),
+            elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repeat(8) { cb.onCharacteristicWrite(g, command, 0); runCurrent() }
+        assertTrue(stack.commands.any { Codec.decodeCmd(it) == Cmd.GetInfo })
+        repo.phonePosition = { PhoneLocation.Fix(59.934, 30.335, 30, initialAge, 1) }
+        val info = InfoMsg(0, 1, 25, 1, 10, 100, 90, 0, null, emptyList())
+        cb.onCharacteristicChanged(g, descriptors[1].characteristic, Codec.encode(info))
+        runCurrent()
+        // The OTA capability query has a separate codec. Acknowledge it before the position write.
+        repeat(8) {
+            if (stack.positions().isEmpty()) {
+                cb.onCharacteristicWrite(g, command, 0)
+                runCurrent()
+            }
+        }
+        assertEquals(initialAge, stack.positions().single().ageMs)
+        return setup to repo
+    }
+
+    private fun DelayedGatt.positions() = commands.mapNotNull {
+        runCatching { Codec.decodeCmd(it) }.getOrNull() as? Cmd.PhoneEvidence
+    }
+
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun retryAfterCongestionIncludesTheDelayInsideGatt() = runTest {
+        val (setup, _) = beginPhoneEvidence(1_200)
+        val (t, g, stack, cb, command) = setup
+        cb.onCharacteristicWrite(g, command, BluetoothGatt.GATT_CONNECTION_CONGESTED)
+        runCurrent()
+        advanceTimeBy(151)
+        runCurrent()
+        assertEquals(listOf(1_200L, 1_350L), stack.positions().map { it.ageMs })
+        t.close()
+    }
+
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun retryCannotResendARecentlyExpiredFixAfterPairing() = runTest {
+        val (setup, _) = beginPhoneEvidence(29_800)
+        val (t, g, stack, cb, command) = setup
+        shadowOf(g.device).setBondState(android.bluetooth.BluetoothDevice.BOND_NONE)
+        cb.onCharacteristicWrite(g, command, BluetoothGatt.GATT_INSUFFICIENT_AUTHENTICATION)
+        runCurrent()
+        advanceTimeBy(1_000)
+        shadowOf(g.device).setBondState(android.bluetooth.BluetoothDevice.BOND_BONDED)
+        advanceTimeBy(501)
+        runCurrent()
+        assertEquals(1, stack.positions().size)
+        assertEquals(LinkState.CONNECTED, t.state.value)
+        t.close()
+    }
+
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun retryCannotSendThePositionAfterTheActivityStops() = runTest {
+        val (setup, repo) = beginPhoneEvidence(1_200)
+        val (t, g, stack, cb, command) = setup
+        cb.onCharacteristicWrite(g, command, BluetoothGatt.GATT_CONNECTION_CONGESTED)
+        runCurrent()
+        repo.foreground = false
+        advanceTimeBy(151)
+        runCurrent()
+        assertEquals(1, stack.positions().size)
+        assertEquals(LinkState.CONNECTED, t.state.value)
+        t.close()
+    }
+
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun retryCannotSendAfterPermissionDowngrade() = runTest {
+        val (setup, repo) = beginPhoneEvidence(1_200)
+        val (t, g, stack, cb, command) = setup
+        cb.onCharacteristicWrite(g, command, BluetoothGatt.GATT_CONNECTION_CONGESTED)
+        runCurrent()
+        repo.phonePositionAllowed = { false }
+        advanceTimeBy(151)
+        runCurrent()
+        assertEquals(1, stack.positions().size)
+        assertEquals(LinkState.CONNECTED, t.state.value)
+        t.close()
     }
 }
