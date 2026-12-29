@@ -16,6 +16,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
@@ -67,7 +68,7 @@ class ImprintFrameBudgetTest {
         view.setContent {
             CompositionLocalProvider(LocalLifecycleOwner provides owner) {
                 Box(Modifier.clipToBounds()) {
-                    Box(Modifier.offset(y = if (hidden.value) 2000.dp else 0.dp)) {
+                    Box(Modifier.offset { if (hidden.value) IntOffset(0, 2000.dp.roundToPx()) else IntOffset.Zero }) {
                         ImprintPicture(art, Modifier.size(120.dp), detail = true, moving = moving.value)
                     }
                 }
