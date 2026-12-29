@@ -3200,22 +3200,38 @@ void loop() {
   console();
 
   const auto sleep = sleepAction(millis());
-  g_cadence.select(sleep,g_campMotion);
-  if (sleep == campsleep::Action::Light) {
+  // A transient shunt configuration failure is not a permanent failure
+  // of the GPIO/timer wake path. Stay at 25 Hz until normal mode is
+  // restored and several fresh measurements have been possible.
+  static campsleep::AwakeTimer inaCooldown;
+  static bool restoringIna=false, warnedInaCamp=false;
+  constexpr uint32_t InaRetryMs=30000;
+  const bool waitIna=inaCooldown.active(millis()) || restoringIna;
+  const auto action=waitIna && (sleep==campsleep::Action::Light ||
+      sleep==campsleep::Action::ParkRadio) ? campsleep::Action::Awake : sleep;
+  g_cadence.select(action,g_campMotion);
+  if (action == campsleep::Action::Light) {
     if (!sensors::campAveraging(true)) {
       ++g_campStats.failures;
-      g_lightFailed=true;
-      LOGW(M_PWR,"INA219 camp averaging failed");
-    } else if (napAtCamp()) return;
+      inaCooldown.extend(millis(),InaRetryMs);
+      g_cadence.sampled();
+      if (!warnedInaCamp) LOGW(M_PWR,"INA219 camp averaging failed");
+      warnedInaCamp=true;
+    } else {
+      warnedInaCamp=false;
+      if (napAtCamp()) return;
+    }
     if (g_lightFailed) g_cadence.sampled();
   } else {
-    if (!sensors::campAveraging(false) && !g_lightFailed) {
+    const bool restored=sensors::campAveraging(false);
+    if (!restored && !restoringIna && !g_lightFailed) {
       ++g_campStats.failures;
-      g_lightFailed=true;
       LOGW(M_PWR,"INA219 normal mode failed");
     }
-    if (!g_lightFailed && sleep == campsleep::Action::ParkRadio) goToSleep(0,true);
-    if (sleep == campsleep::Action::Deep) goToSleep();
+    if (restored && restoringIna) inaCooldown.extend(millis(),InaRetryMs);
+    restoringIna=!restored;
+    if (restored && action == campsleep::Action::ParkRadio) goToSleep(0,true);
+    if (action == campsleep::Action::Deep) goToSleep();
   }
   delay(2);
 }
