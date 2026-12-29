@@ -1480,6 +1480,8 @@ class ProtocolDeviceRepository(
                     } catch (e: Exception) {
                         AppLog.e("SYNC", "Не удалось сохранить выгрузку трека: ${e.message}")
                     }
+                } else if (msg.incomplete) {
+                    AppLog.w("SYNC", "Прибор не дочитал трек. Получено точек: ${sync.pointsReceived}")
                 } else if (sync.checkAgain != null) {
                     AppLog.w("SYNC", "Повтор точки или перевод часов. Выгрузка требует сверки")
                 } else {
@@ -1650,7 +1652,11 @@ class ProtocolDeviceRepository(
                 hikeStartSec?.let { h -> synchronized(pendingPoints) { pendingPoints += PointRow(transport.key, h, msg.timeUtc, p.data) } }
             }
             is SyncDoneMsg -> {
-                if (msg.what != Proto.CMD_SYNC_LOG || msg.count > 0) AppLog.d("SYNC", "${cmdNameByCode(msg.what)}: ${msg.count} записей")
+                if (msg.incomplete) {
+                    AppLog.w("SYNC", "${cmdNameByCode(msg.what)}: неполная выгрузка с прибора")
+                } else if (msg.what != Proto.CMD_SYNC_LOG || msg.count > 0) {
+                    AppLog.d("SYNC", "${cmdNameByCode(msg.what)}: ${msg.count} записей")
+                }
                 if (msg.what == Proto.CMD_SYNC_LOG) finishLog(msg.count) else onHistoryDone(msg)
             }
             is AlertMsg -> {
@@ -1945,7 +1951,8 @@ class ProtocolDeviceRepository(
             is InfoMsg -> "INFO"
             is MarkMsg -> "MARK #${m.id}"
             is PointMsg -> "POINT"
-            is SyncDoneMsg -> "SYNC_DONE ${when (m.what) { Proto.CMD_SYNC_TRACK -> "трек"; Proto.CMD_SYNC_LOG -> "журнал"; else -> "метки" }}: ${m.count}"
+            is SyncDoneMsg -> "SYNC_DONE ${when (m.what) { Proto.CMD_SYNC_TRACK -> "трек"; Proto.CMD_SYNC_LOG -> "журнал"; else -> "метки" }}: " +
+                if (m.incomplete) "неполная выгрузка" else m.count.toString()
             is LogMsg -> "LOG #${m.seq}"
             is AckMsg -> "ACK ${cmdNameByCode(m.cmd)} → ${ackText(m.result)}"
             is AlertMsg -> "ALERT ${alertText(m.alerts)}"

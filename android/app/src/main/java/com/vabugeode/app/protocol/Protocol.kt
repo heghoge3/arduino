@@ -239,7 +239,10 @@ data class PointMsg(
     val measurementGap: Boolean = false,
 ) : DeviceMsg
 
-data class SyncDoneMsg(val what: Int, val count: Long) : DeviceMsg
+data class SyncDoneMsg(val what: Int, val count: Long) : DeviceMsg {
+    // Failed SD read. The sentinel must still fail packet count validation.
+    val incomplete: Boolean get() = count == 0xffff_ffffL
+}
 data class AckMsg(val cmd: Int, val result: Int) : DeviceMsg
 data class AlertMsg(val timeUtc: Long, val alerts: Int, val fresh: Int, val battPct: Int, val spoofMask: Int) : DeviceMsg
 

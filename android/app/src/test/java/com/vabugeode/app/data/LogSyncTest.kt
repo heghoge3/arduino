@@ -95,6 +95,47 @@ class LogSyncTest {
         assertEquals(listOf(5L, 6566L), device.requests)
     }
 
+    @Test fun failedSdReadIsNotARecordCount() {
+        for (command in listOf(Proto.CMD_SYNC_LOG, Proto.CMD_SYNC_MARKS, Proto.CMD_SYNC_TRACK)) {
+            val result = ProtocolDeviceRepository.msgName(SyncDoneMsg(command, 0xffff_ffffL))
+            assertTrue(result, "неполная выгрузка" in result)
+            assertFalse(result, "4294967295" in result)
+            assertTrue(ProtocolDeviceRepository.msgName(SyncDoneMsg(command, 42)).endsWith(": 42"))
+        }
+    }
+
+    @Test fun failedSdPageCannotMoveCursorOrRepeatForever() = runTest {
+        dao.saveLogThrough(LogSyncRow("a", 5))
+        val device = Device("a", 51)
+        val repo = ProtocolDeviceRepository(backgroundScope, device, emptyList(), dao,
+            elapsedMs = { testScheduler.currentTime })
+        runCurrent()
+        repo.connect()
+        runCurrent()
+        device.completeArchive()
+        runCurrent()
+        repeat(2) {
+            device.row(6)
+            device.row(7)
+            device.done(0xffff_ffffL)
+            runCurrent()
+            assertEquals(5L, dao.logThrough("a"))
+        }
+        advanceTimeBy(1500)
+        runCurrent()
+        assertEquals(listOf(5L, 5L), device.requests)
+        assertNull(repo.transfer.value)
+        device.disconnect()
+        runCurrent()
+        val retry = start()
+        assertEquals(listOf(5L), retry.requests)
+        for (seq in 6L..8L) retry.row(seq)
+        retry.done(3)
+        runCurrent()
+        assertEquals(8L, dao.logThrough("a"))
+        assertEquals(3, dao.gadgetLogSize())
+    }
+
     @Test fun pagedLogWaitsForArchiveRechecksOnlyOnePageAndResumesFromDisk() = runTest {
         dao.saveLogThrough(LogSyncRow("a", 5))
         val device = Device("a", 51)
