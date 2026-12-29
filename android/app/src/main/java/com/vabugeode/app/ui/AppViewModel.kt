@@ -256,14 +256,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Подробный журнал (отладка): гаджет пишет больше и чаще, приложение — тоже */
-    val debugLog = MutableStateFlow(app.getSharedPreferences("diag", 0).getBoolean("debug", true))
+    /** The real device keeps the original key. Exploring the simulator is local to it. */
+    private val diagnosticPreferences = app.getSharedPreferences("diag", 0)
+    private fun debugKey(source: Source) = if (source == Source.EMULATOR) "debug_emulator" else "debug"
+    private fun readDebug(source: Source) = diagnosticPreferences.all[debugKey(source)] as? Boolean
+    val debugLog = MutableStateFlow(readDebug(link.source.value) ?: true)
 
     fun setDebugLog(on: Boolean) {
-        getApplication<Application>().getSharedPreferences("diag", 0).edit().putBoolean("debug", on).apply()
+        val source = link.source.value
+        diagnosticPreferences.edit().putBoolean(debugKey(source), on).apply()
         debugLog.value = on
         AppLog.debug = on
-        repo.debugLog = on
+        if (source == Source.EMULATOR) repo.demoDebugLog = on else repo.debugLog = on
         AppLog.i("APP", if (on) "подробный журнал включён" else "подробный журнал выключен")
     }
 
@@ -308,7 +312,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         AppLog.debug = debugLog.value
-        if (app.getSharedPreferences("diag", 0).contains("debug")) repo.debugLog = debugLog.value
+        repo.debugLog = readDebug(Source.GADGET)
+        repo.demoDebugLog = readDebug(Source.EMULATOR)
+        viewModelScope.launch {
+            link.source.collect { source ->
+                val selected = readDebug(source) ?: true
+                debugLog.value = selected
+                AppLog.debug = selected
+            }
+        }
         AppLog.i("APP", "запуск приложения ${com.vabugeode.app.BuildConfig.VERSION_NAME}")
         // Позиция телефона — гаджету для проверки подмены (сверка с телефоном)
         repo.phonePositionAllowed = { it.stillPermitted(app) }
