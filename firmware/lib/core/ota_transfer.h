@@ -23,7 +23,9 @@ template<class Read> bool imageSize(Read read,uint32_t limit,uint32_t& size){
  if(at>limit||limit-at<16)return false;
  uint32_t end=(at+16)&~15u;
  if(header[23]){if(end>limit||limit-end<32)return false;end+=32;}
- if(end>limit)return false;size=end;return true;
+ if(end>limit)return false;
+ size=end;
+ return true;
 }
 struct Manifest {
  uint8_t bytes[MANIFEST]{};
@@ -31,7 +33,8 @@ struct Manifest {
  uint32_t size()const{return get32(bytes+24);}
  const uint8_t* hash()const{return bytes+32;}
  bool parse(const uint8_t* p,size_t n){
-  if(n!=MANIFEST)return false;memcpy(bytes,p,n);
+  if(n!=MANIFEST)return false;
+  memcpy(bytes,p,n);
   return !memcmp(p,"VBO1",4)&&p[4]==1&&p[5]==1&&p[6]==WIRING_REVISION&&p[7]==1&&get32(p+8)==LAYOUT&&
     p[12]==2&&p[13]==2&&p[14]==1&&!p[15]&&!p[23]&&size()>0&&size()<=LIMIT&&
     release()==(uint32_t(p[20])<<16|uint32_t(p[21])<<8|p[22])&&get32(p+28)<=release();
