@@ -13,6 +13,7 @@
 #include "hike_marks.h"
 #include "lcd_widgets.h"
 #include "local_sunset.h"
+#include "next_morning.h"
 #include "navigation_lcd.h"
 #include "radio.h"
 
@@ -35,6 +36,7 @@ inline const char* label(Page p) {
     case Page::Weather: return "Погода";
     case Page::Altitude: return "Высота";
     case Page::Sunset: return "Закат";
+    case Page::Sunrise: return "Восход";
     case Page::Gps: return "GPS";
     case Page::Coordinates: return "Координаты";
     case Page::DegreePosition: return "Градусы";
@@ -368,6 +370,46 @@ inline void sunset(U8G2& d) {
   small(d); lcd::text(d,0,46,b);
 }
 
+inline void morning(U8G2& d) {
+  static sun::NextMorning cache;
+  const bool timeOk = clockx::trusted() && N.now && S.tzMin >= -840 && S.tzMin <= 840;
+  const bool placeOk = N.haveLat && !N.spoof && !N.recovering &&
+      N.lat >= -90 && N.lat <= 90 && N.lon >= -180 && N.lon <= 180;
+  const sun::Morning m = timeOk && placeOk ? cache.at(N.now,N.lat,N.lon,S.tzMin) : sun::Morning{};
+  if (!m.rise) {
+    head(d,"ВОСХОД");
+    normal(d);
+    if (!timeOk) center(d,32,"Проверь часы");
+    else if (N.spoof) center(d,32,"Риск GPS!");
+    else if (N.recovering) center(d,32,"Проверка GPS");
+    else if (!placeOk) center(d,32,"Нужна точка GPS");
+    else {
+      center(d,27,"Нет расчёта");
+      small(d); center(d,42,"на ближайшее утро");
+    }
+    return;
+  }
+  head(d,"ВОСХОД",m.tomorrow ? "Завтра" : "Сегодня");
+  char b[40], t[10];
+  localTime(m.rise,t,sizeof(t)); big(d,t,"");
+  d.drawCircle(105,34,11); d.setDrawColor(0); d.drawBox(91,34,29,13); d.setDrawColor(1);
+  d.drawHLine(85,34,41);
+  d.drawVLine(105,15,6);
+  d.drawLine(102,18,105,15); d.drawLine(105,15,108,18);
+  d.drawLine(91,21,94,24); d.drawLine(116,24,119,21);
+  small(d);
+  if (m.rise/60 == N.now/60) lcd::text(d,0,46,"Сейчас восход");
+  else if (m.light) {
+    localTime(m.light,t,sizeof(t));
+    snprintf(b,sizeof(b),m.light/60 <= N.now/60 ? "Рассвет с %s" : "Светает в %s",t);
+    lcd::text(d,0,46,b);
+  } else {
+    const unsigned mins = m.rise/60 - N.now/60;
+    snprintf(b,sizeof(b),"Через %u ч %02u мин",mins/60,mins%60);
+    lcd::text(d,0,46,b);
+  }
+}
+
 inline void satellites(U8G2& d, bool coordinates) {
   const bool fresh=freshGps();
   head(d,coordinates ? "КООРДИНАТЫ" : "GPS",gpsState());
@@ -539,6 +581,7 @@ inline void draw(U8G2& d, const hike::Menu& m, uint32_t heldMs) {
     case Page::Weather: weather(d); break;
     case Page::Altitude: altitude(d); break;
     case Page::Sunset: sunset(d); break;
+    case Page::Sunrise: morning(d); break;
     case Page::DegreePosition: degreePosition(d); break;
     case Page::MinutePosition: minutePosition(d); break;
     case Page::Gps: case Page::Coordinates: satellites(d,m.page==Page::Coordinates); break;

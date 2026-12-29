@@ -11,7 +11,7 @@ namespace hike {
 enum class Page : uint8_t {
   Home, List, Hike, Path, Track, Target, Return, Compass, Weather, Altitude, Sunset,
   Gps, Coordinates, Battery, Phone, Checks, Checks2, Checks3, Checks4, Settings,
-  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion, Mark, MarkResult, MarkRoute, DegreePosition, MinutePosition
+  Start, Finish, Resume, Pause, Pair, Power, PowerKeep, PowerEnd, Failed, Motion, Mark, MarkResult, MarkRoute, DegreePosition, MinutePosition, Sunrise
 };
 
 class Menu {
@@ -68,7 +68,8 @@ class Menu {
       case Page::MarkRoute: return recent.nextId() ? Page::MarkRoute : Page::Path;
       case Page::Weather: return Page::Altitude;
       case Page::Altitude: return Page::Sunset;
-      case Page::Sunset: return Page::Weather;
+      case Page::Sunset: return Page::Sunrise;
+      case Page::Sunrise: return Page::Weather;
       case Page::Gps: return Page::Coordinates;
       case Page::Coordinates: return Page::DegreePosition;
       case Page::DegreePosition: return Page::MinutePosition;
@@ -138,7 +139,7 @@ class Menu {
       case Page::Start: case Page::Resume: case Page::Finish: case Page::Failed: return Page::Hike;
       case Page::PowerKeep: case Page::PowerEnd: return Page::Power;
       case Page::Track: case Page::Target: case Page::Return: case Page::MarkRoute: return Page::Path;
-      case Page::Altitude: case Page::Sunset: return Page::Weather;
+      case Page::Altitude: case Page::Sunset: case Page::Sunrise: return Page::Weather;
       case Page::Coordinates: case Page::DegreePosition: case Page::MinutePosition: return Page::Gps;
       case Page::Pair: return Page::Phone;
       case Page::Checks2: case Page::Checks3: case Page::Checks4: return Page::Checks;
