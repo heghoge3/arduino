@@ -80,6 +80,43 @@ class LiveMarkRestoreTest {
         advance()
     }
 
+    @Test fun restoreFromSettingsThenBackThroughMapQueryAndOriginalTab() {
+        val vm = start()
+        val key = vm.hikeGoals.plan.value.key
+        compose.onNodeWithContentDescription("Настройки").performClick()
+        advance()
+        compose.onNode(hasSetTextAction()).performTextReplacement("как поставить метку")
+        advance()
+        compose.onNodeWithText("Метки").performClick()
+        advance()
+        tap("Новая метка")
+        tap("Ввести координаты")
+        compose.onNodeWithText("Название (по желанию)").performTextReplacement("Поляна")
+        compose.onNodeWithText("Широта").performTextReplacement("59.9801")
+        advance()
+        recreate()
+        compose.onNodeWithText("Поляна").assertExists()
+        compose.onNodeWithText("59.9801").assertExists()
+        compose.onNodeWithText("Долгота").performTextReplacement("30.4")
+        advance()
+        tap("Сохранить на телефоне")
+        compose.onNodeWithContentDescription("Закрыть точки").performClick()
+        advance()
+        fun back() {
+            compose.runOnIdle { compose.activity.onBackPressedDispatcher.onBackPressed() }
+            advance()
+        }
+        back()
+        compose.onNodeWithText("как поставить метку").assertIsDisplayed()
+        back()
+        compose.onNodeWithText("как поставить метку").assertDoesNotExist()
+        back()
+        compose.onNodeWithText("Карта").assertIsSelected()
+        assertEquals(key, vm.hikeGoals.plan.value.key)
+        assertEquals("Поляна", vm.hikeGoals.plan.value.savedMarks.single().text)
+        assertNull(vm.demo.hikeTarget)
+    }
+
     @Test fun restoreUnsentCoordinatesAndSaveOnlyOnce() {
         val vm = start()
         val key = vm.hikeGoals.plan.value.key

@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import com.vabugeode.app.data.switchValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
@@ -155,7 +156,18 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val hikeStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     // A map opened from search is a child of that search. Closing it keeps
     // the original tab and query, without automatically starting a hike.
-    var mapTool by remember(settings, source, selectedId, hikeStart) { mutableStateOf<MapTool?>(null) }
+    val mapToolSaver = remember(source, selectedId, hikeStart) {
+        val owner = listOf(source.name, selectedId.orEmpty(), hikeStart.toString())
+        listSaver<MapTool?, String>(
+            save = { tool -> if (tool == null) emptyList() else owner + tool.name },
+            restore = { fields ->
+                if (fields.dropLast(1) != owner) null else MapTool.entries.firstOrNull { it.name == fields.last() }
+            },
+        )
+    }
+    var mapTool by rememberSaveable(settings, source, selectedId, hikeStart, stateSaver = mapToolSaver) {
+        mutableStateOf<MapTool?>(null)
+    }
     fun backFromSettings() {
         if (mapTool != null) {
             mapTool = null
