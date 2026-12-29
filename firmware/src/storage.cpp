@@ -23,6 +23,7 @@ constexpr uint32_t RAM_MARKS = 200;
 
 bool g_sd = false;
 bool g_altitudeTrack = false;
+bool g_trackReady = false;
 uint32_t g_hike = 0;
 char g_trackCsv[40], g_trackBin[40], g_markCsv[40], g_markBin[40];
 
@@ -105,13 +106,13 @@ bool startFile(const char* path,const char* header=nullptr,bool prepared=false) 
   return ok;
 }
 
-uint32_t fileRecords(const char* path, size_t rec) {
-  if (!SD.exists(path)) return 0;
+bool fileRecords(const char* path, size_t rec, uint32_t& count) {
   File f = SD.open(path, FILE_READ);
-  if (!f) return 0;
-  uint32_t n = f.size() / rec;
+  if (!f) return false;
+  const size_t size=f.size();
+  count=size/rec; // Complete prefix remains readable after a torn append.
   f.close();
-  return n;
+  return size%rec==0;
 }
 
 // Число из пакета → текст CSV; «нет данных» → пусто
@@ -155,18 +156,22 @@ void openHike(uint32_t hikeStart) {
   g_ramPointBase = g_ramPointCount = g_sdPointCount = 0;
   g_pointTail = Tail::Clean;
   g_marks = marks::Journal{};
+  g_trackReady = false;
   if (!hikeStart) return;
-  if (g_sd) {
-    char path[40];
-    hikefiles::altitudeTrackPath(hikeStart, path);
-    g_altitudeTrack = SD.exists(path);
-  }
   fileNames(hikeStart);
   if (g_sd) {
-    ensureHeader(g_trackCsv, g_altitudeTrack ? altitudeHeader : legacyHeader);
-    ensureHeader(g_markCsv, markHeader);
-    // Продолжаем поход после сна/перезагрузки: сколько уже записано
-    g_sdPointCount = fileRecords(g_trackBin, pointWidth());
+    // A missing .elev after wake is not proof of a legacy .bin. Opening
+    // FILE_APPEND in that state would create a second, incompatible track.
+    char altitude[40];
+    hikefiles::altitudeTrackPath(hikeStart, altitude);
+    g_altitudeTrack = !missing(altitude);
+    const bool legacy = !missing(g_trackBin);
+    if (g_altitudeTrack) strcpy(g_trackBin,altitude);
+    g_trackReady = g_altitudeTrack!=legacy && fileRecords(g_trackBin,pointWidth(),g_sdPointCount);
+    if (g_trackReady) {
+      ensureHeader(g_trackCsv, g_altitudeTrack ? altitudeHeader : legacyHeader);
+      ensureHeader(g_markCsv, markHeader);
+    }
     File f = SD.open(g_markBin, FILE_READ);
     if (!f) {
       // Legacy hikes could have no marks file until the first mark.
@@ -223,9 +228,9 @@ bool prepareHike(uint32_t id) {
 bool verifyClosedCheckpoint() {
   if(!g_sd)return false;
   if(!g_hike)return true;
-  if(g_pointTail != Tail::Clean || !g_marks.ready || g_marks.fault)return false;
-  auto verify=[](const char* path,uint32_t count,size_t width,const uint8_t* latest) {
-    if(!SD.exists(path))return count==0;
+  if(!g_trackReady || g_pointTail != Tail::Clean || !g_marks.ready || g_marks.fault)return false;
+  auto verify=[](const char* path,uint32_t count,size_t width,const uint8_t* latest,bool optional) {
+    if(!SD.exists(path))return optional && count==0 && missing(path);
     File f=SD.open(path,FILE_READ);
     bool ok=f && uint64_t(f.size())==uint64_t(count)*width;
     uint8_t bytes[MARK_REC];
@@ -237,8 +242,8 @@ bool verifyClosedCheckpoint() {
     ?g_ramPoints+((g_ramPointCount-1)%RAM_POINTS)*proto::POINT_ALT_SIZE:nullptr;
   const uint8_t* mark=g_ramMarks&&g_marks.cached
     ?g_ramMarks+((g_marks.total-1)%RAM_MARKS)*MARK_REC:nullptr;
-  return verify(g_trackBin,g_sdPointCount,pointWidth(),point) &&
-    verify(g_markBin,g_marks.disk,MARK_REC,mark) && SD.exists(g_trackCsv) && SD.exists(g_markCsv);
+  return verify(g_trackBin,g_sdPointCount,pointWidth(),point,false) &&
+    verify(g_markBin,g_marks.disk,MARK_REC,mark,true) && SD.exists(g_trackCsv) && SD.exists(g_markCsv);
 }
 
 bool readCompletion(uint32_t id,void* data,size_t size) {
@@ -289,6 +294,7 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
 
 bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError) {
   if (verifiedOnError) *verifiedOnError = false;
+  if (!g_hike) return false;
   uint8_t pkt[proto::POINT_ALT_SIZE];
   proto::encodePoint(p, pkt, sizeof(pkt), true);
   // A camp flush can retry its first unsaved sample many times. Keep one
@@ -301,7 +307,7 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
     g_ramPointCount++;
   }
   if (g_pointTail == Tail::Clean) g_pointTail = Tail::Pending;
-  if (!g_sd) return false;
+  if (!g_sd || !g_trackReady) return false;
 
   const size_t width = pointWidth();
   const uint64_t offset = uint64_t(g_sdPointCount) * width;
@@ -424,7 +430,7 @@ bool visitPoints(void (*visit)(void*,const proto::Point&), void* context) {
     File f=SD.open(g_trackBin,FILE_READ); if (!f) return false;
     uint8_t bytes[proto::POINT_ALT_SIZE]; proto::Point p{};
     const size_t width = pointWidth();
-    const bool aligned = f.size() == uint64_t(g_sdPointCount) * width;
+    const bool aligned = g_trackReady && f.size() == uint64_t(g_sdPointCount) * width;
     for (uint32_t i=0; i<g_sdPointCount; ++i) {
       // Short reads advance the cursor. Retry once at the original offset
       // before restoring steps/distance, never delivering a sample twice.
