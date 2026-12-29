@@ -191,6 +191,22 @@ void test_small_messages_vectors() {
   assertVector("beacon", b, n);
 }
 
+void test_boolean_commands_are_not_bitmasks() {
+  const uint8_t codes[]={proto::CMD_RECORD,proto::CMD_SET_DEBUG,proto::CMD_SESSION,proto::CMD_ACK_ALERT};
+  for (const auto code:codes) {
+    const bool binary=code==proto::CMD_RECORD || code==proto::CMD_SET_DEBUG;
+    for (unsigned value=0;value<=255;++value) {
+      proto::Command command{};
+      const uint8_t bytes[]={proto::VERSION,code,uint8_t(value),0};
+      TEST_ASSERT_EQUAL_UINT8(binary && value>1 ? proto::ACK_BAD_ARGS:proto::ACK_OK,
+                              proto::decodeCommand(bytes,3,command));
+      TEST_ASSERT_EQUAL_UINT8(value,command.flag);
+      TEST_ASSERT_EQUAL_UINT8(proto::ACK_BAD_ARGS,proto::decodeCommand(bytes,2,command));
+      TEST_ASSERT_EQUAL_UINT8(proto::ACK_BAD_ARGS,proto::decodeCommand(bytes,4,command));
+    }
+  }
+}
+
 void test_commands_from_phone() {
   uint8_t b[300];
   proto::Command c;
@@ -1235,6 +1251,7 @@ int main(int, char**) {
   RUN_TEST(test_point_vector_and_roundtrip);
   RUN_TEST(test_small_messages_vectors);
   RUN_TEST(test_commands_from_phone);
+  RUN_TEST(test_boolean_commands_are_not_bitmasks);
   RUN_TEST(test_bad_commands);
   RUN_TEST(test_utf8_limit);
   RUN_TEST(test_nmea_fix);

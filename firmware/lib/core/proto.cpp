@@ -257,9 +257,12 @@ uint8_t decodeCommand(const uint8_t* in, size_t len, Command& c) {
       c.flag = r.u8();
       return r.atEnd() && c.flag <= 1 ? ACK_OK : ACK_BAD_ARGS;
     case CMD_RECORD:
+    case CMD_SET_DEBUG:
+      c.flag = r.u8();
+      if (c.flag > 1) return ACK_BAD_ARGS;
+      break;
     case CMD_SESSION:
-    case CMD_ACK_ALERT:
-    case CMD_SET_DEBUG: c.flag = r.u8(); break;
+    case CMD_ACK_ALERT: c.flag = r.u8(); break;
     case CMD_MARK: {
       c.markType = r.u8();
       c.textLen = r.u8();
