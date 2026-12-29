@@ -25,7 +25,9 @@ import com.vabugeode.app.ui.components.*
 import com.vabugeode.app.ui.theme.Palette
 
 @Composable
-internal fun BearingPointSheet(origin: HikeGoal, onBack: () -> Unit, openDraft: (Double, Double) -> Unit) {
+internal fun BearingPointSheet(
+    origin: HikeGoal, onBack: () -> Unit, originNumber: Int? = null, openDraft: (Double, Double) -> Unit,
+) {
     var angle by remember(origin) { mutableStateOf("") }
     var distance by remember(origin) { mutableStateOf("") }
     fun digits(text: String) = text.takeIf { it.all { c -> c in '0'..'9' } }?.toIntOrNull()
@@ -41,7 +43,7 @@ internal fun BearingPointSheet(origin: HikeGoal, onBack: () -> Unit, openDraft: 
         Row(Modifier.fillMaxWidth().recessedDisplay().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                SectionLabel(if (origin.id == 0) "От ориентира" else "От точки ${origin.id}")
+                SectionLabel(if (originNumber == null) "От ориентира" else "От точки $originNumber")
                 if (origin.name.isNotEmpty()) Text(origin.name, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
                 if (heading == null) Text("Истинный север", color = Palette.Geo, style = MaterialTheme.typography.labelLarge)
                 else BigValue("${heading % 360}°", Fmt.compass((heading % 360).toDouble()), Palette.Geo, 32.sp)

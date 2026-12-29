@@ -50,6 +50,53 @@ class GoalRoadbookUiTest {
         compose.mainClock.advanceTimeBy(500)
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun orderLabelsFollowTheListButEveryActionKeepsTheOriginalPoint() {
+        RuntimeEnvironment.setFontScale(1.6f)
+        val active = HikeGoal(88, 49.999, 20.001, GoalIcon.CIRCLE, name = "Вид", markId = 43)
+        val other = HikeGoal(21, 50.002, 19.998, GoalIcon.DIAMOND, name = "Лагерь", markId = 42)
+        val plan = route.copy(goals = listOf(active, other))
+        var removed: Int? = null
+        var changed: Int? = null
+        var undone: Int? = null
+        var browse by androidx.compose.runtime.mutableStateOf(false)
+        val pins = plan.goals.map {
+            com.vabugeode.app.model.Mark(checkNotNull(it.markId), 0,
+                com.vabugeode.app.model.MarkType.TEXT, it.name, it.lat, it.lon)
+        }
+        compose.setContent { VabuTheme {
+            HikeGoalsSheet(plan, { _, _ -> }, { _, _ -> }, { removed = it }, 88, { undone = it }, {},
+                fix = GoalFix(1000, 50.0, 20.0),
+                actions = GoalActions(null, { id, _ -> changed = id }, {}, {}, null),
+                picker = MarkSelection(pins, emptyList(), {}, {}, {}, {}),
+                browse = browse, onBrowse = { browse = it })
+        } }
+        capture("goal-lcd-order-large")
+        compose.onNodeWithText("Точка 1 добавлена в цели").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Отменить").performScrollTo().performClick()
+        assertEquals(88, undone)
+        compose.onNodeWithText("Точка 1 · активная").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Метки").performScrollTo().performClick()
+        compose.onNodeWithText("В целях · точка 1").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("В целях · точка 2").performScrollTo().assertIsDisplayed()
+        capture("goal-lcd-marks-large")
+        compose.onNodeWithText("Цели").performScrollTo().performClick()
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Действия с точкой 1").performScrollTo().performClick()
+        compose.onNodeWithText("Переименовать").performClick()
+        compose.onNodeWithText("Название точки 1").assertIsDisplayed()
+        compose.onNodeWithText("Сохранить").performClick()
+        assertEquals(88, changed)
+        compose.mainClock.advanceTimeBy(500)
+        compose.onNodeWithContentDescription("Действия с точкой 2").performScrollTo().performClick()
+        compose.onNodeWithText("Убрать точку 2").performClick()
+        compose.onNodeWithText("Убрать точку 2?").assertIsDisplayed()
+        compose.onNodeWithText("Убрать точку").performClick()
+        assertEquals(21, removed)
+        compose.mainClock.advanceTimeBy(500)
+    }
+
     @Test fun onlyDistancesRemainBetweenNeighboursEvenWithoutLiveGps() {
         show()
         compose.onNodeWithText("Между точками").assertDoesNotExist()
@@ -70,7 +117,7 @@ class GoalRoadbookUiTest {
         compose.onNodeWithContentDescription("Поднять точку 2").performScrollTo().performClick()
         compose.mainClock.advanceTimeBy(600)
         assertEquals(2, order.goals.first().id)
-        compose.onNodeWithContentDescription("Значок точки 2").performClick()
+        compose.onNodeWithContentDescription("Значок точки 1").performClick()
         compose.mainClock.advanceTimeBy(600)
         capture("after-reorder")
         compose.onNodeWithText("Круг").performClick()

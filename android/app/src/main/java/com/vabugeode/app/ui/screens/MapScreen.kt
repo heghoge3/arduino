@@ -429,7 +429,9 @@ internal fun MapScreen(
             unreliable = unreliable,
             camping = camping,
             link = link,
-            activeGoalId = goals.activeId,
+            activeGoalNumber = remember(goals.goals, goals.recovered) {
+                goals.activeGoal?.let { goals.goals.indexOf(it) + 1 }
+            },
             returning = goals.activeGoal?.markId == START_MARK,
             direction = if (picking) null else goals.activeGoal?.let { fix?.directionTo(it) },
             onGoals = if (!compactActions && goals.key != null && !picking) (::openRoute) else null,
@@ -535,7 +537,7 @@ private fun LiveMapReadings(
     unreliable: Boolean,
     camping: Boolean,
     link: LinkState,
-    activeGoalId: Int?,
+    activeGoalNumber: Int?,
     returning: Boolean,
     direction: GoalDirection?,
     onGoals: (() -> Unit)?,
@@ -612,10 +614,10 @@ private fun LiveMapReadings(
                     }
                 }
             }
-            if (activeGoalId != null && targetLabel == null) {
+            if (activeGoalNumber != null && targetLabel == null) {
                 FlowRow(Modifier.fillMaxWidth().padding(vertical = 5.dp),
                     horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(if (returning) "Цель · Старт" else "Цель · точка $activeGoalId",
+                    Text(if (returning) "Цель · Старт" else "Цель · точка $activeGoalNumber",
                         style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
                     direction?.let { Text(it.description(), style = MaterialTheme.typography.labelLarge, color = Palette.Text) }
                 }

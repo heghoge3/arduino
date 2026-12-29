@@ -88,7 +88,9 @@ internal fun NewRouteMark(
                 val bases = remember(marks, goals) {
                     (marks.filter { it.canNavigate }.map {
                         HikeGoal(0, it.lat!!, it.lon!!, GoalIcon.CIRCLE, name = it.text.ifBlank { it.type.title })
-                    } + goals).distinctBy { it.lat to it.lon }
+                    } + goals.mapIndexed { index, point ->
+                        if (point.name.isBlank()) point.copy(name = "Точка ${index + 1}") else point
+                    }).distinctBy { it.lat to it.lon }
                 }
                 if (fix != null) {
                     GoalLink("Моя позиция GPS", Icons.Filled.GpsFixed) { project(fix.lat, fix.lon, "Позиция GPS") }
@@ -96,7 +98,7 @@ internal fun NewRouteMark(
                 if (bases.isNotEmpty()) {
                     LazyColumn(Modifier.fillMaxWidth().heightIn(max = 256.dp).readingPanelSurface()) {
                         items(bases) { base ->
-                            val name = base.name.ifBlank { "Точка ${base.id}" }
+                            val name = base.name
                             Column(Modifier.fillMaxWidth().quietClick { project(base.lat, base.lon, name) }
                                 .heightIn(min = 54.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
                                 Text(name, style = MaterialTheme.typography.titleMedium, color = Palette.Text)

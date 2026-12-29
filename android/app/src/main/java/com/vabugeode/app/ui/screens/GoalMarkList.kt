@@ -57,7 +57,7 @@ private fun MarkCheck(canChoose: Boolean, number: Int?, color: androidx.compose.
 @Composable
 internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFix?) {
     val chosen = picker.selected
-    val inPlan = remember(plan.goals) { plan.goals.associateBy { it.markId } }
+    val inPlan = remember(plan.goals) { plan.goals.withIndex().associateBy { it.value.markId } }
     var query by remember { mutableStateOf("") }
     var pending by remember { mutableStateOf<Mark?>(null) }
     val context = androidx.compose.ui.platform.LocalContext.current
@@ -120,8 +120,8 @@ internal fun GoalMarkList(plan: HikeGoalPlan, picker: MarkSelection, fix: GoalFi
                         val point = inPlan[mark.id]
                         Text(when {
                             !canChoose -> if (start) "Нет позиции на старте" else "Без координат"
-                            point != null && !point.reached -> "В целях · точка ${point.id}"
-                            point?.reached == true -> "Пройдена"
+                            point != null && !point.value.reached -> "В целях · точка ${point.index + 1}"
+                            point?.value?.reached == true -> "Пройдена"
                             fix != null -> directionBetween((origin ?: fix).lat, (origin ?: fix).lon, mark.lat!!, mark.lon!!)?.description()
                                 ?: Fmt.coord(mark.lat, mark.lon)
                             else -> Fmt.coord(mark.lat!!, mark.lon!!)

@@ -98,10 +98,12 @@ internal fun HikeGoalsSheet(
     browse: Boolean = false,
     onBrowse: (Boolean) -> Unit = {},
 ) {
+    // Row numbers describe this list only. Actions and Compose keys retain stable IDs.
+    fun numberOf(id: Int) = plan.goals.indexOfFirst { it.id == id } + 1
     var origin by remember(plan.key) { mutableStateOf<HikeGoal?>(null) }
     val anchor = origin?.takeIf { point -> plan.goals.any { it == point } }
     if (anchor != null && actions?.project != null) {
-        BearingPointSheet(anchor, { origin = null }, actions.project)
+        BearingPointSheet(anchor, { origin = null }, numberOf(anchor.id), actions.project)
         return
     }
     androidx.compose.runtime.LaunchedEffect(anchor) { if (anchor == null) origin = null }
@@ -138,7 +140,7 @@ internal fun HikeGoalsSheet(
         }
         if (addedGoal != null && plan.goals.any { it.id == addedGoal }) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Точка $addedGoal добавлена в цели", Modifier.weight(1f), color = Palette.Good)
+                Text("Точка ${numberOf(addedGoal)} добавлена в цели", Modifier.weight(1f), color = Palette.Good)
                 TextButton(onClick = { onUndo(addedGoal) }) { Text("Отменить") }
             }
         }
@@ -161,7 +163,7 @@ internal fun HikeGoalsSheet(
         plan.goals.firstOrNull { it.id == pendingRemoval }?.let { point ->
             AlertDialog(
                 onDismissRequest = { pendingRemoval = null },
-                title = { Text("Убрать точку ${point.id}?") },
+                title = { Text("Убрать точку ${numberOf(point.id)}?") },
                 text = { Text(listOf(point.name, Fmt.coord(point.lat, point.lon)).filter { it.isNotBlank() }.joinToString("\n")) },
                 confirmButton = {
                     TextButton(onClick = {
@@ -175,7 +177,7 @@ internal fun HikeGoalsSheet(
         plan.goals.firstOrNull { it.id == editing }?.let { point ->
             var name by remember(point.id) { mutableStateOf(point.name) }
             AlertDialog(
-                onDismissRequest = { editing = null }, title = { Text("Название точки ${point.id}") },
+                onDismissRequest = { editing = null }, title = { Text("Название точки ${numberOf(point.id)}") },
                 text = {
                     OutlinedTextField(name, { if (it.length <= GOAL_NAME_LIMIT) name = it }, singleLine = true,
                         label = { Text("Название") }, supportingText = { Text("${name.length}/$GOAL_NAME_LIMIT") })
@@ -193,18 +195,19 @@ internal fun HikeGoalsSheet(
             if (index > 0) LegDistance(plan.goals[index - 1], goal)
             val active = goal.id == activeId
             val id = goal.id
+            val number = index + 1
             @Composable fun ReorderButtons() {
                 IconButton(enabled = index > 0, onClick = { onMove(id, -1) }) {
-                    Icon(Icons.Filled.KeyboardArrowUp, "Поднять точку $id")
+                    Icon(Icons.Filled.KeyboardArrowUp, "Поднять точку $number")
                 }
                 IconButton(enabled = index < plan.goals.lastIndex, onClick = { onMove(id, 1) }) {
-                    Icon(Icons.Filled.KeyboardArrowDown, "Опустить точку $id")
+                    Icon(Icons.Filled.KeyboardArrowDown, "Опустить точку $number")
                 }
             }
             Row(Modifier.fillMaxWidth().readingPanelSurface(if (active) Palette.Geo else Palette.TextDim)
                 .padding(vertical = if (sideArrows && plan.goals.size > 1) 3.dp else 10.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { iconFor = if (iconFor == id) null else id }, modifier = Modifier.semantics {
-                    contentDescription = "Значок точки $id"
+                    contentDescription = "Значок точки $number"
                 }) {
                     Text(goal.icon.glyph, style = MaterialTheme.typography.titleLarge,
                         color = if (active) Palette.Geo else Palette.TextDim)
@@ -212,9 +215,9 @@ internal fun HikeGoalsSheet(
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     if (goal.name.isNotEmpty()) Text(goal.name, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
                     Text(when {
-                        goal.reached -> "Точка $id · пройдена"
-                        active -> "Точка $id · активная"
-                        else -> "Точка $id"
+                        goal.reached -> "Точка $number · пройдена"
+                        active -> "Точка $number · активная"
+                        else -> "Точка $number"
                     }, style = MaterialTheme.typography.labelLarge, color = if (active) Palette.Geo else Palette.TextDim)
                     Text(Fmt.coord(goal.lat, goal.lon), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                     if (active) fix?.directionTo(goal)?.let {
@@ -223,7 +226,7 @@ internal fun HikeGoalsSheet(
                 }
                 if (sideArrows && plan.goals.size > 1) Column { ReorderButtons() }
                 Box {
-                    IconButton(onClick = { menuFor = id }) { Icon(Icons.Filled.MoreVert, "Действия с точкой $id") }
+                    IconButton(onClick = { menuFor = id }) { Icon(Icons.Filled.MoreVert, "Действия с точкой $number") }
                     DropdownMenu(expanded = menuFor == id, onDismissRequest = { menuFor = null }) {
                         if (actions != null) {
                             if (!active) DropdownMenuItem(
@@ -238,7 +241,7 @@ internal fun HikeGoalsSheet(
                             menuFor = null
                             copyPrivateCoordinates(context, "${goal.lat.goalText()}, ${goal.lon.goalText()}")
                         })
-                        DropdownMenuItem(text = { Text("Убрать точку $id", color = Palette.Bad) },
+                        DropdownMenuItem(text = { Text("Убрать точку $number", color = Palette.Bad) },
                             onClick = { menuFor = null; pendingRemoval = id })
                     }
                 }
