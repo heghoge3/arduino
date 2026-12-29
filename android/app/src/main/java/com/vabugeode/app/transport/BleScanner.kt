@@ -83,7 +83,7 @@ class BleScanner(
         override fun onScanFailed(errorCode: Int) {
             if (callback !== this) return
             AppLog.e("SCAN", "поиск не запустился, код $errorCode")
-            reset()
+            stopScan()
             error.value = "Поиск не запустился (код $errorCode)"
         }
     }

@@ -6,6 +6,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.bluetooth.BluetoothManager
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.content.Intent
@@ -153,14 +154,10 @@ class WatchService : Service() {
             }
             // Перевод часов телефона не должен останавливать восстановление сканера.
             var started = SystemClock.elapsedRealtime()
+            var retryAfter = CHECK_MS
             while (isActive) {
-                delay(60_000)
-                if (input.value != target) break
-                if (!hasScanAccess(this@WatchService)) {
-                    pause(this@WatchService, NO_PERMISSION)
-                    stopSelf()
-                    break
-                }
+                delay(CHECK_MS)
+                if (input.value != target || !canObserve()) break
                 val now = SystemClock.elapsedRealtime()
                 val heard = heardElapsedMs
                 if (heard != null && now - heard > SILENCE_MS && scanner.error.value == null) {
@@ -168,9 +165,17 @@ class WatchService : Service() {
                     lastSummary = summary
                     updateWatch(summary)
                 }
-                if (ownScanner && now - maxOf(heard ?: started, started) > SILENCE_MS) {
+                if (!ownScanner) continue
+                // A failed registration cannot hear even a nearby beacon. Use the existing
+                // minute tick and back off on repeated refusals. Adapter broadcasts handle OFF.
+                val failed = !scanner.scanning.value
+                if (!failed) retryAfter = CHECK_MS
+                val restart = if (failed) now - started >= retryAfter && bluetoothOn()
+                    else now - maxOf(heard ?: started, started) > SILENCE_MS
+                if (restart) {
                     scanner.stop()
                     scanner.start()
+                    if (failed) retryAfter = minOf(retryAfter * 2, SILENCE_MS)
                     started = now
                 }
             }
@@ -179,8 +184,21 @@ class WatchService : Service() {
         }
     }
 
+    private fun bluetoothOn(): Boolean = try {
+        getSystemService(BluetoothManager::class.java)?.adapter?.isEnabled == true
+    } catch (_: SecurityException) {
+        false
+    }
+
+    private fun canObserve(): Boolean {
+        if (hasScanAccess(this)) return true
+        pause(this, NO_PERMISSION)
+        stopSelf()
+        return false
+    }
+
     private fun onBeacon(g: FoundGadget, save: Boolean, prefs: WatchPrefs) {
-        if (g.seenAtMs == lastHeardMs) return
+        if (g.seenAtMs == lastHeardMs || !canObserve()) return
         lastHeardMs = g.seenAtMs
         heardElapsedMs = SystemClock.elapsedRealtime()
         val summary = beaconSummary(g.beacon)
@@ -295,6 +313,7 @@ class WatchService : Service() {
             )
         }
 
+        private const val CHECK_MS = 60_000L
         private const val SILENCE_MS = 10 * 60_000L
         private const val NO_PERMISSION = "Нет разрешения на поиск Bluetooth"
         private data class Input(val id: String, val screen: GadgetScanner?)

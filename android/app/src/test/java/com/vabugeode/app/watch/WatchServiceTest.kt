@@ -138,6 +138,89 @@ class WatchServiceTest {
         assertEquals(0, screen.found.subscriptionCount.value)
     }
 
+    @Test
+    @Config(sdk = [34, 35])
+    fun backgroundScannerRetriesAReportedFailureWithBackoffAndOnlyOneRegistration() {
+        prepare()
+        val adapter = app.getSystemService(BluetoothManager::class.java).adapter
+        val scanner = shadowOf(adapter.bluetoothLeScanner)
+        val main = shadowOf(Looper.getMainLooper())
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            WatchService.background()
+            main.idle()
+            fun failAndWait(seconds: Long) {
+                val failed = scanner.scanCallbacks.single()
+                failed.onScanFailed(6)
+                main.idle()
+                assertTrue(scanner.scanCallbacks.isEmpty())
+                assertNotNull(WatchService.state.value.problem)
+                main.idleFor(java.time.Duration.ofSeconds(seconds - 1))
+                assertTrue(scanner.scanCallbacks.isEmpty())
+                main.idleFor(java.time.Duration.ofSeconds(1))
+                val retry = scanner.scanCallbacks.single()
+                assertNotSame(failed, retry)
+                assertEquals(a, scanner.activeScans.single().scanFilters().single().deviceAddress)
+                assertNull(WatchService.state.value.problem)
+                failed.onScanFailed(2)
+                assertSame(retry, scanner.scanCallbacks.single())
+            }
+            failAndWait(60)
+            failAndWait(120)
+            failAndWait(240)
+            main.idleFor(java.time.Duration.ofSeconds(60))
+            failAndWait(60)
+        }
+        main.idle()
+        assertTrue(scanner.scanCallbacks.isEmpty())
+    }
+
+    @Test
+    @Config(sdk = [34, 35])
+    fun revokedScanPermissionIgnoresAQueuedBeaconAndPreservesTheUsersOptIn() {
+        prepare()
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_SCAN)
+            emit(a, 1_000, Proto.AL_SD_ERROR)
+            assertEquals(0, WatchPrefs(app).notifiedAlerts)
+            assertNull(WatchService.state.value.runningId)
+            assertNotNull(WatchService.state.value.problem)
+            assertTrue(WatchPrefs(app).enabled)
+            assertEquals(0, screen.found.subscriptionCount.value)
+            screen.found.value = emptyMap()
+            shadowOf(app).grantPermissions(Manifest.permission.BLUETOOTH_SCAN)
+            WatchService.sync(app, screen)
+            service.onStartCommand(Intent(), 0, 2)
+            emit(a, 2_000, Proto.AL_SD_ERROR)
+            assertEquals(a, WatchService.state.value.runningId)
+            assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+        }
+    }
+
+    @Test
+    @Config(sdk = [34, 35])
+    fun aPendingBackgroundRetryCannotRestartAfterSwitchingToTheScreen() {
+        prepare()
+        val scanner = shadowOf(app.getSystemService(BluetoothManager::class.java).adapter.bluetoothLeScanner)
+        val main = shadowOf(Looper.getMainLooper())
+        WatchService.sync(app, screen)
+        withService { service ->
+            service.onStartCommand(Intent(), 0, 1)
+            WatchService.background()
+            main.idle()
+            scanner.scanCallbacks.single().onScanFailed(2)
+            main.idle()
+            WatchService.sync(app, screen)
+            main.idleFor(java.time.Duration.ofMinutes(15))
+            assertTrue(scanner.scanCallbacks.isEmpty())
+            assertEquals(1, screen.found.subscriptionCount.value)
+            assertEquals(a, WatchService.state.value.runningId)
+        }
+    }
+
     @Test fun switchDropsOldCollectorAndForgetStopsObservation() {
         prepare()
         WatchService.sync(app, screen)
