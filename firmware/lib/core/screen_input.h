@@ -87,7 +87,16 @@ class Controls {
     uint32_t changedAt = 0, downAt = 0;
   };
   Button update(Key& key, bool raw, uint32_t now, Button shortEvent, Button longEvent) {
-    if (raw != key.raw) { key.raw = raw; key.changedAt = now; }
+    if (raw != key.raw) {
+      // A frame or SD write can hide the long threshold. A release observed
+      // that late is neither proof of a hold nor a safe tap (e.g. pause).
+      // Also cover delayed down debounce and a bouncing release.
+      if (!raw && key.down && (now-key.downAt>=longPress_ ||
+                               now-key.changedAt>=longPress_+debounce_))
+        key.longFired = true;
+      key.raw = raw;
+      key.changedAt = now;
+    }
     if (key.down != key.raw && now - key.changedAt >= debounce_) {
       key.down = key.raw;
       lastActivity_ = now;
@@ -96,7 +105,8 @@ class Controls {
         key.longFired = false;
       } else if (!key.longFired) return shortEvent;
     }
-    if (key.raw && key.down && !key.longFired && now - key.downAt >= longPress_) {
+    if (key.raw && key.down && !key.longFired && now - key.downAt >= longPress_ &&
+        now - key.changedAt >= debounce_) {
       key.longFired = true;
       lastActivity_ = now;
       return longEvent;
