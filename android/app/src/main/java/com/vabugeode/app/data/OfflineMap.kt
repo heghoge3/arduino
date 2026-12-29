@@ -61,7 +61,7 @@ object OfflineMap {
 
     /** Подпись для настроек: какие уровни приближения есть в файле */
     private fun describe(f: File, fmt: Format): String? = when (fmt) {
-        Format.MBTILES -> MbTiles.fix(f)?.let { "уровни ${it.minZoom}–${it.maxZoom} | ${it.tiles} тайлов | ${it.format}" }
+        Format.MBTILES -> MbTiles.inspect(f)?.let { "уровни ${it.minZoom}–${it.maxZoom} | ${it.tiles} тайлов | ${it.format}" }
         else -> null
     }
 
@@ -86,7 +86,7 @@ object OfflineMap {
             // MBTiles — через свой сервер тайлов: он затыкает дыры выгрузки снимком уровнем ниже (см. SatTiles).
             // Уровни берём по факту из файла: выше последнего карта растягивает снимок сама
             Format.MBTILES -> {
-                val info = MbTiles.fix(f) ?: return null
+                val info = MbTiles.inspect(f) ?: return null
                 JSONObject().put("type", "raster")
                     .put("tiles", JSONArray().put(SatTiles.urlTemplate(f)))
                     .put("minzoom", info.minZoom).put("maxzoom", info.maxZoom)
@@ -217,6 +217,7 @@ object OfflineMap {
             val dst = file(ctx, kind)
             dir(ctx).mkdirs()
             st.value = State.Copying(0f)
+            var imported: MbTiles.Info? = null
             resolver.openInputStream(uri)?.use { input ->
                 val head = readHead(input)
                 val fmt = detect(head)
@@ -245,12 +246,16 @@ object OfflineMap {
                     out.fd.sync()
                 }
                 if (total > 0 && tmp.length() != total) throw IOException("Файл карты скопирован не полностью")
-                val valid = if (fmt == Format.MBTILES) MbTiles.fix(tmp) != null else validPmTiles(tmp)
+                val valid = if (fmt == Format.MBTILES) {
+                    imported = MbTiles.fix(tmp)
+                    imported != null
+                } else validPmTiles(tmp)
                 if (!valid) throw IOException("Карта повреждена или пуста. Проверьте исходный файл")
             } ?: throw IOException("Не удалось открыть файл")
             currentCoroutineContext().ensureActive()
             if (kind == Kind.SATELLITE) SatTiles.close()
             if (!tmp.renameTo(dst)) throw IOException("Не удалось сохранить карту")
+            if (kind == Kind.SATELLITE) MbTiles.installed(dst, imported)
             dst.length()
         }.also {
             tmp.delete()
@@ -261,7 +266,8 @@ object OfflineMap {
 
     fun delete(ctx: Context, kind: Kind) {
         if (kind == Kind.SATELLITE) SatTiles.close()
-        file(ctx, kind).delete()
+        val target = file(ctx, kind)
+        if (target.delete() && kind == Kind.SATELLITE) MbTiles.installed(target, null)
         refresh(ctx, kind)
     }
 }

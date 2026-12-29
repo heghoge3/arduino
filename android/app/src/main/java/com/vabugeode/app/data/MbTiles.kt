@@ -17,12 +17,43 @@ object MbTiles {
     /** Что лежит в файле: диапазон уровней (по стандартной нумерации), число тайлов, формат */
     data class Info(val minZoom: Int, val maxZoom: Int, val tiles: Long, val format: String)
 
-    fun fix(file: File): Info? = runCatching {
+    // Only one satellite layer is installed at a time. Never keep a database open here.
+    private data class Snapshot(val file: File, val bytes: Long, val modified: Long, val info: Info)
+    private var cached: Snapshot? = null
+
+    @Synchronized
+    internal fun inspect(file: File): Info? {
+        val bytes = file.length()
+        val modified = file.lastModified()
+        cached?.let {
+            if (it.file == file && it.bytes == bytes && it.modified == modified) return it.info
+        }
+        val info = analyze(file, repair = false) ?: return null
+        if (file.length() == bytes && file.lastModified() == modified) {
+            cached = Snapshot(file, bytes, modified, info)
+        }
+        return info
+    }
+
+    /** Explicitly replace the cache even when a new file has the same size and timestamp. */
+    @Synchronized
+    internal fun installed(file: File, info: Info?) {
+        cached = info?.let { Snapshot(file, file.length(), file.lastModified(), it) }
+    }
+
+    /** Repair only the staging copy during import. Screen visits are read-only. */
+    fun fix(file: File): Info? = analyze(file, repair = true)
+
+    private fun analyze(file: File, repair: Boolean): Info? = runCatching {
         // Свой обработчик ошибок: стандартный при «повреждённой базе» удаляет файл — а это гигабайты карты
-        SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE) { }.use { db ->
-            db.execSQL("CREATE TABLE IF NOT EXISTS metadata (name TEXT, value TEXT)")
+        val flags = if (repair) SQLiteDatabase.OPEN_READWRITE else SQLiteDatabase.OPEN_READONLY
+        SQLiteDatabase.openDatabase(file.path, null, flags) { }.use { db ->
+            if (repair) db.execSQL("CREATE TABLE IF NOT EXISTS metadata (name TEXT, value TEXT)")
             val meta = HashMap<String, String>()
-            db.rawQuery("SELECT name, value FROM metadata", null).use { c ->
+            val hasMetadata = repair || db.rawQuery(
+                "SELECT 1 FROM sqlite_master WHERE name = 'metadata' COLLATE NOCASE", null
+            ).use { it.moveToFirst() }
+            if (hasMetadata) db.rawQuery("SELECT name, value FROM metadata", null).use { c ->
                 while (c.moveToNext()) meta[c.getString(0)] = c.getString(1) ?: ""
             }
             val (minZ, maxZ, count) = db.rawQuery("SELECT MIN(zoom_level), MAX(zoom_level), COUNT(*) FROM tiles", null).use { c ->
@@ -34,6 +65,7 @@ object MbTiles {
                 c.moveToFirst()
                 sniff(c.getBlob(0))
             }
+            if (!repair) return@use Info(minZ, maxZ, count, format)
             fun put(name: String, value: String) {
                 db.execSQL("DELETE FROM metadata WHERE name = ?", arrayOf(name))
                 db.execSQL("INSERT INTO metadata (name, value) VALUES (?, ?)", arrayOf(name, value))
