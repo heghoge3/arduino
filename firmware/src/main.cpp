@@ -129,6 +129,14 @@ void loadSettings() {
   S.logMovingS = g_prefs.getUShort("lm", DEF_LOG_MOVING_S);
   S.logCampS = g_prefs.getUShort("lc", DEF_LOG_CAMP_S);
   S.tzMin = g_prefs.getShort("tz", 180);
+  // Use the full protocol ranges, including custom intervals absent from
+  // the LCD choices. A corrupt period must never become a hot loop.
+  if (S.gpsMode>logic::GPS_PULSE) S.gpsMode=logic::GPS_ALWAYS;
+  if (S.gpsPulseS<10 || S.gpsPulseS>600) S.gpsPulseS=DEF_GPS_PULSE_S;
+  if (S.beaconS && (S.beaconS<10 || S.beaconS>600)) S.beaconS=DEF_BEACON_S;
+  if (!S.logMovingS || S.logMovingS>3600) S.logMovingS=DEF_LOG_MOVING_S;
+  if (!S.logCampS || S.logCampS>3600) S.logCampS=DEF_LOG_CAMP_S;
+  if (S.tzMin < -840 || S.tzMin > 840) S.tzMin=180;
   S.seaLevelHpa = g_prefs.getFloat("sl", DEF_SEA_LEVEL_HPA);
   S.baroCalibrated = g_prefs.getBool("bc", false);
   if (!isfinite(S.seaLevelHpa) || S.seaLevelHpa <= 0) {
