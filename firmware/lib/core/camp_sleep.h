@@ -47,6 +47,9 @@ inline Action choose(const Conditions& c) {
 }
 
 constexpr uint32_t ShortMs=100, RestMs=250, LongMs=500;
+constexpr uint32_t PhaseMs=125, PhaseEveryMs=6000;
+static_assert(PhaseEveryMs % LongMs == 0 && RestMs == PhaseMs*2 && LongMs == RestMs*2 &&
+              PhaseEveryMs <= UINT16_MAX, "camp sample phases");
 constexpr uint32_t RestAfterMs=15*60*1000, LongAfterMs=60*60*1000;
 
 // Only this small snapshot crosses the planned radio restart. Absolute
@@ -58,7 +61,7 @@ struct Parked {
 
 class Motion {
  public:
-  void reset() { seen_=resuming_=false; still_=local_=serviceMs_=0; }
+  void reset() { seen_=resuming_=false; still_=local_=serviceMs_=alignedMs_=0; }
 
   Parked park() const { return {still_,x_,y_,z_}; }
 
@@ -88,9 +91,15 @@ class Motion {
     serviceMs_=0;
     if ((!seen_ && !resuming_) || step || (late && !maintenance) ||
         dx*dx+dy*dy+dz*dz > 0.06f*0.06f) {
-      still_=local_=0;
+      still_=local_=alignedMs_=0;
       x_=x; y_=y; z_=z;
     } else if (seen_) {
+      // At exactly 120 steps/min a 250 or 500 ms poll can repeatedly land
+      // on a zero crossing. Only intervene in a phase-locked schedule.
+      const bool aligned = (period==RestMs || period==LongMs) && dt==period;
+      const bool split = (period==PhaseMs || period==LongMs-PhaseMs) && dt>=period && !late;
+      alignedMs_ = (aligned || split) ? alignedMs_+period : 0;
+      if (alignedMs_>=PhaseEveryMs) alignedMs_=0;
       // Even a planned interruption needs three seconds of fresh evidence.
       local_=maintenance ? 0 : saturate(local_,dt,QuietMs);
       still_=saturate(still_,dt,LongAfterMs);
@@ -107,11 +116,21 @@ class Motion {
     if (!seen_ || local_<QuietMs) return SampleMs;
     return still_>=LongAfterMs ? LongMs : still_>=RestAfterMs ? RestMs : ShortMs;
   }
+  uint32_t nextPollMs() const {
+    const auto tier=intervalMs();
+    const auto remaining=PhaseEveryMs-alignedMs_;
+    if (tier<RestMs || remaining>tier) return tier;
+    // Keep the original deadline. One extra read 125 ms before it
+    // tests a different phase without delaying the scheduled sample.
+    return remaining==PhaseMs ? PhaseMs : remaining-PhaseMs;
+  }
+
  private:
   static uint32_t saturate(uint32_t value,uint32_t dt,uint32_t limit) {
     return dt>=limit-value ? limit : value+dt;
   }
   bool seen_=false, resuming_=false;
+  uint16_t alignedMs_=0;
   uint32_t still_=0, local_=0, last_=0, serviceMs_=0;
   float x_=0, y_=0, z_=0;
 };
@@ -121,7 +140,7 @@ class Motion {
 struct Cadence {
   uint32_t period=SampleMs, planned=SampleMs;
   void select(Action action,const Motion& motion) {
-    period=action==Action::Light ? motion.intervalMs() : SampleMs;
+    period=action==Action::Light ? motion.nextPollMs() : SampleMs;
     if (period>planned) planned=period;
   }
   void sampled() { period=planned=SampleMs; }
@@ -144,11 +163,12 @@ inline uint32_t napUs(uint32_t now, uint32_t sample, uint32_t tick, uint32_t per
 
 struct Stats {
   uint32_t naps, remainderUs, lightS, parks, failures;
-  uint32_t shortPolls, restPolls, longPolls;
+  uint32_t shortPolls, restPolls, longPolls, splitPolls;
   void sampled(uint32_t period) {
     if (period==ShortMs) ++shortPolls;
     else if (period==RestMs) ++restPolls;
     else if (period==LongMs) ++longPolls;
+    else if (period==PhaseMs || period==LongMs-PhaseMs) ++splitPolls;
   }
   // Only successful light-sleep calls. An early GPIO wake counts its actual
   // duration, and time spent running after wake is never added to the request.

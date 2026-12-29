@@ -1606,8 +1606,8 @@ void heartbeat() {
        (unsigned long)c.maxLoopMs);
   LOGI(M_PWR, "CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums", (unsigned long)g_campStats.lightS,
        (unsigned long)g_campStats.naps, (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
-  LOGI(M_PWR, "CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu", (unsigned long)g_campStats.shortPolls,
-       (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls);
+  LOGI(M_PWR, "CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu split=%lu", (unsigned long)g_campStats.shortPolls,
+       (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls, (unsigned long)g_campStats.splitPolls);
   LOGI(M_PWR, "DEEP ok=%lu miss=%lu last=%lums mA=%.1f", (unsigned long)P.deepSamples,
        (unsigned long)P.deepMissed, (unsigned long)P.deepLastMs, P.deepLastMa);
   LOGI(M_SYS, "WAKE timer=%lu btn=%lu motion=%lu ble=%lu reject=%lu", (unsigned long)c.wakeTimer,
@@ -2197,8 +2197,8 @@ void printHardware() {
   Serial.printf("CAMP light=%lus naps=%lu park=%lu fail=%lu gap=%lums\n",
       (unsigned long)g_campStats.lightS, (unsigned long)g_campStats.naps,
       (unsigned long)g_campStats.parks, (unsigned long)g_campStats.failures, (unsigned long)g_maxParkGapMs);
-  Serial.printf("CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu\n", (unsigned long)g_campStats.shortPolls,
-      (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls);
+  Serial.printf("CAMP polls 100ms=%lu 250ms=%lu 500ms=%lu split=%lu\n", (unsigned long)g_campStats.shortPolls,
+      (unsigned long)g_campStats.restPolls, (unsigned long)g_campStats.longPolls, (unsigned long)g_campStats.splitPolls);
   Serial.printf("INA219 raw=%.3fV current=%.2fmA host=%d battery=%s\n",
       N.pwr.voltage, N.pwr.currentMa, HWCDC::isPlugged(),
       N.pwr.usbUncertain ? "USB_UNKNOWN" : (N.pwr.batteryKnown() ? "MEASURED" : "UNKNOWN"));
