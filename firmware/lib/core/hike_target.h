@@ -45,7 +45,8 @@ bool saveTarget(Prefs& prefs, const char* key, const TargetRecord& record) {
 
 template<class Prefs>
 uint8_t applyTarget(Prefs& prefs, const State& state, const proto::Command& command,
-                    TargetRecord& pending, TargetRecord& current) {
+                    TargetRecord& pending, TargetRecord& current, bool* changed=nullptr) {
+  if (changed) *changed=false;
   const bool active = command.code == proto::CMD_ACTIVE_TARGET;
   if (!active && command.code != proto::CMD_HIKE_TARGET) return proto::ACK_UNSUPPORTED;
   if (!valid(state) || command.time != state.id || command.revision != state.revision ||
@@ -54,7 +55,10 @@ uint8_t applyTarget(Prefs& prefs, const State& state, const proto::Command& comm
   // Pausing measurements neither ends a hike nor changes its revision.
   const TargetRecord candidate{state.id, state.revision, {command.lat7, command.lon7}, command.flag};
   if (!saveTarget(prefs, active ? "navActive" : "navNext", candidate)) return proto::ACK_BUSY;
-  (active ? current : pending) = candidate;
+  // An ACK retry still verifies persistent storage, but needs no new LCD frame.
+  auto& destination = active ? current : pending;
+  if (changed) *changed=!(destination==candidate);
+  destination = candidate;
   return proto::ACK_OK;
 }
 

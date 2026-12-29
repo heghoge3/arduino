@@ -507,6 +507,23 @@ void compassLock() {
 }
 
 namespace {
+void targetRefresh() {
+  for (bool soft : {false,true}) for (Page page : {Page::Home,Page::Path,Page::Track,Page::Target,
+          Page::Return,Page::MarkRoute,Page::Finish}) {
+    start(hike::ACTIVE,soft);
+    ui::g_menu.page=page;
+    ui::draw();
+    const auto sent=board.sent;
+    ui::targetChanged();
+    const bool usesTarget=page==Page::Track || page==Page::Target;
+    assert(board.sent==sent+unsigned(usesTarget));
+    assert(poll(16000)==Key::NONE && !board.on);
+    const auto powers=board.powers;
+    ui::targetChanged();
+    assert(board.powers==powers && !board.on);
+  }
+}
+
 void pairingChanges() {
   for (int reason=0;reason<3;++reason) {
     start();
@@ -615,6 +632,7 @@ int main(){
   compassLock();
   confirmLocks();
   cancelProgress();
+  targetRefresh();
   stableScreens();
   changedPixels();
   pairingChanges();

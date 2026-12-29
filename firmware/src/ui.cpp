@@ -333,6 +333,11 @@ bool navigationVisible() {
   return g_screenOn && g_displayOk && !g_splashVisible && g_menu.navigationPage();
 }
 
+void targetChanged() {
+  // Return and MarkRoute guide to their own points, not to the phone target.
+  if (navigationVisible() && (g_menu.page==Page::Track || g_menu.page==Page::Target)) draw();
+}
+
 uint8_t lcdAttempts() { return displayPower.attempts(); }
 uint32_t lcdFrames() { return lcdAttempts() ? lcdBackend.frames : 0; }
 uint16_t lcdSoftAcks() { return lcdAttempts() ? lcdBackend.softAcks : 0; }

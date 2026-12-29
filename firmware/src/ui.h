@@ -34,6 +34,7 @@ void showMotionTest();
 bool motionTestVisible();
 bool screenActive();
 bool navigationVisible();
+void targetChanged();
 const char* lastLcdResult();
 uint8_t lcdAttempts();
 uint32_t lcdFrames();

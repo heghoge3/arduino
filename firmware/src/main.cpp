@@ -1549,10 +1549,12 @@ void handleCommand(const uint8_t* data, size_t len) {
       break;
     }
     case proto::CMD_HIKE_TARGET:
-    case proto::CMD_ACTIVE_TARGET:
-      res = hike::applyTarget(g_prefs, H, c, g_pendingTarget, g_activeTarget);
-      if (res == proto::ACK_OK && ui::navigationVisible()) ui::draw();
+    case proto::CMD_ACTIVE_TARGET: {
+      bool changed=false;
+      res = hike::applyTarget(g_prefs, H, c, g_pendingTarget, g_activeTarget, &changed);
+      if (changed) ui::targetChanged();
       break;
+    }
     case proto::CMD_HIKE_ACTION: {
       res=changeHike(c.flag,c.time,c.revision,c.operation);
       sendInfo(); sendLifecycle(res,c.operation); return;

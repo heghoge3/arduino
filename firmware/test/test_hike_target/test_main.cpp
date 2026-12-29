@@ -106,6 +106,43 @@ void active_target_does_not_change_revision_or_pending_goal() {
   TEST_ASSERT_EQUAL_MEMORY(&old, &s, sizeof(s));
 }
 
+void retries_recheck_storage_without_republishing_the_target() {
+  for (int mode=0;mode<2;++mode) {
+    Store prefs;
+    auto s=state(mode?hike::ACTIVE:hike::IDLE);
+    proto::Command c{};
+    c.code=mode?proto::CMD_ACTIVE_TARGET:proto::CMD_HIKE_TARGET;
+    c.time=s.id; c.revision=s.revision;
+    c.flag=1; c.lat7=610000000; c.lon7=310000000;
+    TargetRecord current{},pending{};
+    bool changed=false;
+    const auto apply=[&](){return hike::applyTarget(prefs,s,c,pending,current,&changed);};
+    TEST_ASSERT_EQUAL(proto::ACK_OK,apply());
+    TEST_ASSERT_TRUE(changed);
+    for (unsigned i=0;i<20;++i) {
+      TEST_ASSERT_EQUAL(proto::ACK_OK,apply());
+      TEST_ASSERT_FALSE(changed);
+    }
+    TEST_ASSERT_EQUAL_UINT32(1,prefs.writes);
+    prefs.failRead=prefs.failWrite=true;
+    TEST_ASSERT_EQUAL(proto::ACK_BUSY,apply()); // RAM equality cannot bypass NVS
+    TEST_ASSERT_FALSE(changed);
+    prefs.failRead=prefs.failWrite=false;
+    ++c.lat7;
+    TEST_ASSERT_EQUAL(proto::ACK_OK,apply());
+    TEST_ASSERT_TRUE(changed);
+    ++c.revision;
+    TEST_ASSERT_EQUAL(proto::ACK_BUSY,apply());
+    TEST_ASSERT_FALSE(changed);
+    --c.revision;
+    c.flag=0; c.lat7=c.lon7=0;
+    TEST_ASSERT_EQUAL(proto::ACK_OK,apply());
+    TEST_ASSERT_TRUE(changed);
+    TEST_ASSERT_EQUAL(proto::ACK_OK,apply());
+    TEST_ASSERT_FALSE(changed);
+  }
+}
+
 void phase_hike_and_revision_must_match_each_command() {
   Store prefs;
   proto::Command c;
@@ -167,6 +204,7 @@ void no_success_or_ram_publish_on_failed_nvs_verification() {
 int main() {
   UNITY_BEGIN();
   RUN_TEST(wire_vectors_and_rejections);
+  RUN_TEST(retries_recheck_storage_without_republishing_the_target);
   RUN_TEST(active_target_does_not_change_revision_or_pending_goal);
   RUN_TEST(phase_hike_and_revision_must_match_each_command);
   RUN_TEST(no_success_or_ram_publish_on_failed_nvs_verification);
