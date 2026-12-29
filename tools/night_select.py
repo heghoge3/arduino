@@ -36,6 +36,7 @@ NEEDS = {
     "A195": {"A57"},
     "A197": {"A104"},
     "A211": {"A78"},
+    "A219": {"A71"},
     "A77": {"A71"},  # Delivery warning and stride share the same ACK fixture.
     "A114": {"A32"},  # Adjacent lifecycle subscriptions in AppViewModel.
     "A155": {"A154"},  # Count checks guard the same bounded export page.
