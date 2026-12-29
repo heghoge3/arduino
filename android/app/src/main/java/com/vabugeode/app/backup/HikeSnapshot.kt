@@ -58,7 +58,11 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         val groups = dao.hikeKeys().first().filter { it.device != VIRTUAL_ID }.mapNotNull { key ->
             val id = key.device to key.hike
             val path = "${key.device}/${key.hike}"
-            val ended = states[id]?.data?.takeIf { (Codec.decodeMsg(it) as HikeStateMsg).phase == HikeStateMsg.ENDED }
+            val ended = states[id]?.data?.takeIf {
+                val state = Codec.decodeMsg(it) as HikeStateMsg
+                if (state.phase == HikeStateMsg.ENDED) require(state.hike == key.hike)
+                state.phase == HikeStateMsg.ENDED
+            }
             // Pending deletions and locally retained journals are still real records.
             if (key.n == 0 && ended == null) null else Entry(
                 key, names[id]?.name.orEmpty(), notes.getString(path, null).orEmpty(),
@@ -86,6 +90,28 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         return result
     }
 
+    // Keyset paging keeps the heap bounded on multi-day hikes. Validate the exact
+    // packet keys accepted by restore before an automatic export enters rotation.
+    private suspend fun <T> DataOutputStream.writeRecords(
+        count: Int, page: suspend (Long, Int) -> List<T>, key: (T) -> Long, bytes: (T) -> ByteArray,
+        decodedKey: (ByteArray) -> Long,
+    ) {
+        writeInt(count)
+        var last = -1L
+        for (start in 0 until count step 512) {
+            val size = minOf(512, count - start)
+            val batch = page(last, size)
+            check(batch.size == size)
+            for (record in batch) {
+                val raw = bytes(record)
+                val id = key(record)
+                require(id > last && decodedKey(raw) == id)
+                writePacket(raw)
+                last = id
+            }
+        }
+    }
+
     suspend fun save(file: File): Saved {
         val images = mutableListOf<String?>()
         var missing = 0
@@ -108,14 +134,14 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     images += entry.photo
                     writeBoolean(entry.selected)
                     writePacket(entry.ended ?: byteArrayOf())
-                    val points = if (other == null) dao.points(device, hike) else dao.backupPoints(device, other, hike)
-                    require(points.size <= MAX_POINTS && (points.isNotEmpty() || entry.ended != null))
-                    writeInt(points.size)
-                    points.forEach { writePacket(it.data) }
-                    val marks = if (other == null) dao.marks(device, hike) else dao.backupMarks(device, other, hike)
-                    require(marks.size <= MAX_MARKS)
-                    writeInt(marks.size)
-                    marks.forEach { writePacket(it.data) }
+                    val points = entry.key.n + (other?.let { dao.extraPoints(device, it, hike) } ?: 0)
+                    require(points in 0..MAX_POINTS && (points > 0 || entry.ended != null))
+                    writeRecords(points, { after, n -> dao.backupPoints(device, other, hike, after, n) },
+                        PointRow::ts, PointRow::data) { (Codec.decodeMsg(it) as PointMsg).timeUtc }
+                    val marks = dao.markCount(device, hike) + (other?.let { dao.extraMarks(device, it, hike) } ?: 0)
+                    require(marks in 0..MAX_MARKS)
+                    writeRecords(marks, { after, n -> dao.backupMarks(device, other, hike, after, n) },
+                        { it.id.toLong() }, MarkRow::data) { (Codec.decodeMsg(it) as MarkMsg).id.toLong() }
                 }
                 val unlocks = dao.achievementUnlocks()
                 require(unlocks.size <= 1024)

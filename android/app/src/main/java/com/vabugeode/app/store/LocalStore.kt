@@ -491,17 +491,25 @@ interface StoreDao {
     suspend fun trimAppLog(keep: Int)
 
     // Backups use the device record plus any samples/marks only present in the local copy.
-    @Query("""SELECT * FROM points WHERE device=:device AND hike=:hike
-        UNION ALL SELECT p.* FROM points p WHERE p.device=:other AND p.hike=:hike
-        AND NOT EXISTS (SELECT 1 FROM points q WHERE q.device=:device AND q.hike=:hike AND q.ts=p.ts)
-        ORDER BY ts""")
-    suspend fun backupPoints(device: String, other: String, hike: Long): List<PointRow>
+    @Query("""SELECT COUNT(*) FROM points p WHERE p.device=:other AND p.hike=:hike
+        AND NOT EXISTS (SELECT 1 FROM points q WHERE q.device=:device AND q.hike=:hike AND q.ts=p.ts)""")
+    suspend fun extraPoints(device: String, other: String, hike: Long): Int
 
-    @Query("""SELECT * FROM marks WHERE device=:device AND hike=:hike
-        UNION ALL SELECT m.* FROM marks m WHERE m.device=:other AND m.hike=:hike
+    @Query("""SELECT * FROM points WHERE device=:device AND hike=:hike AND ts>:after
+        UNION ALL SELECT p.* FROM points p WHERE p.device=:other AND p.hike=:hike AND p.ts>:after
+        AND NOT EXISTS (SELECT 1 FROM points q WHERE q.device=:device AND q.hike=:hike AND q.ts=p.ts)
+        ORDER BY ts LIMIT :size""")
+    suspend fun backupPoints(device: String, other: String?, hike: Long, after: Long, size: Int): List<PointRow>
+
+    @Query("""SELECT COUNT(*) FROM marks m WHERE m.device=:other AND m.hike=:hike
+        AND NOT EXISTS (SELECT 1 FROM marks n WHERE n.device=:device AND n.hike=:hike AND n.id=m.id)""")
+    suspend fun extraMarks(device: String, other: String, hike: Long): Int
+
+    @Query("""SELECT * FROM marks WHERE device=:device AND hike=:hike AND id>:after
+        UNION ALL SELECT m.* FROM marks m WHERE m.device=:other AND m.hike=:hike AND m.id>:after
         AND NOT EXISTS (SELECT 1 FROM marks n WHERE n.device=:device AND n.hike=:hike AND n.id=m.id)
-        ORDER BY id""")
-    suspend fun backupMarks(device: String, other: String, hike: Long): List<MarkRow>
+        ORDER BY id LIMIT :size""")
+    suspend fun backupMarks(device: String, other: String?, hike: Long, after: Long, size: Int): List<MarkRow>
 
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun insertMissingPoints(rows: List<PointRow>)
