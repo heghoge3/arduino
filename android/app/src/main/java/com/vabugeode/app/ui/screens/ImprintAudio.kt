@@ -11,7 +11,10 @@ import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Stop
@@ -94,6 +97,7 @@ internal fun rememberImprintPlayback(print: HikeImprint): ImprintPlayback {
     return playback
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun ImprintSoundButton(playback: ImprintPlayback) {
     val playing = playback.playing
@@ -105,9 +109,14 @@ internal fun ImprintSoundButton(playback: ImprintPlayback) {
         modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
         onClick = playback::toggle,
     )
-    playback.issue?.let {
-        Text(it.label, style = MaterialTheme.typography.bodyMedium, color = Palette.Warn,
-            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+    playback.issue?.let { issue ->
+        val message = remember { BringIntoViewRequester() }
+        Text(issue.label, style = MaterialTheme.typography.bodyMedium, color = Palette.Warn,
+            modifier = Modifier.bringIntoViewRequester(message).semantics { liveRegion = LiveRegionMode.Polite })
+        LaunchedEffect(issue) {
+            withFrameNanos { }
+            message.bringIntoView()
+        }
     }
 }
 

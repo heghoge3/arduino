@@ -67,7 +67,7 @@ class ImprintSoundUiTest {
         ShadowAudioTrack.addAudioDataListener(listener)
         audio.setStreamVolume(AudioManager.STREAM_MUSIC, 4, 0)
         control.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
-        RuntimeEnvironment.setFontScale(1.4f)
+        RuntimeEnvironment.setFontScale(if (app.resources.configuration.screenHeightDp <= 640) 1.5f else 1.4f)
         app.getSharedPreferences("pocket-eyes", 0).edit().putBoolean("motion", true).commit()
         val art = ImprintArt(print)
         compose.mainClock.autoAdvance = false
@@ -107,6 +107,24 @@ class ImprintSoundUiTest {
         val request = control.lastAudioFocusRequest.audioFocusRequest
         waitFor { request === control.lastAbandonedAudioFocusRequest }
         assertEquals(4, audio.getStreamVolume(AudioManager.STREAM_MUSIC))
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun aMutedPhoneShowsTheWholeExplanationWithLargeText() {
+        audio.setStreamVolume(AudioManager.STREAM_MUSIC, 0, 0)
+        compose.onNodeWithTag("imprint-dial").performTouchInput { click(Offset(width * .36f, height * .78f)) }
+        advance()
+        compose.onNodeWithText(playerLabel).performClick()
+        val message = "Добавьте громкость мультимедиа"
+        waitFor { compose.onAllNodesWithText(message).fetchSemanticsNodes().isNotEmpty() }
+        compose.mainClock.advanceTimeBy(1100)
+        advance()
+        val node = compose.onNodeWithText(message).assertIsDisplayed().fetchSemanticsNode()
+        assertTrue("Message clipped", node.boundsInWindow.height >= node.size.height - 1f)
+        compose.onNodeWithText(playerLabel).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Закрыть отпечаток").assertIsDisplayed()
+        assertTrue(received.isEmpty())
+        assertNull(control.lastAudioFocusRequest)
     }
 
     @Test fun stoppingTheSoundDoesNotResetTheDialOrTheWaveSwitch() {
