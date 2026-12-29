@@ -6,6 +6,7 @@ d="$(mktemp -d)"
 trap 'rm -f "$d/tick.inc" "$d/gps"; rmdir "$d"' EXIT
 sed -n '
   /^int16_t s16(/,/^int32_t c7(/p
+  /^proto::Status makeStatus() {/,/^}/p
   /^void limitRecordingDeadlines() {/,/^}/p
   /^void onFix() {/,/^}/p
   /^void flushCamp() {/,/^}/p

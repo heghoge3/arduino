@@ -90,14 +90,14 @@ SET_GPS_MODE, SET_RADIO, ACK_ALERT; бит причины подмены 6 (вр
 | 16 | i32 | lon | ×10⁷ |
 | 20 | u8 | pos_src | |
 | 21 | u8 | spoof_mask | |
-| 22 | i16 | alt_gps | ×10 м |
+| 22 | i16 | alt_gps | ×10 м, NA16 за пределами ±3276,7 м |
 | 24 | u16 | speed | ×10 км/ч |
 | 26 | u16 | course | ×10 ° |
 | 28 | i16 | temp_raw | ×100 °C |
 | 30 | i16 | temp_corr | ×100 °C |
 | 32 | u16 | humidity | ×100 % |
 | 34 | u32 | pressure | Па |
-| 38 | i16 | alt_baro | ×10 м |
+| 38 | i16 | alt_baro | ×10 м, NA16 за пределами ±3276,7 м |
 | 40 | i16 | press_trend_3h | ×100 гПа |
 | 42 | u16 | batt_mv | мВ |
 | 44 | i16 | batt_ma | ×10 мА, нагрузка со стороны INA219, ток заряда неизвестен |
@@ -234,8 +234,8 @@ GPS. В CSV в этом случае оба поля пустые. ID идут �
 | 26 | i16 | temp_corr ×100 |
 | 28 | u16 | humidity ×100 |
 | 30 | u32 | pressure, Па |
-| 34 | i16 | alt_baro ×10 |
-| 36 | i16 | alt_gps ×10 |
+| 34 | i16 | alt_baro ×10, NA16 за пределами ±3276,7 м |
+| 36 | i16 | alt_gps ×10, NA16 за пределами ±3276,7 м |
 | 38 | u16 | batt_mv |
 | 40 | u8 | batt_pct |
 | 41 | u8 | sats |

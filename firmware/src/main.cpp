@@ -376,6 +376,12 @@ int16_t s16(float v, float k) {
   return (int16_t)x;
 }
 
+// STATUS and the legacy POINT prefix encode metres in signed decimetres.
+// Saturation would report a plateau at 3276.7 m on every higher summit.
+int16_t absoluteHeightDm(float metres) {
+  return metres >= -3276.7f && metres <= 3276.7f ? s16(metres, 10) : proto::NA16;
+}
+
 uint8_t hdop10(float h) { return (h >= 25.4f || isnan(h)) ? proto::HDOP_NA : (uint8_t)lroundf(h * 10); }
 
 int32_t c7(double v) { return (int32_t)llround(v * 1e7); }
@@ -475,14 +481,14 @@ proto::Status makeStatus() {
   m.lon7 = N.haveLat ? c7(N.lon) : 0;
   m.src = N.src | 0x80 | (N.recovering?0x40:0);
   m.spoofMask = N.spoofMask;
-  m.altGps10 = N.altValid ? s16(N.altGps, 10) : proto::NA16;
+  m.altGps10 = N.altValid ? absoluteHeightDm(N.altGps) : proto::NA16;
   m.speed10 = (uint16_t)lroundf(N.speedKmh * 10);
   m.course10 = (uint16_t)lroundf(N.courseDeg * 10);
   m.tempRaw100 = s16(N.env.tempRaw, 100);
   m.tempCorr100 = s16(N.env.tempCorr, 100);
   m.hum100 = isnan(N.env.hum) ? 0 : (uint16_t)lroundf(N.env.hum * 100);
   m.pressPa = isnan(N.env.pressHpa) ? 0 : (uint32_t)lroundf(N.env.pressHpa * 100);
-  m.altBaro10 = s16(N.env.altBaro, 10);
+  m.altBaro10 = absoluteHeightDm(N.env.altBaro);
   if (P.altitudeEnabled) m.relativeAltM = s16(P.altitudeEstimate.relativeM, 1);
   m.trend100 = s16(N.trend3h, 100);
   m.battMv = N.pwr.reportedMv();
@@ -767,8 +773,8 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   p.tempCorr100 = s16(N.env.tempCorr, 100);
   p.hum100 = isnan(N.env.hum) ? 0 : (uint16_t)lroundf(N.env.hum * 100);
   p.pressPa = isnan(N.env.pressHpa) ? 0 : (uint32_t)lroundf(N.env.pressHpa * 100);
-  p.altBaro10 = s16(N.env.altBaro, 10);
-  p.altGps10 = haveGps && N.altValid ? s16(N.altGps, 10) : proto::NA16;
+  p.altBaro10 = absoluteHeightDm(N.env.altBaro);
+  p.altGps10 = haveGps && N.altValid ? absoluteHeightDm(N.altGps) : proto::NA16;
   // A restart separator has a fresh pressure reading but no new filter
   // estimate yet. Repeating the previous leg would count an offline climb.
   if (P.altitudeEnabled && !gap) {

@@ -17,6 +17,9 @@ Snapshot N;
 hike::State H;
 uint32_t t,baseMs;
 bool powerPin;
+bool g_incompleteRestore=false;
+const char* gpsHeight="12";
+namespace compassusb { float heading() { return NAN; } }
 uint32_t millis() { return baseMs+t*1000; }
 void pinMode(int,int) {}
 void digitalWrite(int pin,int value) { assert(pin==PIN_GPS_EN); powerPin=value==LOW; }
@@ -106,8 +109,8 @@ void fix(Signal signal) {
            epoch,signal==Void?'V':'A',lat);
   assert(nmea::buildCommand(body,line,sizeof(line)));
   Serial1.input+=line;
-  snprintf(body,sizeof(body),"GNGGA,%s.000,%s,N,02000.0000,E,%d,08,%.1f,12,M,0,M,,",
-           epoch,signal==Mismatch?"5100.0000":lat,signal==Void?0:1,signal==Poor?6.0:1.0);
+  snprintf(body,sizeof(body),"GNGGA,%s.000,%s,N,02000.0000,E,%d,08,%.1f,%s,M,0,M,,",
+           epoch,signal==Mismatch?"5100.0000":lat,signal==Void?0:1,signal==Poor?6.0:1.0,gpsHeight);
   assert(nmea::buildCommand(body,line,sizeof(line)));
   Serial1.input+=line;
   gps::poll();
@@ -223,7 +226,41 @@ void profile() {
   }
 }
 
+void absoluteAltitudeRange() {
+  struct Case { const char* gps; float baro; int16_t legacyGps,legacyBaro,raw; };
+  const Case cases[] = {
+    {"4200.4",4181.1f,proto::NA16,proto::NA16,4200},
+    {"8848.9",3276.7f,proto::NA16,32767,8849},
+    {"3276.7",3276.71f,32767,proto::NA16,3277},
+    {"3276.71",-3276.7f,proto::NA16,-32767,3277},
+    {"-3276.7",-3276.71f,-32767,proto::NA16,-3277},
+    {"-3276.8",INFINITY,proto::NA16,proto::NA16,-3277},
+    {"-430.4",12.3f,-4304,123,-430},
+    {"",NAN,proto::NA16,proto::NA16,proto::NA16},
+  };
+  for (bool extended : {false,true}) for (const auto& test : cases) {
+    gpsHeight=test.gps;
+    start(0,60,80,extended);
+    while (t<8) tick();
+    assert(N.src==1 && N.fix);
+    N.env.altBaro=test.baro;
+    P.altitudeEstimate.relativeM=3400;
+    const auto status=makeStatus();
+    assert(status.altGps10==test.legacyGps && status.altBaro10==test.legacyBaro);
+    assert(status.relativeAltM==(extended ? 3400 : proto::NA16));
+    logPoint();
+    flushCamp();
+    const auto p=readAt(storage::pointCount()-1);
+    assert(p.src==1 && p.altGps10==test.legacyGps && p.altBaro10==test.legacyBaro);
+    assert(p.relativeAltM==(extended ? 3400 : proto::NA16));
+    assert(p.rawGpsAltM==(extended ? test.raw : proto::NA16));
+    assert(SD.data[track].size()==storage::pointCount()*(extended ? proto::POINT_ALT_SIZE : proto::POINT_SIZE));
+  }
+  gpsHeight="12";
+}
+
 void periods() {
+  absoluteAltitudeRange();
   for (bool altitude:{false,true}) {
     for(unsigned period:{15,30,60,120,300,600}) {
       for(unsigned interval:{5,10,15,30,60}) {
