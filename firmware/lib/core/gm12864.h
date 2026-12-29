@@ -25,10 +25,12 @@ template<class Bus> bool initialize(Bus& bus) {
 }
 
 // U8g2 full buffer in R0, bit 0 at top. Column counter advances on data writes.
-template<class Bus> bool frame(Bus& bus, const uint8_t* pixels) {
+using BeforePage = void (*)(uint8_t page);
+template<class Bus> bool frame(Bus& bus, const uint8_t* pixels, BeforePage beforePage=nullptr) {
   if (!pixels) return false;
   constexpr uint8_t chunk = 16;
   for (uint8_t page = 0; page < 8; ++page) {
+    if (beforePage) beforePage(page); // between transactions, with the bus idle
     if (!command(bus, 0xb0 | page) || !command(bus, 0x10) || !command(bus, 0x00))
       return false;
     for (unsigned x = 0; x < 128; x += chunk)

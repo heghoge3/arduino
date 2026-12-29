@@ -6,6 +6,7 @@
 #include "motion_lcd.h"
 #include "screen_return.h"
 #include "lcd_power.h"
+#include "gm12864.h"
 #include "power.h"
 #include "sound_events.h"
 #include <cassert>
@@ -22,7 +23,9 @@ using Frame=std::array<uint8_t,1024>;
 using Key=screeninput::Button;
 using hike::Page;
 
+enum class Tap { None, Header, Row, After, HeaderRelease, RowRelease };
 struct Board {
+  Tap tap=Tap::None;
   uint32_t ms=1000;
   bool a=false,b=false,on=false,soft=false,fail=false,connected=false,calibrating=false;
   unsigned sent=0,opens=0,closes=0,powers=0;
@@ -114,9 +117,33 @@ struct LcdBackend {
   bool gmTransfer(bool,bool){
     assert(settled());
     if(board.fail)return false;
+    struct Bus {
+      size_t pos=0;
+      bool write(uint8_t kind,const uint8_t* bytes,uint8_t size) {
+        if (kind!=0x40) return true;
+        assert(pos+size<=board.shown.size());
+        memcpy(board.shown.data()+pos,bytes,size);
+        pos+=size;
+        // First stripe has no pause row. Three stripes show the full row.
+        if (pos==128 && (board.tap==Tap::Header || board.tap==Tap::HeaderRelease)) board.a=true;
+        if (pos==384 && (board.tap==Tap::Row || board.tap==Tap::RowRelease)) board.a=true;
+        return true;
+      }
+    } bus;
+    assert(gm12864::frame(bus,oled.getBufferPtr(),beforePage));
+    assert(bus.pos==board.shown.size());
+    if (board.tap!=Tap::None) board.ms+=100;
+    if (board.tap==Tap::HeaderRelease || board.tap==Tap::RowRelease) board.a=false;
+    board.tap=Tap::None;
     ++board.sent;
-    memcpy(board.shown.data(),oled.getBufferPtr(),board.shown.size());
     return true;
+  }
+  gm12864::BeforePage beforePage=nullptr;
+  bool gmTransfer(bool soft,bool init,gm12864::BeforePage observe) {
+    beforePage=observe;
+    const bool ok=gmTransfer(soft,init);
+    beforePage=nullptr;
+    return ok;
   }
 } lcdBackend;
 #include "ui.inc"
@@ -274,7 +301,52 @@ void confirmLocks() {
   }
 }
 
+Key tapOnTransition(bool soft,bool paused,unsigned origin,Tap tap) {
+  start(hike::ACTIVE,soft);
+  if (paused) {P.recording=false;poll(10);}
+  ui::menuButton(Key::A_SHORT); // main list
+  if (origin) {
+    ui::menuButton(Key::A_SHORT);
+    ui::menuButton(Key::B_SHORT);
+    ui::menuButton(origin==1?Key::A_SHORT:Key::B_SHORT);
+    assert(ui::g_menu.page==(origin==1?Page::Finish:Page::Hike));
+  }
+  const bool upper=origin!=2;
+  poll(10,upper,!upper); poll(30,upper,!upper);
+  poll(40);
+  board.tap=tap;
+  assert(poll(30)==Key::NONE);
+  assert(ui::g_menu.page==Page::Hike && ui::g_menu.selected==0);
+  const bool stillDown=board.a || tap==Tap::After;
+  assert(poll(5,stillDown)==Key::NONE);
+  assert(poll(30,stillDown)==Key::NONE);
+  poll(40);
+  return poll(30);
+}
+
+void noHiddenPause() {
+  unsigned total=0,bad=0;
+  for (bool soft : {false,true}) for (bool paused : {false,true})
+    for (unsigned origin : {0u,1u,2u})
+      for (Tap tap : {Tap::Header,Tap::Row,Tap::After,Tap::HeaderRelease,Tap::RowRelease}) {
+        const auto got=tapOnTransition(soft,paused,origin,tap);
+        // The first row is already on screen when moving the cursor in the
+        // same menu. A tap after the row is visible needs no extra delay.
+        const bool action=tap==Tap::After || tap==Tap::Row || (origin==2 && tap==Tap::Header);
+        ++total;
+        bad+=got!=(action?Key::HIKE_PAUSE:Key::NONE);
+        assert(!ui::anyHeld());
+        if (!action && got==Key::NONE) {
+          poll(10,true); poll(30,true); poll(35);
+          assert(poll(30)==Key::HIKE_PAUSE);
+        }
+      }
+  fprintf(stderr,"in-frame taps: %u unexpected commands in %u cases\n",bad,total);
+  assert(!bad);
+}
+
 void cancelProgress() {
+  noHiddenPause();
   for (bool chord : {false,true}) {
     start(hike::ACTIVE,true,UINT32_MAX-1400);
     ui::g_menu.page=Page::Finish;

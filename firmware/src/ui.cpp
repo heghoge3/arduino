@@ -47,18 +47,18 @@ struct LcdBackend {
     return sensors::probeDisplay() ? sensors::displayAddress() : 0;
   }
   bool nacksOnly() { return sensors::displayNacksOnly(); }
-  bool gmTransfer(bool software, bool init) {
+  bool gmTransfer(bool software, bool init, gm12864::BeforePage beforePage=nullptr) {
     if (!settled() || !oled.getBufferPtr() ||
         oled.getBufferTileWidth() != 16 || oled.getBufferTileHeight() != 8) return false;
     if (!software) {
       lcdbus::WireBus bus;
-      return init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr());
+      return init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr(), beforePage);
     }
     if (init && !powergate::switchOn()) return false;
     lcdbus::ScopedPins pins;
     if (!pins.active()) return false;
     gm12864::SoftwareBus<lcdbus::ScopedPins> bus(pins);
-    const bool ok = init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr());
+    const bool ok = init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr(), beforePage);
     softAcks = bus.addressAcks();
     return ok;
   }
@@ -408,8 +408,19 @@ void draw(bool periodic) {
     panel::draw(oled,g_menu,heldMs);
   }
   if (compare && !memcmp(previous,oled.getBufferPtr(),sizeof(previous))) return;
+  // Pause is immediate. Ignore an A press started before its first row
+  // (y=11) could be seen. No delay once the row is shown or when moving
+  // the cursor within the already visible hike menu.
+  static Page shownPage=Page::Home;
+  gm12864::BeforePage beforePage=nullptr;
+  if (!firstFrame && !g_splashVisible && shownPage!=Page::Hike &&
+      g_menu.page==Page::Hike && !g_menu.selected && H.phase==hike::ACTIVE) {
+    beforePage=[](uint8_t page) {
+      if (page==1 && digitalRead(PIN_BTN_A)==LOW) g_controls.waitForRelease();
+    };
+  }
   if (lcdBackend.gm) {
-    if (!lcdBackend.gmTransfer(software, false)) {
+    if (!lcdBackend.gmTransfer(software, false, beforePage)) {
       sensors::displayTransfer(false, software);
       g_displayOk = false;
       compassusb::closePage();
@@ -419,8 +430,10 @@ void draw(bool periodic) {
     }
     ++lcdBackend.frames;
   } else {
+    if (beforePage) beforePage(1); // fallback driver sends the whole frame
     oled.sendBuffer();
   }
+  shownPage=g_menu.page;
   lastSent=millis();
   sensors::displayTransfer(true, software);
   g_displayOk = true;
