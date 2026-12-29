@@ -304,7 +304,7 @@ class ProtocolDeviceRepository(
                     // A device ACK still counts if Android accepted our write but the
                     // later GATT completion callback failed or was lost.
                     if (!sent && !attempted) return@withTimeoutOrNull null
-                    val detail = if (cmd is Cmd.Target) "Координаты скрыты" else bytes.toHex()
+                    val detail = logCommand(cmd, bytes)
                     addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, detail))
                     reply.await()
                 }
@@ -1175,7 +1175,7 @@ class ProtocolDeviceRepository(
                 }
                 (!requireFreshStatus || (hasFreshStatus() && recordControlsAllowed())) && target.send(bytes)
             }) {
-                addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, bytes.toHex()))
+                addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, logCommand(cmd, bytes)))
                 stats.value = stats.value.copy(packetsOut = stats.value.packetsOut + 1)
             } else {
                 if (cmd is Cmd.SyncLog && epoch == connectionEpoch) {
@@ -1566,8 +1566,8 @@ class ProtocolDeviceRepository(
         val msg = try {
             Codec.decodeMsg(p.data)
         } catch (e: ProtocolException) {
-            AppLog.e("PROTO", "не разобран пакет ${p.data.size} Б: ${e.message} · ${p.data.toHex().take(60)}")
-            addLog(LogEntry(System.currentTimeMillis(), false, e.message ?: "ошибка", p.data.size, p.data.toHex(), error = true))
+            AppLog.e("PROTO", "не разобран пакет ${p.data.size} Б: ${e.message}")
+            addLog(LogEntry(System.currentTimeMillis(), false, e.message ?: "ошибка", p.data.size, "Содержимое скрыто", error = true))
             stats.value = stats.value.copy(errors = stats.value.errors + 1)
             return
         }
@@ -1579,7 +1579,16 @@ class ProtocolDeviceRepository(
         // STATUS, POINT и LOG идут потоком — в журнал пишем не каждый, иначе он забьётся
         val noisy = msg is PointMsg || msg is LogMsg || (msg is StatusMsg && msg.seq % 10 != 0)
         if (!noisy) addLog(LogEntry(System.currentTimeMillis(), false, msgName(msg), p.data.size,
-            if (msg is MarkMsg) "Скрыто" else p.data.toHex()))
+            when (msg) {
+                is MarkMsg -> "Скрыто"
+                is StatusMsg -> {
+                    // All v1 STATUS variants have the same 12-byte prefix followed
+                    // by lat/lon i32. Leave the other bytes available for diagnosis.
+                    p.data.copyOfRange(0, 12).toHex() + " ** ** ** ** ** ** ** ** " +
+                        p.data.copyOfRange(20, p.data.size).toHex()
+                }
+                else -> p.data.toHex()
+            }))
 
         // A failed Room operation must not kill the sole notification collector.
         val epoch = connectionEpoch
@@ -1854,6 +1863,13 @@ class ProtocolDeviceRepository(
             report, lifecycle.value.takeIf { lifecycleFresh.value }, st?.recording, elapsedMs(), newReport,
         ) { send(Cmd.GetInfo) }
         info.value = buildInfo(report, st, reason)
+    }
+
+    private fun logCommand(cmd: Cmd, bytes: ByteArray): String = when (cmd) {
+        is Cmd.SetStart, is Cmd.PhonePos, is Cmd.PhoneEvidence, is Cmd.Blacklist, is Cmd.Target ->
+            "Координаты скрыты"
+        is Cmd.Mark -> "Скрыто"
+        else -> bytes.toHex()
     }
 
     private fun addLog(e: LogEntry) {
