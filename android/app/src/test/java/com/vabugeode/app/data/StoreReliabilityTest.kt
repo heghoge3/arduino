@@ -299,4 +299,135 @@ class StoreReliabilityTest {
         assertEquals(5000L, row.beaconMs)
         assertEquals(1234L, row.hike)
     }
+
+    private suspend fun Gadget.emit(message: DeviceMsg) =
+        incoming.emit(Packet(Channel.EVENT, Codec.encode(message)))
+
+    @Test fun failedHikeSnapshotDoesNotKillTheReceiverOrPermitStaleActions() = runTest {
+        val store = object : Fixture(dao) {
+            var full = false
+            override suspend fun putHikeState(row: HikeStateRow) {
+                if (full) throw SQLiteFullException("full")
+                dao.putHikeState(row)
+            }
+        }
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        val active = HikeStateMsg(HikeStateMsg.ACTIVE, HikeStateMsg.SNAPSHOT, 3, 100, 0, 0)
+        val ended = active.copy(phase = HikeStateMsg.ENDED, revision = 4, endedAt = 200)
+        g.emit(active)
+        runCurrent()
+        assertTrue(r.lifecycleFresh.value)
+        store.full = true
+        g.emit(ended)
+        g.packet("status")
+        runCurrent()
+        assertFalse(r.lifecycleFresh.value)
+        assertEquals(active, r.lifecycle.value)
+        assertTrue(r.statusFresh.value)
+        assertEquals(3L, dao.latestHikeState(g.key)!!.revision)
+        store.full = false
+        g.emit(ended)
+        runCurrent()
+        assertTrue(r.lifecycleFresh.value)
+        assertEquals(ended, r.lifecycle.value)
+        assertEquals(4L, dao.latestHikeState(g.key)!!.revision)
+    }
+
+    @Test fun failedReconciliationKeepsTheIntentUntilAnotherSnapshotWithoutResendingIt() = runTest {
+        val g = Gadget()
+        dao.putHikePending(HikePendingRow(g.key, Codec.encode(Cmd.HikeAction(HikeStateMsg.FINISH, 100, 3, 12))))
+        val store = object : Fixture(dao) {
+            var full = true
+            override suspend fun hikePending(device: String) = dao.hikePending(device)
+            override suspend fun clearHikePending(device: String) {
+                if (full) throw SQLiteFullException("full")
+                dao.clearHikePending(device)
+            }
+        }
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        val ended = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.SNAPSHOT, 4, 100, 200, 0)
+        g.emit(ended)
+        runCurrent()
+        assertTrue(r.lifecyclePending.value)
+        assertNotNull(dao.hikePending(g.key))
+        store.full = false
+        g.emit(ended)
+        runCurrent()
+        assertFalse(r.lifecyclePending.value)
+        assertNull(dao.hikePending(g.key))
+        assertTrue(g.sent.none { it is Cmd.HikeAction })
+    }
+
+    @Test fun failedTrackCursorReadDoesNotLeaveSyncBusyOrStopTheNextInfo() = runTest {
+        val g = Gadget()
+        val store = object : Fixture(dao) {
+            var unavailable = true
+            override suspend fun trackSyncThrough(device: String, hike: Long): Long? {
+                if (unavailable) throw android.database.sqlite.SQLiteDiskIOException("unavailable")
+                return dao.trackSyncThrough(device, hike)
+            }
+        }
+        dao.putTrackSync(TrackSyncRow(g.key, 100, 144))
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        val info = InfoMsg(0, 1, 21, 1, 10, 100, 90, 0, 100, emptyList())
+        g.emit(info)
+        g.packet("status")
+        runCurrent()
+        assertFalse(r.stats.value.syncing)
+        assertNull(r.transfer.value)
+        assertTrue(r.statusFresh.value)
+        assertTrue(g.sent.none { it is Cmd.SyncTrack })
+        assertEquals(144L, dao.trackSyncThrough(g.key, 100))
+        store.unavailable = false
+        g.emit(info)
+        runCurrent()
+        assertEquals(listOf(Cmd.SyncTrack(144)), g.sent.filterIsInstance<Cmd.SyncTrack>())
+        assertTrue(r.stats.value.syncing)
+    }
+
+    @Test fun failedFinishReceiptRemainsPendingUntilSnapshotWithoutRepeatingFinish() = runTest {
+        val store = object : Fixture(dao) {
+            var full = false
+            override suspend fun putHikeState(row: HikeStateRow) {
+                if (full) throw SQLiteFullException("full")
+                dao.putHikeState(row)
+            }
+        }
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store, elapsedMs = { testScheduler.currentTime })
+        r.connect()
+        runCurrent()
+        g.emit(InfoMsg(0, 1, 21, 1, 10, 100, 90, 0, 100, emptyList()))
+        g.emit(HikeStateMsg(HikeStateMsg.ACTIVE, HikeStateMsg.SNAPSHOT, 3, 100, 0, 0))
+        g.emit(SyncDoneMsg(Proto.CMD_SYNC_TRACK, 0))
+        g.emit(SyncDoneMsg(Proto.CMD_SYNC_MARKS, 0))
+        g.packet("status")
+        runCurrent()
+        val result = async { r.changeHike(HikeStateMsg.FINISH) }
+        runCurrent()
+        val request = g.sent.filterIsInstance<Cmd.HikeAction>().single()
+        val ended = HikeStateMsg(HikeStateMsg.ENDED, Proto.ACK_OK, 4, 100, 200, request.operation)
+        store.full = true
+        g.emit(ended)
+        runCurrent()
+        assertTrue(result.isCompleted)
+        assertFalse(result.await())
+        assertFalse(r.lifecycleFresh.value)
+        assertTrue(r.lifecyclePending.value)
+        assertNotNull(dao.hikePending(g.key))
+        store.full = false
+        g.emit(ended.copy(result = HikeStateMsg.SNAPSHOT, operation = 0))
+        runCurrent()
+        assertTrue(r.lifecycleFresh.value)
+        assertFalse(r.lifecyclePending.value)
+        assertNull(dao.hikePending(g.key))
+        assertEquals(1, g.sent.filterIsInstance<Cmd.HikeAction>().size)
+    }
 }

@@ -1432,6 +1432,31 @@ class ProtocolDeviceRepository(
         if (!noisy) addLog(LogEntry(System.currentTimeMillis(), false, msgName(msg), p.data.size,
             if (msg is MarkMsg) "Скрыто" else p.data.toHex()))
 
+        // A failed Room operation must not kill the sole notification collector.
+        val epoch = connectionEpoch
+        try {
+            applyMessage(p, msg)
+        } catch (e: android.database.sqlite.SQLiteException) {
+            if (epoch != connectionEpoch) return
+            if (msg is HikeStateMsg && msg.result != HikeStateMsg.ARCHIVE) {
+                lifecycleFresh.value = false
+                // Keep the durable intent. Reconcile from a snapshot, never by resending.
+                finishLifecycleWait()
+            }
+            // Reading the checkpoint can fail between showing progress and creating
+            // HistorySync. No timeout is armed yet. Retry on the next regular INFO.
+            val interruptedStart = stats.value.syncing && historySync == null
+            if (interruptedStart) clearHistorySync()
+            if (msg is InfoMsg || interruptedStart) {
+                syncAfterInfo = true
+                sendSession()
+            }
+            AppLog.e("STORE", "Не удалось обновить поход: ${e.javaClass.simpleName}")
+            _notices.tryEmit("Ошибка памяти телефона. Проверьте свободное место и состояние похода")
+        }
+    }
+
+    private suspend fun applyMessage(p: Packet, msg: com.vabugeode.app.protocol.DeviceMsg) {
         when (msg) {
             is HikeStateMsg -> {
                 if (msg.result==HikeStateMsg.ARCHIVE) {
