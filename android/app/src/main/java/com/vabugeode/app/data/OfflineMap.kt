@@ -17,6 +17,7 @@ import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 
 /**
@@ -39,10 +40,12 @@ object OfflineMap {
     sealed interface State {
         data object None : State
         data class Copying(val fraction: Float) : State
-        data class Ready(val bytes: Long, val format: Format, val info: String? = null) : State
+        data class Ready(val bytes: Long, val format: Format, val info: String? = null, val revision: Long = 0) : State
     }
 
     private val imports = Kind.entries.associateWith { Mutex() }
+    // A replacement may have the same size, modification time and zoom range.
+    private val revisions = Kind.entries.associateWith { AtomicLong() }
     private val states = Kind.entries.associateWith { MutableStateFlow<State?>(null) }
     fun state(kind: Kind): StateFlow<State?> = states.getValue(kind)
 
@@ -54,9 +57,13 @@ object OfflineMap {
     private fun refresh(ctx: Context, kind: Kind) {
         val st = states.getValue(kind)
         if (st.value is State.Copying) return
+        val revision = revisions.getValue(kind).get()
         val f = file(ctx, kind)
         val fmt = if (f.isFile && f.length() > 0) runCatching { detect(f.inputStream().use { readHead(it) }) }.getOrNull() else null
-        st.value = if (fmt != null) State.Ready(f.length(), fmt, describe(f, fmt)) else State.None
+        val result = if (fmt != null) State.Ready(f.length(), fmt, describe(f, fmt), revision) else State.None
+        synchronized(SatTiles) {
+            if (st.value !is State.Copying && revision == revisions.getValue(kind).get()) st.value = result
+        }
     }
 
     /** Подпись для настроек: какие уровни приближения есть в файле */
@@ -84,18 +91,18 @@ object OfflineMap {
         tileUrl: (File) -> String? = SatTiles::urlTemplate,
     ): String? {
         val f = file(ctx, Kind.SATELLITE)
+        val revision = revisions.getValue(Kind.SATELLITE).get()
         if (!f.isFile) return null
         val fmt = runCatching { detect(f.inputStream().use { readHead(it) }) }.getOrNull() ?: return null
-        val sat = when (fmt) {
-            // MBTiles — через свой сервер тайлов: он затыкает дыры выгрузки снимком уровнем ниже (см. SatTiles).
-            // Уровни берём по факту из файла: выше последнего карта растягивает снимок сама
-            Format.MBTILES -> {
-                val info = MbTiles.inspect(f) ?: return null
+        // A full MBTiles inspection can be slow. Do it outside the publication lock.
+        val info = if (fmt == Format.MBTILES) MbTiles.inspect(f) ?: return null else null
+        val sat = synchronized(SatTiles) {
+            if (revision != revisions.getValue(Kind.SATELLITE).get()) return null
+            if (info != null) {
                 JSONObject().put("type", "raster")
                     .put("tiles", JSONArray().put(tileUrl(f) ?: return null))
                     .put("minzoom", info.minZoom).put("maxzoom", info.maxZoom)
-            }
-            else -> JSONObject().put("type", "raster").put("url", "pmtiles://file://" + f.absolutePath)
+            } else JSONObject().put("type", "raster").put("url", "pmtiles://file://" + f.absolutePath)
         }.put("tileSize", 256)
         val style = JSONObject()
             .put("version", 8)
@@ -257,9 +264,7 @@ object OfflineMap {
                 if (!valid) throw IOException("Карта повреждена или пуста. Проверьте исходный файл")
             } ?: throw IOException("Не удалось открыть файл")
             currentCoroutineContext().ensureActive()
-            if (kind == Kind.SATELLITE) SatTiles.close()
-            if (!tmp.renameTo(dst)) throw IOException("Не удалось сохранить карту")
-            if (kind == Kind.SATELLITE) MbTiles.installed(dst, imported)
+            publishCopy(kind, tmp, dst, imported)
             dst.length()
         }.also {
             tmp.delete()
@@ -268,10 +273,29 @@ object OfflineMap {
         }
     }
 
+    /** The file and the readers change together. Failed rename leaves the running layer intact. */
+    internal fun publishCopy(kind: Kind, tmp: File, dst: File, imported: MbTiles.Info?) {
+        synchronized(SatTiles) {
+            if (!tmp.renameTo(dst)) throw IOException("Не удалось сохранить карту")
+            revisions.getValue(kind).incrementAndGet()
+            if (kind == Kind.SATELLITE) {
+                SatTiles.close()
+                MbTiles.installed(dst, imported)
+            }
+        }
+    }
+
     fun delete(ctx: Context, kind: Kind) {
-        if (kind == Kind.SATELLITE) SatTiles.close()
         val target = file(ctx, kind)
-        if (target.delete() && kind == Kind.SATELLITE) MbTiles.installed(target, null)
+        synchronized(SatTiles) {
+            if (target.delete()) {
+                revisions.getValue(kind).incrementAndGet()
+                if (kind == Kind.SATELLITE) {
+                    SatTiles.close()
+                    MbTiles.installed(target, null)
+                }
+            }
+        }
         refresh(ctx, kind)
     }
 }
