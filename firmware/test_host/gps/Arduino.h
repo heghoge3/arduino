@@ -12,8 +12,26 @@ struct Uart {
   void setRxBufferSize(size_t) {}
   void begin(int baud,int,int,int) { assert(!running && baud==9600); running=true; ++starts; }
   void end() { assert(running); running=false; ++stops; input.clear(); cursor=0; }
-  bool available() const { assert(running); return cursor<input.size(); }
-  char read() { return input.at(cursor++); }
+  mutable unsigned availableCalls = 0;
+  unsigned readCalls = 0;
+  size_t maxRead = 64;
+  int available() const {
+    assert(running);
+    ++availableCalls;
+    return int(input.size() - cursor);
+  }
+  char read() {
+    ++readCalls;
+    return input.at(cursor++);
+  }
+  size_t read(uint8_t *buffer, size_t count) {
+    assert(running);
+    ++readCalls;
+    if (count > maxRead) count = maxRead;
+    const size_t n = input.copy(reinterpret_cast<char *>(buffer), count, cursor);
+    cursor += n;
+    return n;
+  }
   void write(char) {}
   void write(const uint8_t*,size_t) {}
 };

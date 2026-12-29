@@ -155,13 +155,24 @@ void poll() {
   // Drop only the ambiguous batch, including any unfinished sentence.
   const uint32_t now = millis();
   const bool stalled = now - g_lastPollMs >= nmea::FIX_LIFETIME_MS;
-  g_lastPollMs = now;
   if (stalled) resetReception();
-  while (Serial1.available()) {
-    char c = Serial1.read();
-    if (g_echo) Serial.write(c);
-    if (!stalled && g_parser.feed(c,millis())) g_lastSentenceMs = millis();
+  // HardwareSerial::read(buffer, size) is nonblocking on this ESP32 core.
+  // Limit work to the queued bytes, and never retry a zero-length read.
+  uint8_t bytes[64];
+  size_t remaining = Serial1.available();
+  while (remaining > 0) {
+    const size_t count = Serial1.read(bytes, remaining < sizeof(bytes) ? remaining : sizeof(bytes));
+    if (!count) break;
+    remaining -= count;
+    for (size_t i = 0; i < count; ++i) {
+      const char c = static_cast<char>(bytes[i]);
+      if (g_echo) Serial.write(c);
+      if (!stalled && g_parser.feed(c, now)) g_lastSentenceMs = now;
+    }
   }
+  // If the driver returned zero with bytes pending, they still belong
+  // to this batch on retry. Do not silently renew their timestamp.
+  if (!remaining) g_lastPollMs = now;
 #endif
   // Новый фикс — по RMC с достоверной позицией (раз в секунду)
   if (g_parser.validFixes() != g_lastFixCount) {
