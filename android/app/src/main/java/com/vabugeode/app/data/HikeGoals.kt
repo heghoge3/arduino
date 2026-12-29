@@ -66,11 +66,19 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         current.value = key?.let { read(it).copy(savedMarks = savedMarks(it)) } ?: HikeGoalPlan()
     }
 
+    // The reader accepts 1 until Int.MAX_VALUE. A sparse restored route can already
+    // contain the highest valid ID. Allocate above the maximum first, then fill gaps.
+    private fun availableIds(goals: List<HikeGoal>) = sequence {
+        val high = goals.maxOfOrNull { it.id } ?: 0
+        yieldAll(high + 1 until Int.MAX_VALUE)
+        val used = goals.mapTo(hashSetOf()) { it.id }
+        for (id in 1..high) if (id !in used) yield(id)
+    }
+
     fun add(key: HikeGoalKey, lat: Double, lon: Double, icon: GoalIcon, name: String = "") {
         if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return
         edit(key) { goals ->
-            val id = (goals.maxOfOrNull { it.id } ?: 0) + 1
-            if (id <= 0) return@edit goals
+            val id = availableIds(goals).firstOrNull() ?: return@edit goals
             goals + HikeGoal(id, lat, lon, icon, name = goalName(name))
         }
     }
@@ -132,13 +140,13 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         val ids = marks.mapTo(mutableSetOf()) { it.id }
         if (ids.size != marks.size) return false
         val known = old.goals.associateBy { it.markId }
-        var next = old.goals.maxOfOrNull { it.id } ?: 0
+        val free = availableIds(old.goals).iterator()
         val selected = marks.map { mark ->
             val previous = known[mark.id]
             if (previous != null) previous.copy(reached = false, lat = mark.lat!!, lon = mark.lon!!)
             else {
-                if (next >= Int.MAX_VALUE - 1) return false
-                HikeGoal(++next, mark.lat!!, mark.lon!!, icon,
+                if (!free.hasNext()) return false
+                HikeGoal(free.next(), mark.lat!!, mark.lon!!, icon,
                     name = goalName(mark.text.ifBlank { mark.type.title }), markId = mark.id)
             }
         }
