@@ -213,6 +213,30 @@ void edit_open_scroll_cancel_external_change() {
   TEST_ASSERT_TRUE(input(Button::A_SHORT)==Id::None);
 }
 
+void recent_marks_sound_like_other_pages() {
+  hike::Menu menu;
+  menu.page=Page::Return;
+  for (uint8_t i=0;i<marks::Recent::capacity;++i) menu.recent.entries[i].id=12-i;
+  for (uint8_t i=0;i<=marks::Recent::capacity;++i) {
+    const auto before=menu;
+    const auto command=menu.input(Button::B_SHORT,hike::ACTIVE);
+    const auto cue=polimer_sounds::navigation(before,menu,Button::B_SHORT,command);
+    TEST_ASSERT_TRUE(cue==Id::Next);
+    if (i<marks::Recent::capacity) {
+      TEST_ASSERT_TRUE(menu.page==Page::MarkRoute);
+      TEST_ASSERT_EQUAL(12-i,menu.recent.current().id);
+      TEST_ASSERT_TRUE(polimer_sounds::navigation(menu,menu,Button::B_SHORT,command)==Id::None);
+    } else TEST_ASSERT_TRUE(menu.page==Page::Path);
+    for (uint8_t mode=0;mode<=2;++mode) {
+      Player player;
+      player.request(cue,mode,0);
+      TEST_ASSERT_EQUAL(mode==0,player.busy());
+      TEST_ASSERT_EQUAL(mode==0?22:0,player.remaining(0));
+      TEST_ASSERT_EQUAL(0,player.rgb());
+    }
+  }
+}
+
 int main() {
   UNITY_BEGIN();
   RUN_TEST(every_tone_gap_and_end_across_rollover);
@@ -222,6 +246,7 @@ int main() {
   RUN_TEST(critical_over_low_sd_first_no_button_queue);
   RUN_TEST(menu_confirm_only_after_commit);
   RUN_TEST(wake_hold_and_release);
+  RUN_TEST(recent_marks_sound_like_other_pages);
   RUN_TEST(edit_open_scroll_cancel_external_change);
   return UNITY_END();
 }

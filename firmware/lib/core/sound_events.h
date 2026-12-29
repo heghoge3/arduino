@@ -12,6 +12,8 @@ inline Id navigation(const hike::Menu& before, const hike::Menu& after,
   if (key==Button::NONE || command!=Button::NONE) return Id::None; // await the actual result
   if (before.page==after.page) {
     if (before.zoom!=after.zoom) return Id::Zoom;
+    if (after.page==Page::MarkRoute && before.recent.current().id!=after.recent.current().id)
+      return Id::Next;
     return before.selected!=after.selected ? Id::Next : Id::None;
   }
   if (before.confirming() && key==Button::B_LONG) return Id::None;
