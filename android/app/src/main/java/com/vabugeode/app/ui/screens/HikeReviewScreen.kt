@@ -458,6 +458,16 @@ internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope
     }
 }
 
+// Speed belongs to a measured interval. Its midpoint on the chart need not be the
+// nearest point in time when the logger changes cadence, e.g. 1 min to 5 min at camp.
+internal fun HikeReview.replaySpeedAt(timeMs: Long): Double? {
+    val samples = activitySamples()
+    val found = samples.binarySearchBy(timeMs) { it.startMs }
+    val sample = samples.getOrNull(if (found >= 0) found else -found - 2) ?: return null
+    if (timeMs > sample.endMs || sample.endMs <= sample.startMs) return null
+    return sample.meters * 3600 / (sample.endMs - sample.startMs)
+}
+
 private const val REPLAY_SPEED = 300L
 
 internal class Playback(
@@ -577,7 +587,10 @@ private fun ReviewMap(
     }
     val mapReadings: @Composable () -> Unit = {
         if (player.time != null || expanded) {
-            val values = readings.mapNotNull { m -> m.near(selectedMs)?.let { m.kind to it } }
+            val values = readings.mapNotNull { m ->
+                val value = if (m.kind == HikeMeasurementKind.SPEED) review.replaySpeedAt(selectedMs) else m.near(selectedMs)
+                value?.let { m.kind to it }
+            }
             if (values.isNotEmpty()) {
                 FlowRow(Modifier.testTag("review-map-readings").padding(8.dp).readingPanelSurface().padding(6.dp),
                     horizontalArrangement = Arrangement.spacedBy(12.dp)) {
