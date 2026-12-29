@@ -30,6 +30,12 @@ NEEDS = {
     "A165": {"G48"},  # The same interaction fixture uses the single entry for new marks.
     "A170": {"A01"},  # Emulator row in the new settings navigation.
     "A171": {"A35"},  # The same simulator constructor receives the uptime clock.
+    "A188": {"A102", "A143"},
+    "A190": {"A58"},
+    "A193": {"A58"},
+    "A195": {"A57"},
+    "A197": {"A104"},
+    "A211": {"A78"},
     "A77": {"A71"},  # Delivery warning and stride share the same ACK fixture.
     "A114": {"A32"},  # Adjacent lifecycle subscriptions in AppViewModel.
     "A155": {"A154"},  # Count checks guard the same bounded export page.
