@@ -45,6 +45,7 @@ COMMITS = {
     "F36": "28d8961b0061df40f05004b7708fad06f36bf923",
     "F37": "19c3c1450a76a5d7c952d522a3ef6411d8c1f15a",
     "F38": "1b164baecaf4198d6707feec86fedf951c1296f2",
+    "F42": "4157b99e87f03a3d5734f6296fce687f740ac8f4",
 }
 REQUIRES = {
     "F02": {"F01"},
