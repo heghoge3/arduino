@@ -30,7 +30,10 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
     private val photos = context.getSharedPreferences("journal-photos", 0)
     data class Saved(val hikes: Int, val missingPhotos: Int, val shortenedNames: Int = 0)
     data class Restored(val added: Int, val existing: Int, val deleted: Int)
-    private data class Attachment(val key: String, val note: String, var photo: Uri? = null)
+    private class Attachment(
+        val key: String, val note: String, var photo: Uri? = null,
+        val restoreWithPhoto: (suspend () -> Unit)? = null,
+    )
 
     private data class Entry(
         val key: HikeKey, val name: String, val note: String, val photo: String?,
@@ -236,18 +239,37 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                             readTrack(count, original, device, hike, mode)
                         }
                         val add = mode == ImportMode.COPY
-                        if (add) {
+                        suspend fun createLocal() {
                             dao.clearRestoredDeletion(device, hike)
                             if (name.isNotEmpty()) dao.putHike(HikeRow(device, hike, name))
+                            if (end != null) dao.putHikeState(HikeStateRow(device, hike, end.revision, state))
                             if (selected && !dao.isAchievementHike(original, hike)) {
                                 dao.includeAchievementHike(device, hike)
                             }
                         }
-                        if ((add || missingEnd) && end != null) {
+                        if (add) createLocal()
+                        else if (missingEnd) {
                             dao.putHikeState(HikeStateRow(device, hike, end.revision, state))
                         }
                         if (changed) dao.touchHikes(listOf(HikeContent(device, hike)))
-                        attachments += if (add) Attachment("$device/$hike", note) else null
+                        val path = "$device/$hike"
+                        attachments += when {
+                            add -> Attachment(path, note)
+                            // The legacy format stores all photos after all tracks. A device
+                            // sync may have supplied every sample, but not the only photo.
+                            mode == ImportMode.COMPARE && !photos.contains("$original/$hike") ->
+                                Attachment(path, note) {
+                                    val resume = offset()
+                                    seek(start)
+                                    if (readTrack(count, original, device, hike, ImportMode.COPY)) {
+                                        dao.touchHikes(listOf(HikeContent(device, hike)))
+                                    }
+                                    seek(resume)
+                                    createLocal()
+                                    existing--
+                                }
+                            else -> null
+                        }
                         when {
                             blocked -> deleted++
                             !add && !changed && !missingEnd -> existing++
@@ -260,11 +282,13 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                             require(it.unlockedMs >= 0 && it.seenMs >= 0)
                         }
                     }
-                    if (attachments.any { it != null }) dao.putAchievementUnlocks(unlocks.filter { it.id !in known })
                     val buffer = ByteArray(64 * 1024)
-                    for (attachment in attachments) {
+                    for ((index, attachment) in attachments.withIndex()) {
                         var remaining = bounded(MAX_PHOTO)
-                        if (remaining == 0) continue
+                        if (remaining == 0) {
+                            if (attachment?.restoreWithPhoto != null) attachments[index] = null
+                            continue
+                        }
                         val photo = attachment?.let {
                             val dir = File(context.filesDir, PHOTO_FOLDER).apply { mkdirs() }
                             File.createTempFile("photo", ".img", dir).also { staged += it }
@@ -283,7 +307,9 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                         check(photo.renameTo(named))
                         staged += named
                         attachment.photo = FileProvider.getUriForFile(context, context.packageName + ".files", named)
+                        attachment.restoreWithPhoto?.invoke()
                     }
+                    if (attachments.any { it != null }) dao.putAchievementUnlocks(unlocks.filter { it.id !in known })
                 }
                 // Only previously absent local keys. Persist links before publishing rows in Room.
                 // A stopped import can then be retried without an existing row blocking its journal.
