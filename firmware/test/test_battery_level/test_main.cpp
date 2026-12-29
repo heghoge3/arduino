@@ -220,6 +220,30 @@ void rtc_sleep_uses_the_elapsed_interval_and_rejects_bad_time() {
   TEST_ASSERT_FALSE(sleep.sampleReady(1000, true));
 }
 
+void parking_ble_keeps_awake_charge_without_arming_or_counting_the_nap() {
+  battery::DischargeAverage avg;
+  float used=0;
+  for(unsigned i=0; i<480; ++i) {
+    // Synthetic 300 ms beacon plus a 350 ms quiet interval. Only the
+    // last measured current is available, not a radio-specific reading.
+    const auto plan=sleep_power::beforeSleep(true,true,650);
+    TEST_ASSERT_FALSE(plan.trigger);
+    used+=avg.observe(100,plan.awakeMs,false,false,3.9f,70);
+  }
+  TEST_ASSERT_EQUAL_UINT32(312000,avg.profile().all.ms);
+  TEST_ASSERT_EQUAL_UINT32(312000,avg.profile().resting.ms);
+  TEST_ASSERT_EQUAL_UINT32(0,avg.profile().bluetooth.ms);
+  TEST_ASSERT_FLOAT_WITHIN(.0001f, 100*312/3600.0f, used);
+  for(unsigned mask=0;mask<4;++mask) {
+    const bool eligible=mask&1, park=mask&2;
+    for(uint32_t dt : {0u, 1u, 999u, 1000u, 5000u, UINT32_MAX}) {
+      const auto plan=sleep_power::beforeSleep(eligible,park,dt);
+      TEST_ASSERT_EQUAL_UINT32(eligible && dt<1000 ? dt : 0,plan.awakeMs);
+      TEST_ASSERT_EQUAL(eligible && !park,plan.trigger);
+    }
+  }
+}
+
 void measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time() {
   battery::DischargeAverage avg;
   for (int i=0; i<60; ++i) avg.observe(100, 1000, true, true, 3.9f, 70);
@@ -289,5 +313,6 @@ int main() {
   RUN_TEST(measured_sleep_weights_forecast_and_charge_without_synthetic_radio_time);
   RUN_TEST(long_sleep_does_not_extrapolate_past_window_or_confirm_charge_state);
   RUN_TEST(timer_cycles_and_button_wake_retain_energy_through_rtc);
+  RUN_TEST(parking_ble_keeps_awake_charge_without_arming_or_counting_the_nap);
   return UNITY_END();
 }

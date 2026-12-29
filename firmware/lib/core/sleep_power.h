@@ -21,6 +21,17 @@ inline float estimateMa(uint16_t config, uint16_t bus, uint16_t shunt) {
   return shunt * 0.1f;  // 10 uV per count / 0.1 ohm
 }
 
+struct BeforeSleep {
+  uint32_t awakeMs;
+  bool trigger;
+};
+
+// A short BLE restart still ends an awake interval. Account for its
+// fraction of a tick, but never start a ~69 ms conversion for a 30 ms nap.
+inline BeforeSleep beforeSleep(bool eligible, bool parkRadio, uint32_t sinceTickMs) {
+  return {eligible && sinceTickMs < 1000 ? sinceTickMs : 0u, eligible && !parkRadio};
+}
+
 // RTC time is independent of GNSS/phone adjustments. A button can truncate
 // the interval. Never count wake-up and boot latency beyond the requested nap.
 struct Cycle {

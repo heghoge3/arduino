@@ -1956,23 +1956,22 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
 #endif
   (void)quietBeforeSleep;
   (void)motionArmed;
-  const bool measureDeep = !parkRadio && !probe && !measurementsPaused() &&
+  const bool eligible = !probe && !measurementsPaused() &&
       N.pwr.batteryKnown() && N.pwr.voltage >= 2.0f && N.pwr.voltage <= 4.5f;
-  // The beacon can stop between two ticks. Account for the remaining awake
-  // fraction using the last reading before taking the RTC snapshot.
-  if (measureDeep && !g_firstPowerTick) {
-    const uint32_t tailMs = millis() - g_lastSecondMs;
-    if (tailMs && tailMs < 1000)
-      P.usedMah += P.dischargeAverage.observe(N.pwr.currentMa, tailMs,
-          P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct);
-  }
+  const auto metering = sleep_power::beforeSleep(eligible, parkRadio,
+      g_firstPowerTick ? 0u : millis() - g_lastSecondMs);
+  // Estimate the remaining awake fraction from the last reading, before
+  // taking the RTC snapshot. No extra conversion or wake for this fraction.
+  if (metering.awakeMs)
+    P.usedMah += P.dischargeAverage.observe(N.pwr.currentMa, metering.awakeMs,
+        P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct);
   memcpy(g_rtcBlob, &P, sizeof(P));
   g_parkingRadio=parkRadio;
   if (parkRadio) ++g_campStats.parks;
   dlog::beforeSleep(parkRadio ? 0 : (uint32_t)sleepS);
   g_deepCycle.plannedMs = parkRadio ? 0 : uint32_t(sleepS) * 1000;
   // No logging, peripheral shutdown or flash writes after triggering the ADC.
-  g_deepCycle.armed = measureDeep && sensors::triggerSleepPower();
+  g_deepCycle.armed = metering.trigger && sensors::triggerSleepPower();
   g_deepCycle.startUs = esp_rtc_get_time_us();
   esp_deep_sleep_start();
 }
