@@ -2709,6 +2709,8 @@ struct SliderSaveActions {
 
 bool serviceSliderOff(uint32_t ms){
   if(!powergate::sliderProfile())return false;
+  static bool sensorsPaused=false;
+  static uint32_t releasedMs=0;
   const bool on=powergate::switchOn();
   if(on && g_sliderHoldReleased){powergate::restoreSliderHold();g_sliderHoldReleased=false;}
   g_sliderOff.observe(on,ms);
@@ -2717,6 +2719,12 @@ bool serviceSliderOff(uint32_t ms){
       // Saving already made an active hike RECOVERY; ON is not RESUME.
       uint8_t bytes[247];size_t len;while(radio::popCommand(bytes,len)){}
       g_sliderQuiesced=false;
+      // The sensors may have been off since a manual pause, even on a quick ON.
+      if(sensorsPaused)sensors::begin(false);
+      P.batteryLevel.interrupt();
+      N.now=clockx::now();
+      readEnvAndPower();
+      g_lastEnvMs=g_lastSecondMs=millis(); // never bill time spent logically OFF
       ui::splash("ON: запись не начата");
       radio::openWindow(makeBeacon(),false);
     }
@@ -2724,6 +2732,7 @@ bool serviceSliderOff(uint32_t ms){
   }
   if(!g_sliderQuiesced){
     g_sliderQuiesced=true;
+    sensorsPaused=measurementsPaused();
     ui::stopSound();
     compassusb::stop();
     g_archive.cancel();
@@ -2739,6 +2748,7 @@ bool serviceSliderOff(uint32_t ms){
       gps::power(false);N.gpsOn=false;
       ui::sleep();Serial.flush();
       g_sliderHoldReleased=powergate::releaseSliderHold();
+      releasedMs=millis(); // sampled after the synchronous checkpoint
     }else if(g_sliderOff.state()==poweroff::State::Failed){
       // A failure keeps HOLD high for the error screen and buttons.
       // Even an abort before saveData() must stop sensor conversions.
@@ -2757,7 +2767,12 @@ bool serviceSliderOff(uint32_t ms){
     ui::poll(true); // Keep the configured timer and wake; no hike/menu commands in OFF.
     if(!visible&&ui::screenActive())ui::splash("Ошибка сохранения");
   }
-  // USB/backfeed can leave the CPU on after releasing HOLD. Never continue recording.
+  // USB/backfeed can leave the CPU on. Do not delay the HOLD cut for I2C.
+  if(g_sliderOff.state()==poweroff::State::Released && !on && !sensorsPaused &&
+     uint32_t(millis()-releasedMs)>=100){
+    sensors::pauseMeasurements();
+    sensorsPaused=true;
+  }
   console();delay(5);return true;
 }
 

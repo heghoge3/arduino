@@ -4,10 +4,24 @@
 namespace {
 struct State {
   unsigned fail=0, saves=0, pauses=0, cuts=0, polls=0, reconnects=0;
+  unsigned restarts=0, reads=0, resets=0;
+  uint32_t ms=0, saveMs=0;
+  bool flip=false;
   bool on=false, sensors=true, screen=true;
 } state;
-struct { bool recording; } P;
-struct { bool gpsOn; } N;
+struct {
+  bool recording;
+  struct { void interrupt() { ++state.resets; } } batteryLevel;
+} P;
+struct { bool gpsOn; uint32_t now; } N;
+[[maybe_unused]] uint32_t g_lastSecondMs, g_lastEnvMs;
+[[maybe_unused]] uint32_t millis() { return state.ms; }
+[[maybe_unused]] bool measurementsPaused() { return !P.recording; }
+[[maybe_unused]] void readEnvAndPower() {
+  assert(state.sensors && !P.recording && !N.gpsOn && N.now==123);
+  ++state.reads;
+}
+namespace clockx { [[maybe_unused]] uint32_t now() { return 123; } }
 bool g_sliderQuiesced,g_sliderHoldReleased;
 poweroff::Slider g_sliderOff;
 struct { void cancel() {} } g_archive;
@@ -21,7 +35,8 @@ namespace powergate {
 bool sliderProfile() { return true; }
 bool switchOn() { return state.on; }
 void restoreSliderHold() {}
-bool releaseSliderHold() { ++state.cuts; return true; }
+bool releaseSliderHold() { if(state.on) return false;
+  assert(state.pauses==0 || state.cuts); ++state.cuts; return true; }
 }
 namespace radio {
 void openWindow(int,bool) { ++state.reconnects; }
@@ -31,6 +46,11 @@ void shutdown() {}
 }
 namespace gps { void power(bool enabled) { N.gpsOn=enabled; } }
 namespace sensors {
+[[maybe_unused]] void begin(bool cold) {
+  assert(!cold && !state.sensors);
+  ++state.restarts;
+  state.sensors=true;
+}
 [[maybe_unused]] void pauseMeasurements() { ++state.pauses; state.sensors=false; }
 }
 namespace ota { poweroff::OtaPhase offPhase() { return poweroff::OtaPhase::Receiving; } }
@@ -49,7 +69,11 @@ struct SliderSaveActions {
   bool abortInactive() { ++state.saves; return state.fail!=1; }
   bool saveData() { P.recording=false; gps::power(false); return state.fail!=2; }
   bool saveSession() { return state.fail!=3; }
-  bool flushLogs() { return state.fail!=4; }
+  bool flushLogs() {
+    state.ms+=state.saveMs;
+    if(state.flip) state.on=true; // raw switch changes during the save
+    return state.fail!=4;
+  }
 };
 #include "slider.inc"
 
@@ -65,7 +89,10 @@ void run(unsigned fault,bool wrap) {
   assert(!serviceSliderOff(start+50));
   assert(P.recording && state.sensors && !state.pauses);
   for(unsigned i=0;i<12000;++i) {
-    assert(serviceSliderOff(start+51+5*i));
+    state.ms=start+51+5*i;
+    assert(serviceSliderOff(state.ms));
+    if(!fault && i<20) assert(!state.pauses && state.cuts==1);
+    if(!fault && i==20) assert(state.pauses==1 && !state.sensors);
     if(i==3001) assert(!state.screen);
     if(i==6001 && fault) assert(state.screen);
   }
@@ -78,18 +105,60 @@ void run(unsigned fault,bool wrap) {
     assert(serviceSliderOff(start+61100));
     assert(!state.cuts && !state.reconnects && !P.recording && state.pauses==1);
   } else {
-    assert(g_sliderHoldReleased && state.cuts==1 && !state.pauses);
+    assert(g_sliderHoldReleased && state.cuts==1 && state.pauses==1 && !state.sensors);
     state.on=true;
     assert(serviceSliderOff(start+61000));
     assert(!serviceSliderOff(start+61100));
     assert(state.reconnects==1 && !P.recording);
+    assert(state.restarts==1 && state.sensors && state.reads==1 && state.resets==1);
   }
+}
+
+void backfeed(bool paused,bool flip,bool bounce) {
+  state=State{};
+  state.flip=flip;
+  state.sensors=P.recording=N.gpsOn=!paused;
+  state.saveMs=1300;
+  g_sliderQuiesced=g_sliderHoldReleased=false;
+  g_sliderOff=poweroff::Slider{};
+  g_sliderOff.begin(false,UINT32_MAX-1350);
+  auto poll=[](uint32_t t) { state.ms=t; return serviceSliderOff(t); };
+  assert(poll(UINT32_MAX-1350)); // large synchronous save, then 50 ms to wrap
+  assert(!state.pauses && !P.recording && !N.gpsOn);
+  assert(state.cuts==(flip?0u:1u));
+  const uint32_t released=state.ms;
+  if(bounce) {
+    state.on=true;
+    assert(poll(released+10));
+    assert(!g_sliderHoldReleased);
+    state.on=false;
+    assert(poll(released+30));
+    assert(g_sliderHoldReleased);
+  }
+  const bool longOff=!flip || bounce;
+  if(longOff) {
+    assert(poll(released+99) && !state.pauses);
+    assert(poll(released+100) && !state.sensors);
+    assert(poll(released+3600000) && !state.sensors);
+    assert(state.pauses==(paused?0u:1u));
+    state.on=true;
+  }
+  const uint32_t t=released+(longOff?3600005:5);
+  assert(poll(t));
+  assert(poll(t+49));
+  assert(!state.restarts && !state.reads && !state.reconnects);
+  assert(!poll(t+50));
+  assert(g_lastEnvMs==t+50 && g_lastSecondMs==t+50);
+  assert(!poll(t+200));
+  assert(state.reconnects==1 && !P.recording && state.reads==1 && state.resets==1);
+  assert(state.sensors && state.restarts==unsigned(paused || longOff));
 }
 }
 int main() {
+  for(unsigned i=0;i<8;i++) backfeed(i&1,i&2,i&4);
   for(unsigned f=0;f<=4;++f) {
     run(f,false);
     run(f,true);
   }
-  puts("PASS: 10 OFF sequences, 120000 service calls including failure, wake and millis wrap");
+  puts("PASS: 18 OFF sequences, including 120000 polls, USB, pause, slow save, ON bounce and millis wrap");
 }
