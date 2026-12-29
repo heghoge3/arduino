@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Build the actual GPS tick, recording and pause paths with a host UART and fake SD.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+d="$(mktemp -d)"
+trap 'rm -f "$d/tick.inc" "$d/gps"; rmdir "$d"' EXIT
+sed -n '
+  /^int16_t s16(/,/^int32_t c7(/p
+  /^void limitRecordingDeadlines() {/,/^}/p
+  /^void onFix() {/,/^}/p
+  /^void flushCamp() {/,/^}/p
+  /^void logPoint(.* {/,/^}/p
+  /^void resumeRecording(.* {/,/^}/p
+  /^uint8_t commitMeasurementRecording(.* {/,/^}/p
+  /^void applyGpsPower(.* {/,/^}/p
+  /^void secondTick(.* {/,/^}/p
+' src/main.cpp > "$d/tick.inc"
+"${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Wno-format -Wno-sign-compare \
+  -Itest_host/gps -Itest_host/storage -Itest_host -Iinclude -Isrc -Ilib/core -I"$d" \
+  -O1 -ffunction-sections -fdata-sections -Wl,--gc-sections \
+  test_host/gps/recovery.cpp src/{gps,storage}.cpp \
+  lib/core/{logic,spoof,nmea,proto,walk_distance,hike_files,blacklist_defaults,altitude_filter}.cpp \
+  -o "$d/gps" "$@"
+"$d/gps"

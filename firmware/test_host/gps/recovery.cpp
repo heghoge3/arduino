@@ -1,0 +1,437 @@
+// Feed synthetic NMEA via the real UART driver, parser, policy, scheduler and track writer.
+#include "Arduino.h"
+#include "fixture.h"
+#include "app.h"
+#include "config.h"
+#include "camp_sleep.h"
+#include "clock.h"
+#include "gps.h"
+#include "gps_override.h"
+#include "gps_diagnostic.h"
+#include "pins.h"
+#include <math.h>
+
+Persist P;
+Settings S;
+Snapshot N;
+hike::State H;
+uint32_t t,baseMs;
+bool powerPin;
+uint32_t millis() { return baseMs+t*1000; }
+void pinMode(int,int) {}
+void digitalWrite(int pin,int value) { assert(pin==PIN_GPS_EN); powerPin=value==LOW; }
+namespace clockx {
+uint32_t now() { return hikeId+t; }
+uint32_t uptimeS() { return t; }
+bool trusted() { return true; }
+Source source() { return SRC_RTC; }
+int32_t offerGps(uint32_t,bool) { return 0; }
+int32_t resync() { return 0; }
+int32_t rejectedResync() { return 0; }
+}
+namespace sensors {
+void begin(bool) {}
+void pauseMeasurements() {}
+const Presence& presence() { static Presence ok{true,true,true,true,true,true,0,0,0}; return ok; }
+void rescan() {}
+}
+namespace ui {
+enum class Sound { Gps };
+void play(Sound) {}
+void draw(bool) {}
+bool screen=false;
+bool screenActive() { return screen; }
+bool navigating=false;
+bool navigationVisible() { return navigating; }
+}
+namespace radio {
+enum class State { OFF, WINDOW };
+State current=State::OFF;
+State state() { return current; }
+bool live() { return false; }
+bool altitudePackets() { return false; }
+}
+namespace dlog {
+void flush() {}
+bool urgent() { return false; }
+struct Counts { unsigned sdFail=0; };
+Counts& counters() { static Counts c; return c; }
+}
+namespace ota { bool exclusive() { return false; } }
+
+namespace {
+void ignoreLog(const char*,...) {}
+#define LOGI(module,...) ignoreLog(__VA_ARGS__)
+#define LOGW(...) ((void)0)
+#define LOGD(...) ((void)0)
+#define LOGE(...) ((void)0)
+struct {
+  bool putBool(const char*,bool) { return true; }
+  uint32_t getULong(const char*,uint32_t) { return 1; }
+} g_prefs;
+struct { void append(const proto::Point&) {} } g_navigationTrack;
+uint32_t g_navigationHike,g_lastEnvMs,g_lastResyncS,g_lastSelftestMs,g_altitudeGpsTime,g_tick,g_timerSampleMs;
+bool g_gpsDiagnostic,g_fixAnnounced,g_sdError,g_sampleWithRadio,g_firstPowerTick;
+GpsOverride g_consoleGps;
+campsleep::Motion g_campMotion;
+campsleep::Cadence g_cadence;
+void saveGpsDiagnostic(const spoof::Detector&,const spoof::Input&,const spoof::Diagnostic::Meta&,spoof::Result) {}
+void ensureStorage() {}
+// An already restored active hike. Storage retry faults have their own suite.
+[[maybe_unused]] bool restoreSavedTrack(bool) { return true; }
+void saveRecordCheckpoint() {}
+void sendPacketEvent(const uint8_t*,size_t) {}
+void onClockJump(int32_t) { assert(false); }
+void updateSun() {}
+void updateAltitude(uint32_t) {}
+void updateAlerts(uint8_t) {}
+void readEnvAndPower() {}
+void saveLoadProfile() {}
+bool sdFault() { return g_sdError; }
+void flushLog() {}
+void watchState() {}
+void publishReadings() {}
+#include "tick.inc"
+
+enum Signal { Sky, Silence, Void, Poor, Jump, Repeat, Mismatch };
+void fix(Signal signal) {
+  if (!gps::isOn() || signal==Silence) return;
+  const uint32_t time=(signal==Repeat?0:clockx::now())%86400;
+  char epoch[12],body[120],line[140];
+  snprintf(epoch,sizeof(epoch),"%02u%02u%02u",time/3600,(time/60)%60,time%60);
+  const char* lat=signal==Jump?"5100.0000":"5000.0000";
+  Serial1.input.clear();
+  Serial1.cursor=0;
+  snprintf(body,sizeof(body),"GNRMC,%s.000,%c,%s,N,02000.0000,E,2.4,90,210926,,,A",
+           epoch,signal==Void?'V':'A',lat);
+  assert(nmea::buildCommand(body,line,sizeof(line)));
+  Serial1.input+=line;
+  snprintf(body,sizeof(body),"GNGGA,%s.000,%s,N,02000.0000,E,%d,08,%.1f,12,M,0,M,,",
+           epoch,signal==Mismatch?"5100.0000":lat,signal==Void?0:1,signal==Poor?6.0:1.0);
+  assert(nmea::buildCommand(body,line,sizeof(line)));
+  Serial1.input+=line;
+  gps::poll();
+}
+
+unsigned powered;
+void start(uint16_t period=60,uint16_t interval=10,uint8_t pct=80,bool altitude=false) {
+  gps::power(false);
+  gps::begin();
+  Serial1=Uart{};
+  baseMs+=t*1000+100000;
+  powered=t=0;
+  (void)point; // The shared storage fixture also offers sample POINTs.
+  setup(altitude);
+  P=Persist();
+  H={};
+  H.id=hikeId;
+  H.phase=hike::ACTIVE;
+  N={};
+  N.pwr={true,3.8f,60,pct,false};
+  S=Settings();
+  S.strideM=.75f;
+  S.gpsMode=period?logic::GPS_PULSE:logic::GPS_ALWAYS;
+  S.gpsPulseS=period;
+  P.pulse.configure(period);
+  P.hikeStart=hikeId;
+  P.power.config().logMovingS=interval;
+  P.power.update(hikeId-1,pct,0);
+  P.recording=true;
+  P.altitudeEnabled=altitude;
+  P.stepDet.setCount(10);
+  P.nextLogAt=hikeId;
+  P.lastFlushAt=hikeId;
+  ui::navigating=ui::screen=false;
+  radio::current=radio::State::OFF;
+  g_consoleGps.clear();
+}
+
+void tick(Signal signal=Sky,bool walk=true) {
+  fix(signal);
+  if(walk && P.recording) P.stepDet.setCount(P.stepDet.count()+1);
+  secondTick(1000);
+  assert(N.gpsOn==gps::isOn() && powerPin==gps::isOn() && Serial1.running==gps::isOn());
+  assert(!g_sdError);
+  powered+=N.gpsOn;
+  ++t;
+}
+
+unsigned records(unsigned maxInterval=0,bool verbose=false) {
+  flushCamp();
+  assert(storage::verifyClosedCheckpoint());
+  uint32_t previous=0;
+  unsigned accepted=0;
+  for(unsigned i=0;i<storage::pointCount();++i) {
+    proto::Point p{};
+    assert(storage::readPoint(i,p));
+    if(i>0) assert(p.time>previous && (!maxInterval || p.time-previous<=maxInterval));
+    previous=p.time;
+    if (p.src==1) {
+      assert(!p.uncertain && !p.spoof && p.lat7==500000000 && p.lon7==200000000);
+      if (verbose) printf(" gps@%u",p.time-hikeId);
+      ++accepted;
+    }
+  }
+  if(verbose) printf(" | %u starts, %us powered, %u GPS, %u records\n",
+                     Serial1.starts,powered,accepted,storage::pointCount());
+  return accepted;
+}
+}
+
+namespace {
+proto::Point readAt(unsigned i) {
+  proto::Point p{};
+  assert(storage::readPoint(i,p));
+  return p;
+}
+
+// Repeatable receiver duty-time model, not an electrical current measurement.
+// Run with GPS_HOURS=1 bash test_host/gps/check.sh from firmware/.
+void hourProfiles() {
+  for(unsigned period:{0,15,30,60,120,300,600}) {
+    for(unsigned charge:{80,12,4}) {
+      if(charge!=80 && period!=60) continue;
+      for(Signal signal:{Sky,Silence,Poor}) {
+        start(period,10,charge);
+        while(t<3600) tick(signal);
+        const auto accepted=records();
+        const unsigned expected=charge==4 ? 12 : (charge==12 ? 60 : (period ? 3600/period : 359));
+        assert(accepted==(signal==Sky ? expected : 0));
+        assert(powered<=3600);
+        printf("GPS=%3u charge=%2u %-7s %4us ON, %3u starts, %3u GPS saved in %3u samples\n",
+               period,charge,signal==Sky?"sky":signal==Silence?"silent":"poor",powered,Serial1.starts,accepted,storage::pointCount());
+      }
+    }
+  }
+}
+
+void profile() {
+  for(unsigned period:{15,30,60,120,300,600}) {
+    start(period);
+    while(t<period*3) tick();
+    printf("period %3u:",period);
+    records(10,true);
+  }
+  for(unsigned pct:{12,4}) {
+    const unsigned period=pct==12?60:300;
+    for(Signal signal:{Sky,Silence}) {
+      start(60,10,pct);
+      while(t<3*period) tick(signal);
+      printf("charge %u%% %s:",pct,signal==Sky?"sky":"tunnel");
+      records(0,true);
+    }
+  }
+}
+
+void periods() {
+  for (bool altitude:{false,true}) {
+    for(unsigned period:{15,30,60,120,300,600}) {
+      for(unsigned interval:{5,10,15,30,60}) {
+        start(period,interval,80,altitude);
+        while(t<period*3) {
+          P.pulse.configure(period); // A reconnect may reapply the same settings.
+          tick();
+        }
+        assert(Serial1.starts==3 && Serial1.stops==3);
+        assert(records(interval)==3);
+        const unsigned normal=(t+interval-1)/interval;
+        assert(storage::pointCount()>=normal && storage::pointCount()<=normal+3);
+        bool hasGps[3]={};
+        for(unsigned i=0;i<storage::pointCount();++i) {
+          const auto p=readAt(i);
+          if(p.src==1) {
+            assert(p.breakBefore);
+            const unsigned pulse=(p.time-hikeId)/period;
+            assert(pulse<3 && !hasGps[pulse]);
+            hasGps[pulse]=true;
+          }
+        }
+      }
+    }
+  }
+}
+
+void timeout() {
+  for (Signal missing:{Void,Silence,Poor,Repeat,Mismatch}) {
+    start();
+    while(t<=20) tick(missing);
+    assert(!N.gpsOn && powered==20 && records(10)==0);
+    while(t<60) tick(Silence);
+    assert(Serial1.starts==1);
+    tick();
+    assert(Serial1.starts==2);
+  }
+  for(unsigned first:{14,15,16}) {
+    start();
+    baseMs=UINT32_MAX-16000;
+    while(t<=20) tick(t<first?Silence:Sky);
+    assert(!N.gpsOn && powered==20);
+    assert(records(10)==(first<=15?1u:0u));
+    if(first==15) assert(readAt(2).src==1 && readAt(2).time==hikeId+20);
+  }
+}
+
+void sameSecondAnchor() {
+  start();
+  while(t<6) tick();
+  N.now=clockx::now();
+  N.src=4;
+  N.lat=50;
+  N.lon=20;
+  N.haveLat=true;
+  logPoint(true);
+  P.nextLogAt=N.now+P.power.logIntervalS();
+  P.spoof.setManualReference(50,20,clockx::uptimeS());
+  while(t<12) tick();
+  assert(records(10)==1);
+  assert(readAt(1).startAnchor && readAt(1).time==hikeId+6);
+  assert(readAt(2).src==1 && readAt(2).time==hikeId+7);
+}
+
+void pauseAndFrequencyChange() {
+  start(600);
+  while(t<10) tick();
+  assert(records(10)==1);
+  assert(commitMeasurementRecording(false)==proto::ACK_OK);
+  const unsigned before=storage::pointCount();
+  while(t<46) tick();
+  assert(!N.gpsOn && storage::pointCount()==before);
+  assert(commitMeasurementRecording(true)==proto::ACK_OK);
+  tick();
+  assert(N.gpsOn);
+  while(t<56) tick();
+  assert(records()==2);
+  assert(readAt(before).measurementGap);
+  assert(readAt(storage::pointCount()-1).breakBefore);
+  P.pulse.configure(30);
+  tick();
+  assert(N.gpsOn);
+  while(t<86) tick();
+  assert(records()==3);
+}
+
+void campAndWake() {
+  start(600);
+  while(t<10) tick();
+  while(t<330) tick(Sky,false);
+  assert(P.power.state()==logic::CAMP && !N.gpsOn && Serial1.starts==1);
+  assert(storage::verifyClosedCheckpoint());
+  const unsigned stored=storage::pointCount();
+  const auto saved=SD.data[track];
+  // Retain only the recording state, reset the UART and the millisecond clock.
+  const Persist snapshot=P;
+  gps::begin();
+  N={};
+  P=snapshot;
+  P.stepDet.resume();
+  N.pwr={true,3.8f,60,80,false};
+  baseMs=0u-t*1000;
+  assert(storage::begin());
+  storage::openHike(hikeId);
+  assert(storage::pointCount()==stored && SD.data[track]==saved);
+  assert(readAt(1).src==1);
+  while(t<339) tick();
+  assert(!N.gpsOn);
+  tick();
+  assert(N.gpsOn && P.power.state()==logic::MOVING);
+  while(t<350) tick();
+  assert(records()==2);
+  assert(readAt(storage::pointCount()-1).breakBefore);
+}
+
+void tunnelAndJump() {
+  start(0);
+  while(t<12) tick();
+  assert(N.src==1);
+  tick(Void);
+  assert(!N.fix && N.src==0);
+  while(t<60) tick(Silence);
+  while(t<65) { tick(); assert(N.src==0); }
+  tick();
+  assert(N.src==1 && P.gpsBreakPending);
+  while(t<72) tick();
+  assert(readAt(7).src==1 && readAt(7).breakBefore);
+  while(t<390) { tick(Jump); assert(N.src==0 && N.recovering); }
+  while(t<400) { tick(); assert(N.src==0 && N.recovering); }
+  tick();
+  assert(N.src==1 && !N.recovering);
+  assert(readAt(8).uncertain && readAt(40).breakBefore);
+  records(10);
+
+  start();
+  while(t<60) tick();
+  while(t<120) tick(Jump);
+  assert(records(10)==1 && readAt(7).uncertain && readAt(8).uncertain);
+  while(t<136) { tick(); assert(N.src==0); }
+  tick();
+  assert(N.src==1 && records(10)==2);
+}
+}
+
+namespace {
+void economy() {
+  for (uint8_t pct:{12,4}) {
+    unsigned interval=pct==12?60:300;
+    for (unsigned first:{1,15,16}) {
+      start(60,10,pct);
+      while(t<3*interval) tick(t%interval<first?Silence:Sky);
+      assert(Serial1.starts==3 && Serial1.stops==3);
+      assert(records(interval)==(first<=15?3u:0u));
+      assert(storage::pointCount()==3);
+      assert(powered==(first==1?18u:60u));
+    }
+    start(60,10,pct);
+    ui::screen=true;
+    while(t<7) tick();
+    assert(N.gpsOn && N.src==1 && records()==1);
+    tick();
+    assert(!N.gpsOn);
+    start(60,10,pct);
+    radio::current=radio::State::WINDOW;
+    while(t<7) tick();
+    assert(N.gpsOn && N.src==1 && records()==1);
+    start(60,10,pct);
+    g_consoleGps.set(true,millis());
+    while(t<9) tick();
+    assert(N.gpsOn==(pct==12));
+  }
+}
+
+void pauseDuringJump() {
+  for(unsigned duration:{1,10,360}) {
+    start(0);
+    while(t<15) tick();
+    while(t<21) { tick(Jump); assert(N.recovering); }
+    assert(commitMeasurementRecording(false)==proto::ACK_OK);
+    const unsigned resumed=t+duration;
+    while(t<resumed) tick(Silence,false);
+    assert(commitMeasurementRecording(true)==proto::ACK_OK);
+    // A pause must not turn a known 111 km jump into a trusted point.
+    while(t<resumed+30) { tick(Jump); assert(N.src!=1); }
+    assert(N.recovering);
+    while(t<resumed+40) { tick(); assert(N.src!=1); }
+    tick();
+    assert(N.src==1 && !N.recovering);
+    records();
+  }
+}
+}
+
+int main() {
+  if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
+  if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
+  if(std::getenv("GPS_PAUSE_ONLY")) { pauseDuringJump(); return 0; }
+  profile();
+  fflush(stdout);
+  if(std::getenv("GPS_PROFILE_ONLY")) return 0;
+  periods();
+  timeout();
+  sameSecondAnchor();
+  pauseAndFrequencyChange();
+  campAndWake();
+  tunnelAndJump();
+  economy();
+  pauseDuringJump();
+  puts("PASS: pulses, timeout, lost signals, pause, frequency, camp, wake, tunnel, jumps");
+  return 0;
+}
