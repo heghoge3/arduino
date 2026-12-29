@@ -138,6 +138,8 @@ class ProtocolDeviceRepository(
     private var connectionEpoch = 0L
     // lastInfo remains visible across reconnects. Never encode settings using a previous link.
     private var infoEpoch = -1L
+    private var awaitingSettingsSince: Long? = null
+    private var readSettingsAfterZones = false
     private val currentPeerKnown get() = infoEpoch == connectionEpoch
     internal val targetSession get() = connectionEpoch
     private val _statusFresh = MutableStateFlow(false)
@@ -1712,6 +1714,14 @@ class ProtocolDeviceRepository(
                 }
             }
             is AckMsg -> {
+                if (msg.cmd == Proto.CMD_BLACKLIST_V2 && currentPeerKnown && readSettingsAfterZones) {
+                    readSettingsAfterZones = false
+                    if (pdrOverride == null && lastInfo?.strideCm == null && !ota.busy &&
+                        (msg.result == Proto.ACK_OK || msg.result == Proto.ACK_BUSY)) {
+                        awaitingSettingsSince = elapsedMs()
+                        send(Cmd.GetInfo)
+                    }
+                }
                 if (msg.cmd == Proto.CMD_MARK) {
                     markReply?.complete(msg.result)
                     return
@@ -1745,9 +1755,20 @@ class ProtocolDeviceRepository(
             unreadableIntent = false
             lifecyclePending.value = false
         }
+        // V2 opts us into extended INFO. Older firmware sends the extra fields
+        // only on the next GET_INFO or PDR_SETTINGS. Ask at most once per link.
+        val settingsReply = !handshake && m.hikeStartUtc == hikeStartSec &&
+            awaitingSettingsSince?.let { elapsedMs() - it in 0L..3_000L } == true
+        awaitingSettingsSince = null
+        if (handshake) {
+            temperatureOffset100.value = null
+            val shortInfo = supportsEconomy() && m.strideCm == null
+            readSettingsAfterZones = shortInfo && pdrOverride == null
+            if (shortInfo && pdrOverride != null) awaitingSettingsSince = elapsedMs()
+            send(blacklistCommand())
+        }
         m.tempOffset100?.let { temperatureOffset100.value=it }
-        if (handshake) send(blacklistCommand())
-        if (handshake || supportsGpsPolicy2()) sendPhoneEvidence()
+        if (handshake || (supportsGpsPolicy2() && !settingsReply)) sendPhoneEvidence()
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
         navigationState.value = m.checks.firstOrNull { it.id == 10 }?.code
         val selected = pdrOverride

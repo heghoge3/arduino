@@ -150,4 +150,44 @@ class ConnectionSettingsTest {
         }
         assertEquals(listOf(Cmd.SetDebug(true)), peer.sent.filterIsInstance<Cmd.SetDebug>())
     }
+
+    @Test fun asksOnceForExtendedInfoAfterZonesWithoutSendingLocationTwice() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList(),
+            elapsedMs = { testScheduler.currentTime })
+        var reads = 0
+        r.phonePosition = { reads++; PhoneLocation.Fix(60.0, 30.0, 20, 1_000, 1) }
+        for (patch in listOf(52, 16, 15, 25)) {
+            peer.sent.clear()
+            reads = 0
+            r.connect()
+            advanceTimeBy(300)
+            peer.info(patch)
+            advanceTimeBy(200)
+            val index = peer.sent.indexOfFirst { it is Cmd.Blacklist }
+            assertTrue(index >= 0)
+            assertEquals(1, peer.sent.count { it == Cmd.GetInfo })
+            if (patch >= 16) {
+                val ack = AckMsg(Proto.CMD_BLACKLIST_V2, if (patch == 16) Proto.ACK_BUSY else Proto.ACK_OK)
+                repeat(2) { peer.incoming.emit(Packet(Channel.EVENT, Codec.encode(ack))) }
+                advanceTimeBy(100)
+            }
+            assertEquals(if (patch >= 16) 1 else 0, peer.sent.drop(index).count { it == Cmd.GetInfo })
+            if (patch >= 16) {
+                peer.info(patch, if (patch == 25) null else 97)
+                advanceTimeBy(200)
+                assertEquals(2, peer.sent.count { it == Cmd.GetInfo })
+            }
+            assertEquals(1, reads)
+            if (patch >= 25) {
+                advanceTimeBy(5_000)
+                peer.info(patch, 102)
+                advanceTimeBy(100)
+                assertEquals(2, reads)
+                assertEquals(102, r.pdrSettings.value.strideCm)
+            }
+            r.disconnect()
+            advanceTimeBy(100)
+        }
+    }
 }
