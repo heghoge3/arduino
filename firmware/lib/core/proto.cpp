@@ -110,7 +110,12 @@ size_t encodeInfo(const Info& m, uint8_t* out, size_t cap) {
   for (uint8_t i = 0; i < n; i++) {
     w.u8(m.checks[i].id); w.u8(m.checks[i].level); w.u8(m.checks[i].code); w.u8(m.checks[i].addr);
   }
-  if (m.hasSettings) { w.i16(m.tempOffset100); w.u16(m.strideCm); }
+  if (m.hasSettings || m.hasOptions) { w.i16(m.tempOffset100); w.u16(m.strideCm); }
+  if (m.hasOptions) {
+    w.u16(m.logMovingS); w.u16(m.logCampS);
+    w.i16(m.headingOffset10);
+    w.u8((m.debug ? 1 : 0) | (m.compassInverted ? 2 : 0));
+  }
   return w.done();
 }
 
@@ -274,8 +279,13 @@ uint8_t decodeCommand(const uint8_t* in, size_t len, Command& c) {
     case CMD_CLAP:
     case CMD_FIND:
     case CMD_ACHIEVEMENT:
-    case CMD_GET_INFO:
     case CMD_BYE: break;
+    case CMD_GET_INFO:
+      if (!r.atEnd()) {
+        c.flag=r.u8();
+        if (c.flag!=REQUEST_DEVICE_OPTIONS) return ACK_BAD_ARGS;
+      }
+      break;
     case CMD_SET_INTERVALS:
       c.a = r.u16(); c.b = r.u16();
       if (r.atEnd() && (c.a < 1 || c.a > 3600 || c.b < 1 || c.b > 3600)) return ACK_BAD_ARGS;

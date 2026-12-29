@@ -128,6 +128,9 @@ constexpr uint8_t SESSION_LIVE = 1, SESSION_ALTITUDE = 2, SESSION_STATUS_ONLY = 
 constexpr uint8_t ALT_MPU_QUIET = 1, ALT_STATIONARY = 2, ALT_GPS_CORRECTION = 4, ALT_GPS_USED = 8;
 constexpr uint8_t ALT_MOVING = 16;
 constexpr uint8_t INFO_ALTITUDE_TRACK = 0x80;
+constexpr uint8_t INFO_DEVICE_OPTIONS = 0x40; // optional GET_INFO request supported
+constexpr uint8_t REQUEST_DEVICE_OPTIONS = 1;
+constexpr size_t INFO_OPTIONS_MAX = 29 + 4*MAX_CHECKS + 11;
 constexpr size_t BEACON_SIZE = 18;
 constexpr size_t MAX_PACKET = 99;  // SATS с 24 спутниками
 
@@ -180,6 +183,10 @@ struct Info {
   bool hasSettings=false;
   int16_t tempOffset100=0;
   uint16_t strideCm=75;
+  bool hasOptions=false;
+  uint16_t logMovingS=0, logCampS=0;
+  int16_t headingOffset10=0;
+  bool compassInverted=false, debug=false;
 };
 
 struct Mark {
