@@ -69,6 +69,17 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         )
     }
 
+    // Reject metadata the reader cannot reopen before rotating a known-good copy.
+    private val sourcePattern = Regex("[a-zA-Z0-9:_.-]{1,100}")
+    private fun checkSource(id: String) {
+        require(id != VIRTUAL_ID && !id.startsWith(RESTORED) && id.matches(sourcePattern))
+    }
+    private fun checkHike(hike: Long) = require(hike in 1..0xffff_ffffL)
+    private fun checkNote(note: String) = require(note.length <= 4000)
+    private fun checkUnlock(unlock: AchievementUnlock) {
+        require(unlock.id.length in 1..128 && unlock.unlockedMs >= 0 && unlock.seenMs >= 0)
+    }
+
     private fun localAlias(device: String) = "copy-" + java.util.UUID.nameUUIDFromBytes(device.toByteArray())
 
     private suspend fun entries(): List<Entry> {
@@ -200,6 +211,9 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     val device = entry.key.device
                     val other = entry.other
                     val hike = entry.key.hike
+                    checkSource(entry.original)
+                    checkHike(hike)
+                    checkNote(entry.note)
                     writeUTF(entry.original)
                     writeLong(hike)
                     // Older clients accepted arbitrarily long names. Keep the original in Room.
@@ -226,7 +240,12 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                 val unlocks = dao.achievementUnlocks()
                 require(unlocks.size <= 1024)
                 writeInt(unlocks.size)
-                unlocks.forEach { writeUTF(it.id); writeLong(it.unlockedMs); writeLong(it.seenMs) }
+                unlocks.forEach {
+                    checkUnlock(it)
+                    writeUTF(it.id)
+                    writeLong(it.unlockedMs)
+                    writeLong(it.seenMs)
+                }
             }
             // SAF providers may be slow or offline. Do not block Room while reading photos.
             images.forEach { uri ->
@@ -274,14 +293,12 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                 val unique = hashSetOf<Pair<String, Long>>()
                 BackupFile.readVerified(file) {
                     repeat(bounded(MAX_HIKES)) {
-                        val original = readUTF()
-                        require(original != VIRTUAL_ID && !original.startsWith(RESTORED) &&
-                            original.matches(Regex("[a-zA-Z0-9:_.-]{1,100}")))
-                        val hike = readLong().also { require(it in 1..0xffff_ffffL) }
+                        val original = readUTF().also(::checkSource)
+                        val hike = readLong().also(::checkHike)
                         require(unique.add(original to hike))
                         val device = RESTORED + original
                         val name = readUTF().also { require(it.length <= MAX_HIKE_TITLE) }
-                        val note = readUTF().also { require(it.length <= 4000) }
+                        val note = readUTF().also(::checkNote)
                         val selected = readBoolean()
                         val state = packet()
                         val end = if (state.isEmpty()) null else (Codec.decodeMsg(state) as HikeStateMsg).also {
@@ -361,10 +378,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     }
                     val known = dao.achievementUnlocks().map { it.id }.toSet()
                     val unlocks = List(bounded(1024)) {
-                        val id = readUTF().also { require(it.length in 1..128) }
-                        AchievementUnlock(id, readLong(), readLong()).also {
-                            require(it.unlockedMs >= 0 && it.seenMs >= 0)
-                        }
+                        AchievementUnlock(readUTF(), readLong(), readLong()).also(::checkUnlock)
                     }
                     val buffer = ByteArray(64 * 1024)
                     for ((index, attachment) in attachments.withIndex()) {
