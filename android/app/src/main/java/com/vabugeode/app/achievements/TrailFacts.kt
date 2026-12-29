@@ -152,16 +152,29 @@ object TrailAnalyzer {
             if(moving)add("movingHours",dt/3600)
             recordingRun+=dt;peak("recordingRunHours",recordingRun/3600)
             if(!pair)add("offlineKm",ds*stepM/1000)
+            // GPS подтверждает путь от опоры сразу за несколько замеров.
+            // Часы и шаги уже разобраны по парам, делим заново только расстояние.
+            val splitDistance = gpsMeters > 0.0 && origin !== a &&
+                Instant.ofEpochMilli(origin.tsUtcMs).atZone(zone).let { it.hour != localEnd.hour || it.toLocalDate() != date }
             eachLocalHour(a.tsUtcMs, p.tsUtcMs, localEnd) { local, ms ->
                 val day = local.toLocalDate()
                 val portion = ms.toDouble() / (p.tsUtcMs - a.tsUtcMs)
-                val partKm = km * portion
+                val partKm = if (splitDistance) 0.0 else km * portion
                 days[day] = (days[day] ?: DayFacts()) + DayFacts(ds * portion, partKm, ms / 1000.0)
                 if (local.hour < 4) {
                     add("nightKm", partKm)
                     if (moving) add("nightHours", ms / 3_600_000.0)
                 }
                 updateCalendarFacts(v, local, ms, partKm, moving)
+            }
+            if (splitDistance) {
+                eachLocalHour(origin.tsUtcMs, p.tsUtcMs, localEnd) { local, ms ->
+                    val day = local.toLocalDate()
+                    val partKm = km * (ms.toDouble() / (p.tsUtcMs - origin.tsUtcMs))
+                    days[day] = (days[day] ?: DayFacts()) + DayFacts(km = partKm)
+                    if (local.hour < 4) add("nightKm", partKm)
+                    updateCalendarFacts(v, local, ms, partKm, moving = false)
+                }
             }
             if(moving && good){
                 val sunKey="$date:${(p.lat*10).roundToInt()}:${(p.lon*10).roundToInt()}"
