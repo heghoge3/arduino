@@ -161,18 +161,23 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
         Icon(Icons.Filled.Photo, "Фото похода", tint = Palette.Geo)
     }
     if (!opened) return
-    var detach by rememberSaveable { mutableStateOf(false) }
-    var replaceLast by rememberSaveable { mutableStateOf(false) }
+    // Restored state may outlive the photo link. Confirm only the image that was shown.
+    var confirmPhoto by rememberSaveable(current) { mutableStateOf<Uri?>(null) }
+    var replaceLast by rememberSaveable(current) { mutableStateOf(false) }
+    fun confirm(replace: Boolean) {
+        replaceLast = replace
+        confirmPhoto = current
+    }
     var copying by remember { mutableStateOf(false) }
     fun close() { opened = false; error = null }
-    val confirming = detach || replaceLast
+    val confirming = confirmPhoto == current
     // Keep an imported preview only while its own dialog is open. An external gallery
     // can change bytes under the same URI, so it gets a fresh read on return.
     val externalConfirmation = confirming && !store.isImported(current)
     var preview by remember(current, externalConfirmation) { mutableStateOf<android.graphics.Bitmap?>(null) }
     var metadata by remember(current, externalConfirmation) { mutableStateOf<JournalExif?>(null) }
     if (confirming) {
-        fun cancel() { detach = false; replaceLast = false }
+        fun cancel() { confirmPhoto = null; replaceLast = false }
         AlertDialog(
             onDismissRequest = ::cancel,
             title = { Text(if (replaceLast) "Заменить единственную копию фото?" else "Убрать фото из похода?") },
@@ -229,12 +234,12 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
                         error = "Фото недоступно или нет приложения для просмотра."
                     }
                 }) { Text(if (store.isImported(current)) "Открыть фото" else "Открыть оригинал") }
-                TextButton(enabled = !changing, onClick = { detach = true }) { Text("Убрать фото", color = Palette.BadText) }
+                TextButton(enabled = !changing, onClick = { confirm(replace = false) }) { Text("Убрать фото", color = Palette.BadText) }
             }
         },
         confirmButton = {
             TextButton(enabled = !changing, onClick = {
-                if (store.removalEffect(current) == PhotoRemoval.LAST_COPY) replaceLast = true
+                if (store.removalEffect(current) == PhotoRemoval.LAST_COPY) confirm(replace = true)
                 else choose()
             }) { Text("Заменить") }
         },
