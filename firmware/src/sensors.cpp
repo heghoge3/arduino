@@ -1,6 +1,6 @@
 #include "sensors.h"
 
-#include <Adafruit_BME280.h>
+#include "bme280.h"
 #include <Adafruit_INA219.h>
 #include <Arduino.h>
 #include <driver/rtc_io.h>
@@ -48,7 +48,31 @@ constexpr uint8_t ADDR_QMC = 0x0D;
 constexpr uint8_t ADDR_QMC_P = qmc::Address;
 constexpr uint8_t ADDR_HMC = 0x1E;
 
-Adafruit_BME280 bme;
+#ifndef FAKE_SENSORS
+bme280::Device bme;
+struct BmeBus {
+  bool write(uint8_t addr, uint8_t reg, uint8_t value) {
+    Wire.beginTransmission(addr);
+    const bool encoded = Wire.write(reg) == 1 && Wire.write(value) == 1;
+    return Wire.endTransmission() == 0 && encoded;
+  }
+  bool read(uint8_t addr, uint8_t reg, uint8_t* bytes, uint8_t count) {
+    Wire.beginTransmission(addr);
+    if (Wire.write(reg) != 1) {
+      Wire.endTransmission();
+      return false;
+    }
+    if (Wire.endTransmission(false) != 0 || Wire.requestFrom(addr, count) != count) return false;
+    for (unsigned i = 0; i < count; ++i) {
+      const int byte = Wire.read();
+      if (byte < 0) return false;
+      bytes[i] = uint8_t(byte);
+    }
+    return true;
+  }
+  void waitMs(unsigned ms) { delay(ms); }
+} bmeBus;
+#endif
 Adafruit_INA219 ina(ADDR_INA);
 bool averaging=false;
 Presence g_pres{};
@@ -159,7 +183,7 @@ void detect() {
       g_pres.bmeAddr = a;
       g_pres.bmeChipId = readReg(a, 0xD0);
       g_pres.bmeIdOk = g_pres.bmeChipId == 0x60;  // 0x58 — это BMP280 без влажности
-      break;
+      if (g_pres.bmeIdOk) break;
     }
   }
   if (i2cProbe(ADDR_QMC)) { g_pres.compass = true; g_pres.compassAddr = ADDR_QMC; }
@@ -257,11 +281,7 @@ void begin(bool coldBoot) {
 #else
   if (coldBoot) g_accel72={};
   detect();
-  if (g_pres.bme && g_pres.bmeIdOk && bme.begin(g_pres.bmeAddr, &Wire)) {
-    // Принудительный режим: меряет по запросу и сразу засыпает (~0,1 мкА)
-    bme.setSampling(Adafruit_BME280::MODE_FORCED, Adafruit_BME280::SAMPLING_X2, Adafruit_BME280::SAMPLING_X4,
-                    Adafruit_BME280::SAMPLING_X1, Adafruit_BME280::FILTER_OFF);
-  }
+  bme.reset();  // configure on the first actual measurement
   averaging=false;
   if (g_pres.ina) {
     g_pres.ina=ina.begin(&Wire);
@@ -363,15 +383,15 @@ void pauseMeasurements() {
 
 void rescan() {
 #ifndef FAKE_SENSORS
-  bool hadBme = g_pres.bme && g_pres.bmeIdOk;
   bool hadIna = g_pres.ina;
   const bool hadFullMpu = g_pres.mpu && !g_accel72.ready();
   // A write-only display has no address response. Its health follows
   // completed frames instead, including across idle and timer wakes.
   if (g_pres.display && !g_softDisplay && backlight::on() && !backlight::settleRemainingMs()) probeDisplay();
   detect();
-  // Датчик появился (переподключили провод) — запустить заново
-  if ((!hadBme && g_pres.bme && g_pres.bmeIdOk) || (!hadIna && g_pres.ina)) begin(false);
+  if (!g_pres.bmeIdOk) bme.reset();
+  // A returning BME initializes independently without restarting INA or MPU.
+  if (!hadIna && g_pres.ina) begin(false);
   else if (!hadFullMpu && g_pres.mpu && !g_accel72.ready()) mpuInit();
 #endif
 }
@@ -386,15 +406,16 @@ Env readEnv() {
   e.hum = fminf(95, 60 + (6.5f - e.tempCorr) * 5);
   e.pressHpa = 1012.0f - (millis() / 3600000.0f) * 0.8f;
 #else
-  if (!(g_pres.bme && g_pres.bmeIdOk) || !bme.takeForcedMeasurement()) {
+  bme280::Reading sample;
+  if (!(g_pres.bme && g_pres.bmeIdOk) || !bme.measure(bmeBus, g_pres.bmeAddr, sample)) {
     e.ok = false;
     e.tempRaw = e.tempCorr = e.hum = e.pressHpa = e.altBaro = NAN;
     return e;
   }
   e.ok = true;
-  e.tempRaw = bme.readTemperature();
-  e.hum = bme.readHumidity();
-  e.pressHpa = bme.readPressure() / 100.0f;
+  e.tempRaw = sample.temperatureC;
+  e.hum = sample.humidity;
+  e.pressHpa = sample.pressureHpa;
   // Перегрев корпуса: оцениваем по внутренним датчикам (ESP32-S3 и MPU6050) против BME280.
   // Коэффициент — стартовый, подобрать по замерам (ТЗ, раздел 5)
   float inner = e.tempInternal;
