@@ -154,7 +154,7 @@ class DemoDevice(
     private var timeSynced = false
 
     // Журнал гаджета (как в прошивке): номер растёт всё время жизни, перезапуск сценария его не сбрасывает
-    private val logs = ArrayList<LogMsg>()
+    private val logs = ArrayDeque<LogMsg>()
     private var logSeq = 0L
     private var debug = true
     private var lastBeatMs = 0L
@@ -962,8 +962,8 @@ class DemoDevice(
     // ---- Журнал ----
 
     private fun logLine(level: Int, module: Int, text: String) {
-        if(logs.size>=5000)logs.removeAt(0)
         if (level == 3 && !debug) return
+        if (logs.size >= 5_000) logs.removeFirst()
         logs.add(LogMsg(++logSeq, simMs / 1000, (simMs - startMs) / 1000, level, timeSynced, module, text))
     }
 
@@ -998,8 +998,18 @@ class DemoDevice(
     fun logMsg(i: Int): LogMsg = logs[i]
 
     /** Индекс первой строки с номером больше since; since = 0 — последние 500 */
-    fun firstLogAfter(since: Long): Int =
-        if (since == 0L) maxOf(0, logs.size - 500) else logs.indexOfFirst { it.seq > since }.let { if (it < 0) logs.size else it }
+    fun firstLogAfter(since: Long): Int {
+        if (since == 0L) return maxOf(0, logs.size - 500)
+        val index = logs.binarySearchBy(since) { it.seq }
+        return if (index >= 0) index + 1 else index.inv()
+    }
+
+    /** Emitting a page may suspend. A rotation must not move unread rows underneath it. */
+    internal fun logPage(since: Long, limit: Int?): List<LogMsg> {
+        val from = firstLogAfter(since)
+        val size = minOf(logs.size - from, limit ?: logs.size)
+        return List(size) { logs[from + it] }
+    }
 
     // ---- Утилиты ----
 

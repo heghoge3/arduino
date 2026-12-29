@@ -162,10 +162,9 @@ class VirtualTransport(
                 sentMarks = maxOf(sentMarks, to)
             }
             is Cmd.SyncLog -> {
-                val from = device.firstLogAfter(cmd.sinceSeq)
-                val to = cmd.limit?.let { minOf(device.logCount, from + it) } ?: device.logCount
-                for (i in from until to) emit(Channel.EVENT, device.logMsg(i))
-                emit(Channel.EVENT, SyncDoneMsg(Proto.CMD_SYNC_LOG, (to - from).toLong()))
+                val page = device.logPage(cmd.sinceSeq, cmd.limit)
+                for (line in page) emit(Channel.EVENT, line)
+                emit(Channel.EVENT, SyncDoneMsg(Proto.CMD_SYNC_LOG, page.size.toLong()))
             }
             is Cmd.Session -> {
                 live = cmd.live
