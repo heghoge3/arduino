@@ -10,6 +10,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Surface
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.unit.dp
@@ -78,6 +80,12 @@ class AltitudeSeriesTest {
         compose.waitForIdle()
         compose.onNodeWithText("Высота от старта", substring = true).assertIsDisplayed()
         capture("detail-$label")
+        for (sensor in data.measurements) {
+            val result = mutableListOf<TextLayoutResult>()
+            compose.onNodeWithText(sensor.kind.title, useUnmergedTree = true)
+                .performSemanticsAction(SemanticsActions.GetTextLayoutResult) { it(result) }
+            assertEquals(sensor.kind.title, 1, result.single().lineCount)
+        }
         val expected = listOf(9 * 60_000L, 17 * 60_000L)
         assertEquals(expected, review.altitude.breaks.sorted())
         assertEquals(expected, row.breaks)
@@ -96,4 +104,12 @@ class AltitudeSeriesTest {
     @Test
     @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun mixedSourcesLarge() = show("large", 2f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun mixedSourcesSmall() = show("small", 1f)
+
+    @Test
+    @Config(qualifiers = "w360dp-h720dp-xhdpi")
+    fun mixedSourcesMedium() = show("medium", 1.3f)
 }

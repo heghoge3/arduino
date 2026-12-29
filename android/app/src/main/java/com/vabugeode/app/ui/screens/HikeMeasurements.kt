@@ -4,7 +4,10 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -222,23 +226,28 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
             }
         }
         val restarts = remember(data.bands) { data.bands.filter { it.restart } }
-        Column(Modifier.fillMaxWidth().padding(top = 12.dp).readingPanelSurface(accent = Palette.TextFaint)) {
-            data.measurements.forEachIndexed { index, measurement ->
-                MeasurementRow(measurement, timeBounds, restarts, selected == measurement.kind) {
-                    scrollToChart = true
-                    selected = measurement.kind
-                }
-                if (index < data.measurements.lastIndex) {
-                    HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = Palette.Outline)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp).readingPanelSurface(accent = Palette.TextFaint)) {
+            val relativeWidth = maxWidth / LocalDensity.current.fontScale
+            Column {
+                data.measurements.forEachIndexed { index, measurement ->
+                    MeasurementRow(measurement, timeBounds, restarts, relativeWidth.value, selected == measurement.kind) {
+                        scrollToChart = true
+                        selected = measurement.kind
+                    }
+                    if (index < data.measurements.lastIndex) {
+                        HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = Palette.Outline)
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MeasurementRow(
-    measurement: HikeMeasurement, timeBounds: LongRange, bands: List<ChartBand>, active: Boolean, onSelect: () -> Unit,
+    measurement: HikeMeasurement, timeBounds: LongRange, bands: List<ChartBand>,
+    relativeWidth: Float, active: Boolean, onSelect: () -> Unit,
 ) {
     val kind = measurement.kind
     val shape = RoundedCornerShape(6.dp)
@@ -247,27 +256,31 @@ private fun MeasurementRow(
             .frameAction(kind.color, shape = shape, selected = active, onClick = onSelect),
     ) {
         if (active) Box(Modifier.align(Alignment.CenterStart).width(3.dp).height(36.dp).background(kind.color, shape))
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(kind.icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = kind.color)
-            Text(kind.title, Modifier.weight(1.05f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-            Box(Modifier.weight(0.65f)) {
-                if (measurement.points.size >= 2) {
-                    LineChart(
-                        measurement.series, Modifier.fillMaxWidth().height(28.dp),
-                        showAxes = false, interactive = false, showBackground = false,
-                        bands = bands, timeBounds = timeBounds, sampleBreaks = measurement.breaks,
-                        holdLevel = kind == HikeMeasurementKind.BATTERY,
-                    )
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
+            val stacked = relativeWidth < 336f
+            val icon: @Composable () -> Unit = {
+                Icon(kind.icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = kind.color)
+            }
+            val label: @Composable (Modifier) -> Unit = { modifier ->
+                Text(kind.title, modifier, style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+            }
+            val trend: @Composable (Modifier) -> Unit = { modifier ->
+                Box(modifier) {
+                    if (measurement.points.size >= 2) {
+                        LineChart(
+                            measurement.series, Modifier.fillMaxWidth().height(28.dp),
+                            showAxes = false, interactive = false, showBackground = false,
+                            bands = bands, timeBounds = timeBounds, sampleBreaks = measurement.breaks,
+                            holdLevel = kind == HikeMeasurementKind.BATTERY,
+                        )
+                    }
                 }
             }
-            Column(Modifier.weight(1.53f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val readings: @Composable () -> Unit = {
                 Text(
-                    measurement.value ?: "—", style = MaterialTheme.typography.labelMedium, color = Palette.Text,
-                    textAlign = TextAlign.End,
+                    measurement.value ?: "—", if (stacked) Modifier.padding(end = 8.dp) else Modifier,
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Text,
+                    textAlign = if (stacked) TextAlign.Start else TextAlign.End,
                 )
                 Text(
                     when {
@@ -276,8 +289,47 @@ private fun MeasurementRow(
                         else -> measurement.caption
                     },
                     style = MaterialTheme.typography.labelSmall, color = Palette.TextDim,
-                    textAlign = TextAlign.End,
+                    textAlign = if (stacked) TextAlign.Start else TextAlign.End,
                 )
+            }
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        icon()
+                        if (relativeWidth >= 224f) {
+                            label(Modifier.weight(1f))
+                            trend(Modifier.fillMaxWidth(.42f))
+                        } else {
+                            label(Modifier)
+                            trend(Modifier.weight(1f))
+                        }
+                    }
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = 24.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        readings()
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    icon()
+                    label(Modifier.weight(1.05f))
+                    trend(Modifier.weight(0.65f))
+                    Column(
+                        Modifier.weight(1.53f), horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        readings()
+                    }
+                }
             }
         }
     }
