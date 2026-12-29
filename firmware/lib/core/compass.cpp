@@ -32,27 +32,48 @@ float heading(const Calibration& c, const float mag[3], const float gravity[3], 
   return fmodf((inverted ? -angle : angle) + offset + 720, 360);
 }
 
+// Small sorted prefix. Negate inputs for the high end of each axis.
+template<unsigned N>
+static void keepLow(float (&values)[N], uint32_t count, float sample) {
+  unsigned i = count < N ? count : N - 1;
+  if (count >= N && sample >= values[i]) return;
+  while (i && sample < values[i - 1]) {
+    values[i] = values[i - 1];
+    --i;
+  }
+  values[i] = sample;
+}
+
 void Recorder::reset() { samples_ = 0; }
 void Recorder::add(const float m[3]) {
   for (int i = 0; i < 3; i++) if (!isfinite(m[i]) || fabsf(m[i]) >= 32760) return;
   for (int i = 0; i < 3; i++) {
-    if (!samples_) lo_[i] = hi_[i] = m[i];
-    else { lo_[i] = fminf(lo_[i], m[i]); hi_[i] = fmaxf(hi_[i], m[i]); }
+    keepLow(lo_[i], samples_, m[i]);
+    keepLow(negHi_[i], samples_, -m[i]);
   }
   samples_++;
 }
 bool Recorder::finish(const float gravity[3], Calibration& out) const {
   if (samples_ < 100) return false;
+  // Keep the full sweep unless a tiny cluster at the edge is isolated.
+  // A gap of 1/8 of the axis span near a spherical peak corresponds to
+  // about 41 degrees in one step, well beyond a slow turn at 25 Hz.
   float radius[3], sum = 0, low = 1e9f, high = 0;
+  Calibration candidate{};
   for (int i = 0; i < 3; i++) {
-    radius[i] = (hi_[i] - lo_[i]) / 2;
+    const float gap = (-negHi_[i][depth-1] - lo_[i][depth-1]) / 8;
+    float lo = lo_[i][0], hi = -negHi_[i][0];
+    for (unsigned j = 1; j < depth; ++j) {
+      if (lo_[i][j] - lo_[i][j-1] > gap) lo = lo_[i][j];
+      if (negHi_[i][j] - negHi_[i][j-1] > gap) hi = -negHi_[i][j];
+    }
+    radius[i] = (hi - lo) / 2;
+    candidate.offset[i] = (hi + lo) / 2;
     low = fminf(low, radius[i]); high = fmaxf(high, radius[i]); sum += radius[i];
   }
   if (low < 500 || high / low > 3.5f) return false;
-  Calibration candidate{};
   candidate.magic = MAGIC; candidate.field = sum / 3;
   for (int i = 0; i < 3; i++) {
-    candidate.offset[i] = (hi_[i] + lo_[i]) / 2;
     candidate.scale[i] = candidate.field / radius[i];
     candidate.gravity[i] = gravity[i];
   }
