@@ -989,6 +989,22 @@ static std::set<std::string> testFiles;
 static std::string failRemove;
 static bool fileExists(const char* p) { return testFiles.count(p); }
 static bool fileRemove(const char* p) { if (failRemove == p) return false; return testFiles.erase(p); }
+void test_archive_paths_preserve_utc_boundaries() {
+  char paths[4][40], elevation[40];
+  hikefiles::pathsForHike(0, paths[0], paths[1], paths[2], paths[3]);
+  TEST_ASSERT_EQUAL_STRING("/tracks/19700101_000000.csv", paths[0]);
+  hikefiles::pathsForHike(951782400u, paths[0], paths[1], paths[2], paths[3]);
+  TEST_ASSERT_EQUAL_STRING("/marks/20000229_000000.bin", paths[3]);
+  hikefiles::altitudeTrackPath(951868799u, elevation);
+  TEST_ASSERT_EQUAL_STRING("/tracks/20000229_235959.elev", elevation);
+  hikefiles::pathsForHike(4107542400u, paths[0], paths[1], paths[2], paths[3]);
+  TEST_ASSERT_EQUAL_STRING("/marks/21000301_000000.csv", paths[2]);
+  hikefiles::pathsForHike(UINT32_MAX, paths[0], paths[1], paths[2], paths[3]);
+  TEST_ASSERT_EQUAL_STRING("/tracks/21060207_062815.bin", paths[1]);
+  hikefiles::altitudeTrackPath(UINT32_MAX, elevation);
+  TEST_ASSERT_EQUAL_STRING("/tracks/21060207_062815.elev", elevation);
+}
+
 void test_delete_archived_hike_files() {
   const uint32_t old = 1793000000, current = old + 60;
   char paths[4][40], other[4][40];
@@ -1301,6 +1317,7 @@ int main(int, char**) {
   RUN_TEST(test_final_commands_and_start_packet);
   RUN_TEST(test_blacklist_defaults_and_observed_false_position);
   RUN_TEST(test_recovery_requires_coherent_positions);
+  RUN_TEST(test_archive_paths_preserve_utc_boundaries);
   RUN_TEST(test_delete_archived_hike_files);
   RUN_TEST(test_log_vector);
   RUN_TEST(test_log_ring);
