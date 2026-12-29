@@ -109,8 +109,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.model.Mark
@@ -724,16 +722,16 @@ internal fun TrackMap(
     val hitRadius = with(LocalDensity.current) { 24.dp.toPx() }
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val mapView = remember {
+    val mapView = remember(context, lifecycle, insideScrollablePage) {
         MapLibre.getInstance(context)
         MapView(context).apply { onCreate(null) }
     }
-    var map by remember { mutableStateOf<MapLibreMap?>(null) }
-    var style by remember { mutableStateOf<Style?>(null) }
+    var map by remember(mapView) { mutableStateOf<MapLibreMap?>(null) }
+    var style by remember(mapView) { mutableStateOf<Style?>(null) }
     var follow by remember { mutableStateOf(false) }
-    var fitted by remember { mutableStateOf(false) }
-    var fittedRoute by remember { mutableStateOf(false) }
-    var mapSize by remember { mutableStateOf(IntSize.Zero) }
+    var fitted by remember(mapView) { mutableStateOf(false) }
+    var fittedRoute by remember(mapView) { mutableStateOf(false) }
+    var mapSize by remember(mapView) { mutableStateOf(IntSize.Zero) }
     val topPx = with(LocalDensity.current) { topInset.dp.roundToPx() }
     val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
     val cameraBottomPx = bottomOverlayPx.coerceAtMost((mapSize.height - 2 * reviewInsetPx - 1).coerceAtLeast(0))
@@ -760,21 +758,11 @@ internal fun TrackMap(
     }
     val gradientIndices = cursor?.route?.gradientIndices.orEmpty()
 
-    DisposableEffect(lifecycle) {
-        val observer = LifecycleEventObserver { _, e ->
-            when (e) {
-                Lifecycle.Event.ON_START -> mapView.onStart()
-                Lifecycle.Event.ON_RESUME -> mapView.onResume()
-                Lifecycle.Event.ON_PAUSE -> mapView.onPause()
-                Lifecycle.Event.ON_STOP -> mapView.onStop()
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(observer)
-        // Экран открыт поверх уже запущенной активности — догоняем состояние
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) mapView.onStart()
-        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) mapView.onResume()
-        mapView.getMapAsync { m ->
+    DisposableEffect(mapView) {
+        val binding = MapLifecycleBinding(lifecycle, mapView::onStart, mapView::onResume,
+            mapView::onPause, mapView::onStop, mapView::onDestroy)
+        if (!binding.closed) mapView.getMapAsync { m ->
+            if (binding.closed) return@getMapAsync
             map = m
             m.addOnMapClickListener { point ->
                 val replay = latestCursor
@@ -800,10 +788,7 @@ internal fun TrackMap(
         }
         onDispose {
             mapView.visibility = View.INVISIBLE
-            lifecycle.removeObserver(observer)
-            mapView.onPause()
-            mapView.onStop()
-            mapView.onDestroy()
+            binding.close()
         }
     }
 
@@ -951,12 +936,14 @@ internal fun TrackMap(
             ReviewMapHeader(it, expandedReview, fit, if (hasSat) "Подложка: ${mode.title}" else null, changeBaseMap)
         }
         Box(Modifier.weight(1f).fillMaxWidth().background(reviewMapGround)) {
-            AndroidView(
-                factory = { viewContext ->
-                    if (insideScrollablePage) TrackMapTouchContainer(viewContext, mapView) else mapView
-                },
-                modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
-            )
+            key(mapView) {
+                AndroidView(
+                    factory = { viewContext ->
+                        if (insideScrollablePage) TrackMapTouchContainer(viewContext, mapView) else mapView
+                    },
+                    modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
+                )
+            }
             reviewOverlay()
             Column(
                 Modifier.align(Alignment.BottomEnd).padding(bottom = controlsBottom).padding(12.dp),
