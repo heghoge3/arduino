@@ -1,5 +1,7 @@
 #pragma once
 #include "camp_sleep.h"
+#include "logic.h"
+#include "proto.h"
 #include "sleep_power.h"
 #include "power_off.h"
 #include "charge_counter.h"
@@ -17,6 +19,7 @@ struct Machine {
   bool on=true, button=false, pressOnFlush=false, offOnFlush=false;
   bool paused=false, motion=true, pollOnly=false, cardBad=false;
   bool visible=false, connected=false, started=false, low=false;
+  bool cardFailsOnFlush=false;
   bool timer=false, ext1=false, ext0=false;
   uint64_t timerUs=0, ext1Mask=0;
   unsigned lostPoints=0, lostMarks=0;
@@ -86,7 +89,6 @@ void esp_deep_sleep_start() {
   ++board.sleeps;
 }
 
-namespace logic { enum Power { CAMP, CRITICAL, ECONOMY }; }
 struct Persist {
   struct {
     logic::Power state() const { return board.low ? logic::CRITICAL : logic::CAMP; }
@@ -95,6 +97,7 @@ struct Persist {
     bool moving() const { return false; }
     uint16_t beaconIntervalS(uint16_t s) const { return s; }
   } power;
+  logic::Alerts alerts;
   struct { bool recentPeak(uint32_t) const { return false; } } stepDet;
   struct { float observe(float,uint32_t,bool,bool,float,int) const { return 0; } } dischargeAverage;
   unsigned campN=0;
@@ -191,11 +194,12 @@ bool altitudeMpuQuiet(uint32_t) { return true; }
 motionprobe::Result probeAllowed() { return motionprobe::Result::None; }
 void flushCamp() {
   P.campN=0;
+  board.cardBad|=board.cardFailsOnFlush;
   board.ms+=board.sdMs;
   board.button=board.pressOnFlush;
   board.on=!board.offOnFlush;
 }
-void flushLog() { board.ms+=board.logMs; }
+void flushLog() { board.cardBad|=board.cardFailsOnFlush; board.ms+=board.logMs; }
 #include "handlers.inc"
 
 void reset() {

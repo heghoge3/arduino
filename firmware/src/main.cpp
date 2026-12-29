@@ -2328,6 +2328,13 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   const uint32_t serviceMs=millis()-serviceStart;
   if (parkRadio && !sdFault()) g_campMotion.serviced(serviceMs);
   if (!inputsReleased() || (forceS<=0 && radio::state()!=radio::State::OFF)) return;
+  // An SD flush after the alarm tick can fail with an empty queue
+  // (verified binary, short CSV). Ordinary RAM is lost in deep sleep.
+  // Let the next tick announce the fault once, then allow sleep as usual.
+  if (forceS<=0 && sdFault() && !(P.alerts.active() & proto::AL_SD_ERROR)) {
+    g_awake.extend(millis(),1000);
+    return;
+  }
   if (parkRadio && (sdFault() || !g_campMotion.quiet(millis()) || !radio::settledForSleep(millis()))) return;
   // A slow SD flush is part of the wait until the measurement/beacon.
   // Never start a full new wait if that deadline is already imminent.

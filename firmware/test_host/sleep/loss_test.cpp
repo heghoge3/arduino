@@ -6,6 +6,7 @@ void loss(bool low,bool card,unsigned points,unsigned marks,bool aborted) {
   H.id=123;
   board.low=low;
   board.cardBad=points || marks;
+  if (board.cardBad) P.alerts.update(board.utc,proto::AL_SD_ERROR); // already signalled
   board.lostPoints=points;
   board.lostMarks=marks;
   if (aborted) board.fault=Fault::Timer;
