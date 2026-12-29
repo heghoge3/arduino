@@ -280,8 +280,16 @@ void poll() {
       }
       break;
     }
-    default:
+    case State::OFF: {
+      // NimBLE may resume start(0) on host resync even after stop().
+      // isAdvertising() reads the host's local flag, without a radio command.
+      static uint32_t lastCheck=0;
+      if (g_init && g_conn==0xffff && now-lastCheck>=1000) {
+        lastCheck=now;
+        if (NimBLEDevice::getAdvertising()->isAdvertising() && stopAdv()) g_idleSince=now;
+      }
       break;
+    }
   }
 }
 
