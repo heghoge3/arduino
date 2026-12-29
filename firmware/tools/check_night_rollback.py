@@ -4,6 +4,7 @@ from functools import lru_cache
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -130,11 +131,46 @@ def representatives():
     return (len(combinations(linked)) << len(independent)) - 1, checks
 
 
+def check_many(checks):
+    """Reuse temporary indexes for shared first steps. Never cache across runs."""
+    # An index after removing (X, Y) is the same starting point for every
+    # continuation of (X, Y). Keep it only until its last child is visited.
+    # An internal node is itself a successful check of the shorter sequence.
+    root = {}
+    for names in checks:
+        node = root
+        for name in names:
+            node = node.setdefault(name, {})
+    with tempfile.TemporaryDirectory(prefix="polimer-rollback-") as temp:
+        start = Path(temp) / "index"
+        git("read-tree", "HEAD", env=dict(os.environ, GIT_INDEX_FILE=str(start)))
+
+        def visit(children, parent, prefix):
+            for i, (name, more) in enumerate(children.items()):
+                index = parent
+                if i + 1 < len(children):
+                    index = Path(temp) / f"level-{len(prefix)}"
+                    shutil.copyfile(parent, index)
+                env = dict(os.environ, GIT_INDEX_FILE=str(index))
+                names = prefix + (name,)
+                try:
+                    git("apply", "-R", "--cached", "--3way", "--quiet", "-",
+                        env=env, data=inverse_source(name))
+                except subprocess.CalledProcessError:
+                    print("Конфликт при проверке", " ".join(names), file=sys.stderr)
+                    raise
+                if len(names) == len(COMMITS):
+                    git("diff", "--cached", "--exit-code", BASE, "--", "firmware",
+                        ":(exclude)firmware/tools/check_night_rollback.py", env=env)
+                visit(more, index, names)
+
+        visit(root, start, ())
+
+
 def main(args):
     if args == ["--check-all"]:
         count, checks = representatives()
-        for names in sorted(checks, key=len):
-            check(names)
+        check_many(sorted(checks))
         print(json.dumps({"inverse_patch_plans": count, "tested_representatives": len(checks),
                           "firmware_back_to_base": True}))
         return
