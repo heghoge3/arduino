@@ -50,6 +50,9 @@ uint32_t g_nOld = 0, g_nAll = 0;
 // Only a row that actually reported a short write can be completed in place.
 // An unrelated tail (card replacement, prior power loss) stays untouched.
 RTC_DATA_ATTR uint32_t g_tornSeq = logbuf::NO_SEQ, g_tornIndex = 0;
+// The logger may evict a partially written row while the card is offline.
+// Keep just that row, independent of the rolling queue, across deep sleep.
+RTC_DATA_ATTR uint8_t g_tornRow[REC];
 
 bool matchesTail(uint32_t offset, const uint8_t* row, size_t count) {
   File r = SD.open(LOG_BIN, FILE_READ);
@@ -272,12 +275,25 @@ void flush() {
         if (l.seq == g_tornSeq) {
           if (!finishTail(bin, end, rec)) break;
           recovered = true;
+        } else if (g_tornSeq != logbuf::NO_SEQ) {
+          proto::LogLine prior{};
+          if (g_tornRow[0] >= REC ||
+              !proto::decodeLog(g_tornRow+1,g_tornRow[0],prior) ||
+              prior.seq != g_tornSeq || prior.seq >= l.seq ||
+              !finishTail(bin,end,g_tornRow)) break;
+          ++g_nAll;
+          g_tornSeq = logbuf::NO_SEQ;
+          // finishTail verified and closed the displaced row. The next
+          // pending one has its own identity and must still be appended.
+          bin = SD.open(LOG_BIN, FILE_APPEND);
+          if (!bin || !bin.seek(0,SeekEnd) || bin.position() != uint64_t(g_nAll)*REC) break;
         } else if (end != uint64_t(g_nAll) * REC) break;
         checkEnd = recovered;  // A repaired row was closed before verification.
       }
       if (!recovered && bin.write(rec, REC) != REC) {
-        g_tornSeq = l.seq;
+        memcpy(g_tornRow,rec,REC);
         g_tornIndex = g_nAll;
+        g_tornSeq = l.seq;
         break;
       }
       g_tornSeq = logbuf::NO_SEQ;
