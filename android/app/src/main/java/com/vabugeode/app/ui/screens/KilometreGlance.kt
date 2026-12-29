@@ -37,16 +37,16 @@ internal fun nextKilometre(distanceKm: Double?): KilometreStep? {
 }
 
 @Composable
-internal fun glanceAction(
+internal fun Modifier.glanceAction(
     device: String?, start: Long?, liveRecording: Boolean, distanceKm: Double?,
     elapsed: Long?, stopped: Long?, pace: HikePace?,
 ): Modifier {
     val step = if (liveRecording && start != null && start > 0) nextKilometre(distanceKm) else null
     // Do not reopen over a new hike or after a pause, lost link, or critical device warning.
     var show by remember(device, start, step != null) { mutableStateOf(false) }
-    if (step == null) return Modifier
+    if (step == null) return this
     if (show) KilometreGlance(step, elapsed, stopped, pace) { show = false }
-    return Modifier.frameAction(Palette.Geo, "Крупно · до следующего километра") { show = true }
+    return frameAction(Palette.Geo, "Крупно · до следующего километра") { show = true }
 }
 
 @Composable

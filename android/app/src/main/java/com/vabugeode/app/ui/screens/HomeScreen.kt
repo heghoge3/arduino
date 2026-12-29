@@ -269,7 +269,7 @@ private fun HikeDisplay(
     val recentTrack = remember(track, windowStart, windowEnd) { track.filter { it.tsUtcMs in windowStart..windowEnd } }
     val recent = remember(recentTrack) { recentTrack.filter { it.tempRaw.isFinite() }.map { it.tsUtcMs to it.tempRaw } }
 
-    val glance = glanceAction(
+    val glance = Modifier.glanceAction(
         device, hikeStart,
         allowGlance && !quiet && live && !paused && phase == HikeStateMsg.ACTIVE && st.recording,
         distance, elapsed, stopped, pace,

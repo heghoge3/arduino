@@ -45,8 +45,8 @@ class KilometreGlanceTest {
     private val device = mutableStateOf("a")
     private fun setup() {
         compose.setContent { VabuTheme {
-            Box(Modifier.size(100.dp).then(glanceAction(device.value, start.value, live.value, distance.value,
-                12_345_678L, stopped.value, HikePace(1000.0, 521)))) {
+            Box(Modifier.size(100.dp).glanceAction(device.value, start.value, live.value, distance.value,
+                12_345_678L, stopped.value, HikePace(1000.0, 521))) {
                 Text("Путь")
             }
         } }
