@@ -328,8 +328,22 @@ interface StoreDao {
     @Query("SELECT * FROM points WHERE device=:device AND hike=:hike AND ts IN (:times)")
     suspend fun pointBatch(device: String, hike: Long, times: List<Long>): List<PointRow>
 
+    @Query("""INSERT OR IGNORE INTO points(device,hike,ts,data)
+        SELECT :device,:hike,:ts,:data WHERE NOT EXISTS (SELECT 1 FROM archive_deletes d
+            WHERE d.device=:device AND d.hike=:hike AND d.deleted=1)""")
+    suspend fun insertNewPoint(device: String, hike: Long, ts: Long, data: ByteArray): Long
+
     @Transaction
     suspend fun putPoints(rows: List<PointRow>) {
+        // One new live sample needs no separate lookups. A conflict falls through
+        // to the normal path, preserving its replacement and deletion rules.
+        if (rows.size == 1) {
+            val row = rows.first()
+            if (insertNewPoint(row.device, row.hike, row.ts, row.data) != -1L) {
+                touchHikes(listOf(HikeContent(row.device, row.hike)))
+                return
+            }
+        }
         saveChanges(rows, { HikeContent(it.device, it.hike) }, PointRow::ts, PointRow::data,
             ::pointBatch, ::replacePoints) { old, new -> old.isAnchor() && !new.isAnchor() }
     }
@@ -355,8 +369,22 @@ interface StoreDao {
     @Query("SELECT * FROM marks WHERE device=:device AND hike=:hike AND id IN (:ids)")
     suspend fun markBatch(device: String, hike: Long, ids: List<Int>): List<MarkRow>
 
+    @Query("""INSERT OR IGNORE INTO marks(device,hike,id,data)
+        SELECT :device,:hike,:id,:data WHERE NOT EXISTS (SELECT 1 FROM archive_deletes d
+            WHERE d.device=:device AND d.hike=:hike AND d.deleted=1)""")
+    suspend fun insertNewMark(device: String, hike: Long, id: Int, data: ByteArray): Long
+
     @Transaction
     suspend fun putMarks(rows: List<MarkRow>) {
+        // One new live sample needs no separate lookups. A conflict falls through
+        // to the normal path, preserving its replacement and deletion rules.
+        if (rows.size == 1) {
+            val row = rows.first()
+            if (insertNewMark(row.device, row.hike, row.id, row.data) != -1L) {
+                touchHikes(listOf(HikeContent(row.device, row.hike)))
+                return
+            }
+        }
         saveChanges(rows, { HikeContent(it.device, it.hike) }, MarkRow::id, MarkRow::data,
             ::markBatch, ::replaceMarks)
     }
