@@ -165,7 +165,13 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
     var replaceLast by rememberSaveable { mutableStateOf(false) }
     var copying by remember { mutableStateOf(false) }
     fun close() { opened = false; error = null }
-    if (detach || replaceLast) {
+    val confirming = detach || replaceLast
+    // Keep an imported preview only while its own dialog is open. An external gallery
+    // can change bytes under the same URI, so it gets a fresh read on return.
+    val externalConfirmation = confirming && !store.isImported(current)
+    var preview by remember(current, externalConfirmation) { mutableStateOf<android.graphics.Bitmap?>(null) }
+    var metadata by remember(current, externalConfirmation) { mutableStateOf<JournalExif?>(null) }
+    if (confirming) {
         fun cancel() { detach = false; replaceLast = false }
         AlertDialog(
             onDismissRequest = ::cancel,
@@ -190,10 +196,8 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
         )
         return
     }
-    // Смена фото сразу убирает прежнее превью, ещё до запуска загрузки новой миниатюры.
-    var preview by remember(current) { mutableStateOf<android.graphics.Bitmap?>(null) }
-    var metadata by remember(current) { mutableStateOf<JournalExif?>(null) }
     LaunchedEffect(current) {
+        if (preview != null) return@LaunchedEffect
         val resolver = context.contentResolver
         val exif = withContext(Dispatchers.IO) { resolver.journalExif(current) }
         metadata = exif
