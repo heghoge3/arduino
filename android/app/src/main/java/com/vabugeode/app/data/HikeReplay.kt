@@ -26,16 +26,28 @@ internal data class ReplayPoint(val tsMs: Long, val lat: Double, val lon: Double
 internal data class ReplayLine(val points: List<ReplayPoint>, val source: PositionSource) {
     val estimated get() = source == PositionSource.NONE
 
+    // A replay snapshot never mutates its points. Share its original prefix
+    // and keep only the interpolated endpoint for the current cursor.
+    private class Prefix(
+        val line: ReplayLine, override val size: Int, val endpoint: ReplayPoint? = null,
+    ) : AbstractList<ReplayPoint>(), RandomAccess {
+        override fun get(index: Int): ReplayPoint {
+            if (index !in indices) throw IndexOutOfBoundsException(index.toString())
+            return if (index == lastIndex && endpoint != null) endpoint else line.points[index]
+        }
+    }
+
     fun until(timeMs: Long): ReplayLine? {
         if (timeMs <= points.first().tsMs) return null
         if (timeMs >= points.last().tsMs) return this
         val match = points.binarySearchBy(timeMs) { it.tsMs }
-        if (match >= 0) return copy(points = points.subList(0, match + 1))
+        if (match >= 0) return copy(points = Prefix(this, match + 1))
         val next = -match - 1
         val from = points[next - 1]
         val to = points[next]
         val fraction = (timeMs - from.tsMs).toDouble() / (to.tsMs - from.tsMs)
-        return copy(points = points.subList(0, next) + from.interpolate(to, fraction).copy(tsMs = timeMs))
+        val endpoint = from.interpolate(to, fraction).copy(tsMs = timeMs)
+        return copy(points = Prefix(this, next + 1, endpoint))
     }
 
     /** Snap the display geometry in Web Mercator, retaining time and speed at the stair corners. */
@@ -80,21 +92,34 @@ internal data class ReplayLine(val points: List<ReplayPoint>, val source: Positi
         return if (result.size < 2) this else copy(points = result)
     }
 
-    /** MapLibre's line-progress is distance in the Mercator projection, not time. */
-    fun gradientStops(): List<Pair<Double, Double>> {
+    private fun projectedDistance(a: ReplayPoint, b: ReplayPoint) =
+        hypot(Math.toRadians(longitudeDelta(a.lon, b.lon)), mercatorY(b.lat) - mercatorY(a.lat))
+
+    // Only gradient lines need this index. Keep one Double per source point
+    // while the snapshot is in use, never one array per cursor update.
+    private val distances: DoubleArray by lazy {
         val lengths = DoubleArray(points.size)
         for (i in 1 until points.size) {
-            val a = points[i - 1]
-            val b = points[i]
-            lengths[i] = lengths[i - 1] + hypot(Math.toRadians(longitudeDelta(a.lon, b.lon)), mercatorY(b.lat) - mercatorY(a.lat))
+            lengths[i] = lengths[i - 1] + projectedDistance(points[i - 1], points[i])
         }
-        val total = lengths.last()
+        lengths
+    }
+
+    /** MapLibre's line-progress is distance in the Mercator projection, not time. */
+    fun gradientStops(): List<Pair<Double, Double>> {
+        val prefix = points as? Prefix
+        val lengths = (prefix?.line ?: this).distances
+        val total = prefix?.endpoint?.let { endpoint ->
+            val previous = points.lastIndex - 1
+            lengths[previous] + projectedDistance(points[previous], endpoint)
+        } ?: lengths[points.lastIndex]
         if (total <= 0) return listOf(0.0 to points.first().speedKmh, 1.0 to points.last().speedKmh)
         val stops = linkedMapOf<Double, Double>()
         val intervals = minOf(points.lastIndex, 256)
         for (index in 0..intervals) {
-            val i = index * points.lastIndex.toLong() / intervals
-            stops[lengths[i.toInt()] / total] = points[i.toInt()].speedKmh
+            val i = (index * points.lastIndex.toLong() / intervals).toInt()
+            val length = if (i == points.lastIndex) total else lengths[i]
+            stops[length / total] = points[i].speedKmh
         }
         return stops.toList()
     }
