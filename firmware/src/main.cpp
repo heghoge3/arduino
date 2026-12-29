@@ -1713,6 +1713,26 @@ void publishReadings() {
   }
 }
 
+void applyGpsPower(bool wantGps) {
+  gps::power(wantGps);
+  N.gpsOn = gps::isOn();
+  if (!N.gpsOn || !gps::fixFresh() || !gps::parser().fix().valid) {
+    N.fix = false;
+    N.spoof = false;  // тревога сама держится ещё минуту (spoofAlertUntil)
+    N.recovering = false;
+    N.spoofMask = 0;
+  }
+  N.satsView = gps::parser().satCount();
+  if (!N.fix) {
+    N.satsUsed = 0;
+    N.speedKmh=0; N.altValid=false;
+    N.src = 0;
+  }
+  if (N.src!=1 && P.startAnchor) {
+    N.lat=P.startLat; N.lon=P.startLon; N.haveLat=true; N.src=4;
+  }
+}
+
 void secondTick(uint32_t elapsedMs) {
   g_tick++;
   uint32_t ms = millis();
@@ -1765,23 +1785,7 @@ void secondTick(uint32_t elapsedMs) {
       !P.power.low() && !P.power.critical() && !ota::exclusive()) wantGps=true;
   wantGps = g_consoleGps.wanted(wantGps, P.power.critical(), ms);
   if (!wantGps) P.pulse.stop();
-  gps::power(wantGps);
-  N.gpsOn = gps::isOn();
-  if (!N.gpsOn || !gps::fixFresh() || !gps::parser().fix().valid) {
-    N.fix = false;
-    N.spoof = false;  // тревога сама держится ещё минуту (spoofAlertUntil)
-    N.recovering = false;
-    N.spoofMask = 0;
-  }
-  N.satsView = gps::parser().satCount();
-  if (!N.fix) {
-    N.satsUsed = 0;
-    N.speedKmh=0; N.altValid=false;
-    N.src = 0;
-  }
-  if (N.src!=1 && P.startAnchor) {
-    N.lat=P.startLat; N.lon=P.startLon; N.haveLat=true; N.src=4;
-  }
+  applyGpsPower(wantGps);
   const bool hasGpsPosition = N.src == 1 && !N.spoof;
   if (H.phase==hike::ACTIVE) P.distance.update(N.now,P.stepDet.count(),P.recording,hasGpsPosition,N.lat,N.lon,N.hdop,S.strideM);
   P.distM=P.distance.meters();
