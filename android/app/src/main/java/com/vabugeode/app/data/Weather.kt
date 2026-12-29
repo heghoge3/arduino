@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONArray
@@ -78,10 +79,18 @@ object Weather {
     }
 
     @Suppress("DEPRECATION")
-    private fun placeName(ctx: Context, lat: Double, lon: Double): String? {
-        val addresses = runCatching {
-            android.location.Geocoder(ctx, Locale("ru")).getFromLocation(lat, lon, 3)
-        }.getOrNull().orEmpty()
+    private suspend fun placeName(ctx: Context, lat: Double, lon: Double): String? {
+        // Android can wait up to a minute for the service callback. Interrupt
+        // that wait when the pane closes, so a new visit can refresh immediately.
+        val addresses = try {
+            runInterruptible {
+                android.location.Geocoder(ctx, Locale("ru")).getFromLocation(lat, lon, 3)
+            }
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: Exception) {
+            null
+        }.orEmpty()
         return sequenceOf(
             addresses.asSequence().map { it.locality },
             addresses.asSequence().map { it.subLocality },
