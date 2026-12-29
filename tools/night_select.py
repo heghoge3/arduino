@@ -26,6 +26,8 @@ NEEDS = {
     "A68": {"A67"},
     "A69": {"G09"},
     "A77": {"A71"},  # Delivery warning and stride share the same ACK fixture.
+    "A114": {"A32"},  # Adjacent lifecycle subscriptions in AppViewModel.
+    "A120": {"A92"},  # Shared scroll helper for settings screenshots.
     "A87": {"A15"},  # Backoff wakes on the failed-snapshot signal.
     "A07": {"A05"},
     "A08": {"A06", "A07", "M12", "A08a"},
