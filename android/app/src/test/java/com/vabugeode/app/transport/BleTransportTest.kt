@@ -270,6 +270,81 @@ class BleTransportTest {
         assertFalse(t.send(byteArrayOf(3)))
     }
 
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun explicitDisconnectReleasesAnInFlightWriteWithoutSubmittingAQueuedMark() = runTest {
+        val (t, g, stack, cb, command, descriptors) = startSubscriptions()
+        descriptors.forEach { cb.onDescriptorWrite(g, it, 0); runCurrent() }
+        val first = async { t.send(byteArrayOf(1)) }
+        runCurrent()
+        var submissions = 0
+        val queued = async { t.sendOnce(byteArrayOf(2), { true }) { submissions++ } }
+        runCurrent()
+        t.disconnect()
+        runCurrent()
+        assertTrue(first.isCompleted)
+        assertFalse(first.await())
+        assertTrue(queued.isCompleted)
+        assertFalse(queued.await())
+        cb.onCharacteristicWrite(g, command, 0)
+        runCurrent()
+        assertEquals(0, submissions)
+        assertFalse(stack.isClosed)
+        cb.onConnectionStateChange(g, 0, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue(stack.isClosed)
+    }
+
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun noNewDeletionOrOneShotCommandCanStartWhileWaitingForDisconnectCallback() = runTest {
+        val (t, g, _, cb, _, descriptors) = startSubscriptions()
+        descriptors.forEach { cb.onDescriptorWrite(g, it, 0); runCurrent() }
+        t.disconnect()
+        var submissions = 0
+        val deletion = async { t.sendDeletion(byteArrayOf(1)) { submissions++ } }
+        val mark = async { t.sendOnce(byteArrayOf(2), { true }) { submissions++ } }
+        runCurrent()
+        assertEquals(0, submissions)
+        assertTrue(deletion.isCompleted)
+        assertTrue(mark.isCompleted)
+        assertFalse(deletion.await())
+        assertFalse(mark.await())
+        advanceTimeBy(2_001)
+        assertEquals(LinkState.DISCONNECTED, t.state.value)
+    }
+
+    @Config(shadows = [DelayedGatt::class], sdk = [34, 35])
+    @Test fun lateNotificationsAreIgnoredAndRequestedDisconnectDoesNotTriggerBackoff() = runTest {
+        val (t, g, stack, cb, _, descriptors) = startSubscriptions()
+        descriptors.forEach { cb.onDescriptorWrite(g, it, 0); runCurrent() }
+        val packets = mutableListOf<Packet>()
+        backgroundScope.launch { t.incoming.collect { packets.add(it) } }
+        runCurrent()
+        cb.onCharacteristicChanged(g, descriptors[0].characteristic, byteArrayOf(1))
+        runCurrent()
+        assertEquals(1, packets.size)
+        t.disconnect()
+        cb.onCharacteristicChanged(g, descriptors[0].characteristic, byteArrayOf(2))
+        cb.onCharacteristicChanged(g, descriptors[1].characteristic, byteArrayOf(3))
+        runCurrent()
+        assertEquals(1, packets.size)
+        cb.onConnectionStateChange(g, 133, BluetoothProfile.STATE_DISCONNECTED)
+        assertTrue(stack.isClosed)
+        assertNull(t.retryInMs())
+        t.connect()
+        cb.onConnectionStateChange(g, 0, BluetoothProfile.STATE_DISCONNECTED)
+        assertEquals(LinkState.CONNECTING, t.state.value)
+        t.close()
+    }
+
+    @Config(shadows = [DelayedGatt::class])
+    @Test fun androidErrorDuringRequestedDisconnectDoesNotDelayTheNextConnection() = runTest {
+        val (t, g, _, cb, _, descriptors) = startSubscriptions()
+        descriptors.forEach { cb.onDescriptorWrite(g, it, 0); runCurrent() }
+        t.disconnect()
+        cb.onConnectionStateChange(g, 133, BluetoothProfile.STATE_DISCONNECTED)
+        assertEquals(LinkState.DISCONNECTED, t.state.value)
+        assertNull(t.retryInMs())
+    }
+
     @Config(shadows = [DelayedGatt::class])
     @Test fun markRechecksInsideGattQueueAndNeverRetriesAnAcceptedWrite() = runTest {
         val (t, g, _, cb, command, descriptors) = startSubscriptions()

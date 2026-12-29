@@ -55,6 +55,8 @@ class BleTransport(
     @Volatile var negotiatedMtu: Int = 23
         private set
     @Volatile private var gatt: BluetoothGatt? = null
+    @Volatile private var disconnecting = false
+    private fun active(g: BluetoothGatt) = g === gatt && !disconnecting
     private var cmdChar: BluetoothGattCharacteristic? = null
     private var setupJob: Job? = null
     private var connectTimeoutJob: Job? = null
@@ -75,6 +77,10 @@ class BleTransport(
     private val callback = object : BluetoothGattCallback() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) = synchronized(this@BleTransport) {
             if (g !== gatt) return  // запоздалый ответ предыдущей попытки
+            if (disconnecting) {
+                if (newState == BluetoothProfile.STATE_DISCONNECTED || status != BluetoothGatt.GATT_SUCCESS) cleanup(g)
+                return
+            }
             // Коды Android: 0 ок, 8 потеря связи, 19 гаджет отключился сам, 22 отключил телефон, 133 общая ошибка стека
             AppLog.log(if (status == BluetoothGatt.GATT_SUCCESS) AppLog.DBG else AppLog.WARN, "GATT", "состояние $newState, код $status")
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
@@ -92,7 +98,7 @@ class BleTransport(
         }
 
         override fun onMtuChanged(g: BluetoothGatt, mtu: Int, status: Int) = synchronized(this@BleTransport) {
-            if (g !== gatt) return
+            if (!active(g)) return
             if (status == BluetoothGatt.GATT_SUCCESS) negotiatedMtu = mtu
             AppLog.d("GATT", "MTU $mtu, код $status")
             complete(g, Operation.MTU, status)
@@ -122,7 +128,7 @@ class BleTransport(
 
     @Synchronized
     private fun onNotify(g: BluetoothGatt, uuid: UUID, value: ByteArray) {
-        if (g !== gatt) return
+        if (!active(g)) return
         val ch = when (uuid) {
             Proto.CHAR_STATUS -> Channel.STATUS
             Proto.CHAR_EVENT -> Channel.EVENT
@@ -139,7 +145,7 @@ class BleTransport(
     private fun complete(g: BluetoothGatt, kind: Operation, status: Int, attribute: Any? = null) {
         val current = pending ?: return
         // У обоих дескрипторов подписки одинаковый UUID. Сравниваем именно объект GATT.
-        if (g === gatt && current.connection === g && current.operation == kind && current.attribute === attribute) {
+        if (active(g) && current.connection === g && current.operation == kind && current.attribute === attribute) {
             current.result.complete(status)
         }
     }
@@ -148,12 +154,12 @@ class BleTransport(
         g: BluetoothGatt, kind: Operation, attribute: Any? = null,
         timeoutMs: Long = 5_000, start: () -> Boolean,
     ): Int = opLock.withLock {
-        if (g !== gatt) return@withLock BluetoothGatt.GATT_FAILURE
+        if (!active(g)) return@withLock BluetoothGatt.GATT_FAILURE
         val request = Pending(g, kind, attribute)
         pending = request
         var accepted = false
         try {
-            accepted = start()
+            accepted = synchronized(this@BleTransport) { active(g) && start() }
             if (!accepted) return@withLock BluetoothGatt.GATT_FAILURE
             val status = withTimeoutOrNull(timeoutMs) { request.result.await() } ?: TIMEOUT
             // После 133 не повторяем команду на повреждённом GATT.
@@ -266,7 +272,7 @@ class BleTransport(
 
     @Synchronized
     private fun recoverGatt(g: BluetoothGatt, reason: String, disconnect: Boolean = true) {
-        if (g !== gatt) return
+        if (!active(g)) return
         val wait = retry.failed()
         AppLog.w("GATT", "$reason, пауза перед повтором ${wait} мс")
         lastError.value = "Соединение Bluetooth прервалось. Повторяем подключение…"
@@ -291,6 +297,7 @@ class BleTransport(
     private fun cleanup(g: BluetoothGatt, disconnect: Boolean = false) {
         if (g !== gatt) return
         gatt = null
+        disconnecting = false
         disconnectTimeoutJob?.cancel()
         disconnectTimeoutJob = null
         connectTimeoutJob?.cancel()
@@ -346,13 +353,17 @@ class BleTransport(
     @Synchronized
     override fun disconnect() {
         val g = gatt ?: return
-        if (disconnectTimeoutJob != null) return
+        if (disconnecting) return
         // Do not let a pending CCCD retry publish CONNECTED after the user
         // has left this device. No session or BYE exists during setup.
         if (state.value == LinkState.CONNECTING) {
             cleanup(g, disconnect = true)
             return
         }
+        // The native handle can survive for another two seconds. End application
+        // traffic now, before Android's disconnect callback or any queued write.
+        disconnecting = true
+        pending?.result?.complete(BluetoothGatt.GATT_FAILURE)
         try {
             g.disconnect()
         } catch (_: SecurityException) {
@@ -383,7 +394,7 @@ class BleTransport(
         sendCommand(data, submitted)
 
     private suspend fun sendCommand(data: ByteArray, submitted: (() -> Unit)?): Boolean {
-        if (state.value != LinkState.CONNECTED) return false
+        if (state.value != LinkState.CONNECTED || disconnecting) return false
         val g = gatt ?: return false
         val c = cmdChar ?: return false
         var started = false
@@ -393,22 +404,22 @@ class BleTransport(
         var st = write(g, c, data, onAccepted)
         // Гаджет занят выгрузкой (буферы BLE заняты уведомлениями) — короткая пауза и ещё раз
         var retry = 0
-        while (g === gatt && !started && st != BluetoothGatt.GATT_SUCCESS && st != TIMEOUT && st !in AUTH_ERRORS && retry < 3 && state.value == LinkState.CONNECTED) {
+        while (active(g) && !started && st != BluetoothGatt.GATT_SUCCESS && st != TIMEOUT && st !in AUTH_ERRORS && retry < 3 && state.value == LinkState.CONNECTED) {
             retry++
             AppLog.d("GATT", "запись команды: код $st, повтор $retry")
             delay(150L * retry)
             st = write(g, c, data, onAccepted)
         }
         if (st != BluetoothGatt.GATT_SUCCESS) AppLog.w("GATT", "запись команды: код $st")
-        if (g !== gatt) return false
+        if (!active(g)) return false
         if (st in AUTH_ERRORS) {
             if (started) return false
             // Команды — только по шифрованной связи: ждём, пока Android проведёт сопряжение, и пробуем снова
             lastError.value = "Подтвердите запрос сопряжения на телефоне"
             val bonded = withTimeoutOrNull(30_000) {
                 try {
-                    while (g === gatt && g.device.bondState != BluetoothDevice.BOND_BONDED) delay(500)
-                    g === gatt
+                    while (active(g) && g.device.bondState != BluetoothDevice.BOND_BONDED) delay(500)
+                    active(g)
                 } catch (_: SecurityException) {
                     fail(g, NO_ACCESS)
                     false
