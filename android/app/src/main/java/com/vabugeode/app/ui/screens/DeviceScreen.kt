@@ -307,7 +307,7 @@ internal fun SatelliteReadings(gps: GpsState) {
             else -> Text("Поиск спутников", color = Palette.TextDim)
         }
         if (gps.fix != GpsFix.OFF && gps.satellites.isNotEmpty()) {
-            SnrBars(gps.satellites, Modifier.fillMaxWidth().height(90.dp), showLabels = true)
+            SnrBars(gps.satellites, Modifier.fillMaxWidth(), showLabels = true)
             Spacer(Modifier.height(6.dp))
             Text(
                 "Похожий сигнал у пяти и более спутников может указывать на подмену GPS.",

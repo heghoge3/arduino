@@ -4063,6 +4063,14 @@ class ScreenshotTest {
         compose.runOnIdle { value.value = fix.copy(satsInView = 9, satsUsed = 0, fix = GpsFix.SEARCHING) }
         compose.waitForIdle()
         compose.onNodeWithText("Видно").assertIsDisplayed()
+        compose.runOnIdle {
+            value.value = fix.copy(satsInView = 24, satellites = List(24) {
+                com.vabugeode.app.model.Satellite("BDS", 180 + it, it + 18, it < 12)
+            })
+        }
+        compose.waitForIdle()
+        compose.onNodeWithText("12 из 24").assertIsDisplayed()
+        capture("satellites-dense-$label")
         compose.runOnIdle { value.value = withBars.copy(fix = GpsFix.OFF) }
         compose.waitForIdle()
         compose.onNodeWithText("GPS выключен").assertIsDisplayed()
