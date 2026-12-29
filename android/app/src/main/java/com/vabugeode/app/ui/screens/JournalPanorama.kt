@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
@@ -34,7 +35,7 @@ private const val H = 40
 @Composable
 internal fun JournalSettings() {
     val prefs = LocalContext.current.getSharedPreferences("journal", Context.MODE_PRIVATE)
-    var enabled by remember { mutableStateOf(prefs.getBoolean(COVERS, true)) }
+    var enabled by remember { mutableStateOf(prefs.switchValue(COVERS, true)) }
     Row(
         Modifier.fillMaxWidth().quietToggle(enabled) {
             enabled = it
@@ -52,7 +53,7 @@ internal fun JournalSettings() {
 @Composable
 internal fun JournalPanorama(hike: HikeSummary, track: List<TrackPoint>?) {
     val prefs = LocalContext.current.getSharedPreferences("journal", Context.MODE_PRIVATE)
-    if (!prefs.getBoolean(COVERS, true) || track == null) return
+    if (!prefs.switchValue(COVERS, true) || track == null) return
     val image = remember(hike.device, hike.hike, hike.endMs, track) {
         journalLandscape(hike, track).asImageBitmap()
     }

@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
@@ -65,10 +66,10 @@ private fun pocketPreferences(): SharedPreferences {
 
 @Composable
 private fun SharedPreferences.observe(key: String): Boolean {
-    var checked by remember(this, key) { mutableStateOf(getBoolean(key, true)) }
+    var checked by remember(this, key) { mutableStateOf(switchValue(key, true)) }
     DisposableEffect(this, key) {
         val observer = SharedPreferences.OnSharedPreferenceChangeListener { prefs, name ->
-            if (name == key || name == null) checked = prefs.getBoolean(key, true)
+            if (name == key || name == null) checked = prefs.switchValue(key, true)
         }
         registerOnSharedPreferenceChangeListener(observer)
         onDispose { unregisterOnSharedPreferenceChangeListener(observer) }

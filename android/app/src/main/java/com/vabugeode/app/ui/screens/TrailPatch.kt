@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
 import com.vabugeode.app.ui.components.quietToggle
@@ -21,7 +22,7 @@ import kotlin.math.*
 @Composable
 internal fun PatchSwitch() {
     val prefs = LocalContext.current.getSharedPreferences("journal", 0)
-    var enabled by remember { mutableStateOf(prefs.getBoolean("patches", true)) }
+    var enabled by remember { mutableStateOf(prefs.switchValue("patches", true)) }
     Row(
         Modifier.fillMaxWidth().quietToggle(enabled) {
             enabled = it

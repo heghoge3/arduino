@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -110,7 +111,7 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
 @Composable
 private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
     val b=p.badge;val color=b.rarity.color()
-    val patches = LocalContext.current.getSharedPreferences("journal",0).getBoolean("patches",true)
+    val patches = LocalContext.current.getSharedPreferences("journal",0).switchValue("patches",true)
     val symbol = if(b.secret) Icons.Default.AutoAwesome else b.group.icon()
     var expanded by remember { mutableStateOf(false) }
     if (expanded) AlertDialog(

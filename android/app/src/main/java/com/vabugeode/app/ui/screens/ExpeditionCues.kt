@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import android.app.NotificationManager
 import android.content.Context
 import android.content.SharedPreferences
@@ -52,7 +53,7 @@ import kotlin.math.sin
 
 private data class CueOptions(val sound: Boolean, val touch: Boolean)
 
-private fun SharedPreferences.options() = CueOptions(getBoolean("sound", false), getBoolean("touch", false))
+private fun SharedPreferences.options() = CueOptions(switchValue("sound", false), switchValue("touch", false))
 
 @Composable
 private fun cuePrefs(): SharedPreferences {
