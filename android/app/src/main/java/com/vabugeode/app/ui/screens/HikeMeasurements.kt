@@ -101,7 +101,10 @@ internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): H
                     previousEnd = sample.endMs
                 }
             }
-            HikeMeasurementKind.ALTITUDE -> points += review.altitude.samples
+            HikeMeasurementKind.ALTITUDE -> {
+                points += review.altitude.samples
+                breaks += review.altitude.breaks.sorted()
+            }
             else -> {
                 var missing = false
                 for (point in withinHike) {
