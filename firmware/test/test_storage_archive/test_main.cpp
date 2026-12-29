@@ -171,8 +171,78 @@ void bad_sidecar_keeps_its_cursor_but_card_failure_does_not() {
   TEST_ASSERT_EQUAL(0,failure.id);
 }
 
+void reserve_never_replays_an_eviction_over_changed_data() {
+  const auto current=seed(opened);
+  spaceMb=99;
+  for(unsigned fault=0;fault<8;fault++) {
+    const uint32_t id=200-fault;
+    auto old=seed(id,fault%2==0);
+    TEST_ASSERT_TRUE(verifyArchive(id,old.revision,current));
+    auto e=nextArchive(id-1,current);
+    TEST_ASSERT_TRUE(publish(stamp(e,EVICTED))); // power loss before any file was removed
+    Files files(id);
+    const Path track(fault%2==0?files.alt:files.bin);
+    if (fault<=1) fs::resize_file(static_cast<const char*>(track),2*fs::file_size(static_cast<const char*>(track)));
+    if (fault==2) fs::resize_file(static_cast<const char*>(Path(files.marks)),1);
+    if (fault==3) writeBytes(Path(files.alt),"",0);
+    if (fault==4) writeBytes(Path(id,"ack"),"?",1);
+    if (fault==5) { ++old.revision; hike::seal(old); writeBytes(Path(id,"end"),&old,sizeof(old)); }
+    if (fault==6) { ++old.endedAt; hike::seal(old); writeBytes(Path(id,"end"),&old,sizeof(old)); }
+    if (fault==7) writeBytes(Path(id,"end"),"?",1);
+    TEST_ASSERT_FALSE(ensureArchiveReserve());
+    TEST_ASSERT_TRUE(fs::exists(static_cast<const char*>(track)));
+    e=nextArchive(id-1,current);
+    TEST_ASSERT_EQUAL(id,e.id);
+    TEST_ASSERT_EQUAL(4,e.state);
+    TEST_ASSERT_TRUE(fs::exists(static_cast<const char*>(track)));
+    TEST_ASSERT_TRUE(fs::exists(static_cast<const char*>(Path(files.marks))));
+    TEST_ASSERT_TRUE(fs::exists(static_cast<const char*>(Path(id,"end"))));
+  }
+}
+
+void completed_cleanup_or_pending_valid_prefix_remains_idempotent() {
+  const auto current=seed(opened);
+  for(unsigned cut=0;cut<5;cut++) {
+    const uint32_t id=100+cut;
+    const auto old=seed(id);
+    TEST_ASSERT_TRUE(verifyArchive(id,old.revision,current));
+    const auto first=nextArchive(id-1,current);
+    TEST_ASSERT_TRUE(publish(stamp(first,EVICTED)));
+    Files files(id);
+    if (cut>=1) fs::remove(static_cast<const char*>(Path(files.alt)));
+    if (cut>=2) fs::remove(static_cast<const char*>(Path(files.marks)));
+    if (cut>=3) fs::remove(static_cast<const char*>(Path(id,"ack")));
+    if (cut>=4) fs::remove(static_cast<const char*>(Path(id,"end")));
+    auto e=nextArchive(id-1,current);
+    TEST_ASSERT_EQUAL(id,e.id);
+    TEST_ASSERT_EQUAL(3,e.state);
+    TEST_ASSERT_FALSE(fs::exists(static_cast<const char*>(Path(files.alt))));
+    TEST_ASSERT_FALSE(fs::exists(static_cast<const char*>(Path(files.marks))));
+    TEST_ASSERT_FALSE(fs::exists(static_cast<const char*>(Path(id,"end"))));
+    TEST_ASSERT_EQUAL(3,nextArchive(id-1,current).state);
+  }
+}
+
+void conflicting_deletion_record_does_not_erase_a_different_revision() {
+  const auto current=seed(opened);
+  auto old=seed(100);
+  TEST_ASSERT_TRUE(publish(stamp(nextArchive(0,current),DELETED)));
+  ++old.revision;
+  hike::seal(old);
+  writeBytes(Path(100,"end"),&old,sizeof(old));
+  auto e=nextArchive(0,current);
+  TEST_ASSERT_EQUAL(100,e.id);
+  TEST_ASSERT_EQUAL(4,e.state);
+  TEST_ASSERT_FALSE(deleteArchive(100,old.revision-1));
+  TEST_ASSERT_TRUE(fs::exists("tracks/100.end"));
+  TEST_ASSERT_TRUE(fs::exists(static_cast<const char*>(Path(Files(100).alt))));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(reserve_never_replays_an_eviction_over_changed_data);
+  RUN_TEST(completed_cleanup_or_pending_valid_prefix_remains_idempotent);
+  RUN_TEST(conflicting_deletion_record_does_not_erase_a_different_revision);
   RUN_TEST(bad_sidecar_keeps_its_cursor_but_card_failure_does_not);
   RUN_TEST(read_mixed_history_and_nvs_without_switching_live_hike);
   RUN_TEST(deletion_survives_retry_and_protects_current);

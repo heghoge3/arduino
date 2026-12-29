@@ -72,13 +72,17 @@ bool publish(const Stamp& value) {
       && !memcmp(&value,&check,sizeof(value));
 }
 
-Result tombstone(uint32_t id,ArchiveEntry& e) {
+bool cleanupMatches(const Stamp& s,bool& pending);
+Result tombstone(uint32_t id,ArchiveEntry& e,bool* pending=nullptr) {
   for (uint8_t kind : {DELETED,EVICTED}) {
     Stamp s{};
     Result r=load(Path(id,suffix(kind)),&s,sizeof(s));
     if (r==ABSENT) continue;
     if (r!=PRESENT || s.id!=id || s.kind!=kind || s.magic!=0x31415250 ||
         s.crc!=otawire::crc32(reinterpret_cast<const uint8_t*>(&s),offsetof(Stamp,crc))) return ERROR;
+    bool remaining=false;
+    if (!cleanupMatches(s,remaining)) return ERROR;
+    if (pending) *pending=remaining;
     e.id=id; e.state=kind; e.revision=s.revision; e.endedAt=s.endedAt;
     return PRESENT;
   }
@@ -112,7 +116,8 @@ Result completion(uint32_t id,ArchiveEntry& e,const hike::State* current=nullptr
 bool erase(uint32_t id,uint32_t revision,bool legacy) {
   if (!sdOk() || !id || hikeStart()==id) return false;
   ArchiveEntry e;
-  Result t=tombstone(id,e);
+  bool pending=false;
+  Result t=tombstone(id,e,&pending);
   if (t==ERROR) return false;
   if (t==ABSENT) {
     Result r=completion(id,e);
@@ -120,7 +125,9 @@ bool erase(uint32_t id,uint32_t revision,bool legacy) {
     e.id=id;
   }
   if (!legacy && revision!=e.revision) return false;
-  return (e.state==DELETED || publish(stamp(e,DELETED))) && cleanup(id);
+  if (e.state!=DELETED && !publish(stamp(e,DELETED))) return false;
+  if (t==PRESENT && !pending && e.revision) return true;
+  return cleanup(id);
 }
 
 // Select by numeric ID, independent of FAT directory order. Never index
@@ -153,6 +160,36 @@ Result count(const char* path,size_t width,uint32_t& records) {
   records=st.st_size/width;
   return PRESENT;
 }
+// A tombstone can outlive an interrupted cleanup. A later directory scan
+// must not treat a different completion or a changed, unverified track as
+// the remaining files of that cleanup. Missing files are expected in order.
+bool cleanupMatches(const Stamp& s,bool& pending) {
+  ArchiveEntry e;
+  const auto end=completion(s.id,e);
+  if (end==ERROR) return false;
+  pending=end==PRESENT;
+  if (!pending) return true; // .end is always removed last.
+  if (s.revision!=e.revision || s.endedAt!=e.endedAt) return false;
+  if (s.kind!=EVICTED) return true;
+
+  Files files(s.id);
+  uint32_t points=0,marks=0;
+  const auto alt=count(Path(files.alt),proto::POINT_ALT_SIZE,points);
+  const auto legacy=count(Path(files.bin),proto::POINT_SIZE,points);
+  const auto mark=count(Path(files.marks),markSize,marks);
+  if (alt==ERROR || legacy==ERROR || mark==ERROR || (alt==PRESENT && legacy==PRESENT)) return false;
+  const bool track=alt==PRESENT || legacy==PRESENT;
+  if ((track && points!=s.points) || (mark==PRESENT && marks!=s.marks)) return false;
+
+  Stamp ack{};
+  const auto verified=load(Path(s.id,"ack"),&ack,sizeof(ack));
+  if (verified==ABSENT) return !track && mark==ABSENT;
+  e.pointCount=s.points;
+  e.markCount=s.marks;
+  const auto expected=stamp(e,VERIFIED);
+  return verified==PRESENT && !memcmp(&ack,&expected,sizeof(ack));
+}
+
 bool available(uint32_t id,const hike::State* current,ArchiveEntry& e,bool requireVerified=false) {
   if (completion(id,e,current)!=PRESENT) return false;
   Files files(id);
@@ -192,13 +229,11 @@ ArchiveEntry nextArchive(uint32_t after,const hike::State& current) {
     // The directory scan succeeded. A bad sidecar must not hide newer hikes.
     // FAILED with no ID is reserved for an unreliable directory/card.
     e.id=id;
-    Result t=tombstone(id,e);
+    bool pending=false;
+    Result t=tombstone(id,e,&pending);
     if (t==ERROR || (t==PRESENT && id==current.id) ||
         (t==ABSENT && !available(id,&current,e))) e.state=FAILED;
-    if (t==PRESENT && id!=current.id) {
-      struct stat st{};
-      if (stat(Path(id,"end"),&st)==0) cleanup(id);
-    }
+    if (t==PRESENT && pending && id!=current.id) cleanup(id);
   }
   return e;
 }
@@ -250,10 +285,11 @@ bool ensureArchiveReserve() {
     id=0;
     if (!nextId(after,id,true) || !id) return false;
     ArchiveEntry e;
-    Result t=tombstone(id,e);
+    bool pending=false;
+    Result t=tombstone(id,e,&pending);
     if (t==ERROR) return false;
     if (t==PRESENT) {
-      if (!cleanup(id)) return false;
+      if (!pending || !cleanup(id)) return false;
       continue;
     }
     if (!available(id,nullptr,e,true)) continue;
