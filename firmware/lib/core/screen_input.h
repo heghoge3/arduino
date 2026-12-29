@@ -48,6 +48,7 @@ class Controls {
   // A key can go down while the first LCD frame is being transferred.
   void waitForRelease() { suppress_=true; releasing_=false; pressed_=false; }
   bool pressed() const { return pressed_; }
+  bool suppressed() const { return suppress_; }
   bool held() const { return a_.raw || b_.raw || a_.down || b_.down || suppress_; }
 
   Button poll(bool a, bool b, uint32_t now, bool actionsBlocked = false) {

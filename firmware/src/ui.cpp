@@ -226,9 +226,10 @@ Button poll(bool actionsBlocked) {
     draw();
   } else if (g_screenOn && g_displayOk && g_menu.confirming() && event==Button::NONE) {
     // A cancelled gesture has no menu event to clear its progress bar.
-    // Wait for a debounced release or a chord to avoid two writes per tap.
+    // A chord cancels on the first raw sample, even if the upper key
+    // never debounces. For an ordinary tap still wait for stable release.
     if ((g_controls.lowerHeldMs(now) && now-g_progressAt>=250) ||
-        (g_progressVisible && g_controls.downMask()!=2)) draw();
+        (g_progressVisible && (g_controls.suppressed() || g_controls.downMask()!=2))) draw();
   }
   return event;
 }

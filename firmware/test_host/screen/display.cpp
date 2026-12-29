@@ -372,7 +372,46 @@ void cancelProgress() {
 }
 
 namespace {
+void briefChord() {
+  struct Scenario {Page page; hike::Phase phase;};
+  unsigned total=0,bad=0,frames=0;
+  for (const auto& test : {Scenario{Page::Finish,hike::ACTIVE}, Scenario{Page::Mark,hike::ACTIVE},
+                           Scenario{Page::Start,hike::IDLE}, Scenario{Page::Resume,hike::RECOVERY},
+                           Scenario{Page::PowerKeep,hike::ACTIVE},Scenario{Page::PowerEnd,hike::ACTIVE},
+                           Scenario{Page::Pair,hike::IDLE}}) {
+    for (bool soft : {false,true}) for (unsigned contact : {1u,15u,29u,30u,31u,100u}) {
+      start(test.phase,soft,UINT32_MAX-1400);
+      ui::g_menu.page=test.page;
+      ui::g_menu.powerAvailable=true;
+      ui::draw();
+      const auto empty=board.shown;
+      poll(10,false,true); poll(30,false,true);
+      assert(poll(1200,false,true)==Key::NONE && empty!=board.shown);
+      const auto before=board.sent;
+      // Even one raw sample of A while holding B cancels the command.
+      // No debounced edge is needed, so don't wait for one to clear the bar.
+      assert(poll(5,true,true)==Key::NONE);
+      if (contact>=30) assert(poll(30,true,true)==Key::NONE);
+      assert(poll(contact>=30?contact-30:contact,false,true)==Key::NONE);
+      assert(poll(1800,false,true)==Key::NONE);
+      ++total;
+      if (empty!=board.shown || board.sent!=before+1) ++bad;
+      assert(poll(10)==Key::NONE && poll(30)==Key::NONE);
+      assert(empty==board.shown && board.sent==before+1);
+      const auto clean=board.sent;
+      poll(50,false,true); poll(30,false,true);
+      assert(poll(500,false,true)==Key::NONE);
+      assert(poll(60)==Key::NONE && poll(30)==Key::NONE);
+      assert(empty==board.shown && board.sent==clean+2);
+      frames+=board.sent-clean;
+    }
+  }
+  fprintf(stderr,"cancelled progress: %u stale frames in %u cases, %u frames for normal taps\n",bad,total,frames);
+  assert(!bad);
+}
+
 void confirmInterrupted() {
+  briefChord();
   for (int cause=0;cause<5;++cause) {
     start();
     ui::g_menu.page=Page::Finish;
