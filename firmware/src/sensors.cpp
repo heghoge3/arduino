@@ -305,6 +305,65 @@ void begin(bool coldBoot) {
 
 const Presence& presence() { return g_pres; }
 
+#ifndef FAKE_SENSORS  // INA219 active and sleep register I/O
+namespace {
+constexpr uint16_t InaNormal = INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
+    INA219_CONFIG_BADCRES_12BIT | INA219_CONFIG_SADCRES_12BIT_1S_532US |
+    INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
+constexpr uint16_t InaCamp = INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
+    INA219_CONFIG_BADCRES_12BIT | INA219_CONFIG_SADCRES_12BIT_128S_69MS |
+    INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
+
+bool writeInaConfig(uint16_t value) {
+  Wire.beginTransmission(ADDR_INA);
+  const bool queued = Wire.write(INA219_REG_CONFIG) == 1 &&
+      Wire.write(uint8_t(value >> 8)) == 1 && Wire.write(uint8_t(value)) == 1;
+  return Wire.endTransmission() == 0 && queued;
+}
+
+bool readInaWord(uint8_t reg, uint16_t& word) {
+  Wire.beginTransmission(ADDR_INA);
+  if (Wire.write(reg) != 1) {
+    Wire.endTransmission();
+    return false;
+  }
+  if (Wire.endTransmission(false) != 0 ||
+      Wire.requestFrom(ADDR_INA, uint8_t(2)) != 2) return false;
+  const int hi = Wire.read(), lo = Wire.read();
+  if (hi < 0 || lo < 0) return false;
+  word = (uint16_t(hi) << 8) | uint16_t(lo);
+  return true;
+}
+
+bool readActivePower(Power& p) {
+  if (!averaging) {
+    // Restore the complete range even after a reset. Keep the existing
+    // normal-conversion delay. Never restart a rolling camp conversion.
+    if (!writeInaConfig(InaNormal)) return false;
+    delay(2);
+  }
+  uint16_t config, bus, shunt;
+  if (!readInaWord(INA219_REG_CONFIG, config)) return false;
+  if (config != (averaging ? InaCamp : InaNormal)) {
+    if (averaging) writeInaConfig(InaCamp); // retry the reading on the next tick
+    return false;
+  }
+  if (!readInaWord(INA219_REG_BUSVOLTAGE, bus) || (bus & 0x8006) != 2 ||
+      !readInaWord(INA219_REG_SHUNTVOLTAGE, shunt)) return false;
+  const int16_t raw = int16_t(shunt);
+  if (raw < -4096 || raw > 4095) return false; // impossible at gain 1
+  // Use the same signed R100 shunt sample for voltage and current.
+  // This is equivalent to CAL=8192, CURRENT=2*raw at 50 uA/count,
+  // but does not depend on a second conversion or a calibration write.
+  p.voltage = float(((bus >> 3) * 4) * 0.001) + float(raw * 0.01) / 1000.0f;
+  // Preserve voltage-based protection at the current limit. A clipped
+  // or overflowed current is unavailable for forecasts and charge totals.
+  if (!(bus & 1) && raw > -4000 && raw < 4000) p.currentMa = raw / 10.0f;
+  return true;
+}
+}  // namespace
+#endif
+
 bool campAveraging(bool enable) {
 #ifndef FAKE_SENSORS
   static sleep_power::InaRestore restore;
@@ -317,16 +376,7 @@ bool campAveraging(bool enable) {
   }
   // A new averaging session must always get an immediate restore attempt.
   restore.reset();
-  // Same 0.1 ohm shunt, range and calibration. Read the last complete
-  // ~68 ms conversion, not just the 0.532 ms after the CPU wakes.
-  const uint16_t config=INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
-      INA219_CONFIG_BADCRES_12BIT | INA219_CONFIG_SADCRES_12BIT_128S_69MS |
-      INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
-  Wire.beginTransmission(ADDR_INA);
-  Wire.write(INA219_REG_CONFIG);
-  Wire.write(uint8_t(config>>8));
-  Wire.write(uint8_t(config));
-  averaging=Wire.endTransmission()==0;
+  averaging=writeInaConfig(InaCamp);
   return averaging;
 #else
   return !enable;
@@ -335,12 +385,7 @@ bool campAveraging(bool enable) {
 
 bool triggerSleepPower() {
 #ifndef FAKE_SENSORS
-  if (!g_pres.ina) return false;
-  Wire.beginTransmission(ADDR_INA);
-  Wire.write(INA219_REG_CONFIG);
-  Wire.write(uint8_t(sleep_power::Config >> 8));
-  Wire.write(uint8_t(sleep_power::Config));
-  return Wire.endTransmission() == 0;
+  return g_pres.ina && writeInaConfig(sleep_power::Config);
 #else
   return false;
 #endif
@@ -348,19 +393,9 @@ bool triggerSleepPower() {
 
 float readSleepMa() {
 #ifndef FAKE_SENSORS
-  auto read = [](uint8_t reg, uint16_t& word) {
-    Wire.beginTransmission(ADDR_INA);
-    Wire.write(reg);
-    if (Wire.endTransmission(false) != 0 ||
-        Wire.requestFrom(ADDR_INA, uint8_t(2)) != 2) return false;
-    const int hi = Wire.read(), lo = Wire.read();
-    if (hi < 0 || lo < 0) return false;
-    word = (uint16_t(hi) << 8) | uint16_t(lo);
-    return true;
-  };
   uint16_t config, bus, shunt;
-  if (read(INA219_REG_CONFIG, config) && read(INA219_REG_BUSVOLTAGE, bus) &&
-      read(INA219_REG_SHUNTVOLTAGE, shunt))
+  if (readInaWord(INA219_REG_CONFIG, config) && readInaWord(INA219_REG_BUSVOLTAGE, bus) &&
+      readInaWord(INA219_REG_SHUNTVOLTAGE, shunt))
     return sleep_power::estimateMa(config, bus, shunt);
 #endif
   return NAN;
@@ -443,27 +478,8 @@ Power readPower(battery::Level& level) {
   p.voltage = 4.05f - hours * 0.02f;
   p.currentMa = 35.0f;
 #else
-  if (!g_pres.ina) {
-    p.ok = false;
-    p.voltage = NAN;
-    p.currentMa = NAN;
-    p.estimatePercent(level, clockx::uptimeS(), BATT_RISE_STEP_S);
-    return p;
-  }
-  p.ok=true;
-  if (!averaging) {
-    ina.powerSave(false);
-    p.ok=ina.success();
-    delay(2);
-  }
-  // Check each read before the next one overwrites the driver's status.
-  p.voltage = ina.getBusVoltage_V();
-  p.ok = p.ok && ina.success();
-  p.voltage += ina.getShuntVoltage_mV()/1000.0f;
-  p.ok = p.ok && ina.success();
-  p.currentMa = ina.getCurrent_mA();
-  p.ok = p.ok && ina.success();
-  if (!p.ok) p.voltage=p.currentMa=NAN;
+  p.voltage = p.currentMa = NAN;
+  p.ok = g_pres.ina && readActivePower(p);
   p.checkUsbInput(HWCDC::isPlugged());
   static bool warned = false;
   if (p.currentMa < -5 && !warned) {

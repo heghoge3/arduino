@@ -16,7 +16,7 @@ inline float estimateMa(uint16_t config, uint16_t bus, uint16_t shunt) {
   // CNVR must be set, OVF clear. A reset, truncated read, floating input,
   // negative current, zero and full-scale clipping are not sleep samples.
   const uint32_t mv = (bus >> 3) * 4u;
-  if (config != Config || (bus & 3) != 2 || mv < 2000 || mv > 4500 ||
+  if (config != Config || (bus & 7) != 2 || mv < 2000 || mv > 4500 ||
       !shunt || shunt >= 4000) return NAN;
   return shunt * 0.1f;  // 10 uV per count / 0.1 ohm
 }
