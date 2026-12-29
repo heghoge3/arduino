@@ -3,8 +3,6 @@ package com.vabugeode.app.ui.screens
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.os.Build
-import android.util.Size
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
@@ -189,14 +187,8 @@ internal fun JournalPhotoButton(store: JournalPhoto, current: Uri, onChanged: (U
     // Смена фото сразу убирает прежнее превью, ещё до запуска загрузки новой миниатюры.
     var preview by remember(current) { mutableStateOf<android.graphics.Bitmap?>(null) }
     LaunchedEffect(current) {
-        if (Build.VERSION.SDK_INT >= 29) {
-            preview = withContext(Dispatchers.IO) {
-                try {
-                    context.contentResolver.loadThumbnail(current, Size(768, 768), null)
-                } catch (_: Exception) {
-                    null // Older providers may have no thumbnail. Keep the system viewer available.
-                }
-            }
+        preview = withContext(Dispatchers.IO) {
+            context.contentResolver.journalThumbnail(current, provider = !store.isImported(current))
         }
     }
     AlertDialog(

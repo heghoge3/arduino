@@ -3,7 +3,11 @@ package com.vabugeode.app.ui.screens
 import android.content.ContentResolver
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
+import android.os.Build
+import android.util.Size
 
 // Limit the longest side even for very wide panoramas. Bound the source as in photo import.
 internal fun ContentResolver.decodeJournalSample(uri: Uri): Bitmap? {
@@ -21,6 +25,53 @@ internal fun ContentResolver.decodeJournalSample(uri: Uri): Bitmap? {
     } catch (_: Exception) {
         null
     } catch (_: OutOfMemoryError) {
+        null
+    }
+}
+
+private fun ContentResolver.journalOrientation(uri: Uri): Int = try {
+    openInputStream(uri)?.use { ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, 1) } ?: 1
+} catch (_: Exception) {
+    1
+} catch (_: OutOfMemoryError) {
+    1
+}
+
+// Providers can return a ready-to-display thumbnail. Never rotate one a second time.
+// Imported files and providers without thumbnails need sampling and EXIF correction.
+internal fun ContentResolver.journalThumbnail(uri: Uri, provider: Boolean): Bitmap? {
+    if (provider && Build.VERSION.SDK_INT >= 29) {
+        try {
+            return loadThumbnail(uri, Size(768, 768), null)
+        } catch (_: Exception) {
+            // A stream can still be readable when there is no thumbnail.
+        } catch (_: OutOfMemoryError) {
+            return null
+        }
+    }
+    val raw = decodeJournalSample(uri) ?: return null
+    val transform = Matrix()
+    when (journalOrientation(uri)) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> transform.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> transform.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> transform.setScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            transform.setRotate(90f)
+            transform.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> transform.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            transform.setRotate(-90f)
+            transform.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> transform.setRotate(-90f)
+        else -> return raw
+    }
+    return try {
+        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, transform, false)
+            .also { if (it !== raw) raw.recycle() }
+    } catch (_: OutOfMemoryError) {
+        raw.recycle()
         null
     }
 }
