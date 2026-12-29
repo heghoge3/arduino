@@ -1854,14 +1854,22 @@ void edge(bool now, bool& was, uint8_t level, uint8_t module, const char* on, co
   dlog::log(now ? level : logbuf::INFO, module, "%s", now ? on : off);
 }
 
+// Do not label the INA fallback value as a real battery measurement.
+const char* chargeForLog(char (&text)[5]) {
+  if (measurementsPaused() || !N.pwr.batteryKnown() || N.pwr.pct > 100) return "--";
+  snprintf(text, sizeof(text), "%u%%", unsigned(N.pwr.pct));
+  return text;
+}
+
 void heartbeat() {
+  char charge[5];
   const dlog::Counters& c = dlog::counters();
   const nmea::Parser& g = gps::parser();
   LOGI(M_SYS, "ST mode=%u rec=%d gps=%d/%d sats=%u/%u hdop=%.1f bt=%u spoof=%02X steps=%lu dist=%lum", P.power.state(),
        P.recording, N.gpsOn, N.fix, N.satsUsed, N.satsView, N.fix ? N.hdop : 0.0f, (unsigned)radio::state(),
        N.spoofMask, (unsigned long)P.stepDet.count(), (unsigned long)P.distM);
-  LOGI(M_SENS, "ENV T=%.2f/%.2f P=%.1f H=%.0f U=%.3f I=%.1f %u%% mAh=%.0f avg=%.1f", N.env.tempRaw, N.env.tempCorr,
-       N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, N.pwr.pct, P.usedMah, P.dischargeAverage.averageMa());
+  LOGI(M_SENS, "ENV T=%.2f/%.2f P=%.1f H=%.0f U=%.3f I=%.1f %s mAh=%.0f avg=%.1f", N.env.tempRaw, N.env.tempCorr,
+       N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, chargeForLog(charge), P.usedMah, P.dischargeAverage.averageMa());
   LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%luM up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
        (unsigned long)(ESP.getMinFreeHeap() / 1024), (unsigned long)(ESP.getFreePsram() / 1024),
        (unsigned long)storage::freeMb(), (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
@@ -1958,12 +1966,13 @@ void watchState() {
   edge(clockx::trusted(), g_w.trusted, logbuf::INFO, logbuf::M_RTC, "время проверено", "время больше не проверено");
   if (P.power.low() != g_w.low) {
     g_w.low = P.power.low();
-    if (g_w.low) LOGW(M_PWR, "низкий заряд: %u%%, %.2f В", N.pwr.pct, N.pwr.voltage);
+    if (!N.pwr.batteryKnown()) LOGI(M_PWR, "заряд неизвестен");
+    else if (g_w.low) LOGW(M_PWR, "низкий заряд: %u%%, %.2f В", N.pwr.pct, N.pwr.voltage);
     else LOGI(M_PWR, "заряд в норме: %u%%", N.pwr.pct);
   }
   if (P.power.critical() != g_w.crit) {
     g_w.crit = P.power.critical();
-    if (g_w.crit) LOGE(M_PWR, "критический заряд: %u%%, %.2f В", N.pwr.pct, N.pwr.voltage);
+    if (g_w.crit && N.pwr.batteryKnown()) LOGE(M_PWR, "критический заряд: %u%%, %.2f В", N.pwr.pct, N.pwr.voltage);
   }
   // Снимок: в отладке раз в минуту (на стоянке — раз в 5 мин, чтобы не будить SD), иначе раз в 10 мин
   bool camp = P.power.state() != logic::MOVING;
@@ -2058,7 +2067,9 @@ void secondTick(uint32_t elapsedMs) {
   if (before != P.power.state()) {
     limitRecordingDeadlines();
     static const char* names[] = {"стоянка", "в пути", "экономия", "критично"};
-    LOGI(M_PWR, "режим %s -> %s (%u%%, %.2f В)", names[before & 3], names[P.power.state() & 3], N.pwr.pct, N.pwr.voltage);
+    if (N.pwr.batteryKnown())
+      LOGI(M_PWR, "режим %s -> %s (%u%%, %.2f В)", names[before & 3], names[P.power.state() & 3], N.pwr.pct, N.pwr.voltage);
+    else LOGI(M_PWR, "режим %s -> %s (заряд неизвестен)", names[before & 3], names[P.power.state() & 3]);
     if (before == logic::CAMP) flushCamp();
   }
   bool newFixThisSecond = gps::takeNewFix();
@@ -2632,9 +2643,10 @@ void console() {
         Serial.printf("подробный журнал: %s\n", S.debug ? "вкл" : "выкл");
       else Serial.println("Не удалось сохранить режим журнала");
     } else if (!strcmp(line, "st")) {
-      Serial.printf("t=%lu доверие=%d режим=%u запись=%d T=%.2f/%.2f P=%.1f H=%.0f U=%.3fВ I=%.1fмА %u%% шаги=%lu\n",
+      char charge[5];
+      Serial.printf("t=%lu доверие=%d режим=%u запись=%d T=%.2f/%.2f P=%.1f H=%.0f U=%.3fВ I=%.1fмА %s шаги=%lu\n",
                     (unsigned long)N.now, clockx::trusted(), P.power.state(), P.recording, N.env.tempRaw,
-                    N.env.tempCorr, N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, N.pwr.pct,
+                    N.env.tempCorr, N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, chargeForLog(charge),
                     (unsigned long)P.stepDet.count());
       Serial.printf("GPS вкл=%d фикс=%d %.6f,%.6f спутн=%u/%u HDOP=%.1f подмена=%d маска=0x%02X NMEA=%lu ошибок=%lu\n",
                     N.gpsOn, N.fix, N.lat, N.lon, N.satsUsed, N.satsView, N.hdop, N.spoof, N.spoofMask,
