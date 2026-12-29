@@ -165,7 +165,7 @@ internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): H
             else -> {
                 value = range?.let { (min, max) -> if (min == max) "$min ${kind.unit}" else "$min…$max ${kind.unit}" }
                 caption = if (points.size == 1) "один замер" else "мин — макс"
-                detail = range?.let { (min, max) -> "Мин $min   Макс $max" }
+                detail = range?.let { (min, max) -> "Мин\u00A0$min   Макс\u00A0$max" }
             }
         }
         HikeMeasurement(kind, listOf(ChartSeries(points, kind.color, kind.title)), breaks, value, caption, detail)
