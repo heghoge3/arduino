@@ -16,6 +16,7 @@ class Controls {
     display_ = display;
     active_ = false;
     pressed_ = false;
+    timedOutHeld_ = false;
     suppress_ = wake != Button::NONE && display;
     releasedAt_ = now;
     releasing_ = true;
@@ -58,7 +59,15 @@ class Controls {
     // if the device becomes ready before the buttons are released.
     if (actionsBlocked && (a_.raw || b_.raw || a_.down || b_.down ||
                            ea != Button::NONE || eb != Button::NONE)) {
-      if (display_ && (a_.down || b_.down)) show(now);
+      if (display_ && !active_ && !timedOutHeld_ && (a_.down || b_.down)) show(now);
+      waitForRelease();
+    }
+    // A stuck button must not power the LCD indefinitely, even during OTA
+    // or a wake-only hold. Keep reporting the real pins and block commands
+    // and repeat wakes until both contacts have been released.
+    if (active_ && (a_.down || b_.down) && now-lastActivity_>=timeout_) {
+      hide();
+      timedOutHeld_ = true;
       waitForRelease();
     }
     if (suppress_) {
@@ -66,6 +75,7 @@ class Controls {
       else if (!releasing_) { releasing_ = true; releasedAt_ = now; }
       else if (now - releasedAt_ >= debounce_) {
         suppress_ = false;
+        timedOutHeld_ = false;
         a_ = Key{}; b_ = Key{};
         lastActivity_ = now;
       }
@@ -116,6 +126,7 @@ class Controls {
   Key a_, b_;
   uint32_t timeout_, debounce_, longPress_;
   uint32_t lastActivity_ = 0, releasedAt_ = 0;
+  bool timedOutHeld_ = false;
   bool display_ = false, active_ = false, suppress_ = false, releasing_ = false, pressed_ = false;
 };
 
