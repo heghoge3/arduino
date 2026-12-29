@@ -5,6 +5,8 @@
 
 namespace clockx {
 
+constexpr uint8_t ADDR_RTC = 0x68;  // DS3231 on I2C
+
 enum Source : uint8_t { SRC_NONE = 0, SRC_RTC = 1, SRC_PHONE = 2, SRC_GPS = 3 };
 
 // Запустить DS3231: проверить I2C/OSF и сохранённое доверие. true — модуль отвечает.

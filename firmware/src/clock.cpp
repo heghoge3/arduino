@@ -15,7 +15,6 @@ namespace clockx {
 
 namespace {
 
-constexpr uint8_t ADDR_RTC=0x68;
 Preferences g_clockPrefs;
 bool g_prefsReady=false;
 bool g_savedTrust=false;

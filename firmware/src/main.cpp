@@ -2468,9 +2468,9 @@ uint8_t buildChecks(proto::Check* c) {
   else if (P.power.critical()) c[n++] = {8, 2, 8, 0};
   else if (P.power.low()) c[n++] = {8, 1, 8, 0};
   else c[n++] = {8, 0, 0, 0};
-  if (!clockx::rtcPresent()) c[n++] = {9, 2, 1, 0};
-  else if (!clockx::trusted()) c[n++] = {9, 1, 11, 0};
-  else c[n++] = {9, 0, 0, 0};
+  if (!clockx::rtcPresent()) c[n++] = {9, 2, 1, clockx::ADDR_RTC};
+  else if (!clockx::trusted()) c[n++] = {9, 1, 11, clockx::ADDR_RTC};
+  else c[n++] = {9, 0, 0, clockx::ADDR_RTC};
   c[n++]={10,0,19,0};
   return n;
 }
