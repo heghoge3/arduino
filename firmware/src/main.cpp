@@ -1255,7 +1255,17 @@ void handleCommand(const uint8_t* data, size_t len) {
   }
   switch (c.code) {
     case proto::CMD_SET_TIME: {
-      long delta = (long)c.time - (long)clockx::now();
+      // Use the same lower bound as RTC/GPS, and the last supported
+      // DS3231 year (2099). Also enforce the platform time_t range (the
+      // current S3 toolchain still uses signed 32-bit Unix seconds).
+      const int64_t change=int64_t(c.time)-clockx::now();
+      if (c.time<1700000000u || c.time>=4102444800u || c.tzMin < -840 || c.tzMin > 840 ||
+          int64_t(static_cast<time_t>(c.time))!=int64_t(c.time) ||
+          change<INT32_MIN || change>INT32_MAX) {
+        res=proto::ACK_BAD_ARGS;
+        break;
+      }
+      const long delta=static_cast<long>(change);
       bool wasTrusted = clockx::trusted();
       if (!wasTrusted) LOGI(M_RTC, "время с телефона: часы не были проверены, сдвиг %+ld с", delta);
       else if (delta > 300 || delta < -300) LOGW(M_RTC, "время с телефона: часы ушли на %+ld с", delta);
