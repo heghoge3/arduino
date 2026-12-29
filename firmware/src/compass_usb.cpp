@@ -44,6 +44,12 @@ qmc::Session session;
 navigation::BearingFilter navFilter;
 compass::Calibration cal;
 uint32_t polledAt, reportedAt, lastAccelAt;
+bool failedRead=false;
+void backOff() {
+  // Start the delay after the blocking transfer, not before a 50 ms timeout.
+  polledAt=millis();
+  failedRead=true;
+}
 using compasspage::State;
 bool local = false, haveSample = false, haveAccel = false;
 bool savedOnPage = false, saveError = false;
@@ -167,6 +173,7 @@ void start(bool calibration, bool onPage = false) {
   local = onPage;
   savedOnPage = saveError = haveSample = haveAccel = false;
   inactiveState = State::Stopped;
+  failedRead=false;
   polledAt = lastAccelAt = millis();
   reportedAt = polledAt - 1000;
   session.begin(calibration ? qmc::Mode::Calibration :
@@ -293,7 +300,8 @@ void poll(float offset, bool inverted) {
     return;
   }
 
-  if (now - polledAt < 40) return;
+  if (now - polledAt < (failedRead ? 120u : 40u)) return;
+  failedRead=false;
   polledAt = now;
   float m[3], g[3];
   const auto result = qmc::read(bus, m);
@@ -303,7 +311,8 @@ void poll(float offset, bool inverted) {
       navFilter.reset();
       haveSample = false;
     }
-    if (session.stalled(now)) {
+    if (result==qmc::Result::Io) backOff();
+    if (session.stalled(millis())) {
       inactiveState = State::Failed;
       Serial.printf("COMPASS %s\n", result == qmc::Result::Io ? "I2C_ERROR" :
           result == qmc::Result::Overflow ? "OVERFLOW" : result == qmc::Result::Invalid ? "INVALID" : "NO_DATA");
@@ -313,10 +322,16 @@ void poll(float offset, bool inverted) {
   }
   const bool accel = sensors::readAccel(g[0],g[1],g[2]);
   if (accel) lastAccelAt = now;
-  else if (local && now - lastAccelAt >= 1500) {
-    inactiveState = State::NoAccel;
-    stop();
-    return;
+  else {
+    // USB preview can show raw XYZ without an MPU. Calibration needs
+    // gravity and suspends normal step counting for its entire lifetime.
+    if ((local || calibrating()) && millis() - lastAccelAt >= 1500) {
+      inactiveState = State::NoAccel;
+      Serial.println("COMPASS NO_ACCEL");
+      stop();
+      return;
+    }
+    if (sensors::presence().mpu) backOff();
   }
   session.add(now, m, accel ? g : nullptr, cal, offset, inverted);
   haveSample = true;
