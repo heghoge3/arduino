@@ -91,6 +91,15 @@ bool save(uint32_t now) {
   return true;
 }
 
+void loadCalibration() {
+  Preferences prefs;
+  // Opening the empty namespace on first boot avoids a spurious NOT_FOUND.
+  if (prefs.begin("compass", false)) {
+    qmc::load(prefs, cal);
+    prefs.end();
+  }
+}
+
 void start(bool calibration, bool onPage = false) {
   if (!detected()) {
     inactiveState = State::Missing;
@@ -131,12 +140,7 @@ void start(bool calibration, bool onPage = false) {
 void begin() {
   if (!detected() || active()) return;
   qmc::standby(bus);
-  Preferences prefs;
-  // Opening the empty namespace on first boot avoids a spurious NOT_FOUND.
-  if (prefs.begin("compass", false)) {
-    qmc::load(prefs, cal);
-    prefs.end();
-  }
+  loadCalibration();
 }
 
 bool active() { return session.active(); }
@@ -246,6 +250,7 @@ void poll(float offset, bool inverted) {
     stop();
     return;
   }
+
   if (now - polledAt < 40) return;
   polledAt = now;
   float m[3], g[3];
