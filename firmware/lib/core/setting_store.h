@@ -24,6 +24,14 @@ bool writeSigned(Store& store,const char* key,int16_t value) {
   return matches() || (store.putShort(key,value)==2 && matches());
 }
 
+// Preferences::getFloat copies a short blob over part of its fallback.
+// Reject the entire value when it is not exactly one complete float.
+template<class Store>
+float readFloat(Store& store,const char* key,float fallback) {
+  float value;
+  return store.getBytes(key,&value,sizeof(value))==sizeof(value) ? value:fallback;
+}
+
 // The existing NVS layout stores a command in up to three independent
 // keys. Do not publish live values until the complete group reads back.
 struct Edit {

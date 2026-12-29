@@ -138,7 +138,7 @@ void loadSettings() {
   if (!S.logMovingS || S.logMovingS>3600) S.logMovingS=DEF_LOG_MOVING_S;
   if (!S.logCampS || S.logCampS>3600) S.logCampS=DEF_LOG_CAMP_S;
   if (S.tzMin < -840 || S.tzMin > 840) S.tzMin=180;
-  S.seaLevelHpa = g_prefs.getFloat("sl", DEF_SEA_LEVEL_HPA);
+  S.seaLevelHpa = settingstore::readFloat(g_prefs,"sl",NAN);
   S.baroCalibrated = g_prefs.getBool("bc", false);
   if (!isfinite(S.seaLevelHpa) || S.seaLevelHpa <= 0) {
     S.seaLevelHpa = DEF_SEA_LEVEL_HPA;
@@ -148,8 +148,8 @@ void loadSettings() {
   S.tempOffset100=g_prefs.getShort("tempOff",0);
   if (S.tempOffset100 < -2000 || S.tempOffset100 > 2000) S.tempOffset100=0;
   sensors::setTemperatureOffset(S.tempOffset100);
-  S.strideM = g_prefs.getFloat("stride", 0.75f);
-  S.headingOffset = g_prefs.getFloat("heading", 0);
+  S.strideM = settingstore::readFloat(g_prefs,"stride",0.75f);
+  S.headingOffset = settingstore::readFloat(g_prefs,"heading",0);
   S.compassInverted = g_prefs.getBool("cmpflip", false);
   if (!isfinite(S.strideM) || S.strideM < 0.3f || S.strideM > 1.5f) S.strideM = 0.75f;
   if (!isfinite(S.headingOffset) || fabsf(S.headingOffset) > 180) S.headingOffset = 0;
