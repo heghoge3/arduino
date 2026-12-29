@@ -292,6 +292,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         repo.pdrSettings = pdrSettings.value
         AppLog.i("APP", "запуск приложения ${com.vabugeode.app.BuildConfig.VERSION_NAME}")
         // Позиция телефона — гаджету для проверки подмены (сверка с телефоном)
+        repo.phonePositionAllowed = { it.stillPermitted(app) }
         repo.phonePosition = { PhoneLocation.last(app, repo.blacklist.value, maxAgeMs = 30_000, maxAccuracyM = 1000f) }
         // Маячки, услышанные с открытым приложением, тоже запоминаем для «где гаджет»
         viewModelScope.launch {

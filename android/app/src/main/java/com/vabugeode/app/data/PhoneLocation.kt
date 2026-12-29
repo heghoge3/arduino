@@ -26,7 +26,18 @@ import kotlin.math.ceil
  * Телефон — справочная сверка, а не доказательство подмены GPS гаджета.
  */
 object PhoneLocation {
-    data class Fix(val lat: Double, val lon: Double, val accuracyM: Int,val ageMs:Long=0,val provider:Int=0)
+    data class Fix(
+        val lat: Double,
+        val lon: Double,
+        val accuracyM: Int,
+        val ageMs: Long = 0,
+        val provider: Int = 0,
+        private val preciseGrant: Boolean = false,
+    ) {
+        // A fix acquired with precise access must not leave the phone after a downgrade.
+        internal fun stillPermitted(ctx: Context) =
+            if (preciseGrant) ctx.hasPreciseLocation() else permitted(ctx)
+    }
 
     /** Разовый запрос сетевой позиции для начала PDR, без постоянного GPS телефона. */
     suspend fun refresh(ctx: Context, blacklist: List<BlacklistPoint>): Fix? {
@@ -79,7 +90,7 @@ object PhoneLocation {
         finally { active?.let { runCatching { lm.removeUpdates(it) } } }
     }
 
-    private fun Location.asFix(source: String): Fix {
+    private fun Location.asFix(source: String, preciseGrant: Boolean = false): Fix {
         // The firmware only accepts network evidence up to 100 m. Rounding
         // 100.4 down to 100 would incorrectly allow a disputed GPS segment.
         val meters = ceil(accuracy).toInt().coerceIn(1, 65535)
@@ -89,7 +100,7 @@ object PhoneLocation {
             LocationManager.GPS_PROVIDER -> 2
             else -> 3
         }
-        return Fix(latitude, longitude, meters, age, code)
+        return Fix(latitude, longitude, meters, age, code, preciseGrant)
     }
 
     /** Монотонное время фикса не позволяет смене часов «омолодить» старый кэш. */
@@ -119,7 +130,8 @@ object PhoneLocation {
 
     fun last(ctx: Context, blacklist: List<BlacklistPoint> = emptyList(), maxAgeMs: Long = 30 * 60_000,
              maxAccuracyM: Float = Float.MAX_VALUE, newest: Boolean = false): Fix? {
-        if (!permitted(ctx)) return null
+        val precise = ctx.hasPreciseLocation()
+        if (!precise && !permitted(ctx)) return null
         val lm = ctx.getSystemService(LocationManager::class.java) ?: return null
         val providers = try { lm.getProviders(true) } catch (_: SecurityException) { return null }
         val locations = providers.mapNotNull { p ->
@@ -132,7 +144,7 @@ object PhoneLocation {
             AppLog.d("LOC", "нет пригодной позиции: провайдеров ${locations.size}, возраст <${maxAgeMs / 1000} с")
             return null
         }
-        val fix = loc.asFix(provider)
+        val fix = loc.asFix(provider, precise)
         AppLog.d("LOC", "позиция $provider: возраст ${fix.ageMs / 1000} с, точность +/- ${fix.accuracyM} м")
         return fix
     }

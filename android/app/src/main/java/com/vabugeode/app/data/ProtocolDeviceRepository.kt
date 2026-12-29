@@ -209,6 +209,8 @@ class ProtocolDeviceRepository(
 
     /** Позиция телефона для проверки подмены (lat, lon, точность м). null — нет разрешения или данных. */
     var phonePosition: (() -> PhoneLocation.Fix?)? = null
+    internal var phonePositionAllowed: (PhoneLocation.Fix) -> Boolean = { true }
+    private var deferredPositionEpoch: Long? = null
     override val status = MutableStateFlow<DeviceStatus?>(null)
     override val track = MutableStateFlow<List<TrackPoint>>(emptyList())
     override val marks = MutableStateFlow<List<Mark>>(emptyList())
@@ -240,7 +242,7 @@ class ProtocolDeviceRepository(
     fun calibrateCompass(start: Boolean) {
         if (link.value != LinkState.CONNECTED || !supportsPdr()) return
         send(Cmd.CalibCompass(start))
-        if (!start) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
+        if (!start) sendPhoneEvidence()
     }
 
     val temperatureOffset100 = MutableStateFlow<Int?>(null)
@@ -689,14 +691,19 @@ class ProtocolDeviceRepository(
 
     /** Живой или тихий сеанс (приложение на экране или свёрнуто) */
     fun setLive(on: Boolean) {
-        if (liveWanted == on) return
+        val changed = liveWanted != on
         liveWanted = on
         if (link.value != LinkState.CONNECTED) return
-        sendSession()
-        if (on && foreground && !hasFreshStatus()) {
+        if (changed) sendSession()
+        if (changed && on && foreground && !hasFreshStatus()) {
             nextRecoveryAt = elapsedMs() + RECOVERY_INTERVAL_MS
-            if (canRefreshLive()) send(Cmd.GetInfo, recovering = true)
+            if (canRefreshLive()) {
+                send(Cmd.GetInfo, recovering = true)
+                if (supportsGpsPolicy2()) return // The INFO reply already requests fresh evidence.
+            }
         }
+        // A short trip to the background may not have reached the quiet-session timer.
+        if (on && foreground && deferredPositionEpoch == connectionEpoch) sendPhoneEvidence()
     }
 
     /** Попрощаться: гаджет сразу вернётся к маячку и не будет ждать 60 с */
@@ -1015,11 +1022,22 @@ class ProtocolDeviceRepository(
         }
     }
 
-    private fun sendPhoneEvidence(fix:PhoneLocation.Fix){
-        val modern=lastInfo?.let{it.fwMajor>0||it.fwMinor>1||(it.fwMinor==1&&it.fwPatch>=25)}==true
-        if(modern && fix.ageMs in 0..30000)send(Cmd.PhoneEvidence(fix.lat,fix.lon,fix.accuracyM,fix.ageMs,fix.provider))
-        else if(!modern)send(Cmd.PhonePos(fix.lat,fix.lon,fix.accuracyM))
+    private fun sendPhoneEvidence() {
+        if (transport.key == VIRTUAL_ID || ota.busy) return
+        if (!foreground) {
+            // Save only the fact that a request was skipped. Never cache coordinates for resume.
+            deferredPositionEpoch = connectionEpoch
+            return
+        }
+        deferredPositionEpoch = null
+        val fix = phonePosition?.invoke() ?: return
+        if (fix.ageMs !in 0L..30_000L) return
+        val packet = if (supportsGpsPolicy2()) {
+            Cmd.PhoneEvidence(fix.lat, fix.lon, fix.accuracyM, fix.ageMs, fix.provider)
+        } else Cmd.PhonePos(fix.lat, fix.lon, fix.accuracyM)
+        send(packet, phoneFix = fix)
     }
+
     fun supportsGpsPolicy2()=lastInfo?.let{it.fwMajor>0||it.fwMinor>1||(it.fwMinor==1&&it.fwPatch>=25)}==true
 
     private fun recordControlsAllowed() = !supportsLifecycle() ||
@@ -1083,7 +1101,12 @@ class ProtocolDeviceRepository(
         }
     }
 
-    private fun send(cmd: Cmd, requireFreshStatus: Boolean = false, recovering: Boolean = false) {
+    private fun send(
+        cmd: Cmd,
+        requireFreshStatus: Boolean = false,
+        recovering: Boolean = false,
+        phoneFix: PhoneLocation.Fix? = null,
+    ) {
         if(ota.busy && cmd !is Cmd.Session && cmd !is Cmd.GetInfo)return
         if (requireFreshStatus && (!hasFreshStatus() || !recordControlsAllowed())) {
             _notices.tryEmit("Подключите устройство и дождитесь свежих показаний")
@@ -1106,10 +1129,14 @@ class ProtocolDeviceRepository(
                     clearLogProgress()
                     return@launch
                 }
-                if(cmd is Cmd.PhoneEvidence){
-                    val age=cmd.ageMs+(elapsedMs()-queuedAt).coerceAtLeast(0)
-                    if(age>30000 || epoch!=connectionEpoch)return@withLock false
-                    bytes=Codec.encode(cmd.copy(ageMs=age))
+                if (phoneFix != null) {
+                    if (visibility != visibilityEpoch || !foreground) {
+                        sendPhoneEvidence()
+                        return@launch
+                    }
+                    val age = phoneFix.ageMs + (elapsedMs() - queuedAt).coerceAtLeast(0)
+                    if (age !in 0L..30_000L || !phonePositionAllowed(phoneFix)) return@launch
+                    if (cmd is Cmd.PhoneEvidence) bytes = Codec.encode(cmd.copy(ageMs = age))
                 }
                 (!requireFreshStatus || (hasFreshStatus() && recordControlsAllowed())) && target.send(bytes)
             }) {
@@ -1232,7 +1259,7 @@ class ProtocolDeviceRepository(
             return
         }
         send(Cmd.Record(on), requireFreshStatus = true)
-        if (on) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
+        if (on) sendPhoneEvidence()
         // On resume the recording STATUS triggers a fresh check. Requesting it
         // earlier could just return the paused result again.
         if (!on || !accelerometer.rechecksOnResume) send(Cmd.GetInfo)
@@ -1280,7 +1307,7 @@ class ProtocolDeviceRepository(
         val tz = java.util.TimeZone.getDefault().getOffset(now) / 60_000
         send(Cmd.SetTime(now / 1000, tz))
         send(blacklistCommand())
-        phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
+        sendPhoneEvidence()
         // Дальше — по ответу INFO: понять, тот же ли поход, и догрузить недостающее
         send(Cmd.GetInfo)
     }
@@ -1683,7 +1710,7 @@ class ProtocolDeviceRepository(
             unreadableIntent = false
             lifecyclePending.value = false
         }
-        if(supportsGpsPolicy2())phonePosition?.invoke()?.let{sendPhoneEvidence(it)}
+        if (supportsGpsPolicy2()) sendPhoneEvidence()
         m.tempOffset100?.let { temperatureOffset100.value=it }
         if (firstInfo && supportsEconomy()) send(blacklistCommand())
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
@@ -1703,7 +1730,7 @@ class ProtocolDeviceRepository(
             hikeStartSec = m.hikeStartUtc
             hikeCachePending = m.hikeStartUtc != null
             hikeStartMs.value = m.hikeStartUtc?.let { it * 1000 }
-            if (!firstInfo) phonePosition?.invoke()?.let {sendPhoneEvidence(it)}
+            if (!firstInfo && !supportsGpsPolicy2()) sendPhoneEvidence()
             clearSamples()
             verifiedMarkTime = 0L
         }

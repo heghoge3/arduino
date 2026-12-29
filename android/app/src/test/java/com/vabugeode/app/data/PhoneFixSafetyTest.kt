@@ -49,6 +49,18 @@ class PhoneFixSafetyTest {
         time = System.currentTimeMillis()
     }
 
+    @Test fun aCachedFixRespectsItsOriginalPermissionUntilTheLastMoment() {
+        system.setLastKnownLocation(NETWORK_PROVIDER, fix(meters = 45f))
+        val precise = requireNotNull(PhoneLocation.last(app))
+        assertTrue(precise.stillPermitted(app))
+        shadowOf(app).denyPermissions(ACCESS_FINE_LOCATION)
+        assertFalse(precise.stillPermitted(app))
+        val approximate = requireNotNull(PhoneLocation.last(app))
+        assertTrue(approximate.stillPermitted(app))
+        shadowOf(app).denyPermissions(ACCESS_COARSE_LOCATION)
+        assertFalse(approximate.stillPermitted(app))
+    }
+
     @Test fun neverRoundDownAcrossTheFirmwareEvidenceLimit() {
         for ((reported, expected) in listOf(100f to 100, 100.01f to 101, 100.4f to 101, 100.99f to 101)) {
             system.setLastKnownLocation(NETWORK_PROVIDER, fix(meters = reported))
