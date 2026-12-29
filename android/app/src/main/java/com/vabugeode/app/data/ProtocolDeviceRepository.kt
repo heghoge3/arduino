@@ -273,7 +273,7 @@ class ProtocolDeviceRepository(
         val epoch = connectionEpoch
         return settingMutex.withLock {
             if (epoch != connectionEpoch || target !== transport || !stillAllowed()) return@withLock false
-            if (ota.busy || link.value != LinkState.CONNECTED || !supportsEconomy()) {
+            if (ota.busy || link.value != LinkState.CONNECTED || !_firmwareConfirmed.value || !supportsEconomy()) {
                 _notices.tryEmit("Нужно подключить устройство с прошивкой 0.1.16 или новее")
                 return@withLock false
             }
@@ -294,19 +294,16 @@ class ProtocolDeviceRepository(
                             target.state.value != LinkState.CONNECTED || !stillAllowed()
                         ) return@send false
                         settingReply = code to reply
-                        if (cmd is Cmd.Target) {
-                            target.sendOnce(bytes, {
-                                target === transport && epoch == connectionEpoch && !ota.busy &&
-                                    target.state.value == LinkState.CONNECTED && stillAllowed()
-                            }) { attempted = true }
-                        } else {
-                            attempted = true
-                            target.send(bytes)
-                        }
+                        // Retrying an accepted write can leave a second ACK in flight.
+                        // A late duplicate would be indistinguishable from the next edit.
+                        target.sendOnce(bytes, {
+                            target === transport && epoch == connectionEpoch && !ota.busy &&
+                                _firmwareConfirmed.value && target.state.value == LinkState.CONNECTED && stillAllowed()
+                        }) { attempted = true }
                     }
                     // A device ACK still counts if Android accepted our write but the
                     // later GATT completion callback failed or was lost.
-                    if (!sent && !(cmd is Cmd.Target && attempted)) return@withTimeoutOrNull null
+                    if (!sent && !attempted) return@withTimeoutOrNull null
                     val detail = if (cmd is Cmd.Target) "Координаты скрыты" else bytes.toHex()
                     addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, detail))
                     reply.await()
@@ -340,7 +337,7 @@ class ProtocolDeviceRepository(
     suspend fun setStart(lat: Double,lon: Double): Boolean {
         require(lat.isFinite() && lon.isFinite() && lat in -90.0..90.0 && lon in -180.0..180.0)
         val hike=hikeStartMs.value?.div(1000) ?: return false
-        return changeSetting(Cmd.SetStart(hike,lat,lon))
+        return changeSetting(Cmd.SetStart(hike,lat,lon)) { hikeStartMs.value?.div(1000) == hike }
     }
 
     fun supportsHikeTarget(): Boolean = lastInfo?.let {

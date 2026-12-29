@@ -38,7 +38,7 @@ interface Transport {
     /** Запись в характеристику Command. false — не отправлено (нет связи). */
     suspend fun send(data: ByteArray): Boolean
 
-    /** ACK has no request ID for marks and targets. Check again at the actual write and never retry it. */
+    /** ACK has no request ID for marks or settings. Check again at the actual write and never retry it. */
     suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
         if (!allowed()) return false
         return send(data).also { if (it) submitted() }
