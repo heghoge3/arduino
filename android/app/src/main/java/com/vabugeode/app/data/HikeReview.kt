@@ -191,7 +191,6 @@ internal fun reviewHike(
     val stops = ArrayList<HikeStop>()
     val stride = validStride(strideMeters)
     val hasSteps = track.any { it.steps > 0 }
-    var lastPosition: TrackPoint? = null
     var stop: HikeStop? = null
     fun finishStop() {
         stop?.takeIf { it.endMs - it.startMs > STOP_MARK_MS }?.let(stops::add)
@@ -200,7 +199,6 @@ internal fun reviewHike(
     for (i in 1 until track.size) {
         val from = track[i - 1]
         val to = track[i]
-        if (from.isRoutePoint()) lastPosition = from
         val meters = recordedMeters(from, to, stride, hasSteps)
         val a = maxOf(from.tsUtcMs, startMs)
         val b = minOf(to.tsUtcMs, endMs)
@@ -213,7 +211,9 @@ internal fun reviewHike(
             finishStop()
             continue
         }
-        stop = stop?.copy(endMs = b) ?: HikeStop(a, b, lastPosition?.takeIf { a - it.tsUtcMs in 0..MAX_SAMPLE_GAP_MS })
+        // Значок относится к началу стоянки. Последняя точка до перехода или паузы
+        // может быть далеко от привала, даже если ей всего несколько секунд.
+        stop = stop?.copy(endMs = b) ?: HikeStop(a, b, from.takeIf { it.tsUtcMs == a && it.isRoutePoint() })
     }
     finishStop()
     return HikeReview(
