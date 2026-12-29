@@ -83,6 +83,8 @@ REQUIRES = {
     "F170": {"F132"},
     "F172": {"F132"},
     "F174": {"F132"},
+    "F175": {"F126"},  # The first visible frame uses the same display/button harness.
+    "F180": {"F132"},  # Both target and pairing handlers update the active page.
     "F165": {"F145"},  # Shared radio window test for an alert during pairing.
     "F161": {"F28", "F89"},  # Awake timer and the neighbouring final flush before deep sleep.
     "F157": {"F123"},  # Both extract and test the GPS commands.
