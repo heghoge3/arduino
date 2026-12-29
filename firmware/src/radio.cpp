@@ -2,6 +2,7 @@
 
 #include "dlog.h"
 
+#include <atomic>
 #include <Arduino.h>
 #include <NimBLEDevice.h>
 #include <freertos/queue.h>
@@ -30,7 +31,7 @@ bool g_pairing = false;
 volatile uint16_t g_conn = 0xFFFF;
 int g_bondsAtConnect = 0;
 uint32_t g_advUntilMs = 0;
-uint32_t g_lastRxMs = 0;
+std::atomic<uint32_t> g_lastRxMs{0};
 uint32_t g_windowUntilMs = 0;
 uint32_t g_pairUntilMs = 0;
 volatile bool g_disconnected = false;
@@ -58,6 +59,7 @@ class ServerCB : public NimBLEServerCallbacks {
     // Commands left by the previous client are already invalid by epoch.
     // Free their slots before accepting writes for this connection.
     if (g_queue && uxQueueMessagesWaiting(g_queue)) xQueueReset(g_queue);
+    g_lastRxMs = millis();
     g_state = State::CONNECTED;
     g_live = false;
     g_statusOnly = false;
@@ -65,7 +67,6 @@ class ServerCB : public NimBLEServerCallbacks {
     g_altitudePackets = false;
     g_secured = desc->sec_state.encrypted && desc->sec_state.bonded;
     g_bondsAtConnect = NimBLEDevice::getNumBonds();
-    g_lastRxMs = millis();
     dlog::counters().bleConnects++;
     LOGI(M_BLE, "телефон подключился, шифрование %d, сопряжён %d", desc->sec_state.encrypted, desc->sec_state.bonded);
     // Сразу просим шифрование: сопряжённый телефон восстановит его без вопросов
@@ -266,14 +267,19 @@ void poll() {
         g_pairing = false;
       }
       break;
-    case State::CONNECTED:
-      // Телефон молчит (приложение шлёт SESSION каждые 20 с) — рвём, чтобы не жечь батарею
-      if (now - g_lastRxMs > SESSION_TIMEOUT_MS) {
-        LOGW(M_BLE, "телефон молчит %lu с — рву связь", (unsigned long)((now - g_lastRxMs) / 1000));
-        g_lastRxMs = now;  // не повторять строку, пока стек рвёт связь
+    case State::CONNECTED: {
+      // A packet can arrive on the BLE task between poll's clock read and
+      // the timeout check. Read time after RX and never overwrite a new RX.
+      const uint32_t epoch=g_clientEpoch;
+      uint32_t last=g_lastRxMs.load();
+      const uint32_t checked=millis();
+      if (checked-last>SESSION_TIMEOUT_MS && epoch==g_clientEpoch &&
+          g_lastRxMs.compare_exchange_strong(last,checked)) {
         disconnect();
+        LOGW(M_BLE, "телефон молчит %lu с — рву связь", (unsigned long)((checked-last) / 1000));
       }
       break;
+    }
     default:
       break;
   }

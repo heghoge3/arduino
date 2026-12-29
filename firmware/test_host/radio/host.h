@@ -1,6 +1,7 @@
 #pragma once
 #include "config.h"
 #include "radio.h"
+#include <atomic>
 #include <cassert>
 #include <cstdio>
 #include <cstring>
@@ -15,8 +16,21 @@ struct Host {
   unsigned starts=0,stops=0,packets=0,disconnects=0,updates=0;
   int minInterval=0,maxInterval=0,mtu=247;
   std::string payload;
+  void (*afterClock)()=nullptr;
+  unsigned skipClocks=0;
 } host;
-uint32_t millis(){return host.now;}
+uint32_t millis(){
+  const auto now=host.now;
+  if (host.afterClock) {
+    if (host.skipClocks) --host.skipClocks;
+    else {
+      auto callback=host.afterClock;
+      host.afterClock=nullptr;
+      callback();
+    }
+  }
+  return now;
+}
 void delay(uint32_t ms){host.now+=ms;}
 #define LOGI(...) ((void)0)
 #define LOGW(...) ((void)0)
