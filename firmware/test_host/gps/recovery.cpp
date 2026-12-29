@@ -99,7 +99,6 @@ void sendPacketEvent(const uint8_t* bytes,size_t length) {
   if (proto::decodePoint(bytes,length,p) && p.startAnchor) ++sentAnchors;
 }
 void onClockJump(int32_t) { assert(false); }
-void updateSun() {}
 bool altitudeMpuQuiet(uint32_t) { return false; }
 bool saveAltitudeCheckpoint() { return true; }
 void updateAlerts(uint8_t) {}
