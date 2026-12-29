@@ -237,6 +237,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
             db.withTransaction {
                 val present = dao.hikeKeys().first().associateBy { it.device to it.hike }
                 val names = dao.hikeNames().first().associate { (it.device to it.hike) to it.name }
+                val states = dao.hikeStates().first().associateBy { it.device to it.hike }
                 // Reopening our own export must not import the second journal a second time.
                 val pairedAliases = present.keys.filter { (id, hike) ->
                     id.startsWith(RESTORED) && (id.removePrefix(RESTORED) to hike) in present
@@ -271,8 +272,14 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                             (selected && !dao.isAchievementHike(original, hike))
                         )
                         val skip = blocked || (local == null && (original to hike) in pairedAliases)
-                        val missingEnd = !skip && end != null &&
-                            !dao.hasHikeState(if (local != null) device else original, hike)
+                        // This phone may still have the ACTIVE or RECOVERY snapshot from
+                        // before a second phone finished the same hike. Never change that state.
+                        val missingEnd = !skip && end != null && if (local != null) {
+                            device to hike !in states
+                        } else {
+                            val current = states[original to hike]?.let { Codec.decodeMsg(it.data) as? HikeStateMsg }
+                            current?.phase != HikeStateMsg.ENDED || current.hike != hike
+                        }
                         var mode = when {
                             skip -> ImportMode.SKIP
                             local != null -> ImportMode.MERGE
