@@ -949,15 +949,21 @@ class ProtocolDeviceRepository(
             mks = ArrayList(pendingMarks); pendingMarks.clear()
             lgs = ArrayList(pendingLogs); pendingLogs.clear()
         }
+        // Each DAO call commits independently. If a later table fails, retry
+        // only work whose commit is still unknown, ahead of any new arrivals.
+        var pointsSaved = false
+        var marksSaved = false
         try {
             if (checkpoint != null) dao.saveTrackSync(pts, checkpoint)
             else if (pts.isNotEmpty()) dao.putPoints(pts)
+            pointsSaved = true
             if (mks.isNotEmpty()) dao.putMarks(mks)
+            marksSaved = true
             if (lgs.isNotEmpty()) dao.putGadgetLog(lgs)
         } catch (e: Exception) {
             synchronized(pendingPoints) {
-                pendingPoints.addAll(0, pts)
-                pendingMarks.addAll(0, mks)
+                if (!pointsSaved) pendingPoints.addAll(0, pts)
+                if (!marksSaved) pendingMarks.addAll(0, mks)
                 pendingLogs.addAll(0, lgs)
             }
             throw e
