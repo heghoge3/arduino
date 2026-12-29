@@ -67,8 +67,16 @@ class Parser {
     return type<4 && seen_[type] ? nowMs-stamps_[type] : UINT32_MAX;
   }
 
-  // Сбросить спутники и фикс (например, после выключения GPS)
+  // Полный сброс при запуске прибора.
   void reset();
+
+  // Power cycling the receiver discards coordinates, quality and UART
+  // state. Remember only the RMC time of day to reject a replayed fix.
+  void resetForPowerCycle() {
+    const uint32_t last=fixMsOfDay_;
+    reset();
+    fixMsOfDay_=last;
+  }
 
  private:
   bool handle(char* body);

@@ -85,6 +85,7 @@ void begin() {
   pinMode(PIN_GPS_RX, INPUT);
   pinMode(PIN_GPS_TX, INPUT);
   g_on = false;
+  g_parser.reset();
 }
 
 void power(bool on) {
@@ -103,7 +104,7 @@ void power(bool on) {
     pinMode(PIN_GPS_RX, INPUT);
     pinMode(PIN_GPS_TX, INPUT);
     digitalWrite(PIN_GPS_EN, HIGH);
-    g_parser.reset();
+    g_parser.resetForPowerCycle();
     g_fixWindow.reset();
     g_newFix = false;
     g_lastFixCount = 0;
