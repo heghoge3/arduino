@@ -2,6 +2,7 @@
 #include "camp_sleep.h"
 #include "sleep_power.h"
 #include "power_off.h"
+#include "charge_counter.h"
 #include <cassert>
 #include <initializer_list>
 #include <cstdio>
@@ -98,6 +99,7 @@ struct Persist {
   float usedMah=0;
 } P;
 uint8_t g_rtcBlob[sizeof(P)];
+battery::ChargeCounter g_charge{};
 struct { uint32_t now; struct {
   bool batteryKnown() const { return true; }
   float voltage=3.8f,currentMa=10; uint8_t pct=60;

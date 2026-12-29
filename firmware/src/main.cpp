@@ -21,6 +21,7 @@
 #include "archive_sync.h"
 #include "backlight.h"
 #include "blacklist_defaults.h"
+#include "charge_counter.h"
 #include "clock.h"
 #include "config.h"
 #include "compass_usb.h"
@@ -75,6 +76,7 @@ RTC_DATA_ATTR campsleep::Stats g_campStats{};
 RTC_DATA_ATTR bool g_parkingRadio = false;
 RTC_DATA_ATTR sleep_power::Cycle g_deepCycle{};
 RTC_DATA_ATTR uint64_t g_parkSampleUs = 0;
+RTC_DATA_ATTR battery::ChargeCounter g_charge{};
 RTC_DATA_ATTR uint32_t g_maxParkGapMs = 0, g_reserveCheckS = 0;
 RTC_DATA_ATTR campsleep::Parked g_parkedMotion{};
 campsleep::Motion g_campMotion;
@@ -189,6 +191,7 @@ void limitRecordingDeadlines() {
 void initPersist() {
   memset(g_rtcBlob, 0, sizeof(g_rtcBlob));
   P = Persist();
+  g_charge = {};
   P.magic = PERSIST_MAGIC;
   P.recording = false;
 }
@@ -1917,8 +1920,8 @@ void secondTick(uint32_t elapsedMs) {
   // setup() schedules an immediate first tick even after a short wake.
   if (g_firstPowerTick && ms < elapsedMs) elapsedMs = ms;
   g_firstPowerTick = false;
-  P.usedMah += P.dischargeAverage.observe(N.pwr.batteryKnown() ? N.pwr.currentMa : NAN,
-      elapsedMs, P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct);
+  g_charge.add(P.usedMah,P.dischargeAverage.observe(N.pwr.batteryKnown() ? N.pwr.currentMa : NAN,
+      elapsedMs, P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct));
   saveLoadProfile();
 
   // Состояние питания и GPS
@@ -2277,8 +2280,8 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   // Estimate the remaining awake fraction from the last reading, before
   // taking the RTC snapshot. No extra conversion or wake for this fraction.
   if (metering.awakeMs)
-    P.usedMah += P.dischargeAverage.observe(N.pwr.currentMa, metering.awakeMs,
-        P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct);
+    g_charge.add(P.usedMah,P.dischargeAverage.observe(N.pwr.currentMa, metering.awakeMs,
+        P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct));
   memcpy(g_rtcBlob, &P, sizeof(P));
   g_parkingRadio=parkRadio;
   if (parkRadio) ++g_campStats.parks;
@@ -2851,7 +2854,7 @@ void setup() {
         ? sensors::readSleepMa() : NAN;
     const float charge = P.dischargeAverage.observeDeep(P.deepLastMa, deepMs);
     if (charge > 0) {
-      P.usedMah += charge;
+      g_charge.add(P.usedMah,charge);
       ++P.deepSamples;
     } else ++P.deepMissed;
   }

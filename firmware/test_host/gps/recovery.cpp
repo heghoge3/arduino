@@ -10,9 +10,11 @@
 #include "gps_override.h"
 #include "gps_diagnostic.h"
 #include "pins.h"
+#include "charge_counter.h"
 #include <math.h>
 
 Persist P;
+battery::ChargeCounter g_charge{};
 Settings S;
 Snapshot N;
 hike::State H;
