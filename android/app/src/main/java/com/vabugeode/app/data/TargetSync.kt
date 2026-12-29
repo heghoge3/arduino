@@ -16,6 +16,7 @@ private data class TargetRequest(
 
 // A single serialized writer. Do not cancel an in-flight BLE write: its ACK has no request ID.
 // Coalesce edits while awaiting the ACK and recheck the newest plan at the GATT boundary.
+@OptIn(kotlinx.coroutines.FlowPreview::class)
 internal suspend fun HikeGoals.followTargets(repo: ProtocolDeviceRepository) {
     fun request(): Pair<TargetRequest?, TargetState> {
         val route = plan.value
@@ -34,26 +35,23 @@ internal suspend fun HikeGoals.followTargets(repo: ProtocolDeviceRepository) {
     var acknowledged: TargetRequest? = null
     combine(listOf<Flow<*>>(plan, repo.lifecycle, repo.lifecycleFresh, repo.lifecyclePending,
         repo.statusFresh, repo.link, repo.firmwareConfirmed, repo.ota.state, repo.appVisible)) { request() }
-        .distinctUntilChanged().conflate().collect { (next, status) ->
-            if (next == null) {
-                targetState.value = status
-                return@collect
-            }
-            if (request().first != next) return@collect
-            if (acknowledged == next) {
-                targetState.value = TargetState.SENT
-                return@collect
-            }
+        .distinctUntilChanged()
+        .onEach { (next, status) ->
+            // The hint follows the current plan even if the previous write still awaits an ACK.
+            targetState.value = if (next != null && acknowledged == next) TargetState.SENT else status
+        }
+        // Restart the timer on each edit. Keep the serialized GATT writer outside cancellation.
+        .debounce { (next, _) -> if (next == null) 0L else 250L }
+        .conflate().collect { (next, _) ->
+            if (next == null || request().first != next || acknowledged == next) return@collect
             val expected = repo.lifecycle.value ?: return@collect
-            targetState.value = TargetState.SENDING
-            // A short burst of arrow taps should only update the final destination on flash.
-            kotlinx.coroutines.delay(250)
-            if (request().first != next) return@collect
             acknowledged = null
             val accepted = repo.setActiveTarget(expected, next.position) { request().first == next }
             if (accepted) {
                 if (next.position == null) cleared(next.key) else acknowledged = next
             }
-            targetState.value = if (accepted) TargetState.SENT else TargetState.FAILED
+            if (request().first == next) {
+                targetState.value = if (accepted) TargetState.SENT else TargetState.FAILED
+            }
         }
 }
