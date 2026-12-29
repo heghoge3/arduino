@@ -205,10 +205,12 @@ class ProtocolDeviceRepository(
     } == true
 
     /** Подробный журнал на гаджете (отладка). Отправляется при каждом подключении */
-    var debugLog: Boolean = true
+    // The local logger has its own default. Old devices do not report the
+    // debug flag, so only a saved choice can override it on connection.
+    var debugLog: Boolean? = null
         set(v) {
             field = v
-            if (link.value == LinkState.CONNECTED) send(Cmd.SetDebug(v))
+            if (v != null && link.value == LinkState.CONNECTED && currentPeerKnown) send(Cmd.SetDebug(v))
         }
 
     /** Позиция телефона для проверки подмены (lat, lon, точность м). null — нет разрешения или данных. */
@@ -1759,6 +1761,7 @@ class ProtocolDeviceRepository(
         } else if (handshake && supportsPdr()) {
             send(selected)
         }
+        if (handshake) debugLog?.let { send(Cmd.SetDebug(it)) }
         val newHike = m.hikeStartUtc != hikeStartSec
         if (newHike) {
             stopArchive()
@@ -1787,7 +1790,6 @@ class ProtocolDeviceRepository(
             if (hikeCachePending && hike != null) loadHike(key, hike)
             if (key != transport.key || epoch != connectionEpoch) return
             hikeCachePending = false
-            send(Cmd.SetDebug(debugLog))
             if (hike != null) startHistorySync(hike)
             else sendSession()
         }

@@ -293,7 +293,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         AppLog.debug = debugLog.value
-        repo.debugLog = debugLog.value
+        if (app.getSharedPreferences("diag", 0).contains("debug")) repo.debugLog = debugLog.value
         AppLog.i("APP", "запуск приложения ${com.vabugeode.app.BuildConfig.VERSION_NAME}")
         // Позиция телефона — гаджету для проверки подмены (сверка с телефоном)
         repo.phonePositionAllowed = { it.stillPermitted(app) }

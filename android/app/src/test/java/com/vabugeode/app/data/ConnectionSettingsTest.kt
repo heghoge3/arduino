@@ -124,4 +124,30 @@ class ConnectionSettingsTest {
             advanceTimeBy(100)
         }
     }
+
+    @Test fun loggingChangesOnlyByExplicitSelectionAndAfterInfo() = runTest {
+        val peer = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, peer, emptyList())
+        r.connect()
+        advanceTimeBy(200)
+        peer.info(52, 109)
+        advanceTimeBy(200)
+        assertTrue(peer.sent.none { it is Cmd.SetDebug })
+        r.debugLog = false
+        advanceTimeBy(200)
+        assertEquals(listOf(Cmd.SetDebug(false)), peer.sent.filterIsInstance<Cmd.SetDebug>())
+        r.disconnect()
+        advanceTimeBy(50)
+        peer.sent.clear()
+        r.connect()
+        advanceTimeBy(100)
+        r.debugLog = true
+        advanceTimeBy(100)
+        assertTrue(peer.sent.none { it is Cmd.SetDebug })
+        repeat(2) {
+            peer.info(52)
+            advanceTimeBy(100)
+        }
+        assertEquals(listOf(Cmd.SetDebug(true)), peer.sent.filterIsInstance<Cmd.SetDebug>())
+    }
 }
