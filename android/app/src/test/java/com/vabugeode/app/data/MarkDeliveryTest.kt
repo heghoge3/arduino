@@ -120,10 +120,11 @@ class MarkDeliveryTest {
         fun rejected() {
             assertFalse(repo.submitMark(MarkType.MARK, "", repo.markDestination))
         }
-        device.packet(status.copy(flags = Proto.F_SD_OK)); runCurrent(); rejected()
-        device.packet(status.copy(flags = Proto.F_RECORDING)); runCurrent(); rejected()
-        device.packet(status.copy(alerts = Proto.AL_SD_ERROR)); runCurrent(); rejected()
-        device.packet(status); device.packet(active.copy(phase = HikeStateMsg.ENDED)); runCurrent(); rejected()
+        device.packet(status.copy(seq = 2, flags = Proto.F_SD_OK)); runCurrent(); rejected()
+        device.packet(status.copy(seq = 3, flags = Proto.F_RECORDING)); runCurrent(); rejected()
+        device.packet(status.copy(seq = 4, alerts = Proto.AL_SD_ERROR)); runCurrent(); rejected()
+        device.packet(status); runCurrent(); rejected() // delayed pre-fault notification
+        device.packet(status.copy(seq = 5)); device.packet(active.copy(phase = HikeStateMsg.ENDED)); runCurrent(); rejected()
         device.packet(active.copy(hike = 1234)); runCurrent(); rejected()
         device.packet(active.copy(revision = 2)); runCurrent()
         assertNull(repo.markBlocker())

@@ -33,11 +33,16 @@ class StatusFreshnessTest {
             sent += Codec.decodeCmd(data)
             return true
         }
-        suspend fun packet(name: String, receivedAtMs: Long? = null) {
+        private var nextSequence = 0
+        suspend fun packet(name: String, receivedAtMs: Long? = null, sequence: Int? = null, utc: Long? = null) {
             val json = File("../../docs/protocol_vectors.json").readText()
             val hex = Regex("\"$name\": \"([0-9a-f]+)\"").find(json)!!.groupValues[1]
-            incoming.emit(Packet(if (name.startsWith("status")) Channel.STATUS else Channel.EVENT,
-                hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray(), receivedAtMs))
+            val raw = hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+            if (name.startsWith("status")) {
+                val status = Codec.decodeMsg(raw) as StatusMsg
+                val sample = status.copy(seq = sequence ?: (nextSequence++ and 0xffff), timeUtc = utc ?: status.timeUtc)
+                incoming.emit(Packet(Channel.STATUS, Codec.encode(sample), receivedAtMs))
+            } else incoming.emit(Packet(Channel.EVENT, raw, receivedAtMs))
         }
         fun controls() = sent.filter { it is Cmd.Record || it is Cmd.Mark || it == Cmd.Clap }
     }
@@ -227,6 +232,43 @@ class StatusFreshnessTest {
         r.clap(); runCurrent(); assertEquals(1, g.controls().size)
         r.use(Gadget("other")); runCurrent()
         assertFalse(r.statusFresh.value); assertNull(r.status.value)
+    }
+
+    @Test fun duplicatedAndOutOfOrderStatusCannotRefreshPositionOrUnlockControls() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        runCurrent(); r.connect(); runCurrent()
+        g.packet("info"); g.packet("status", sequence = 47, utc = 1100); runCurrent()
+        assertTrue(r.statusFresh.value)
+        advanceTimeBy(4_800)
+        g.packet("status", sequence = 47, utc = 1100)
+        g.packet("status", sequence = 46, utc = 1099)
+        runCurrent()
+        assertEquals(47, r.status.value?.statusSequence)
+        assertEquals(1_100_000L, r.status.value?.timeUtcMs)
+        advanceTimeBy(201)
+        assertFalse(r.statusFresh.value)
+        r.clap(); r.addMark(MarkType.FOUND, "старый сигнал"); runCurrent()
+        assertTrue(g.controls().isEmpty())
+        g.packet("status", sequence = 48, utc = 1000); runCurrent() // RTC correction
+        assertTrue(r.statusFresh.value)
+        assertEquals(1_000_000L, r.status.value?.timeUtcMs)
+    }
+
+    @Test fun packetSequenceWrapsButCannotRollBackOrCrossReconnect() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        runCurrent(); r.connect(); runCurrent()
+        g.packet("status", sequence = 65534)
+        g.packet("status", sequence = 0)
+        g.packet("status", sequence = 65535)
+        runCurrent()
+        assertEquals(0, r.status.value?.statusSequence)
+        assertEquals(1L, r.stats.value.lostStatus.toLong())
+        r.disconnect(); runCurrent(); r.connect(); runCurrent()
+        g.packet("status", sequence = 65535); runCurrent()
+        assertEquals(65535, r.status.value?.statusSequence)
+        assertTrue(r.statusFresh.value)
     }
 
     @Test fun queuedActionDoesNotCrossReconnect() = runTest {

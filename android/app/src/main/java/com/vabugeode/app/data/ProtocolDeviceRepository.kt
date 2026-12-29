@@ -1527,6 +1527,11 @@ class ProtocolDeviceRepository(
                 val now = elapsedMs()
                 val received = p.receivedAtMs ?: now
                 if (now - received !in 0 until STATUS_FRESH_MS) return
+                // UTC can be corrected while connected. Use the wrapping firmware counter,
+                // scoped to this live session, to keep a replay from reviving a stale fix.
+                val previous = status.value?.statusSequence
+                if (statusReceivedAt != null && previous != null &&
+                    ((msg.seq - previous) and 0xffff) !in 1..0x7fff) return
                 lastStatusBytes = p.data
                 onStatus(msg, received)
             }

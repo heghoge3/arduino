@@ -233,7 +233,9 @@ class AccelerometerDiagnosticsTest {
         advanceTimeBy(ProtocolDeviceRepository.STATUS_FRESH_MS)
         runCurrent()
         assertEquals(CheckLevel.ERROR, g.accelerometer.level)
-        g.receive(paused)
+        g.receive(paused) // A retransmission must not hide a missing accelerometer.
+        assertEquals(CheckLevel.ERROR, g.accelerometer.level)
+        g.receive(paused.copy(seq = 2))
         assertEquals(CheckLevel.DEFERRED, g.accelerometer.level)
         g.repo.disconnect()
         runCurrent()

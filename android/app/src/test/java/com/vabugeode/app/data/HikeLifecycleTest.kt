@@ -32,6 +32,7 @@ class HikeLifecycleTest {
         var loseReply=false
         var actions=0
         var alertMask=0
+        private var statusSeq=0
         var alertAcks=0
         var trackRequests=0
         var holdLog=false
@@ -46,7 +47,7 @@ class HikeLifecycleTest {
             emit(life.copy(result=255))
             val hex=Regex("\"status\": \"([0-9a-f]+)\"").find(File("../../docs/protocol_vectors.json").readText())!!.groupValues[1]
             val status=Codec.decodeMsg(hex.chunked(2).map { it.toInt(16).toByte() }.toByteArray()) as StatusMsg
-            emit(status.copy(alerts=alertMask,flags=if(life.phase==1) Proto.F_RECORDING else 0))
+            emit(status.copy(seq=statusSeq++ and 0xffff,alerts=alertMask,flags=if(life.phase==1) Proto.F_RECORDING else 0))
         }
         override suspend fun send(data: ByteArray): Boolean {
             when (val c=Codec.decodeCmd(data).also(commands::add)) {
