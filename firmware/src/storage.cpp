@@ -61,13 +61,48 @@ void isoTime(uint32_t t, char* out, size_t cap) {
   snprintf(out, cap, "%04d-%02u-%02uT%02lu:%02lu:%02luZ", y, m, d, s / 3600, (s / 60) % 60, s % 60);
 }
 
-void ensureHeader(const char* path, const char* header) {
-  if (SD.exists(path)) return;
-  File f = SD.open(path, FILE_WRITE);
-  if (f) {
-    f.println(header);
-    f.close();
+const char markHeader[] = "ts_utc,id,type,text,lat,lon";
+// Keep preparation and reopen checks byte-identical without allocating
+// a pair of temporary Strings every time a card wakes.
+#define TRACK_CSV_COLUMNS \
+  "ts_utc,lat,lon,alt_gps,sats,hdop,speed,course,spoof,spoof_reason,temp_raw,temp_corr,hum,press," \
+  "alt_baro,batt_v,batt_ma,steps,heading,src,mark_id"
+constexpr char legacyHeader[] = TRACK_CSV_COLUMNS;
+constexpr char altitudeHeader[] = TRACK_CSV_COLUMNS
+  ",estimated_relative_m,correction_m,alt_gps_raw,mpu_still,moving,stationary,gps_correction,gps_used,fix_type,vdop,uncertain";
+#undef TRACK_CSV_COLUMNS
+
+bool ensureHeader(const char* path, const char* header, bool checkEmpty=false) {
+  if (!checkEmpty && SD.exists(path)) return true;
+  // exists() can also fail on I/O errors. Do not truncate a surviving CSV.
+  File f = SD.open(path, FILE_APPEND);
+  const bool ok=f && (f.size() || f.println(header)==strlen(header)+2);
+  f.close();
+  return ok;
+}
+
+bool missing(const char* path) {
+  if (SD.exists(path)) return false;
+  char full[48];
+  snprintf(full,sizeof(full),"/sd%s",path);
+  struct stat info{};
+  return stat(full,&info)!=0 && errno==ENOENT;
+}
+
+// Before START commits to NVS the only valid artifacts are empty binaries
+// and zero-length or exact header-only CSVs. Never adopt an orphan record.
+bool startFile(const char* path,const char* header=nullptr,bool prepared=false) {
+  File f=SD.open(path,FILE_READ);
+  if (!f) return !prepared && missing(path);
+  const size_t size=f.size();
+  bool ok=!size && (!prepared || !header);
+  if (size && header && size==strlen(header)+2) {
+    uint8_t bytes[sizeof(altitudeHeader)+1];
+    ok=size<=sizeof(bytes) && f.read(bytes,size)==size &&
+        !memcmp(bytes,header,size-2) && bytes[size-2]=='\r' && bytes[size-1]=='\n';
   }
+  f.close();
+  return ok;
 }
 
 uint32_t fileRecords(const char* path, size_t rec) {
@@ -128,11 +163,8 @@ void openHike(uint32_t hikeStart) {
   }
   fileNames(hikeStart);
   if (g_sd) {
-    const String header = String("ts_utc,lat,lon,alt_gps,sats,hdop,speed,course,spoof,spoof_reason,temp_raw,temp_corr,hum,press,"
-                                 "alt_baro,batt_v,batt_ma,steps,heading,src,mark_id") +
-        (g_altitudeTrack ? ",estimated_relative_m,correction_m,alt_gps_raw,mpu_still,moving,stationary,gps_correction,gps_used,fix_type,vdop,uncertain" : "");
-    ensureHeader(g_trackCsv, header.c_str());
-    ensureHeader(g_markCsv, "ts_utc,id,type,text,lat,lon");
+    ensureHeader(g_trackCsv, g_altitudeTrack ? altitudeHeader : legacyHeader);
+    ensureHeader(g_markCsv, markHeader);
     // Продолжаем поход после сна/перезагрузки: сколько уже записано
     g_sdPointCount = fileRecords(g_trackBin, pointWidth());
     File f = SD.open(g_markBin, FILE_READ);
@@ -163,28 +195,29 @@ bool altitudeTrack() { return g_altitudeTrack; }
 
 bool prepareHike(uint32_t id) {
   if (!id || !g_sd || freeMb()==0) return false;
-  // Не переиспользовать ID архива после сброса часов/NVS.
-  for (const char* ext : {"end", "del", "evc", "ack"}) {
+  // With reset clocks/NVS the proposed ID can already be in use, even
+  // without a completion sidecar. Inspect every path before creating any.
+  for (const char* ext : {"end", "del", "evc", "ack", "atp"}) {
     char path[40];
     snprintf(path,sizeof(path),"/tracks/%lu.%s",(unsigned long)id,ext);
-    if (SD.exists(path)) return false;
+    if (!missing(path)) return false;
   }
-  char legacyCsv[40], legacyBin[40], markCsv[40], markBin[40], altitude[40];
-  pathsForHike(id, legacyCsv, legacyBin, markCsv, markBin);
+  char csv[40], legacyBin[40], markCsv[40], markBin[40], altitude[40];
+  pathsForHike(id, csv, legacyBin, markCsv, markBin);
   hikefiles::altitudeTrackPath(id, altitude);
-  if (!SD.exists(legacyBin) && (!SD.exists(legacyCsv) || SD.exists(altitude))) {
-    File f = SD.open(altitude, FILE_APPEND);
-    if (!f) return false;
-    f.close();
-  }
-  openHike(id);
-  if (!g_marks.ready) return false;
-  for (const char* path : {g_trackCsv,g_trackBin,g_markCsv,g_markBin}) {
+  if (!missing(legacyBin) || !startFile(altitude) || !startFile(markBin)) return false;
+  if (missing(altitude) && (!missing(csv) || !missing(markCsv) || !missing(markBin))) return false;
+  if (!startFile(csv,altitudeHeader) || !startFile(markCsv,markHeader)) return false;
+  for (const char* path : {altitude,markBin}) {
     File f=SD.open(path,FILE_APPEND);
-    if (!f) return false;
+    if (!f || f.size()) { f.close(); return false; }
     f.flush(); f.close();
   }
-  return true;
+  if (!startFile(altitude,nullptr,true) || !startFile(markBin,nullptr,true) ||
+      !ensureHeader(csv,altitudeHeader,true) || !ensureHeader(markCsv,markHeader,true) ||
+      !startFile(csv,altitudeHeader,true) || !startFile(markCsv,markHeader,true)) return false;
+  openHike(id);
+  return g_altitudeTrack && !g_sdPointCount && !g_marks.total && verifyClosedCheckpoint();
 }
 
 bool verifyClosedCheckpoint() {

@@ -19,13 +19,17 @@ struct FakeSD {
   int failSeek=0, shortRead=0, shortWrite=0;
   unsigned shortCsv=0;
   bool loseWrite=false;
+  String missOnce;
   size_t partial=0;
   unsigned reads=0;
   bool begin(int,int,int) { return true; }
   int cardType() { return 1; }
   uint64_t totalBytes() { return 1024u*1024*1024; }
   uint64_t usedBytes() { return 1024u*1024; }
-  bool exists(const char* path) { return data.count(path); }
+  bool exists(const char* path) {
+    if (missOnce==path) { missOnce.clear(); return false; }
+    return data.count(path);
+  }
   void mkdir(const char*) {}
   void rename(const char*,const char*) {}
   struct File {
