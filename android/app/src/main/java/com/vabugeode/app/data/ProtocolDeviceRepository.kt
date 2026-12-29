@@ -1812,7 +1812,7 @@ class ProtocolDeviceRepository(
             ),
             env = EnvState(
                 tempRaw = tempRaw ?: Double.NaN, tempCorr = tempCorr ?: Double.NaN,
-                humidity = humidity, pressureHpa = pressureHpa,
+                humidity = humidity.measuredHumidity(pressureHpa, tempRaw), pressureHpa = pressureHpa.measuredPressure(),
                 altBaro = altBaro ?: Double.NaN, pressureTrend3h = trend3h ?: Double.NaN,
                 relativeAltitudeM = relativeAltitudeM,
             ),
@@ -1882,12 +1882,25 @@ class ProtocolDeviceRepository(
             }
             val okDetail = when (c.id) {
                 1 -> "Отвечает"
-                2 -> st?.let { f("%.2f В, %.0f мА", it.power.voltage, it.power.currentMa) }
+                2 -> st?.power?.let {
+                    listOfNotNull(
+                        it.voltage.takeIf { v -> v.isFinite() && v > 0 }?.let { v -> f("%.2f В", v) },
+                        it.currentMa.takeIf(Double::isFinite)?.let { ma -> f("%.0f мА", ma) },
+                    ).joinToString(", ").ifEmpty { "Нет показаний" }
+                }
                 3 -> st?.let { "Шаги: ${it.steps}" }
                 4 -> "Откалиброван"
-                5 -> st?.let { f("chip id 0x60, %.1f° / %.0f гПа", it.env.tempRaw, it.env.pressureHpa) }
+                5 -> st?.env?.let {
+                    listOfNotNull(
+                        it.tempRaw.takeIf(Double::isFinite)?.let { t -> f("%.1f °C", t) },
+                        it.pressureHpa.takeIf(Double::isFinite)?.let { p -> f("%.0f гПа", p) },
+                    ).joinToString(" / ").ifEmpty { "Нет показаний" }
+                }
                 6 -> f("FAT32, свободно %.1f ГБ", info.sdFreeMb / 1024.0)
-                7 -> st?.let { f("NMEA идёт, %d спутн., HDOP %.1f", it.gps.satsUsed, it.gps.hdop) }
+                7 -> st?.gps?.let {
+                    val hdop = it.hdop.takeIf { h -> h in 0.1..25.4 }
+                    f("NMEA идёт, %d спутн.", it.satsUsed) + (hdop?.let { h -> f(", HDOP %.1f", h) } ?: "")
+                }
                 8 -> st?.let { if (it.power.batteryKnown) f("%d %%", it.power.percent) else "Заряд неизвестен" }
                 9 -> "Идут, время сверено"
                 10 -> "Направление автоматически настроено по GPS и ходьбе"
@@ -1994,6 +2007,15 @@ class ProtocolDeviceRepository(
     }
 }
 
+// STATUS and POINT use unsigned fields for humidity and pressure. On a
+// missing BME sample both are zero. A real sample can still have 0 % RH.
+private fun Double.measuredPressure() = takeIf { it in 300.0..1100.0 } ?: Double.NaN
+private fun Double.measuredHumidity(pressure: Double, temperature: Double?) = when {
+    this !in 0.0..100.0 -> Double.NaN
+    this == 0.0 && !pressure.measuredPressure().isFinite() && temperature?.isFinite() != true -> Double.NaN
+    else -> this
+}
+
 /** Пакеты из базы и по радио → модель экранов */
 internal fun PointMsg.toTrackPoint(): TrackPoint {
     val recoveryOnly = gpsPolicy<2 && GpsEvidence.recoveryOnly(spoofMask)
@@ -2006,8 +2028,9 @@ internal fun PointMsg.toTrackPoint(): TrackPoint {
         speedKmh = if (recovering) 0.0 else speedKmh,
         spoof = spoof && !recoveryOnly, spoofMask = spoofMask,
         spoofLat = spoofLat.takeUnless { recoveryOnly }, spoofLon = spoofLon.takeUnless { recoveryOnly },
-        tempRaw = tempRaw ?: Double.NaN, tempCorr = tempCorr ?: Double.NaN, humidity = humidity,
-        pressureHpa = pressureHpa, altBaro = altBaro ?: Double.NaN,
+        tempRaw = tempRaw ?: Double.NaN, tempCorr = tempCorr ?: Double.NaN,
+        humidity = humidity.measuredHumidity(pressureHpa, tempRaw),
+        pressureHpa = pressureHpa.measuredPressure(), altBaro = altBaro ?: Double.NaN,
         relativeAltitudeM = altitude?.let { it.relativeM ?: Double.NaN },
         battV = battMv / 1000.0, battMa = 0.0, battPercent = battPct,
         steps = steps.toInt(), headingDeg = headingDeg,
