@@ -122,9 +122,18 @@ def word(*args, **kwargs):
 def history(head):
     git("merge-base", "--is-ancestor", BASE, head)
     changes = {}
-    lines = word("log", "--reverse", "--format=%H %s", BASE + ".." + head).splitlines()
+    # New blocks can declare prerequisites in a commit trailer, e.g. Polimer-Needs: G44 M01
+    fmt = "--format=%H %s%x00%(trailers:key=Polimer-Needs,valueonly,separator=%x20)"
+    lines = word("log", "--reverse", fmt, BASE + ".." + head).splitlines()
     for line in lines:
-        sha, tag, title = line.split(" ", 2)
+        summary, trailers = line.split("\0", 1)
+        sha, tag, title = summary.split(" ", 2)
+        required = set(trailers.split())
+        missing = required - changes.keys()
+        if missing:
+            raise ValueError(f"{tag} ссылается на отсутствующие или более поздние блоки {sorted(missing)}")
+        if required:
+            NEEDS.setdefault(tag, set()).update(required)
         if tag in changes or len(git("rev-list", "--parents", "-1", sha).split()) != 2:
             raise ValueError(f"В истории есть слияние или повторный код блока {tag}. Проверьте ветку.")
         changes[tag] = sha, title
