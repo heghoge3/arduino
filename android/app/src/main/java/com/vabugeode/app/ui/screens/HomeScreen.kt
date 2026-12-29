@@ -164,7 +164,8 @@ internal fun HomeScreen(
             }
         }
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
-            stopped = stopped, quiet = critical || !live, onOpenChart = charts)
+            stopped = stopped, quiet = critical || !live, onOpenChart = charts,
+            device = vm.repo.currentTransport.key, allowGlance = !busy && !pending)
         DeviceReadings(st, live, paused, lifecycle?.phase)
         val totals = remember(track, from, end) {
             from?.let { reviewAltitude(track, it, end, includeSamples = false) }
@@ -229,6 +230,8 @@ private fun HikeDisplay(
     climate: Climate?,
     stopped: Long?,
     quiet: Boolean,
+    device: String?,
+    allowGlance: Boolean,
     onOpenChart: ((Metric) -> Unit)?,
 ) {
     val now = st.timeUtcMs
@@ -266,6 +269,11 @@ private fun HikeDisplay(
     val recentTrack = remember(track, windowStart, windowEnd) { track.filter { it.tsUtcMs in windowStart..windowEnd } }
     val recent = remember(recentTrack) { recentTrack.filter { it.tempRaw.isFinite() }.map { it.tsUtcMs to it.tempRaw } }
 
+    val glance = glanceAction(
+        device, hikeStart,
+        allowGlance && !quiet && live && !paused && phase == HikeStateMsg.ACTIVE && st.recording,
+        distance, elapsed, stopped, pace,
+    )
     val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
     val chartAction = if (onOpenChart != null && recent.isNotEmpty()) {
         Modifier.frameAction(tempColor, "График температуры") { onOpenChart(Metric.TEMP) }
@@ -338,7 +346,7 @@ private fun HikeDisplay(
                         if (now > 0 && st.timeSynced != false) Fmt.time(now) else "—",
                         reserve = "00:00", stale = !live, animate = false,
                     )
-                } else Column(Modifier.weight(1f)) {
+                } else Column(Modifier.weight(1f).then(glance)) {
                     HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, if (wideReadings) "Путь" else "Пройдено")
                     HikeDisplayValue(
                         distance?.let { Fmt.num(it) } ?: "—",
