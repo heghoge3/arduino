@@ -66,15 +66,20 @@ internal fun PhoneMarkAction(
     }
     error?.let { Text(it, color = Palette.Warn, style = MaterialTheme.typography.bodyMedium) }
     result?.let { point ->
-        AlertDialog(onDismissRequest = { result = null },
+        // A queued activation can outlive dismissal or arrive twice before the next frame.
+        val host = LocalLifecycleOwner.current
+        val dismiss: () -> Unit = { if (result === point) result = null }
+        DisposableEffect(point) { onDispose(dismiss) }
+        AlertDialog(onDismissRequest = dismiss,
             title = { Text(label) },
             text = { Text("GPS телефона · ±${ceil(point.accuracy).toInt()} м\n" + Fmt.coord(point.latitude, point.longitude)) },
             confirmButton = { TextButton(onClick = {
+                if (result !== point || host.lifecycle.currentState != Lifecycle.State.RESUMED) return@TextButton
                 result = null
                 if (!context.hasPreciseLocation() || !point.usableMark(0, SystemClock.elapsedRealtimeNanos()))
                     error = "Позиция устарела. Запросите GPS ещё раз."
                 else if (!save(point.latitude, point.longitude, label)) error = "Проверьте связь и состояние похода."
             }) { Text("Сохранить на телефоне") } },
-            dismissButton = { TextButton({ result = null }) { Text("Отмена") } })
+            dismissButton = { TextButton(dismiss) { Text("Отмена") } })
     }
 }
