@@ -48,6 +48,22 @@ class HikeMapGestureTest {
     }
 
     @Test
+    fun fullTrackKeepsPinsBetweenLegendAndReadings() {
+        val points = listOf(LatLng(59.0, 29.5), LatLng(59.2, 29.6))
+        val bounds = LatLngBounds.Builder().includes(points).build()
+        val frame = com.vabugeode.app.ui.screens.reviewInsets(320,24,64,96)
+        assertEquals(64, frame.top)
+        assertEquals(96, frame.bottom)
+        assertEquals(CameraUpdateFactory.newLatLngBounds(bounds, 24, 88, 24, 120),
+            reviewFrameUpdate(points, 24, frame.bottom, frame.top))
+        for (height in 49..640) for (top in listOf(0, 32, 120)) for (bottom in listOf(0, 64, 165, 240)) {
+            val fit = com.vabugeode.app.ui.screens.reviewInsets(height,24,top,bottom)
+            assertTrue(fit.top in 0..top && fit.bottom in 0..bottom)
+            assertTrue(fit.top + fit.bottom + 48 < height)
+        }
+    }
+
+    @Test
     fun stationaryTrackUsesOneCentreAndEmptyTrackLeavesCameraAlone() {
         val point = LatLng(60.2, 30.3)
         val single = reviewFrameUpdate(listOf(point), 24, 0)

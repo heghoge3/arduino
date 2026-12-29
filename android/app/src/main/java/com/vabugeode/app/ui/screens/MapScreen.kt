@@ -653,6 +653,19 @@ internal data class HikeMapCursor(val route: HikeReplay, val timeMs: Long, val c
 }
 
 internal val reviewMapInset = 24.dp
+
+internal data class ReviewInsets(val top: Int, val bottom: Int)
+
+/** Keep the route between the legend and the controls. On a tiny map
+ * leave at least a fifth of the height for geometry before zooming. */
+internal fun reviewInsets(height: Int, inset: Int, top: Int, bottom: Int): ReviewInsets {
+    val room = (height - 2 * inset - maxOf(1, height / 5)).coerceAtLeast(0)
+    val total = top + bottom
+    if (total <= room) return ReviewInsets(top, bottom)
+    val upper = (room.toLong() * top / total).toInt()
+    return ReviewInsets(upper, room - upper)
+}
+
 internal val reviewMapGround = Color(0xFF101A20)
 internal fun reviewRouteWidth(source: PositionSource) = if (source == PositionSource.GPS) 2.5.dp else 1.7.dp
 
@@ -726,18 +739,28 @@ internal fun TrackMap(
     reviewOverlay: @Composable BoxScope.() -> Unit = {},
     reviewReadings: @Composable (() -> Unit)? = null,
 ) {
+    val archive = cursor != null && !cursor.liveMap
+    var legendHeight by remember { mutableIntStateOf(0) }
+    var footerHeight by remember { mutableIntStateOf(0) }
+    val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
     if (!mapAvailable) {
         if (cursor != null) {
             Column(modifier) {
                 // The JVM preview always draws the complete bounds and has no movable camera.
                 onReviewExpand?.let { ReviewMapHeader(it, expandedReview, onFit = {}) }
-                Box(Modifier.weight(1f).fillMaxWidth()) {
-                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, bottomOverlayPx, goalPlan, marks)
-                    reviewOverlay()
-                    if (!cursor.liveMap) {
+                var height by remember { mutableIntStateOf(0) }
+                Box(Modifier.weight(1f).fillMaxWidth().onSizeChanged { height = it.height }) {
+                    val clear = if (archive) reviewInsets(height, reviewInsetPx, legendHeight, footerHeight)
+                        else ReviewInsets(0, bottomOverlayPx)
+                    ReplayMapPreview(cursor, Modifier.matchParentSize(), liveMarker, clear.bottom, goalPlan, marks, clear.top)
+                    if (archive) {
+                        Box(Modifier.fillMaxWidth().onSizeChanged { legendHeight = it.height }, content = reviewOverlay)
+                    } else reviewOverlay()
+                    if (archive) {
                         // Exercise the same controls as the native map in the offline JVM preview.
                         MapFooter(with(LocalDensity.current) { bottomOverlayPx.toDp() }, reviewReadings,
-                            offline = true, unreadable = false, mode = BaseMap.SCHEME, archive = true, hasScheme = false)
+                            offline = true, unreadable = false, mode = BaseMap.SCHEME, archive = true, hasScheme = false,
+                            onHeight = { footerHeight = it })
                     } else if (reviewReadings != null) {
                         Box(Modifier.align(Alignment.BottomCenter)) { reviewReadings() }
                     }
@@ -767,9 +790,10 @@ internal fun TrackMap(
     var fittedRoute by remember(mapView) { mutableStateOf(false) }
     var mapSize by remember(mapView) { mutableStateOf(IntSize.Zero) }
     val topPx = with(LocalDensity.current) { topInset.dp.roundToPx() }
-    val reviewInsetPx = with(LocalDensity.current) { reviewMapInset.roundToPx() }
     val cameraBottomPx = bottomOverlayPx.coerceAtMost((mapSize.height - 2 * reviewInsetPx - 1).coerceAtLeast(0))
     val controlsBottom = with(LocalDensity.current) { bottomOverlayPx.toDp() }
+    val frame = if (archive) reviewInsets(mapSize.height, reviewInsetPx, legendHeight, footerHeight)
+        else ReviewInsets(0, cameraBottomPx)
     val reviewing = cursor != null
     val replayTime by rememberUpdatedState(cursor?.timeMs)
     val completed = cursor?.completed == true
@@ -877,13 +901,17 @@ internal fun TrackMap(
             fitTrack(map, track, topPx)
         }
     }
-    LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx, cameraBottomPx) {
+    // Wait for the first layout. Scrubbing can change the number of
+    // readings, but must not undo the user's manual pan or zoom.
+    val ready = !archive || footerHeight > 0
+    LaunchedEffect(map, mapSize, reviewFitPoints, reviewInsetPx, cameraBottomPx, ready) {
+        if (!ready) return@LaunchedEffect
         val m = map ?: return@LaunchedEffect
         if (liveMap && cameraBottomPx == 0) return@LaunchedEffect
         if (mapSize.width <= 2 * reviewInsetPx || mapSize.height <= 2 * reviewInsetPx || reviewFitPoints.isEmpty()) return@LaunchedEffect
         val fitFirstLiveRoute = liveMap && routeFitPoints.isNotEmpty() && !fittedRoute
         if (!completed && fitted && !fitFirstLiveRoute) return@LaunchedEffect
-        fitReviewTrack(m, reviewFitPoints, reviewInsetPx, cameraBottomPx)
+        fitReviewTrack(m, reviewFitPoints, reviewInsetPx, frame)
         fitted = true
         if (routeFitPoints.isNotEmpty()) fittedRoute = true
     }
@@ -959,7 +987,7 @@ internal fun TrackMap(
     }
     val fit: () -> Unit = {
         follow = false
-        if (reviewing) map?.let { fitReviewTrack(it, reviewFitPoints, reviewInsetPx, cameraBottomPx) }
+        if (reviewing) map?.let { fitReviewTrack(it, reviewFitPoints, reviewInsetPx, frame) }
         else fitTrack(map, track, topPx)
     }
     Column(modifier) {
@@ -975,7 +1003,9 @@ internal fun TrackMap(
                     modifier = Modifier.fillMaxSize().onSizeChanged { mapSize = it },
                 )
             }
-            reviewOverlay()
+            if (archive) {
+                Box(Modifier.fillMaxWidth().onSizeChanged { legendHeight = it.height }, content = reviewOverlay)
+            } else reviewOverlay()
             Column(
                 Modifier.align(Alignment.BottomEnd).padding(bottom = controlsBottom).padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -1001,7 +1031,8 @@ internal fun TrackMap(
                 }
             }
             val attachedMap = map
-            MapFooter(controlsBottom, reviewReadings, offline, unreadable, mode, reviewing && !liveMap, hasScheme,
+            MapFooter(controlsBottom, reviewReadings, offline, unreadable, mode, archive, hasScheme,
+                onHeight = { footerHeight = it },
                 onSources = attachedMap?.let { current ->
                     { AttributionDialogManager(context, current).onClick(mapView) }
                 },
@@ -1019,6 +1050,7 @@ private fun BoxScope.MapFooter(
     mode: BaseMap,
     archive: Boolean,
     hasScheme: Boolean,
+    onHeight: (Int) -> Unit,
     onSources: (() -> Unit)? = null,
 ) {
     var chooseFile by remember { mutableStateOf(false) }
@@ -1027,7 +1059,8 @@ private fun BoxScope.MapFooter(
         TextButton(onClick = { chooseFile = false }, modifier = Modifier.fillMaxWidth()) { Text("К карте") }
     }
     Column(
-        Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(bottom = controlsBottom),
+        Modifier.align(Alignment.BottomStart).fillMaxWidth()
+            .onSizeChanged { onHeight(it.height) }.padding(bottom = controlsBottom),
     ) {
         if (reviewReadings != null) {
             Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { reviewReadings() }
@@ -1448,20 +1481,20 @@ private fun fitTrack(map: MapLibreMap?, track: List<TrackPoint>, top: Int) {
     fitPoints(map, pts, top)
 }
 
-private fun centerMapPosition(point: LatLng, zoom: Double, bottom: Int) =
+private fun centerMapPosition(point: LatLng, zoom: Double, bottom: Int, top: Int = 0) =
     CameraUpdateFactory.newCameraPosition(
-        CameraPosition.Builder().target(point).zoom(zoom).padding(0.0, 0.0, 0.0, bottom.toDouble()).build(),
+        CameraPosition.Builder().target(point).zoom(zoom).padding(0.0, top.toDouble(), 0.0, bottom.toDouble()).build(),
     )
 
-private fun fitReviewTrack(map: MapLibreMap, points: List<LatLng>, inset: Int, bottom: Int) {
-    reviewFrameUpdate(points, inset, bottom)?.let { map.moveCamera(it) }
+private fun fitReviewTrack(map: MapLibreMap, points: List<LatLng>, inset: Int, clear: ReviewInsets) {
+    reviewFrameUpdate(points, inset, clear.bottom, clear.top)?.let { map.moveCamera(it) }
 }
 
-internal fun reviewFrameUpdate(points: List<LatLng>, inset: Int, bottom: Int): CameraUpdate? {
+internal fun reviewFrameUpdate(points: List<LatLng>, inset: Int, bottom: Int, top: Int = 0): CameraUpdate? {
     val first = points.firstOrNull() ?: return null
-    if (points.all { it == first }) return centerMapPosition(first, 14.0, bottom)
+    if (points.all { it == first }) return centerMapPosition(first, 14.0, bottom, top)
     val bounds = LatLngBounds.Builder().includes(points).build()
-    return CameraUpdateFactory.newLatLngBounds(bounds, inset, inset, inset, inset + bottom)
+    return CameraUpdateFactory.newLatLngBounds(bounds, inset, inset + top, inset, inset + bottom)
 }
 
 private fun fitPoints(map: MapLibreMap?, pts: List<LatLng>, top: Int) {

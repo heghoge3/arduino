@@ -572,21 +572,28 @@ private fun ReviewMap(
         }
     }
     val mapOverlay: @Composable BoxScope.() -> Unit = {
-        if (route.lines.isNotEmpty()) {
-            ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(8.dp))
-        }
-        stop?.let {
-            Text(
-                "Стоянка · ${Fmt.duration(it.endMs - it.startMs)}",
-                Modifier.align(Alignment.TopEnd).padding(8.dp).readingPanelSurface().padding(horizontal = 8.dp, vertical = 5.dp),
-                style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
-            )
+        FlowRow(
+            Modifier.fillMaxWidth().padding(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier, wideTitle = true)
+            stop?.let {
+                Text(
+                    "Стоянка · ${Fmt.duration(it.endMs - it.startMs)}",
+                    Modifier.readingPanelSurface().padding(horizontal = 8.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
+                )
+            }
         }
     }
 
+    // Large text makes the overlaid readings taller. Keep enough space
+    // between them and the scale without growing the regular-size map.
+    val extra = (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1.25f)
     Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
         TrackMap(
-            emptyList(), marks, Modifier.fillMaxWidth().height(354.dp),
+            emptyList(), marks, Modifier.fillMaxWidth().height(354.dp + 160.dp * extra),
             cursor = cursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
             sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
         )
@@ -631,14 +638,14 @@ private fun ReviewMap(
 }
 
 @Composable
-internal fun ReviewSpeedScale(modifier: Modifier) {
+internal fun ReviewSpeedScale(modifier: Modifier, wideTitle: Boolean = false) {
     val style = MaterialTheme.typography.labelSmall
-    val width = with(LocalDensity.current) { (124.dp * fontScale).coerceAtMost(164.dp) }
+    val width = with(LocalDensity.current) { (124.dp * fontScale).coerceAtMost(if (wideTitle) 240.dp else 164.dp) }
     Column(
         modifier.width(width).readingPanelSurface(accent = Palette.TextFaint).padding(horizontal = 8.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text(if (LocalDensity.current.fontScale > 1.25f) "Скорость,\nкм/ч" else "Скорость, км/ч", style = style, color = Palette.Text)
+        Text(if (!wideTitle && LocalDensity.current.fontScale > 1.25f) "Скорость,\nкм/ч" else "Скорость, км/ч", style = style, color = Palette.Text)
         Box(Modifier.fillMaxWidth().height(5.dp).background(
             Brush.horizontalGradient(listOf(reviewSpeedColor(2.0), reviewSpeedColor(4.0), reviewSpeedColor(6.0))), CircleShape,
         ))
@@ -802,6 +809,7 @@ internal fun ReplayMapPreview(
     bottomOverlayPx: Int = 0,
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
     marks: List<Mark> = emptyList(),
+    topOverlayPx: Int = 0,
 ) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
     val goalIcons = remember(cursor.liveMap) {
@@ -833,13 +841,13 @@ internal fun ReplayMapPreview(
         val minY = reference.minOf(::y)
         val maxY = reference.maxOf(::y)
         val inset = reviewMapInset.toPx()
-        val visibleHeight = size.height - bottomOverlayPx
+        val visibleHeight = size.height - bottomOverlayPx - topOverlayPx
         val scale = minOf((size.width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
             (visibleHeight - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
         if (scale <= 0) return@Canvas
         fun position(p: ReplayPoint) = Offset(
             (size.width / 2 + (x(p) - (minX + maxX) / 2) * scale).toFloat(),
-            (visibleHeight / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
+            (topOverlayPx + visibleHeight / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
         )
         fun path(points: List<ReplayPoint>) = Path().apply {
             points.forEachIndexed { i, point ->
