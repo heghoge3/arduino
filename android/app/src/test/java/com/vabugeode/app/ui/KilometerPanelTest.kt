@@ -203,6 +203,20 @@ class KilometerPanelTest {
         compose.onNodeWithContentDescription("Лучший темп").assertDoesNotExist()
     }
 
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun aMissingSectionDoesNotBecomeAValidKilometreWhileTheHikeIsLive() {
+        show(fontScale = 1.6f, completed = false)
+        val chart = compose.onNodeWithContentDescription("График темпа по километрам")
+        chart.performScrollTo()
+        shot("live-pace-graph")
+        compose.onNodeWithText("Все интервалы (8)").performScrollTo().performClick()
+        compose.onNodeWithTag("pace-intervals").performScrollTo().performScrollToIndex(5)
+        compose.onNodeWithText("Км 6").assertIsDisplayed()
+        shot("live-pace-interval")
+        compose.onNodeWithText("Разрыв записи").assertIsDisplayed()
+        compose.onNodeWithText("К медиане").assertDoesNotExist()
+    }
+
     @Test fun noNewAnalysisForLiveHikes() {
         show(completed = false)
         compose.onNodeWithText("Разбор километров").assertDoesNotExist()

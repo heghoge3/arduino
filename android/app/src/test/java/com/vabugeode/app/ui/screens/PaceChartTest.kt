@@ -53,6 +53,7 @@ class PaceChartTest {
         assertEquals(listOf(0..1, 2..3, 5..6), report.connectedSplits())
         val intervals = review.paceIntervals(report)
         assertNull(intervals[4].seconds)
+        assertEquals(intervals, review.paceIntervals(null))
         assertEquals("6–6,2 км", intervals.last().intervalLabel(6, false))
     }
 }

@@ -3662,7 +3662,10 @@ class ScreenshotTest {
         val samples = listOf(
             ActivitySample(start, start + 5 * minute, 300.0),
             ActivitySample(start + 5 * minute, start + 10 * minute, 600.0),
+            // The scrub target needs a recorded stop, not a missing part of the kilometre.
             ActivitySample(start + 10 * minute, start + 15 * minute, 0.0),
+            ActivitySample(start + 15 * minute, start + 20 * minute, 0.0),
+            ActivitySample(start + 20 * minute, start + 25 * minute, 0.0),
             ActivitySample(start + 25 * minute, start + 30 * minute, 300.0),
         )
         val review = HikeReview(

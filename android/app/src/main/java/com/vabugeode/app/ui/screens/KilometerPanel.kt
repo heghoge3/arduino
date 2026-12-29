@@ -92,6 +92,7 @@ internal fun KilometerPanel(
                     val partial = report != null && index == report.splits.size
                     SplitLine(
                         interval.intervalLabel(index, legacy), interval.seconds, split, index == fastest,
+                        interrupted = interval.interrupted,
                         compare = median != null && !partial, reserveDelta = partial && median != null,
                         median = median.takeIf { medianMode },
                         compact = compact, onMap = onMap,
@@ -150,7 +151,7 @@ private fun RelationKey(text: String, active: Boolean, modifier: Modifier, onCli
 
 @Composable
 private fun SplitLine(
-    label: String, seconds: Int?, split: KilometerSplit?, best: Boolean, compare: Boolean,
+    label: String, seconds: Int?, split: KilometerSplit?, best: Boolean, interrupted: Boolean, compare: Boolean,
     reserveDelta: Boolean, median: Int?, compact: Boolean, onMap: ((Long) -> Unit)?,
 ) {
     val delta = if (median != null && seconds != null) seconds - median else split?.previousDelta
@@ -173,7 +174,7 @@ private fun SplitLine(
     }
     @Composable fun Pace() {
         if (seconds == null) {
-            Text(if (split?.interrupted == true) "Разрыв записи" else "Нет темпа", color = Palette.Warn,
+            Text(if (interrupted) "Разрыв записи" else "Нет темпа", color = Palette.Warn,
                 style = MaterialTheme.typography.labelMedium)
         } else {
             Text(buildAnnotatedString {

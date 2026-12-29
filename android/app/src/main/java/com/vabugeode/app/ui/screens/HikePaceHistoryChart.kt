@@ -58,9 +58,12 @@ internal fun HikeReview.paceIntervals(report: KilometerReview?): List<KilometerP
     }
     return List(kilometerCount) { index ->
         val split = report?.interval(index)
-        if (split == null) kilometer(index)
+        // The live page has no comparison report. Use the same interruption rule
+        // as its best kilometre, also for the last, still incomplete interval.
+        val interrupted = split?.interrupted ?: (index in interruptedKilometers)
+        if (split == null && !interrupted) kilometer(index)
         else KilometerPace(index * METERS_PER_KILOMETER,
-            minOf((index + 1) * METERS_PER_KILOMETER, activity.meters), split.seconds)
+            minOf((index + 1) * METERS_PER_KILOMETER, activity.meters), split?.seconds, interrupted)
     }
 }
 

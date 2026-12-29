@@ -61,7 +61,9 @@ internal data class ActivitySample(val startMs: Long, val endMs: Long, val meter
 
 internal data class PaceStopInterval(val startMs: Long, val endMs: Long, val meters: Double)
 
-internal data class KilometerPace(val fromMeters: Double, val toMeters: Double, val seconds: Int?)
+internal data class KilometerPace(
+    val fromMeters: Double, val toMeters: Double, val seconds: Int?, val interrupted: Boolean = false,
+)
 
 internal class HikeReview(
     val startMs: Long,
@@ -104,7 +106,7 @@ internal class HikeReview(
     fun activitySamples(): List<ActivitySample> = samples
 
     // A data gap inside a kilometer makes its pace unreliable, even when both ends are recorded.
-    val fastestKilometer by lazy {
+    val interruptedKilometers: Set<Int> by lazy {
         var covered = 0.0
         var end = startMs
         val broken = mutableSetOf<Int>()
@@ -116,7 +118,11 @@ internal class HikeReview(
             covered += sample.meters
             end = sample.endMs
         }
-        (0 until (activity.meters / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in broken }
+        broken
+    }
+
+    val fastestKilometer by lazy {
+        (0 until (activity.meters / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in interruptedKilometers }
             .mapNotNull { i -> kilometer(i).seconds?.let { i to it } }
             .minByOrNull { it.second }
     }
