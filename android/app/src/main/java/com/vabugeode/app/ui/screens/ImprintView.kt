@@ -30,6 +30,7 @@ import androidx.compose.ui.graphics.drawscope.rotate
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
@@ -38,11 +39,15 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.toSize
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.data.HikeImprint
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Palette
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.*
 
@@ -89,19 +94,28 @@ internal fun ImprintPicture(
     val scale = print.scale(detail)
     val drawing = remember(art) { ImprintDrawing(art) }
     val phase = remember(art) { mutableFloatStateOf(0f) }
-    // Only the foreground sheet and the finish sequence need a high refresh rate.
-    if (moving) LaunchedEffect(art) {
-        val initial = phase.floatValue
-        val start = withFrameMillis { it }
-        var previous = start
-        while (true) withFrameMillis { now ->
-            if (now - previous >= 32) {
-                previous = now
-                phase.floatValue = (initial + (now - start) * TURN_RAD / 24_000).toFloat()
+    var visible by remember(moving) { mutableStateOf(true) }
+    val dialModifier = if (moving) modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty } else modifier
+    if (moving && visible) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(art, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                val initial = phase.floatValue
+                val start = withFrameMillis { it }
+                var previous = start
+                while (true) {
+                    // The dial changes at most once per 32 ms. Skip early
+                    // refreshes, then keep the same frame and elapsed time.
+                    delay(20)
+                    var now = withFrameMillis { it }
+                    while (now - previous < 32) now = withFrameMillis { it }
+                    previous = now
+                    phase.floatValue = (initial + (now - start) * TURN_RAD / 24_000).toFloat()
+                }
             }
         }
     }
-    Canvas(modifier) {
+    Canvas(dialModifier) {
         val fraction = exposure().coerceIn(0f, 1f)
         val angle = miniaturePhase?.invoke() ?: phase.floatValue
         val diameter = size.minDimension * scale
