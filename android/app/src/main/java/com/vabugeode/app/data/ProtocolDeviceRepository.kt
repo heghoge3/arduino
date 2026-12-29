@@ -136,6 +136,9 @@ class ProtocolDeviceRepository(
     // Monotonic time avoids extending freshness when phone time is corrected.
     private var statusReceivedAt: Long? = null
     private var connectionEpoch = 0L
+    // lastInfo remains visible across reconnects. Never encode settings using a previous link.
+    private var infoEpoch = -1L
+    private val currentPeerKnown get() = infoEpoch == connectionEpoch
     internal val targetSession get() = connectionEpoch
     private val _statusFresh = MutableStateFlow(false)
     val statusFresh: StateFlow<Boolean> = _statusFresh
@@ -1292,7 +1295,7 @@ class ProtocolDeviceRepository(
         require(index in blacklist.value.indices && radiusM in 100..50000)
         requestPreview(trackChanged = true, marksChanged = true)
         blacklist.value = blacklist.value.mapIndexed { i, p -> if (i == index) p.copy(radiusM = radiusM) else p }
-        if (link.value == LinkState.CONNECTED) {
+        if (link.value == LinkState.CONNECTED && currentPeerKnown) {
             send(blacklistCommand())
         }
     }
@@ -1323,7 +1326,6 @@ class ProtocolDeviceRepository(
         val now = System.currentTimeMillis()
         val tz = java.util.TimeZone.getDefault().getOffset(now) / 60_000
         send(Cmd.SetTime(now / 1000, tz))
-        send(blacklistCommand())
         sendPhoneEvidence()
         // Дальше — по ответу INFO: понять, тот же ли поход, и догрузить недостающее
         send(Cmd.GetInfo)
@@ -1728,6 +1730,8 @@ class ProtocolDeviceRepository(
         altitudePackets = m.gnssMask and Proto.INFO_ALTITUDE_TRACK != 0 &&
             (current !is com.vabugeode.app.transport.BleTransport || current.negotiatedMtu >= Proto.STATUS_ALT_SIZE + 3)
         lastInfo = m
+        val handshake = !currentPeerKnown
+        infoEpoch = epoch
         if (unreadableIntent && !supportsLifecycle()) {
             // Legacy firmware never sends lifecycle snapshots or accepts these commands.
             unreadableIntent = false
@@ -1735,7 +1739,7 @@ class ProtocolDeviceRepository(
         }
         if (supportsGpsPolicy2()) sendPhoneEvidence()
         m.tempOffset100?.let { temperatureOffset100.value=it }
-        if (firstInfo && supportsEconomy()) send(blacklistCommand())
+        if (handshake) send(blacklistCommand())
         compassState.value = m.checks.firstOrNull { it.id == 4 }?.code
         navigationState.value = m.checks.firstOrNull { it.id == 10 }?.code
         if (firstInfo && supportsPdr()) send(pdrSettings)
