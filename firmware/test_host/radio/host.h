@@ -14,6 +14,8 @@ struct Host {
   uint32_t now=0;
   bool active=false,linked=false,queueOk=true;
   unsigned starts=0,stops=0,packets=0,disconnects=0,updates=0;
+  unsigned allocations=0,notifies=0,released=0,failBuffers=0,failNotify=0;
+  void (*preparePacket)()=nullptr;
   int minInterval=0,maxInterval=0,mtu=247;
   std::string payload;
   void (*afterClock)()=nullptr;
@@ -74,9 +76,35 @@ struct ble_gap_conn_desc {
   struct {bool encrypted=true,bonded=true;} sec_state;
 };
 int ble_gap_conn_find(int,ble_gap_conn_desc*){return host.linked?0:1;}
-struct os_mbuf {};
-os_mbuf* ble_hs_mbuf_from_flat(const uint8_t*,size_t){static os_mbuf buf;return &buf;}
-int ble_gatts_notify_custom(int,int,os_mbuf*){++host.packets;return 0;}
+static void preparing(){
+  if (host.preparePacket) {
+    auto callback=host.preparePacket;
+    host.preparePacket=nullptr;
+    callback();
+  }
+}
+struct os_mbuf {bool used=false;};
+os_mbuf* ble_hs_mbuf_from_flat(const uint8_t*,size_t){
+  static os_mbuf buf;
+  assert(!buf.used);
+  ++host.allocations;
+  preparing();
+  if (host.failBuffers) {--host.failBuffers;return nullptr;}
+  buf.used=true;
+  return &buf;
+}
+void os_mbuf_free_chain(os_mbuf* buf){
+  assert(buf && buf->used);
+  buf->used=false;
+  ++host.released;
+}
+int ble_gatts_notify_custom(int,int,os_mbuf* buf){
+  ++host.notifies;
+  os_mbuf_free_chain(buf); // NimBLE takes ownership even on error.
+  if (host.failNotify) {--host.failNotify;return 1;}
+  ++host.packets;
+  return 0;
+}
 constexpr int BLE_HS_ADV_F_DISC_GEN=1,BLE_HS_ADV_F_BREDR_UNSUP=2;
 constexpr int ESP_PWR_LVL_P3=3,BLE_HS_IO_NO_INPUT_OUTPUT=0;
 namespace NIMBLE_PROPERTY {constexpr int READ=1,READ_ENC=2,NOTIFY=4,WRITE=8,WRITE_ENC=16;}
@@ -130,7 +158,10 @@ struct NimBLECharacteristic {
   NimBLECharacteristicCallbacks* callback=nullptr;
   NimBLEAttValue value;
   void setCallbacks(NimBLECharacteristicCallbacks* c){callback=c;}
-  void setValue(const uint8_t* v,size_t n){value.assign(reinterpret_cast<const char*>(v),n);}
+  void setValue(const uint8_t* v,size_t n){
+    value.assign(reinterpret_cast<const char*>(v),n);
+    preparing();
+  }
   NimBLEAttValue getValue(){return value;}
   void notify(){++host.packets;}
   unsigned getHandle(){return 11;}

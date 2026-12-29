@@ -412,21 +412,29 @@ size_t satelliteCapacity() {
 }
 
 bool sendStatus(const uint8_t* data, size_t len) {
+  const uint32_t epoch=g_clientEpoch;
   if (!secured() || !g_status) return false;
   g_status->setValue(data, len);
+  if (epoch!=g_clientEpoch || !secured()) return false;
   g_status->notify();
   return true;
 }
 
 bool sendEvent(const uint8_t* data, size_t len) {
-  if (!secured() || !g_event || g_conn == 0xFFFF) return false;
-  // Уведомление напрямую через стек, чтобы знать, ушло ли оно: при выгрузке пачкой буферы NimBLE
-  // кончаются, и notify() молча теряет пакеты. Несколько коротких попыток, потом — false
   const uint32_t epoch = g_clientEpoch;
   const uint16_t conn = g_conn;
+  if (!secured() || !g_event || conn == 0xFFFF) return false;
+  // Уведомление напрямую через стек, чтобы знать, ушло ли оно: при выгрузке пачкой буферы NimBLE
+  // кончаются, и notify() молча теряет пакеты. Несколько коротких попыток, потом — false
   for (int attempt = 0; attempt < 5; attempt++) {
     if (g_clientEpoch != epoch || !secured()) return false;
     os_mbuf* om = ble_hs_mbuf_from_flat(data, len);
+    // Preparing a packet may yield to a reconnect reusing the same handle.
+    // The buffer belongs to us until the stack takes it in notify_custom.
+    if (epoch!=g_clientEpoch || conn!=g_conn || !secured()) {
+      if (om) os_mbuf_free_chain(om);
+      return false;
+    }
     if (om && ble_gatts_notify_custom(conn, g_event->getHandle(), om) == 0) return true;
     // om при ошибке стек освобождает сам
     delay(10);
