@@ -124,7 +124,7 @@ object HikeBackups {
                         snapshot.restore(temp, deleted)
                     } finally { temp.delete() }
                 }
-                "Восстановлено ${restored.added} · уже есть ${restored.existing} · пропущено удалённых ${restored.deleted}"
+                restored.summary()
             }
         }
     }

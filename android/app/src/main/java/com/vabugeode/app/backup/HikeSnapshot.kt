@@ -25,14 +25,32 @@ private const val MAX_MARKS = 65_536
 private const val MAX_PHOTO = 32 * 1024 * 1024
 private const val PHOTO_FOLDER = "restored-photos"
 
+private val formattedPointLimit by lazy {
+    String.format(java.util.Locale.US, "%,d", MAX_POINTS).replace(',', '\u00a0')
+}
+
 internal class TooManyHikePoints(restoring: Boolean) : IllegalArgumentException() {
     val explanation: String
     init {
-        val maximum = String.format(java.util.Locale.US, "%,d", MAX_POINTS).replace(',', '\u00a0')
-        val problem = "В одном походе больше $maximum точек."
+        val problem = "В одном походе больше $formattedPointLimit точек."
         explanation = if (restoring) "Восстановление отменено. $problem Данные на телефоне сохранены."
             else "Копия не создана. $problem Прежние копии сохранены."
     }
+}
+
+// Only a changed pair whose upper bound exceeds the limit needs a union count.
+// Wait until the photos arrive, as different journals are exported separately.
+internal class ImportPointLimit {
+    private val checks = mutableListOf<suspend () -> Boolean>()
+
+    fun record(devicePoints: Int, restoredPoints: Int, extraIfCombined: suspend () -> Int) {
+        val remaining = MAX_POINTS - devicePoints
+        if (restoredPoints > remaining) checks += {
+            remaining < 0 || restoredPoints > MAX_POINTS || extraIfCombined() > remaining
+        }
+    }
+
+    suspend fun exceeded() = checks.any { it() }
 }
 
 internal fun backupPointCount(count: Int, restoring: Boolean): Int {
@@ -46,21 +64,34 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
     private val notes = context.getSharedPreferences("hike-notes", 0)
     private val photos = context.getSharedPreferences("journal-photos", 0)
     data class Saved(val hikes: Int, val missingPhotos: Int, val shortenedNames: Int = 0)
-    data class Restored(val added: Int, val existing: Int, val deleted: Int)
+    data class Restored(val added: Int, val existing: Int, val deleted: Int, val tooLargeForBackup: Boolean = false) {
+        fun summary(): String {
+            val status = buildString {
+                append("Восстановлено $added")
+                if (!tooLargeForBackup || existing > 0) append(" · уже есть $existing")
+                if (!tooLargeForBackup || deleted > 0) append(" · пропущено удалённых $deleted")
+            }
+            return if (tooLargeForBackup) "$status\nВ походе более $formattedPointLimit точек.\nНовую копию создать нельзя." else status
+        }
+    }
     private class Attachment(
         val key: String, val note: String, var photo: Uri? = null,
         val restoreWithPhoto: (suspend () -> Unit)? = null,
     )
+
+    private data class Journal(val name: String, val note: String, val photo: String?) {
+        fun conflictsWith(local: Journal) =
+            (name.isNotEmpty() && local.name.isNotEmpty() && name != local.name) ||
+            (note.isNotEmpty() && local.note.isNotEmpty() && note != local.note) ||
+            (photo != null && local.photo != null && photo != local.photo)
+    }
 
     private data class Entry(
         val key: HikeKey, val name: String, val note: String, val photo: String?,
         val selected: Boolean, val ended: ByteArray?, val other: String? = null,
         val original: String = key.device.removePrefix(RESTORED),
     ) {
-        fun conflictsWith(local: Entry) =
-            (name.isNotEmpty() && local.name.isNotEmpty() && name != local.name) ||
-            (note.isNotEmpty() && local.note.isNotEmpty() && note != local.note) ||
-            (photo != null && local.photo != null && photo != local.photo)
+        val journal get() = Journal(name, note, photo)
 
         fun merge(local: Entry) = copy(
             name = name.ifEmpty { local.name }, note = note.ifEmpty { local.note },
@@ -108,7 +139,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
             }
             val primary = versions.single { !it.key.device.startsWith(RESTORED) }
             val local = versions.single { it.key.device.startsWith(RESTORED) }
-            if (!primary.conflictsWith(local)) {
+            if (!primary.journal.conflictsWith(local.journal)) {
                 result += primary.merge(local)
             } else {
                 // Preserve independent edits as two local entries within the existing file format.
@@ -142,10 +173,16 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         return (Codec.decodeMsg(data) as PointMsg).altitude?.relativeM != null
     }
 
-    private suspend fun completePointKeys(device: String, hike: Long, rows: List<PointRow>): List<Long> {
+    private suspend fun completePointKeys(
+        device: String, hike: Long, rows: List<PointRow>, matched: (Int) -> Unit,
+    ): List<Long> {
         val times = rows.map { it.ts }
-        if (rows.none { it.data.size == Proto.POINT_ALT_SIZE || it.isAnchor() }) return dao.existingPointKeys(device, hike, times)
+        if (rows.none { it.data.size == Proto.POINT_ALT_SIZE || it.isAnchor() }) {
+            return dao.existingPointKeys(device, hike, times).also { matched(it.size) }
+        }
         val current = dao.pointBatch(device, hike, times).associateBy { it.ts }
+        // An altitude or start repair replaces a row and adds no new key.
+        matched(current.size)
         return rows.mapNotNull { incoming ->
             val saved = current[incoming.ts] ?: return@mapNotNull null
             saved.ts.takeUnless { incoming.completes(saved) }
@@ -280,12 +317,18 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
         var existing = 0
         var deleted = 0
         var committed = false
+        val pointLimit = ImportPointLimit()
+        var tooLargeForBackup = false
         try {
             BackupFile.verify(file)
             db.withTransaction {
                 val present = dao.hikeKeys().first().associateBy { it.device to it.hike }
                 val names = dao.hikeNames().first().associate { (it.device to it.hike) to it.name }
                 val states = dao.hikeStates().first().associateBy { it.device to it.hike }
+                fun journal(device: String, hike: Long) = Journal(
+                    names[device to hike].orEmpty(), notes.getString("$device/$hike", null).orEmpty(),
+                    photos.getString("$device/$hike", null),
+                )
                 // Reopening our own export must not import the second journal a second time.
                 val pairedAliases = present.keys.filter { (id, hike) ->
                     id.startsWith(RESTORED) && (id.removePrefix(RESTORED) to hike) in present
@@ -333,7 +376,10 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                             else -> ImportMode.COMPARE
                         }
                         val start = if (mode == ImportMode.COMPARE) offset() else 0L
-                        val changed = readTrack(count, original, device, hike, mode)
+                        var restoredPoints = (local?.n ?: 0) + count
+                        val changed = readTrack(count, original, device, hike, mode) { matched ->
+                            if (mode == ImportMode.MERGE) restoredPoints -= matched
+                        }
                         if (mode == ImportMode.COMPARE && changed) {
                             seek(start)
                             mode = ImportMode.COPY
@@ -370,6 +416,17 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                                     existing--
                                 }
                             else -> null
+                        }
+                        if (changed) {
+                            val attachment = attachments.last()
+                            pointLimit.record(source?.n ?: 0, restoredPoints) {
+                                val current = journal(device, hike)
+                                val imported = if (attachment == null) current else Journal(
+                                    name.ifEmpty { current.name }, note, attachment.photo?.toString(),
+                                )
+                                if (journal(original, hike).conflictsWith(imported)) 0
+                                else dao.extraPoints(original, device, hike)
+                            }
                         }
                         when {
                             blocked -> deleted++
@@ -409,6 +466,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                     }
                     if (attachments.any { it != null }) dao.putAchievementUnlocks(unlocks.filter { it.id !in known })
                 }
+                tooLargeForBackup = pointLimit.exceeded()
                 // Only previously absent local keys. Persist links before publishing rows in Room.
                 // A stopped import can then be retried without an existing row blocking its journal.
                 val added = attachments.filterNotNull()
@@ -423,7 +481,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
                 }
             }
             committed = true
-            return Restored(attachments.size - existing - deleted, existing, deleted)
+            return Restored(attachments.size - existing - deleted, existing, deleted, tooLargeForBackup)
         } finally {
             if (!committed) staged.forEach { it.delete() }
         }
@@ -450,6 +508,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
     /** Validate every packet, including skipped entries. COPY and MERGE only write local keys. */
     private suspend fun DataInputStream.readTrack(
         count: Int, original: String, device: String, hike: Long, mode: ImportMode,
+        matched: (Int) -> Unit = {},
     ): Boolean {
         val against = if (mode == ImportMode.COMPARE) original else device
         var last = -1L
@@ -458,7 +517,7 @@ internal class HikeSnapshot(private val context: Context, private val db: StoreD
             require(ts > last)
             last = ts
             PointRow(device, hike, ts, raw)
-        }, PointRow::ts, { completePointKeys(against, hike, it) }) { rows ->
+        }, PointRow::ts, { completePointKeys(against, hike, it, matched) }) { rows ->
             // The transaction keeps the comparison and this local-only write together.
             if (mode == ImportMode.MERGE) dao.replacePoints(rows) else dao.insertMissingPoints(rows)
         }
