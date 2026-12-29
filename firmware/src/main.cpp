@@ -375,7 +375,6 @@ void newHike(uint32_t start) {
   g_altitudeGpsTime = 0;
   P.recording=true; P.usedMah=0;
   P.measurementGapPending=false;
-  g_prefs.putBool("rec",true);
   g_hikeUntrusted = false;
   P.distM = 0;
   P.stepDet.setCount(0);
@@ -1049,14 +1048,15 @@ void actionFailed(bool card=false) {
 
 uint8_t commitMeasurementRecording(bool recording) {
   if (H.phase!=hike::ACTIVE) return proto::ACK_BUSY;
-  if (P.recording==recording) return proto::ACK_OK;
+  if (P.recording==recording)
+    return settingstore::write8(g_prefs,"rec",recording) ? proto::ACK_OK:proto::ACK_BUSY;
   if (recording && !restoreSavedTrack(true)) return proto::ACK_BUSY;
   if (!recording) {
     ensureStorage();
     flushCamp();
     if (g_sdError || P.campN || !storage::sdOk()) return proto::ACK_BUSY;
   }
-  if (g_prefs.putBool("rec",recording)!=1) return proto::ACK_BUSY;
+  if (!settingstore::write8(g_prefs,"rec",recording)) return proto::ACK_BUSY;
   N.now=clockx::now();
   if (recording) {
     sensors::begin(false);
@@ -1152,6 +1152,10 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
   for (const auto& job:g_syncWait) if (job.blocksChange(finishing)) return proto::ACK_BUSY;
   ensureStorage();
   if (!storage::sdOk() || g_sdError) return proto::ACK_BUSY;
+  // Only ACTIVE interprets rec. Verify it while the old state is still
+  // IDLE, ENDED or RECOVERY. A cut before the life commit cannot start
+  // a hike, and a cut after it cannot inherit another hike's pause.
+  if (!finishing && !settingstore::write8(g_prefs,"rec",true)) return proto::ACK_BUSY;
   if (action==hike::START) {
     if (!storage::ensureArchiveReserve()) {
       cardError=true;
@@ -1188,12 +1192,12 @@ uint8_t commitHike(uint8_t action,uint32_t expectedId,uint32_t revision,uint32_t
       updateAltitude(millis());
     }
   } else if (action==hike::RESUME) {
-    g_prefs.putBool("rec",true);
     P.spoof.forgetLastGood();
     resumeRecording(true);
     LOGI(M_SYS,"поход продолжен после прерывания; время разрыва неизвестно");
   } else {
-    P.recording=false; g_prefs.putBool("rec",false);
+    P.recording=false;
+    if (!settingstore::write8(g_prefs,"rec",false)) LOGW(M_SYS,"Не удалось сохранить флаг остановки");
     if (paused) { sensors::begin(false); g_lastEnvMs=0; }
     gps::power(false); N.gpsOn=false;
     // NVS already contains END. Failure of this mirror must not reopen the hike.

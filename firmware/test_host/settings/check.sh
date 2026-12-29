@@ -32,8 +32,15 @@ sed -n '
   /^void loadLifecycle(/,/^}/p
 ' src/main.cpp > "$d/life.inc"
 test -s "$d/life.inc"
+sed -n '
+  /^bool targetPrepared(/,/^}/p
+  /^void newHike(/,/^}/p
+  /^uint8_t commitMeasurementRecording(/,/^}/p
+  /^uint8_t commitHike(/,/^}/p
+' src/main.cpp > "$d/actions.inc"
+test -s "$d/actions.inc"
 for case in test_host/settings/*_test.cpp; do
   "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Werror -Itest_host/settings -Iinclude -Isrc -Ilib/core \
-    -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof}.cpp -o "$d/test" "$@"
+    -I"$d" -O1 "$case" lib/core/{logic,proto,hike_navigation,spoof,walk_distance}.cpp -o "$d/test" "$@"
   "$d/test"
 done

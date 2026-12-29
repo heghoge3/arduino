@@ -2,6 +2,7 @@
 #include "Arduino.h"
 #include "fixture.h"
 #include "app.h"
+#include "setting_store.h"
 #include "config.h"
 #include "camp_sleep.h"
 #include "clock.h"
@@ -74,7 +75,9 @@ void ignoreLog(const char*,...) {}
 #define LOGD(...) ((void)0)
 #define LOGE(...) ((void)0)
 struct {
-  bool putBool(const char*,bool) { return true; }
+  uint8_t rec=1;
+  uint8_t getUChar(const char*,uint8_t) { return rec; }
+  size_t putUChar(const char*,uint8_t value) { rec=value; return 1; }
   uint32_t getULong(const char*,uint32_t) { return 1; }
 } g_prefs;
 struct { void append(const proto::Point&) {} } g_navigationTrack;
