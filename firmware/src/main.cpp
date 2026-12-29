@@ -2409,7 +2409,12 @@ bool serviceSliderOff(uint32_t ms){
       ui::sleep();Serial.flush();
       g_sliderHoldReleased=powergate::releaseSliderHold();
     }else if(g_sliderOff.state()==poweroff::State::Failed){
+      // A failure keeps HOLD high for the error screen and buttons.
+      // Even an abort before saveData() must stop sensor conversions.
       P.recording=false;
+      gps::power(false);
+      N.gpsOn=false;
+      sensors::pauseMeasurements();
       ui::splash("Ошибка сохранения");
       Serial.println("OFF failed: data not confirmed, HOLD remains HIGH; recording is stopped");
     }
