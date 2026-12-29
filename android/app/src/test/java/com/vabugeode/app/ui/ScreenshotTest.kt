@@ -2703,6 +2703,74 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
+    fun replayShowsOvernightStopWithoutInventingCoordinates() = overnightStop(1.6f, "narrow")
+
+    @Test
+    @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
+    fun replayShowsOvernightStopAtNormalSize() = overnightStop(1f, "normal")
+
+    private fun overnightStop(scale: Float, name: String) {
+        val original = RuntimeEnvironment.getFontScale()
+        RuntimeEnvironment.setFontScale(scale)
+        try {
+            showOvernightStop(name)
+        } finally {
+            RuntimeEnvironment.setFontScale(original)
+        }
+    }
+
+    private fun showOvernightStop(name: String) {
+        val start = LocalDateTime.parse("2026-09-30T22:00").atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val path = com.vabugeode.app.data.HikeImprintTest().walk(1)
+        val track = (0..540).map { minute ->
+            val i = when {
+                minute <= 57 -> minute
+                minute <= 448 -> 57
+                else -> minute - 360
+            }
+            val fix = path[i]
+            val sleeping = minute in 58..448
+            fix.copy(tsUtcMs = start + minute * 60_000L,
+                src = if (minute in 50..451) com.vabugeode.app.model.PositionSource.NONE else fix.src,
+                speedKmh = if (sleeping) 0.0 else fix.speedKmh)
+        }
+        val hike = com.vabugeode.app.data.summarize("sample", start / 1000, null, track, emptyList())
+        val review = com.vabugeode.app.data.reviewHike(track, start, track.last().tsUtcMs, .75)
+        val stop = review.stops.single()
+        org.junit.Assert.assertNull(stop.position)
+        org.junit.Assert.assertEquals(391 * 60_000L, stop.endMs - stop.startMs)
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                        com.vabugeode.app.ui.screens.HikeDetailsReview(
+                            hike, track to emptyList(), .75, true, {}, {}, {}, {},
+                        )
+                    }
+                }
+            }
+        }
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithTag("review-timeline").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithContentDescription("Развернуть карту").performScrollTo().performClick()
+        val dialog = hasAnyAncestor(androidx.compose.ui.test.isDialog())
+        val slider = compose.onNode(dialog and hasContentDescription("Время на треке"))
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.5f) }
+        val time = slider.fetchSemanticsNode().config[SemanticsProperties.StateDescription]
+        org.junit.Assert.assertTrue(time, time.endsWith("02:30"))
+        capture("overnight-$name", withDialog = true)
+        val badge = compose.onNode(dialog and androidx.compose.ui.test.hasText("Стоянка · ${Fmt.duration(stop.endMs - stop.startMs)}"))
+        badge.assertIsDisplayed()
+        compose.onNodeWithText("Стоянка > 10 мин").assertDoesNotExist()
+        slider.performSemanticsAction(SemanticsActions.SetProgress) { it(.90f) }
+        badge.assertDoesNotExist()
+        capture("overnight-after-$name", withDialog = true)
+        compose.onNodeWithContentDescription("Закрыть карту").performClick()
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun homeShowsSdFailureThenDisconnection() {
         val vm = activeHome()

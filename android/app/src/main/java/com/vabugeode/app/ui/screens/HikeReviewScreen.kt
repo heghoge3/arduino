@@ -553,7 +553,8 @@ private fun ReviewMap(
     }
     val progress = if (review.durationMs > 0) ((selectedMs - review.startMs).toDouble() / review.durationMs).toFloat() else 1f
     val cursor = HikeMapCursor(route, selectedMs, completed)
-    val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
+    // A recorded stop still has a duration when there was no reliable fix for its pin.
+    val stop = review.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
 
@@ -565,7 +566,7 @@ private fun ReviewMap(
     }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
-            ReviewTimeline(review, route, progress, selectedMs, player.playing, onToggle = {
+            ReviewTimeline(review, progress, selectedMs, player.playing, onToggle = {
                 player.interrupted = true
                 if (selectedMs >= review.endMs) player.time = review.startMs
                 player.playing = !player.playing
@@ -675,7 +676,7 @@ private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forL
 
 @Composable
 private fun ReviewTimeline(
-    review: HikeReview, route: HikeReplay, progress: Float, selectedMs: Long,
+    review: HikeReview, progress: Float, selectedMs: Long,
     playing: Boolean, onToggle: () -> Unit, onChange: (Float) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
@@ -690,8 +691,8 @@ private fun ReviewTimeline(
         return "$date · $time"
     }
     val selectedLabel = timeLabel(selectedMs)
-    val stops = remember(review, route) {
-        route.stops.mapNotNull { stop ->
+    val stops = remember(review) {
+        review.stops.mapNotNull { stop ->
             val start = maxOf(stop.startMs, review.startMs)
             val end = minOf(stop.endMs, review.endMs)
             if (start >= end) null else {
