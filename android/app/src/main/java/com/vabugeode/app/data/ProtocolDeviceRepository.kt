@@ -1267,8 +1267,12 @@ class ProtocolDeviceRepository(
         val epoch=connectionEpoch
         val queuedAt=elapsedMs()
         val visibility = visibilityEpoch
+        // RECORD and CLAP carry no hike identity. A newer active hike or a
+        // fresh STATUS on return cannot validate a tap from an earlier screen.
+        val button = if (cmd is Cmd.Record || cmd == Cmd.Clap) markDestination else null
         scope.launch {
             var bytes = Codec.encode(cmd)
+            var submitted = false
             if (sendLock.withLock {
                 if (target !== transport || epoch != connectionEpoch) return@launch
                 if (recovering && (visibility != visibilityEpoch || !canRefreshLive() ||
@@ -1300,6 +1304,21 @@ class ProtocolDeviceRepository(
                         (visibility != visibilityEpoch || !foreground)) sendPhoneEvidence()
                     return@launch
                 }
+                if (button != null) {
+                    fun allowed() = target === transport && button == markDestination && visibility == visibilityEpoch &&
+                        foreground && !ota.busy && !hikeBusy.value && !lifecyclePending.value &&
+                        elapsedMs() - queuedAt in 0 until STATUS_FRESH_MS && hasFreshStatus() && recordControlsAllowed() &&
+                        (!supportsLifecycle() || lifecycle.value?.hike == hikeStartSec)
+                    // Retry a busy local stack only before it accepts the write.
+                    // A missing GATT result cannot justify a second clap or pause.
+                    for (attempt in 0..3) {
+                        if (attempt > 0) delay(150L * attempt)
+                        if (!allowed()) return@withLock false
+                        val sent = target.sendOnce(bytes, ::allowed) { submitted = true }
+                        if (sent || submitted) return@withLock sent
+                    }
+                    return@withLock false
+                }
                 (!requireFreshStatus || (hasFreshStatus() && recordControlsAllowed())) && target.send(bytes)
             }) {
                 addLog(LogEntry(System.currentTimeMillis(), true, cmdName(bytes), bytes.size, logCommand(cmd, bytes)))
@@ -1308,6 +1327,13 @@ class ProtocolDeviceRepository(
                 if (cmd is Cmd.SyncLog && epoch == connectionEpoch) {
                     logTransfer = null
                     clearLogProgress()
+                }
+                if (button != null) {
+                    if (target === transport && epoch == connectionEpoch && visibility == visibilityEpoch && foreground) {
+                        _notices.tryEmit(if (submitted) "Нет подтверждения. Проверьте запись и метки перед повтором."
+                            else "Команда не отправлена. Проверьте связь и состояние похода.")
+                    }
+                    return@launch
                 }
                 AppLog.w("BLE", "команда ${cmdName(bytes)} не ушла: нет связи")
                 _notices.tryEmit(if (requireFreshStatus) "Команда не отправлена: дождитесь свежих показаний устройства"
