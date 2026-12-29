@@ -3919,6 +3919,14 @@ class ScreenshotTest {
         compose.onNodeWithTag("interval-camp").performTextReplacement("3601")
         compose.mainClock.advanceTimeBy(300)
         compose.onNodeWithTag("interval-save").assertIsNotEnabled()
+        val warning = compose.onNodeWithText("При интервале больше 330 с", substring = true)
+        compose.onNodeWithTag("interval-camp").performTextReplacement("330")
+        compose.mainClock.advanceTimeBy(300)
+        warning.assertDoesNotExist()
+        compose.onNodeWithTag("interval-camp").performTextReplacement("331")
+        compose.mainClock.advanceTimeBy(300)
+        warning.assertExists()
+        compose.onNodeWithTag("interval-save").assertIsEnabled()
         compose.onNodeWithTag("interval-camp").performTextReplacement("300")
         compose.mainClock.advanceTimeBy(300)
         // Scroll the actual page. A focused TextField has its own scroll
@@ -3931,6 +3939,7 @@ class ScreenshotTest {
         }
         compose.onNodeWithTag("interval-save").assertIsDisplayed()
         compose.mainClock.advanceTimeBy(300)
+        warning.assertDoesNotExist()
         capture("recording-edit-$label")
         compose.onNodeWithTag("interval-save").performClick()
         compose.waitUntil(10_000) {
@@ -3969,6 +3978,28 @@ class ScreenshotTest {
     fun gpsSettingsIntervalsAtDoubleScale() = editRecordingIntervals("large", 2f)
 
     /** Bound every gesture so a bad scroll target reports a test failure instead of hanging. */
+    private fun showLongInterval(label: String, scale: Float) {
+        startGpsSettings(scale)
+        val title = compose.onNodeWithText("Интервалы записи")
+        revealSetting(title)
+        title.performClick()
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithTag("interval-moving").performTextReplacement("3600")
+        compose.mainClock.advanceTimeBy(500)
+        val warning = compose.onNodeWithText("При интервале больше 330 с", substring = true)
+        revealSetting(warning)
+        compose.onNodeWithTag("interval-save").assertIsEnabled()
+        capture("recording-warning-$label")
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun gpsSettingsIntervalsLong() = showLongInterval("normal", 1f)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun gpsSettingsIntervalsLongLarge() = showLongInterval("large", 2f)
+
     private fun revealSetting(node: androidx.compose.ui.test.SemanticsNodeInteraction) {
         repeat(10) {
             val item = node.fetchSemanticsNode()

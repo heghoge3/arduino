@@ -14,6 +14,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.vabugeode.app.data.MAX_SAMPLE_GAP_MS
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.KeyValue
 import com.vabugeode.app.ui.components.Panel
@@ -44,6 +45,7 @@ internal fun RecordingIntervals(vm: AppViewModel) {
             if (!editing) {
                 KeyValue("В движении", "${current.movingSec} с", Palette.Geo)
                 KeyValue("На стоянке", "${current.campSec} с", Palette.Geo)
+                LongIntervalWarning(current.movingSec, current.campSec)
             } else {
                 var moving by remember { mutableStateOf(current.movingSec.toString()) }
                 var parked by remember { mutableStateOf(current.campSec.toString()) }
@@ -54,6 +56,8 @@ internal fun RecordingIntervals(vm: AppViewModel) {
                 IntervalField("На стоянке", parked, !busy, "interval-camp") { parked = it }
                 if (move == null || camp == null) {
                     Text("От 1 до 3600 секунд", color = Palette.Bad, style = MaterialTheme.typography.labelMedium)
+                } else {
+                    LongIntervalWarning(move, camp)
                 }
                 Spacer(Modifier.height(8.dp))
                 HikeActionButton(
@@ -68,6 +72,17 @@ internal fun RecordingIntervals(vm: AppViewModel) {
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun LongIntervalWarning(moving: Int, camp: Int) {
+    val limit = MAX_SAMPLE_GAP_MS / 1_000
+    if (maxOf(moving, camp) > limit) {
+        Text(
+            "При интервале больше $limit с часть пути может не войти в расчёт расстояния.",
+            color = Palette.Warn, style = MaterialTheme.typography.labelMedium,
+        )
     }
 }
 
