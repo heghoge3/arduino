@@ -87,6 +87,19 @@ internal fun chartSunMarkers(sun: SunSchedule?, start: Long, end: Long): List<Su
     }.sortedBy { it.timeMs }
 }
 
+/** Сумерки заканчиваются только соседним событием. В белые ночи следующий
+ * конец сумерек может наступить через недели, уже после множества восходов. */
+internal fun chartTwilightEnd(sun: SunSchedule, index: Int): SunSchedule.Event? {
+    val event = sun.events[index]
+    val next = sun.events.getOrNull(index + 1) ?: return null
+    if (next.timeMs <= event.timeMs) return null
+    return when (event.kind) {
+        SunSchedule.Kind.SUNSET -> next.takeIf { it.kind == SunSchedule.Kind.DUSK }
+        SunSchedule.Kind.DAWN -> next.takeIf { it.kind == SunSchedule.Kind.SUNRISE }
+        else -> null
+    }
+}
+
 internal data class RecentChartScale(val startMs: Long, val endMs: Long, val endLabel: String)
 
 /**
@@ -322,12 +335,9 @@ internal fun LineChart(
             for ((n0, n1) in sun.nights(t0, t1)) {
                 drawRect(NIGHT, topLeft = Offset(x(n0), top), size = Size(x(n1) - x(n0), h))
             }
-            for (e in sun.events) {
-                val other = when (e.kind) {
-                    SunSchedule.Kind.SUNSET -> sun.next(SunSchedule.Kind.DUSK, e.timeMs)
-                    SunSchedule.Kind.DAWN -> sun.next(SunSchedule.Kind.SUNRISE, e.timeMs)
-                    else -> null
-                } ?: continue
+            for ((i, e) in sun.events.withIndex()) {
+                if (e.timeMs >= t1) break
+                val other = chartTwilightEnd(sun, i) ?: continue
                 val a0 = max(e.timeMs, t0)
                 val a1 = min(other.timeMs, t1)
                 if (a1 <= a0) continue
