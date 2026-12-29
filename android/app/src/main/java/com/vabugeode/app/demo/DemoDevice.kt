@@ -345,8 +345,20 @@ class DemoDevice(
         if(storage?.save(bytes)==false)false else {savedCheckpoint=bytes;true}
     }.getOrDefault(false)
 
+    /** Compute the checksum on the writer's buffer. Only the finished record is copied out. */
+    private class SnapshotOutput(pointCount: Int) : ByteArrayOutputStream(
+        // Avoid repeated copies while recording, without reserving the whole archive.
+        256 + pointCount.coerceAtMost(200_000) * (Int.SIZE_BYTES + Proto.POINT_ALT_SIZE),
+    ) {
+        fun checksum(): Long {
+            val crc = java.util.zip.CRC32()
+            crc.update(buf, 0, count)
+            return crc.value
+        }
+    }
+
     fun snapshot(): ByteArray {
-        val bytes=ByteArrayOutputStream()
+        val bytes = SnapshotOutput(points.size)
         DataOutputStream(bytes).use { out ->
             fun packet(b:ByteArray){out.writeInt(b.size);out.write(b)}
             out.writeInt(0x56325331);packet(Codec.encode(lifecycle.value))
@@ -362,7 +374,7 @@ class DemoDevice(
             out.writeBoolean(preparedTarget != null)
             preparedTarget?.let { packet(Codec.encode(it)) }
             archive.write(out, ::packet)
-            out.writeLong(java.util.zip.CRC32().apply {update(bytes.toByteArray())}.value)
+            out.writeLong(bytes.checksum())
         }
         return bytes.toByteArray()
     }
@@ -371,7 +383,7 @@ class DemoDevice(
         require(bytes.size>=12)
         val size=bytes.size-8
         require(java.nio.ByteBuffer.wrap(bytes,size,8).long==java.util.zip.CRC32().apply{update(bytes,0,size)}.value)
-        DataInputStream(ByteArrayInputStream(bytes.copyOf(size))).use { input ->
+        DataInputStream(ByteArrayInputStream(bytes, 0, size)).use { input ->
             fun packet():ByteArray {val size=input.readInt();require(size in 2..1024);return ByteArray(size).also {input.readFully(it)}}
             fun count()=input.readInt().also {require(it in 0..200_000)}
             require(input.readInt()==0x56325331)
@@ -381,8 +393,17 @@ class DemoDevice(
             lat=input.readDouble();lon=input.readDouble();heading=input.readDouble();steps=input.readInt()
             distanceM=input.readDouble();usedMah=input.readDouble();recording=input.readBoolean()
             timeSynced=input.readBoolean();powered.value=input.readBoolean()
-            points=ArrayList(List(count()){(Codec.decodeMsg(packet()) as PointMsg).let {it.toTrackPoint().copy(speedKmh=it.speedKmh)}})
-            markList=ArrayList(List(count()){(Codec.decodeMsg(packet()) as MarkMsg).toMark()})
+            val pointCount = count()
+            points = ArrayList<TrackPoint>(pointCount).also { list ->
+                repeat(pointCount) {
+                    val point = Codec.decodeMsg(packet()) as PointMsg
+                    list += point.toTrackPoint().copy(speedKmh = point.speedKmh)
+                }
+            }
+            val markCount = count()
+            markList = ArrayList<Mark>(markCount).also { list ->
+                repeat(markCount) { list += (Codec.decodeMsg(packet()) as MarkMsg).toMark() }
+            }
             val legacy = List(count()) { Codec.decodeMsg(packet()) as HikeStateMsg }
             measurementGapPending=input.available()>0 && input.readBoolean()
             preparedTarget = if (input.available() > 0 && input.readBoolean()) {
