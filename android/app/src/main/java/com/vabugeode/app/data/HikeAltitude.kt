@@ -12,6 +12,11 @@ private const val START_SAMPLE_WINDOW_MS = 60_000L
 internal val TrackPoint.restartSeparator: Boolean
     get() = src == PositionSource.PAUSE && breakBefore && !measurementGap
 
+// При догрузке после смены MTU рядом могут быть POINT с поправкой
+// прибора и старые POINT только с давлением. Сравниваем высоты внутри серии.
+internal fun TrackPoint.sameAltitudeSource(other: TrackPoint): Boolean =
+    (relativeAltitudeM == null) == (other.relativeAltitudeM == null)
+
 internal fun TrackPoint.hikeAltitude(startPressureHpa: Double?): Double =
     if (restartSeparator) Double.NaN else relativeAltitudeM ?: altitudeFromStart(pressureHpa, startPressureHpa)
 

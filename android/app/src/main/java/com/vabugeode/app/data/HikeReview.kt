@@ -260,7 +260,7 @@ internal fun reviewAltitude(
     for ((i, point) in track.withIndex()) {
         if (point.tsUtcMs !in startMs..endMs) continue
         val altitude = point.hikeAltitude(pressure)
-        val gap = i > 0 && (point.measurementGap ||
+        val gap = i > 0 && (point.measurementGap || !point.sameAltitudeSource(track[i - 1]) ||
             point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)
         if (gap || !altitude.isFinite()) endSegment()
         if (!altitude.isFinite()) continue

@@ -90,7 +90,7 @@ internal fun hikeImprint(
                 if (movement > 0) part.moving += time else part.resting += time
                 part.steps += (b.steps.toLong() - a.steps) * (time.toDouble() / dt)
             }
-            if (heightA.isFinite() && heightB.isFinite()) {
+            if (heightA.isFinite() && heightB.isFinite() && a.sameAltitudeSource(b)) {
                 part.elevation += (heightA + (heightB - heightA) * middle) * time
                 part.elevationMs += time
             }

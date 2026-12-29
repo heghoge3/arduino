@@ -61,7 +61,8 @@ fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint)
         }
         "PRESSURE" -> when {
             p == null -> null
-            a != null && abs(a.delta) >= 30 && abs(p.delta) >= 1 -> "Давление изменилось на ${f(p.delta)} гПа вместе с барометрической высотой. По этому сочетанию нельзя отличить подъём/спуск от смены погоды."
+            a != null && abs(a.delta) >= 30 && abs(p.delta) >= 1 &&
+                points.all { it.sameAltitudeSource(points.first()) } -> "Давление изменилось на ${f(p.delta)} гПа вместе с барометрической высотой. По этому сочетанию нельзя отличить подъём/спуск от смены погоды."
             p.delta <= -1 && t != null && t.delta >= 1 -> "Давление упало на ${f(p.delta)} гПа, температура выросла на ${f(t.delta)} °C. При неизменной высоте возможна смена воздушной массы; осадки не гарантированы."
             p.delta <= -1 && t != null && t.delta <= -1 -> "Давление и температура снизились. При неизменной высоте возможна смена погоды, но по одному часу нельзя предсказать дождь."
             p.delta <= -2 -> "Давление заметно упало: на ${f(p.delta)} гПа. Если высота не менялась, следите за погодой и прогнозом."
@@ -82,7 +83,7 @@ fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint)
             else -> null
         }
         "ALTITUDE" -> when {
-            a == null -> null
+            a == null || points.any { !it.sameAltitudeSource(points.first()) } -> null
             points.zipWithNext().any { (x, y) ->
                 val before = altitude(x)
                 val after = altitude(y)
