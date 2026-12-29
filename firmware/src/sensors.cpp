@@ -147,23 +147,23 @@ uint8_t readReg(uint8_t addr, uint8_t reg) {
   return Wire.read();
 }
 
-void writeReg(uint8_t addr, uint8_t reg, uint8_t v) {
+bool writeReg(uint8_t addr, uint8_t reg, uint8_t v) {
   Wire.beginTransmission(addr);
-  Wire.write(reg);
-  Wire.write(v);
-  Wire.endTransmission();
+  const bool queued=Wire.write(reg)==1 && Wire.write(v)==1;
+  return Wire.endTransmission()==0 && queued;
 }
 
 // MPU6050: акселерометр ±2 g, гироскоп ±500 °/с, фильтр 44 Гц. Во сне гироскоп выключен.
-void mpuInit() {
-  writeReg(ADDR_MPU, 0x6B, 0x00);  // PWR_MGMT_1: проснуться
+bool mpuInit() {
+  bool ok=writeReg(ADDR_MPU, 0x6B, 0x00);  // PWR_MGMT_1: проснуться
   delay(5);
-  writeReg(ADDR_MPU, 0x6C, 0x07);  // экономный режим: гироскоп выключен
-  writeReg(ADDR_MPU, 0x1B, 0x08);  // GYRO_CONFIG: ±500 °/с
+  // Attempt the whole safe configuration, including INT disable, on a partial failure.
+  ok=writeReg(ADDR_MPU, 0x6C, 0x07) && ok;  // экономный режим: гироскоп выключен
+  ok=writeReg(ADDR_MPU, 0x1B, 0x08) && ok;  // GYRO_CONFIG: ±500 °/с
   g_gyroRunning = false;
-  writeReg(ADDR_MPU, 0x1A, 0x03);  // CONFIG: DLPF 44 Гц
-  writeReg(ADDR_MPU, 0x1C, 0x00);  // ACCEL_CONFIG: ±2 g
-  writeReg(ADDR_MPU, 0x38, 0x00);  // прерывания выкл, пока не спим
+  ok=writeReg(ADDR_MPU, 0x1A, 0x03) && ok;  // CONFIG: DLPF 44 Гц
+  ok=writeReg(ADDR_MPU, 0x1C, 0x00) && ok;  // ACCEL_CONFIG: ±2 g
+  return writeReg(ADDR_MPU, 0x38, 0x00) && ok;  // прерывания выкл, пока не спим
 }
 
 float mpuTemp() {
@@ -546,18 +546,30 @@ bool readMotionSample(MotionSample& s) {
 bool armMotion(bool sensitive) {
 #ifndef FAKE_SENSORS
   if (!g_pres.mpu || g_accel72.ready()) return false;
-  mpuInit();
-  writeReg(ADDR_MPU, 0x6C, 0x07); g_gyroRunning=false; // сон/диагностика MOT — без гироскопа
+  const auto fail=[]() {
+    writeReg(ADDR_MPU,0x38,0x00); // best effort if INT_ENABLE already reached the chip
+    return false;
+  };
+  if (!mpuInit()) return fail();
   // Сначала проверяем обычный motion detector без CYCLE/LP_WAKE 1,25 Гц.
   // Редкие отсчёты могли пропускать короткое движение; экономию вернём после замеров.
+  const uint8_t threshold=sensitive ? 1 : 20; // 2 мг, 1 мс или 40 мг, 20 мс
   delay(100);
-  writeReg(ADDR_MPU, 0x1C, 0x04);  // ACCEL_HPF 0,63 Гц
-  writeReg(ADDR_MPU, 0x1F, sensitive ? 1 : 20);  // тест: 2 мг; сон: 40 мг
-  writeReg(ADDR_MPU, 0x20, sensitive ? 1 : 20);  // тест: 1 мс; сон: 20 мс
-  writeReg(ADDR_MPU, 0x37, 0x20);  // активный HIGH, защёлка до чтения INT_STATUS
+  if (!writeReg(ADDR_MPU, 0x1C, 0x04) || // ACCEL_HPF 0,63 Гц
+      !writeReg(ADDR_MPU, 0x1F, threshold) ||
+      !writeReg(ADDR_MPU, 0x20, threshold) ||
+      !writeReg(ADDR_MPU, 0x37, 0x20)) return fail(); // HIGH, до чтения INT_STATUS
   delay(100);
-  readReg(ADDR_MPU, 0x3A);
-  writeReg(ADDR_MPU, 0x38, 0x40);  // MOT_INT
+  uint8_t status;
+  if (!mpuBus.reg(0x3A,status) || !writeReg(ADDR_MPU,0x38,0x40)) return fail();
+  // An ACK alone cannot confirm a latched high interrupt after an MPU reset.
+  const auto check=[](uint8_t reg,uint8_t expected) {
+    uint8_t value;
+    return mpuBus.reg(reg,value) && value==expected;
+  };
+  if (!check(0x6B,0x00) || !check(0x6C,0x07) || !check(0x1C,0x04) ||
+      !check(0x1F,threshold) || !check(0x20,threshold) ||
+      !check(0x37,0x20) || !check(0x38,0x40)) return fail();
   return true;
 #else
   (void)sensitive;
