@@ -259,13 +259,21 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
             }
             val scope = rememberCoroutineScope()
             var saved by rememberSaveable(source) { mutableStateOf<Boolean?>(null) }
+            var pending by rememberSaveable { mutableStateOf<Uri?>(null) }
             val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mime)) { destination ->
+                val expected = pending
+                pending = null
                 if (destination == null) return@rememberLauncherForActivityResult
+                // The picker can outlive this screen. Never export a different photo on return.
+                if (expected != source || expected != store.read() || destination.scheme != "content" ||
+                    destination.authority.isNullOrEmpty() || destination.authority == source.authority) {
+                    saved = false
+                    return@rememberLauncherForActivityResult
+                }
                 onCopying(true)
                 scope.launch {
                     try {
                         saved = withContext(Dispatchers.IO) {
-                            require(destination != source)
                             checkNotNull(resolver.openInputStream(source)).use { input ->
                                 checkNotNull(resolver.openOutputStream(destination)).use { output ->
                                     input.copyTo(output) > 0
@@ -289,10 +297,12 @@ internal fun PhotoRemovalWarning(store: JournalPhoto, copying: Boolean, onCopyin
                     saved == true -> Text("Отдельная копия сохранена", color = Palette.Good)
                     else -> {
                         if (saved == false) Text("Не удалось сохранить фото", color = Palette.BadText)
-                        TextButton(enabled = metadata != null, onClick = {
+                        TextButton(enabled = metadata != null && pending == null, onClick = {
                             try {
+                                pending = source
                                 export.launch("Полимер.${source.lastPathSegment?.substringAfterLast('.') ?: "img"}")
-                            } catch (_: android.content.ActivityNotFoundException) {
+                            } catch (_: RuntimeException) {
+                                pending = null
                                 saved = false
                             }
                         }) { Text("Сохранить фото") }
