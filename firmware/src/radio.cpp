@@ -166,7 +166,8 @@ bool reserveAdv(State target) {
   State current=g_state.load();
   if (current==State::CONNECTED || (target==State::BEACON && current==State::WINDOW)) return false;
   // A fast onConnect() must win even if it runs inside the stack's start().
-  if (!ensureInit() || !g_state.compare_exchange_strong(current,target)) return false;
+  if (!ensureInit() || (g_conn==0xffff && g_server->getConnectedCount())) return false;
+  if (!g_state.compare_exchange_strong(current,target)) return false;
   g_advFailures=0;
   return true;
 }
@@ -198,7 +199,9 @@ void startAdv(State target) {
 }
 
 bool stopAdv() {
-  return !g_init || NimBLEDevice::getAdvertising()->stop();
+  if (!g_init) return true;
+  auto* adv=NimBLEDevice::getAdvertising();
+  return !adv->isAdvertising() || adv->stop();
 }
 
 }  // namespace
@@ -217,7 +220,9 @@ bool connected() { return g_state == State::CONNECTED; }
 bool live() { return connected() && g_live; }
 bool wantsStatus() { return connected() && (g_live || g_statusOnly); }
 bool secured() { return connected() && g_secured; }
-bool windowOpen() { return g_state==State::WINDOW && !g_advFailures; }
+bool windowOpen() {
+  return g_state==State::WINDOW && !g_advFailures && NimBLEDevice::getAdvertising()->isAdvertising();
+}
 bool pairingOpen() {
   return windowOpen() && g_pairing && int32_t(millis()-g_pairUntilMs)<0;
 }
@@ -251,7 +256,15 @@ void updateBeacon(const proto::Beacon& b) {
   if (g_state != State::BEACON && g_state != State::WINDOW) return;
   g_lastBeacon = b;
   if (g_state == State::WINDOW) g_lastBeacon.flags |= proto::B_WINDOW;
-  if (!g_advFailures) buildAdv(g_lastBeacon);
+  if (g_advFailures) return;
+  if (NimBLEDevice::getAdvertising()->isAdvertising()) {
+    buildAdv(g_lastBeacon);
+  } else if (g_state==State::WINDOW && int32_t(millis()-g_windowUntilMs)<0 &&
+             g_conn==0xffff && !g_server->getConnectedCount()) {
+    // Resume only the remaining time. A new connection can already be
+    // listed by the stack while its onConnect callback is still pending.
+    startAdv(State::WINDOW);
+  }
 }
 
 void poll() {
