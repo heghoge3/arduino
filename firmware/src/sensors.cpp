@@ -378,7 +378,7 @@ void rescan() {
 
 Env readEnv() {
   Env e{};
-  e.tempInternal = temperatureRead();
+  e.tempInternal = TEMP_SELF_HEAT_K != 0 ? temperatureRead() : NAN;
 #ifdef FAKE_SENSORS
   e.ok = true;
   e.tempCorr = fakeTemp();
@@ -398,7 +398,7 @@ Env readEnv() {
   // Перегрев корпуса: оцениваем по внутренним датчикам (ESP32-S3 и MPU6050) против BME280.
   // Коэффициент — стартовый, подобрать по замерам (ТЗ, раздел 5)
   float inner = e.tempInternal;
-  float mt = g_pres.mpu && !g_accel72.ready() ? mpuTemp() : NAN;
+  float mt = TEMP_SELF_HEAT_K != 0 && g_pres.mpu && !g_accel72.ready() ? mpuTemp() : NAN;
   if (!isnan(mt)) inner = (inner + mt) / 2;
   float heat = TEMP_SELF_HEAT_K * (inner - e.tempRaw);
   if (heat < 0 || isnan(heat)) heat = 0;
