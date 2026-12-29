@@ -6,6 +6,7 @@ import com.vabugeode.app.model.*
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlin.math.*
 
 /** Только наблюдённые интервалы: разрыв, пауза и сброс счётчика не превращаются в движение. */
@@ -15,6 +16,25 @@ data class DayFacts(val steps: Double = 0.0, val km: Double = 0.0, val seconds: 
 }
 data class TrailFacts(val values: Map<String,Double> = emptyMap(), val days: Map<LocalDate,DayFacts> = emptyMap(),
     val sets: Map<String,Set<String>> = emptyMap())
+
+// Короткий измеренный интервал может пересекать полночь, границу
+// местного часа или перевод часов. Длительности всегда считаем по UTC.
+private inline fun eachLocalHour(
+    fromMs: Long, toMs: Long, end: ZonedDateTime, visit: (ZonedDateTime, Long) -> Unit,
+) {
+    var cursor = fromMs
+    while (cursor < toMs) {
+        val local = Instant.ofEpochMilli(cursor).atZone(end.zone)
+        val msInHour = local.toLocalTime().toNanoOfDay() / 1_000_000L % 3_600_000L
+        var next = minOf(toMs, cursor + 3_600_000L - msInHour)
+        if (local.offset != end.offset) {
+            val transition = end.zone.rules.nextTransition(local.toInstant())
+            if (transition != null) next = minOf(next, transition.instant.toEpochMilli())
+        }
+        visit(local, next - cursor)
+        cursor = next
+    }
+}
 
 object TrailAnalyzer {
     private val additive = setOf("km","steps","movingHours","recordedHours","nightKm","nightHours","hikes",
@@ -66,9 +86,18 @@ object TrailAnalyzer {
         var pressureStart:TrackPoint?=null;var stableStart:TrackPoint?=null;var stableLow=0.0;var stableHigh=0.0
         val stepM=stride.takeIf {it.isFinite()&&it in .3..1.5}?:.75
         val first=track.first();val firstAge=(first.tsUtcMs-hikeMs)/1000.0
-        if(!first.measurementGap && firstAge in 1.0..180.0 && first.steps in 0..(firstAge*6).toInt() && first.src!=PositionSource.PAUSE) add("steps",first.steps.toDouble())
+        if(!first.measurementGap && firstAge in 1.0..180.0 && first.steps in 0..(firstAge*6).toInt() && first.src!=PositionSource.PAUSE) {
+            add("steps",first.steps.toDouble())
+            // Первая запись подтверждает шаги, но не движение на всём интервале.
+            if (first.steps > 0) eachLocalHour(hikeMs, first.tsUtcMs, Instant.ofEpochMilli(first.tsUtcMs).atZone(zone)) { local, ms ->
+                val day = local.toLocalDate()
+                val steps = first.steps * (ms.toDouble() / (first.tsUtcMs - hikeMs))
+                days[day] = (days[day] ?: DayFacts()) + DayFacts(steps = steps)
+            }
+        }
         track.forEachIndexed { i,p ->
-            val date=Instant.ofEpochMilli(p.tsUtcMs).atZone(zone).toLocalDate()
+            val localEnd=Instant.ofEpochMilli(p.tsUtcMs).atZone(zone)
+            val date=localEnd.toLocalDate()
             if(p.src==PositionSource.PAUSE)geographicAnchor=null
             val ref=geographicAnchor
             val age=ref?.let{(p.tsUtcMs-it.tsUtcMs)/1000.0}
@@ -113,16 +142,17 @@ object TrailAnalyzer {
             if(moving)add("movingHours",dt/3600)
             recordingRun+=dt;peak("recordingRunHours",recordingRun/3600)
             if(!pair)add("offlineKm",ds*stepM/1000)
-            val middle=Instant.ofEpochMilli((a.tsUtcMs+p.tsUtcMs)/2).atZone(zone)
-            // Короткий интервал через полночь делится между днями.
-            val startDay=Instant.ofEpochMilli(a.tsUtcMs).atZone(zone).toLocalDate()
-            if(startDay!=date){
-                val boundary=date.atStartOfDay(zone).toInstant().toEpochMilli()
-                val left=((boundary-a.tsUtcMs)/1000.0/dt).coerceIn(0.0,1.0)
-                days[startDay]=(days[startDay]?:DayFacts())+DayFacts(ds*left,km*left,dt*left)
-                days[date]=(days[date]?:DayFacts())+DayFacts(ds*(1-left),km*(1-left),dt*(1-left))
-            }else days[date]=(days[date]?:DayFacts())+DayFacts(ds,km,dt)
-            if(middle.hour<4){add("nightKm",km);if(moving)add("nightHours",dt/3600)}
+            eachLocalHour(a.tsUtcMs, p.tsUtcMs, localEnd) { local, ms ->
+                val day = local.toLocalDate()
+                val portion = ms.toDouble() / (p.tsUtcMs - a.tsUtcMs)
+                val partKm = km * portion
+                days[day] = (days[day] ?: DayFacts()) + DayFacts(ds * portion, partKm, ms / 1000.0)
+                if (local.hour < 4) {
+                    add("nightKm", partKm)
+                    if (moving) add("nightHours", ms / 3_600_000.0)
+                }
+                updateCalendarFacts(v, local, ms, partKm, moving)
+            }
             if(moving && good){
                 val sunKey="$date:${(p.lat*10).roundToInt()}:${(p.lon*10).roundToInt()}"
                 val sun=sunCache.getOrPut(sunKey){SunCalc.times(date,p.lat,p.lon)}
@@ -161,7 +191,7 @@ object TrailAnalyzer {
                 if(span in 3_600_000..10_800_000){peak("pressureFall",start.pressureHpa-p.pressureHpa);peak("pressureRise",p.pressureHpa-start.pressureHpa)}
                 if(span>=10_800_000)pressureStart=p
             }else pressureStart=null
-            updateHiddenFacts(v,p,a,dt,km,moving,lost,envOk,date,middle.hour,middle.minute,good,validPair)
+            updateHiddenFacts(v,p,a,dt,moving,lost,envOk,date,localEnd.hour,good,validPair)
             if(envOk){
                 if(stableStart==null){stableStart=a;stableLow=a.tempCorr;stableHigh=a.tempCorr}
                 stableLow=min(stableLow,p.tempCorr);stableHigh=max(stableHigh,p.tempCorr)
