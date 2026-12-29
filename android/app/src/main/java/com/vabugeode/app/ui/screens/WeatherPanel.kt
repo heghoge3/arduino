@@ -70,6 +70,7 @@ import com.vabugeode.app.ui.theme.Palette
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -83,13 +84,21 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
     var now by remember(forecast) { mutableStateOf(System.currentTimeMillis()) }
     var allowed by remember { mutableStateOf(PhoneLocation.permitted(context)) }
     var denied by rememberSaveable { mutableStateOf(false) }
+    // A permission result can arrive just before RESUMED. Keep at most one retry
+    // and let this pane own the work, including cancellation on pause or removal.
+    val manual = remember(vm, lifecycle) { Channel<Unit>(Channel.CONFLATED) }
     val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         allowed = granted
         denied = !granted
-        if (granted) vm.refreshWeather(manual = true)
+        if (granted) manual.trySend(Unit)
     }
     LaunchedEffect(vm, lifecycle) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            launch {
+                for (request in manual) {
+                    if (PhoneLocation.permitted(context)) launch { vm.weatherUpdates.refresh(manual = true) }
+                }
+            }
             var minutes = 0
             while (true) {
                 now = System.currentTimeMillis()
@@ -104,7 +113,7 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
     val busy = update == WeatherUpdates.State.UPDATING
     val needsSettings = denied && !allowed
     val refresh: () -> Unit = {
-        if (PhoneLocation.permitted(context)) vm.refreshWeather(manual = true)
+        if (PhoneLocation.permitted(context)) manual.trySend(Unit)
         else if (needsSettings) context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
             Uri.fromParts("package", context.packageName, null)))
         else ask.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
