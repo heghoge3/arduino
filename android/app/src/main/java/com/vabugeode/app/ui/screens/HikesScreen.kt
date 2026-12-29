@@ -74,6 +74,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -533,7 +534,7 @@ private fun HikeDetail(
         data = vm.loadHike(h.device, h.hike)
     }
     var menu by remember { mutableStateOf(false) }
-    var rename by remember { mutableStateOf(false) }
+    var rename by rememberSaveable { mutableStateOf(false) }
     var delete by rememberSaveable { mutableStateOf(false) }
     val currentStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
@@ -669,24 +670,7 @@ private fun HikeDetail(
     }
 
     if (rename) {
-        var text by remember { mutableStateOf(h.name ?: "") }
-        val limit = com.vabugeode.app.backup.MAX_HIKE_TITLE
-        val tooLong = text.trim().length > limit
-        AlertDialog(
-            onDismissRequest = { rename = false },
-            title = { Text("Название похода") },
-            text = {
-                OutlinedTextField(
-                    text, { text = it }, placeholder = { Text(h.defaultTitle()) }, singleLine = true,
-                    isError = tooLong,
-                    supportingText = if (tooLong) { { Text("Сократите название до $limit символов") } } else null,
-                )
-            },
-            confirmButton = {
-                TextButton(enabled = !tooLong, onClick = { vm.renameHike(h, text); rename = false }) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { rename = false }) { Text("Отмена") } },
-        )
+        RenameHikeDialog(h, onDismiss = { rename = false }) { vm.renameHike(h, it) }
     }
     if (delete && canDelete) {
         val connected = vm.repo.currentTransport.key == h.device && link == com.vabugeode.app.model.LinkState.CONNECTED
@@ -698,6 +682,30 @@ private fun HikeDetail(
             vm.deleteHike(h, onClose)
         }
     }
+}
+
+@Composable
+internal fun RenameHikeDialog(h: HikeSummary, onDismiss: () -> Unit, onSave: (String) -> Unit) {
+    var draft by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(h.name.orEmpty()))
+    }
+    val limit = com.vabugeode.app.backup.MAX_HIKE_TITLE
+    val tooLong = draft.text.trim().length > limit
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Название похода") },
+        text = {
+            OutlinedTextField(
+                draft, { draft = it }, placeholder = { Text(h.defaultTitle()) }, singleLine = true,
+                isError = tooLong,
+                supportingText = if (tooLong) { { Text("Сократите название до $limit символов") } } else null,
+            )
+        },
+        confirmButton = {
+            TextButton(enabled = !tooLong, onClick = { onSave(draft.text); onDismiss() }) { Text("Сохранить") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+    )
 }
 
 @Composable
