@@ -39,7 +39,10 @@ internal suspend fun phoneMarkFix(context: Context): Location? {
             suspendCancellableCoroutine { result ->
                 val listener = object : LocationListener {
                     override fun onLocationChanged(location: Location) {
-                        if (result.isActive && location.usableMark(start, SystemClock.elapsedRealtimeNanos()))
+                        if (!result.isActive) return
+                        // A queued fix may arrive after precise access was revoked.
+                        if (!context.hasPreciseLocation()) result.resume(null)
+                        else if (location.usableMark(start, SystemClock.elapsedRealtimeNanos()))
                             result.resume(Location(location))
                     }
                     override fun onProviderDisabled(name: String) {
