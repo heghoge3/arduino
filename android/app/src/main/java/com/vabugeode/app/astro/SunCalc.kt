@@ -5,14 +5,14 @@ import java.time.ZoneOffset
 import java.time.ZonedDateTime
 import kotlin.math.acos
 import kotlin.math.asin
-import kotlin.math.atan2
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.sin
 import kotlin.math.tan
 
 /**
- * Расчёт заката и сумерек офлайн (алгоритм NOAA, точность ~1 мин).
+ * Расчёт заката и сумерек офлайн (алгоритм NOAA, около минуты в средних широтах).
  * Интернет не нужен — только координаты и дата.
  */
 object SunCalc {
@@ -38,22 +38,65 @@ object SunCalc {
 
     /**
      * Время события (восход/заход до заданной высоты) в UTC, мс.
+     * date — расчётная дата солнечного полудня. Само событие может попасть на соседнюю дату UTC.
      * null — если в этот день Солнце не опускается/не поднимается до этой высоты (полярный день/ночь).
      */
     fun eventUtc(date: LocalDate, lat: Double, lon: Double, altitudeDeg: Double, rising: Boolean): Long? {
-        // Две итерации: сначала по полудню, потом уточняем по найденному времени
-        var minutes = 720.0
-        repeat(3) {
-            val jd = julianDay(date) + minutes / 1440.0
-            val t = (jd - 2451545.0) / 36525.0
-            val decl = sunDeclination(t)
-            val eqTime = equationOfTime(t)
-            val ha = hourAngle(lat, decl, altitudeDeg) ?: return null
-            val sign = if (rising) 1.0 else -1.0
-            minutes = 720.0 - 4.0 * (lon + sign * Math.toDegrees(ha)) - eqTime
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0 || altitudeDeg !in -90.0..90.0) return null
+        val day = date.toEpochDay()
+        if (day !in (Long.MIN_VALUE / DAY + 2)..(Long.MAX_VALUE / DAY - 2)) return null
+        val jd0 = julianDay(date)
+        val target = sin(Math.toRadians(altitudeDeg))
+        val sn = sin(Math.toRadians(lat))
+        val cs = cos(Math.toRadians(lat))
+        var minutes = 720.0 - 4.0 * lon
+        for (i in 0 until 3) {
+            val t = (jd0 + minutes / 1440.0 - 2451545.0) / 36525.0
+            val decl = Math.toRadians(sunDeclination(t))
+            val delta = target - sn * sin(decl)
+            val range = cs * cos(decl)
+            // Запас на сдвиг склонения за сутки (< 0,5°).
+            if (abs(delta) > range + 0.01) return null
+            if (abs(delta) >= 0.95 * range || abs(lat) > 85.0) {
+                minutes = crossing(jd0, lat, lon, target, rising) ?: return null
+                break
+            }
+            val ha = Math.toDegrees(acos(delta / range))
+            minutes = 720.0 - 4.0 * (lon + if (rising) ha else -ha) - equationOfTime(t)
         }
-        val start = date.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-        return start + (minutes * 60_000.0).toLong()
+        return day * DAY + (minutes * 60_000.0).toLong()
+    }
+
+    private const val DAY = 86_400_000L
+
+    // На границе полярной ночи склонение в полдень уже не определяет наличие восхода.
+    // Проверяем фактическую высоту на границах солнечных полусуток.
+    private fun crossing(jd0: Double, lat: Double, lon: Double, target: Double, rising: Boolean): Double? {
+        fun transit(local: Double): Double {
+            val m = local - 4.0 * lon
+            return m - equationOfTime((jd0 + m / 1440.0 - 2451545.0) / 36525.0)
+        }
+        // У самого полюса сезонное изменение может превысить суточное.
+        val pole = abs(lat) > 89.0
+        val start = transit(if (pole || rising) 0.0 else 720.0)
+        val end = transit(if (pole || !rising) 1440.0 else 720.0)
+        val parts = if (pole) 24 else 1
+        var lo = start
+        var prev = sinAltitude(jd0, lo, lat, lon) >= target
+        for (i in 1..parts) {
+            var hi = start + (end - start) * i / parts
+            val next = sinAltitude(jd0, hi, lat, lon) >= target
+            if (next != prev && next == rising) {
+                repeat(16) {
+                    val mid = (lo + hi) * 0.5
+                    if ((sinAltitude(jd0, mid, lat, lon) >= target) == rising) hi = mid else lo = mid
+                }
+                return (lo + hi) * 0.5
+            }
+            prev = next
+            lo = hi
+        }
+        return null
     }
 
     private fun julianDay(date: LocalDate): Double {
@@ -115,26 +158,20 @@ object SunCalc {
         return Math.toDegrees(eq) * 4.0
     }
 
-    /** Часовой угол события, радианы. null — события нет. */
-    private fun hourAngle(lat: Double, declDeg: Double, altitudeDeg: Double): Double? {
-        val latR = Math.toRadians(lat)
-        val sd = Math.toRadians(declDeg)
-        val cosHa = (sin(Math.toRadians(altitudeDeg)) - sin(latR) * sin(sd)) / (cos(latR) * cos(sd))
-        if (cosHa < -1.0 || cosHa > 1.0) return null
-        return acos(cosHa)
+    /** Высота Солнца в заданный момент, градусы. */
+    fun altitudeAt(timeUtc: ZonedDateTime, lat: Double, lon: Double): Double {
+        if (lat !in -90.0..90.0 || lon !in -180.0..180.0) return Double.NaN
+        val utc = timeUtc.withZoneSameInstant(ZoneOffset.UTC)
+        val minutes = utc.toLocalTime().toNanoOfDay() / 60_000_000_000.0
+        val altitude = sinAltitude(julianDay(utc.toLocalDate()), minutes, lat, lon)
+        return Math.toDegrees(asin(altitude.coerceIn(-1.0, 1.0)))
     }
 
-    /** Азимут не нужен сейчас, но удобно для отладки: высота Солнца в момент времени, градусы. */
-    fun altitudeAt(timeUtc: ZonedDateTime, lat: Double, lon: Double): Double {
-        val date = timeUtc.toLocalDate()
-        val minutes = timeUtc.hour * 60 + timeUtc.minute + timeUtc.second / 60.0
-        val jd = julianDay(date) + minutes / 1440.0
-        val t = (jd - 2451545.0) / 36525.0
+    private fun sinAltitude(jd0: Double, minutes: Double, lat: Double, lon: Double): Double {
+        val t = (jd0 + minutes / 1440.0 - 2451545.0) / 36525.0
         val decl = Math.toRadians(sunDeclination(t))
-        val trueSolarTime = minutes + equationOfTime(t) + 4.0 * lon
-        val ha = Math.toRadians(trueSolarTime / 4.0 - 180.0)
+        val ha = Math.toRadians((minutes + equationOfTime(t)) / 4.0 + lon - 180.0)
         val latR = Math.toRadians(lat)
-        val cosZen = sin(latR) * sin(decl) + cos(latR) * cos(decl) * cos(ha)
-        return 90.0 - Math.toDegrees(atan2(kotlin.math.sqrt(1 - cosZen * cosZen), cosZen))
+        return sin(latR) * sin(decl) + cos(latR) * cos(decl) * cos(ha)
     }
 }
