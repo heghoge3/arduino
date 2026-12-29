@@ -96,9 +96,9 @@ class PairedPolimerTest {
         shadowOf(renamed).setUuids(arrayOf(ParcelUuid(Proto.SERVICE)))
         setup(known, renamed, device("03:03", "Headset"), device("04:04", "POLIMER PLUS"),
             device("05:05", "POLIMER", BluetoothDevice.DEVICE_TYPE_CLASSIC))
-        assertEquals(listOf(known.address, renamed.address), pairedPolimers(app).map { it.address })
+        assertEquals(listOf(known.address, renamed.address), pairedPolimers(app)?.map { it.address })
         shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT)
-        assertTrue(pairedPolimers(app).isEmpty())
+        assertNull(pairedPolimers(app))
     }
 
     @Test fun savedDeviceRequiresATapButNotAnAdvertisement() {
@@ -119,7 +119,7 @@ class PairedPolimerTest {
         compose.onNodeWithText("Отмена").assertIsDisplayed().performClick()
         await("Прибор уже сопряжён")
         assertNull(vm.link.selectedId.value)
-        assertEquals(known.address, pairedPolimers(app).single().address)
+        assertEquals(known.address, pairedPolimers(app)?.single()?.address)
     }
 
     @Test fun removedBondCannotBeSelectedFromOldList() {
@@ -150,6 +150,34 @@ class PairedPolimerTest {
         other.performClick()
         await("Откройте меню")
         assertNull(vm.link.selectedId.value)
+    }
+
+    @org.robolectric.annotation.Implements(BluetoothAdapter::class)
+    class DeniedBonds : org.robolectric.shadows.ShadowBluetoothAdapter() {
+        var attempts = 0
+
+        @org.robolectric.annotation.Implementation
+        override fun getBondedDevices(): Set<BluetoothDevice> {
+            attempts++
+            throw IllegalStateException("Bluetooth service restarted during bond lookup")
+        }
+    }
+
+    @Test
+    @Config(shadows = [DeniedBonds::class])
+    fun failureToReadBondedDevicesDoesNotCountAsAConfirmedEmptyList() {
+        setup(device("12:34", "ПОЛИМЕР"))
+        val vm = start()
+        await("Откройте меню")
+        assertTrue((shadowOf(adapter) as DeniedBonds).attempts > 0)
+        val nearby = "AA:BB:CC:DD:56:78"
+        val beacon = BeaconMsg(1, Proto.B_WINDOW, 0, 21.7, 10, 0, null, 0, 0, 0)
+        val scanner = vm.link.scanner.value as BleScanner
+        scanner.found.value = mapOf(nearby to FoundGadget(nearby, "vabuGEOde", -50, beacon, System.currentTimeMillis()))
+        repeat(12) { step() }
+        assertNull(vm.link.selectedId.value)
+        compose.onNodeWithText("ПОЛИМЕР · 56:78").assertIsDisplayed().performClick()
+        assertEquals(nearby, vm.link.selectedId.value)
     }
 
     private fun delayedBondLookup(hasBond: Boolean) {
@@ -200,7 +228,7 @@ class PairedPolimerTest {
 
     private fun firstVisit(
         owner: androidx.lifecycle.LifecycleOwner,
-        read: suspend (android.content.Context) -> List<com.vabugeode.app.transport.PairedPolimer>,
+        read: suspend (android.content.Context) -> List<com.vabugeode.app.transport.PairedPolimer>?,
     ): AppViewModel {
         app.getSharedPreferences("link", 0).edit().clear().commit()
         val vm = AppViewModel(app)

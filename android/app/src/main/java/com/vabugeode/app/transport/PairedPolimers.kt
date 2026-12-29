@@ -13,13 +13,14 @@ internal fun isPolimerName(name: String?): Boolean =
     name?.trim()?.let { it.equals("vabuGEOde", true) || it.equals("ПОЛИМЕР", true) ||
         it.equals("POLIMER", true) } == true
 
+/** null means the system list could not be read. An empty list authorizes normal discovery. */
 @SuppressLint("MissingPermission")
-internal fun pairedPolimers(context: Context): List<PairedPolimer> {
-    if (!hasScanAccess(context)) return emptyList()
+internal fun pairedPolimers(context: Context): List<PairedPolimer>? {
+    if (!hasScanAccess(context)) return null
     return try {
-        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return emptyList()
-        if (!adapter.isEnabled) return emptyList()
-        adapter.bondedDevices.orEmpty().mapNotNull { device ->
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return null
+        if (!adapter.isEnabled) return null
+        (adapter.bondedDevices ?: return null).mapNotNull { device ->
             if (device.type == BluetoothDevice.DEVICE_TYPE_CLASSIC) return@mapNotNull null
             val name = device.name
             // Cached service identity also works when the user has renamed the device.
@@ -28,8 +29,8 @@ internal fun pairedPolimers(context: Context): List<PairedPolimer> {
             PairedPolimer(device.address, name?.trim()?.takeIf(::isPolimerName) ?: "ПОЛИМЕР")
         }.sortedBy { it.address }
     } catch (_: SecurityException) {
-        emptyList()
+        null
     } catch (_: IllegalStateException) {
-        emptyList()
+        null
     }
 }

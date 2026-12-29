@@ -33,7 +33,7 @@ internal fun FirstConnectionScreen(
     permissions: AppPermissions,
     onStartPairing: () -> Unit,
     onArchive: () -> Unit,
-    readPaired: suspend (android.content.Context) -> List<PairedPolimer> = { ctx ->
+    readPaired: suspend (android.content.Context) -> List<PairedPolimer>? = { ctx ->
         withContext(Dispatchers.IO) { pairedPolimers(ctx) }
     },
     onFinished: () -> Unit,
@@ -60,15 +60,19 @@ internal fun FirstConnectionScreen(
     }
     val paired = bondResult.orEmpty()
     var discoverOther by rememberSaveable { mutableStateOf(false) }
-    var requested by remember { mutableStateOf<PairedPolimer?>(null) }
     var manual by rememberSaveable { mutableStateOf(false) }
+    var requested by remember { mutableStateOf<PairedPolimer?>(null) }
     LaunchedEffect(owner, lifecycle, bluetooth, scanner, selected, requested) {
         if (lifecycle != Lifecycle.State.RESUMED || !bluetooth || selected != null) {
             requested = null
             return@LaunchedEffect
         }
         val choice = requested
-        val current = readPaired(context)
+        val current = readPaired(context) ?: run {
+            // The saved Polimer may still exist. Continue discovery with an explicit choice.
+            manual = true
+            emptyList()
+        }
         if (requested != choice) return@LaunchedEffect
         if (choice != null) requested = null
         if (!stillChoosing()) return@LaunchedEffect
