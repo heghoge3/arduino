@@ -318,6 +318,8 @@ interface StoreDao {
     suspend fun putHikeState(row: HikeStateRow)
     @Query("SELECT * FROM hike_states WHERE device=:device ORDER BY revision DESC LIMIT 1")
     suspend fun latestHikeState(device: String): HikeStateRow?
+    @Query("SELECT * FROM hike_states WHERE device=:device")
+    suspend fun deviceHikeStates(device: String): List<HikeStateRow>
     @Query("SELECT * FROM hike_states")
     fun hikeStates(): kotlinx.coroutines.flow.Flow<List<HikeStateRow>>
     @Insert(onConflict = OnConflictStrategy.REPLACE)

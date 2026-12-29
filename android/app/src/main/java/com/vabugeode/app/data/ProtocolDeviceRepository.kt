@@ -40,6 +40,7 @@ import com.vabugeode.app.store.StoreDao
 import com.vabugeode.app.store.TrackSyncRow
 import com.vabugeode.app.store.saveState
 import com.vabugeode.app.transport.Packet
+import com.vabugeode.app.transport.NoTransport
 import com.vabugeode.app.transport.Transport
 import com.vabugeode.app.transport.VIRTUAL_ID
 import kotlinx.coroutines.CoroutineScope
@@ -721,16 +722,27 @@ class ProtocolDeviceRepository(
 
     private suspend fun restore(key: String) {
         val dao = store ?: return
-        // Upgrading from a phone without archive receipts must not replay all past finishes.
-        for (row in dao.hikeStates().first()) {
-            if (row.device != key) continue
-            val life = runCatching { Codec.decodeMsg(row.data) as? HikeStateMsg }.getOrNull()
-            if (life?.phase == HikeStateMsg.ENDED) knownCompletions.add(key to row.hike)
+        // A one-shot query uses the device prefix of the primary key. Do not subscribe
+        // to the full archive or query the newest row a second time on each switch.
+        val (latest, completed) = withContext(trackContext) {
+            var revision = Long.MIN_VALUE
+            var latest: HikeStateMsg? = null
+            val completed = mutableListOf<Long>()
+            for (row in dao.deviceHikeStates(key)) {
+                val life = runCatching { Codec.decodeMsg(row.data) as? HikeStateMsg }.getOrNull()
+                if (life?.phase == HikeStateMsg.ENDED) completed += row.hike
+                if (row.revision > revision) {
+                    revision = row.revision
+                    latest = life
+                }
+            }
+            latest to completed
         }
-        val savedLife=dao.latestHikeState(key)
-        val pendingLife=dao.hikePending(key)
-        if (transport.key!=key) return
-        lifecycle.value=savedLife?.let { runCatching { Codec.decodeMsg(it.data) as HikeStateMsg }.getOrNull() }
+        val pendingLife = dao.hikePending(key)
+        if (transport.key != key) return
+        // Upgrading from a phone without archive receipts must not replay all past finishes.
+        completed.forEach { knownCompletions.add(key to it) }
+        lifecycle.value = latest
         lifecyclePending.value=pendingLife!=null
         val confirmedLog = dao.logThrough(key) ?: 0L
         if (transport.key != key) return
@@ -866,7 +878,7 @@ class ProtocolDeviceRepository(
         transport = t
         altitudePackets = false
         powerPackets = false
-        restoreJob = if (store != null) scope.launch { restore(t.key) } else null
+        restoreJob = if (store != null && t !== NoTransport) scope.launch { restore(t.key) } else null
         linkJob = scope.launch {
             t.state.collect { st ->
                 // Notifications have a large buffer and most carry no request ID. Discard

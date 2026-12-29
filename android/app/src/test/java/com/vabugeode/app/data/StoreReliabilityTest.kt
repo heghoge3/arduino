@@ -300,6 +300,58 @@ class StoreReliabilityTest {
         assertEquals(1234L, row.hike)
     }
 
+    @Test fun startupDoesNotLoadOtherDevicesOrRereadTheLatestState() = runTest {
+        val g = Gadget()
+        val previous = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.SNAPSHOT, 3, 123, 130, 0)
+        val current = HikeStateMsg(HikeStateMsg.ACTIVE, HikeStateMsg.SNAPSHOT, 4, 140, 0, 0)
+        for (msg in listOf(current, previous)) {
+            dao.putHikeState(HikeStateRow(g.key, msg.hike, msg.revision, Codec.encode(msg)))
+        }
+        // A large unrelated history must stay in SQLite, including higher revisions.
+        db.openHelper.writableDatabase.execSQL("""
+            WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<4096)
+            INSERT INTO hike_states(device,hike,revision,data)
+            SELECT 'other', i, i+10, ? FROM n
+        """.trimIndent(), arrayOf(Codec.encode(previous)))
+        var rowsRead = 0
+        var fullScans = 0
+        var latestQueries = 0
+        val store = object : StoreDao by dao {
+            override suspend fun deviceHikeStates(device: String) =
+                dao.deviceHikeStates(device).also { rowsRead += it.size }
+            override fun hikeStates(): Flow<List<HikeStateRow>> {
+                fullScans++
+                // Avoid subscribing Room's invalidation tracker on the test dispatcher.
+                return flowOf(emptyList())
+            }
+            override suspend fun latestHikeState(device: String): HikeStateRow? {
+                latestQueries++
+                return dao.latestHikeState(device)
+            }
+        }
+        val repo = ProtocolDeviceRepository(backgroundScope, g, emptyList(), store)
+        runCurrent()
+        assertEquals(current, repo.lifecycle.value)
+        assertFalse(repo.lifecycleFresh.value)
+        assertEquals(2, rowsRead)
+        assertEquals(0, fullScans)
+        assertEquals(0, latestQueries)
+    }
+
+    @Test fun placeholderTransportNeverReadsAGadgetCache() = runTest {
+        var reads = 0
+        val store = object : Fixture(dao) {
+            override suspend fun gadget(device: String): GadgetRow? { reads++; return null }
+        }
+        val repo = ProtocolDeviceRepository(backgroundScope, NoTransport, emptyList(), store)
+        runCurrent()
+        assertEquals(0, reads)
+        repo.use(Gadget()); runCurrent()
+        assertEquals(1, reads)
+        repo.use(NoTransport); runCurrent()
+        assertEquals(1, reads)
+    }
+
     private suspend fun Gadget.emit(message: DeviceMsg) =
         incoming.emit(Packet(Channel.EVENT, Codec.encode(message)))
 
