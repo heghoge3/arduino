@@ -70,6 +70,11 @@ REQUIRES = {
     "F68": {"F28"},  # Wake classification is shared with the corrected awake timer.
     "F71": {"F70"},  # Both the SD stub and log attachment rely on short-write handling.
     "F93": {"F89"},  # Adjacent retained packet declarations in storage.h.
+    "F109": {"F64", "F37"},  # Clock setter fixture and interval limits.
+    "F113": {"F110"},  # Grouped settings test runner.
+    "F114": {"F46", "F60"},  # Recovery and GPS both exercise recording.
+    "F119": {"F60", "F65"},  # Charge accumulator in GPS and sleep fixtures.
+    "F120": {"F60"},  # Runtime estimates in the GPS status packet tests.
 }
 def git(*args, env=None, data=None):
     return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
