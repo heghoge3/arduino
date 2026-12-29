@@ -49,7 +49,7 @@ object TrailAnalyzer {
         out["daySteps"]=days.values.maxOfOrNull {it.steps}?:0.0
         out["dayKm"]=days.values.maxOfOrNull {it.km}?:0.0
         out["dayTempSpan"]=days.values.filter {it.seconds>=3600 && it.low.isFinite()&&it.high.isFinite()}.maxOfOrNull {it.high-it.low}?:0.0
-        val active=days.filterValues {it.steps>=1000 || it.km>=1}.keys.sorted()
+        val active=days.filterValues { it.activeDay }.keys.sorted()
         out["activeDays"]=active.size.toDouble()
         out["months"]=active.map {it.monthValue}.toSet().size.toDouble()
         out["seasons"]=active.map {(it.monthValue%12)/3}.toSet().size.toDouble()
@@ -205,9 +205,17 @@ object TrailAnalyzer {
         v["found"]=filteredMarks.count {it.type==MarkType.FOUND}.toDouble()
         filteredMarks.forEach {collect("markTypes",it.type.name)}
         v["hikeKm"]=v["km"]?:0.0
-        v["hikes"]=if((v["km"]?:0.0)>=1 && (v["movingHours"]?:0.0)>=5.0/60)1.0 else 0.0
+        v["hikes"] = if ((v["km"] ?: 0.0).reachesTrailLimit(1.0) &&
+            (v["movingHours"] ?: 0.0).reachesTrailLimit(5.0 / 60)) 1.0 else 0.0
         finalizeHiddenFacts(v,track,filteredMarks,zone)
         val expedition=ExpeditionAnalyzer.analyze(track,filteredMarks,acceptedGps,days,v,zone,stepM)
         return TrailFacts(v+expedition.values,days,sets+expedition.sets)
     }
 }
+
+// Сумма дробных шагов, километров и часов может не дойти до точного
+// порога из-за арифметики Double. Сами значения храним без округления.
+internal fun Double.reachesTrailLimit(limit: Double): Boolean = this >= limit - 1e-10
+
+internal val DayFacts.activeDay: Boolean
+    get() = steps.reachesTrailLimit(1000.0) || km.reachesTrailLimit(1.0)

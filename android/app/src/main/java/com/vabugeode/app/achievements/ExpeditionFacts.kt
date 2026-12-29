@@ -13,7 +13,7 @@ internal data class ExpeditionMark(val mark:Mark,val sample:ExpeditionSample)
 internal object ExpeditionAnalyzer {
     val additiveKeys=setOf("expNotes")
     fun aggregate(out:MutableMap<String,Double>,days:Map<LocalDate,DayFacts>,sets:Map<String,Set<String>>) {
-        val active=days.filterValues{it.steps>=1000||it.km>=1}.keys
+        val active=days.filterValues { it.activeDay }.keys
         var weekly=0
         active.groupBy{it.dayOfWeek}.values.forEach { dates ->
             var run=0;var previous:LocalDate?=null
@@ -22,7 +22,7 @@ internal object ExpeditionAnalyzer {
         out["expWeeklyStreak"]=weekly.toDouble()
         out["expWeekendKm"]=days.keys.filter{it.dayOfWeek==DayOfWeek.SATURDAY}.maxOfOrNull {d->
             val a=days[d]?.km?:0.0;val b=days[d.plusDays(1)]?.km?:0.0
-            if(a>=1&&b>=1)a+b else 0.0
+            if (a.reachesTrailLimit(1.0) && b.reachesTrailLimit(1.0)) a+b else 0.0
         }?:0.0
         out["expCameraDays"]=sets["expCameraDays"].orEmpty().size.toDouble()
         val visits=sets["expFoundVisits"].orEmpty().map{it.substringBefore('|') to it.substringAfter('|')}
@@ -147,9 +147,10 @@ internal object ExpeditionAnalyzer {
         }
         closeBlind(track.last().tsUtcMs)
         v["expCardinals"]=directions.count{it>=250}.toDouble()
-        if(halves.values.any{it[0]>=2&&it[1]>=2})flag("expDayHalves")
+        if(halves.values.any { it[0].reachesTrailLimit(2.0) && it[1].reachesTrailLimit(2.0) })flag("expDayHalves")
         if(days.keys.any{d->days[d]!!.steps>=500&&d.plusDays(1).month!=d.month&&(days[d.plusDays(1)]?.steps?:0.0)>=500})flag("expMonthBoundary")
-        if((values["hikeKm"]?:0.0)>=2&&(values["movingHours"]?:0.0)>=1.0/6){
+        if ((values["hikeKm"] ?: 0.0).reachesTrailLimit(2.0) &&
+            (values["movingHours"] ?: 0.0).reachesTrailLimit(1.0 / 6)) {
             val date=Instant.ofEpochMilli(track.first().tsUtcMs).atZone(zone).toLocalDate()
             collect("expOutings","$date|${track.first().tsUtcMs}")
         }
