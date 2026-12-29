@@ -72,6 +72,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.vabugeode.app.data.switchValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -215,14 +216,17 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     // Нет ключа — событие не приходило, false — ждём открытия, true — уже показали.
     val context = LocalContext.current.applicationContext
     val reviews = remember(context) { context.getSharedPreferences("finish-reviews", 0) }
-    var arrivals by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    // Only an explicit pending flag may launch the first-open animation.
+    // Unknown/corrupt values never prevent opening the hike itself.
+    fun pending(id: String) = !reviews.switchValue(id, true)
+    var arrivals by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(vm.repo) {
         vm.repo.archiveArrivals.collect { batch ->
             val ids = batch.map { (device, hike) -> "$device|$hike" }.distinct()
                 .filterNot { reviews.contains(it) }
             if (ids.isNotEmpty()) {
                 reviews.edit().apply { ids.forEach { putBoolean(it, false) } }.apply()
-                arrivals = ArrayList(arrivals + ids)
+                arrivals = arrivals + ids
             }
         }
     }
@@ -301,7 +305,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 } == true }
             }
             if (saved != null && foreground == androidx.lifecycle.Lifecycle.State.RESUMED &&
-                !reviews.getBoolean(id, false) && vm.repo.currentTransport.key == device &&
+                pending(id) && vm.repo.currentTransport.key == device &&
                 vm.repo.lifecycle.value?.phase == HikeStateMsg.ENDED && vm.repo.lifecycle.value?.hike == hike &&
                 !settings && !achievements && (tab == Tab.HOME || tab == Tab.HIKES && openHikeId == id)) {
                 present(setOf(id))
@@ -312,9 +316,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     LaunchedEffect(arrivals, foreground, tab, settings, achievements, openHikeId, celebration) {
         if (arrivals.isEmpty() || foreground != androidx.lifecycle.Lifecycle.State.RESUMED ||
             settings || achievements || celebration != null) return@LaunchedEffect
-        val ids = arrivals.filterTo(mutableSetOf()) { !reviews.getBoolean(it, false) }
+        val queued = arrivals
+        val ids = queued.filterTo(mutableSetOf(), ::pending)
         if (ids.isEmpty()) {
-            arrivals = arrayListOf()
+            arrivals = emptyList()
             return@LaunchedEffect
         }
         if (tab != Tab.HOME && (tab != Tab.HIKES || openHikeId != null && openHikeId !in ids)) return@LaunchedEffect
@@ -323,10 +328,13 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 list?.count { it.phase == HikeStateMsg.ENDED && "${it.device}|${it.hike}" in ids } == ids.size
             }
         }
-        arrivals = arrayListOf()
+        // The flow can append a second batch in the same frame as the Room
+        // result, before Compose cancels this effect. Leave it for the next run.
+        if (arrivals != queued) return@LaunchedEffect
+        arrivals = emptyList()
         val device = vm.repo.currentTransport.key
         val rows = saved?.filter { "${it.device}|${it.hike}" in ids } ?: return@LaunchedEffect
-        if (rows.size != ids.size || ids.any { reviews.getBoolean(it, false) }) return@LaunchedEffect
+        if (rows.size != ids.size || ids.any { !pending(it) }) return@LaunchedEffect
         if (autoReview(rows, device, vm.repo.lifecycle.value?.phase, System.currentTimeMillis())) {
             if (tab == Tab.HIKES && openHikeId == null && history.canScrollBackward) {
                 batch = batch + ids
@@ -498,7 +506,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     }
                     Tab.HIKES -> tabs.SaveableStateProvider("history") {
                         HikesScreen(vm, padding, openHikeId, { id ->
-                            if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
+                            if (id != null && pending(id)) present(setOf(id))
                             else openHikeId = id
                         }, batch, history, localArchive)
                     }

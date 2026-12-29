@@ -2920,6 +2920,46 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w320dp-h640dp-xhdpi")
+    fun openSavedHikeWithInvalidIntroFlag() {
+        val app = RuntimeEnvironment.getApplication()
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val point = demo.recorded().first.last()
+        val dao = StoreDb.get(app).dao()
+        app.getSharedPreferences("demo", 0).edit().putBoolean("seeded", true).commit()
+        val reviews = app.getSharedPreferences("finish-reviews", 0)
+        val device = "review-test"
+        val start = point.timeUtc
+        val name = "Тропа к озеру"
+        val id = "$device|$start"
+        reviews.edit().putString(id, "legacy").commit()
+        runBlocking(Dispatchers.IO) {
+            StoreDb.get(app).clearAllTables()
+            dao.putPoints(listOf(PointRow(device, start, start, Codec.encode(point))))
+            dao.putHike(HikeRow(device, start, name))
+            val state = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, start, start + 60, 0)
+            dao.putHikeState(HikeStateRow(device, start, state.revision, Codec.encode(state)))
+        }
+        compose.mainClock.autoAdvance = false
+        val vm = AppViewModel(app)
+        compose.setContent { VabuTheme { App(vm) } }
+        compose.onNodeWithText("Походы").performClick()
+        compose.waitUntil(15_000) {
+            settleHomeTransition()
+            compose.onAllNodesWithText(name).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(name).performClick()
+        compose.waitUntil(15_000) {
+            settleHomeTransition()
+            compose.onAllNodesWithTag("hike-measurements").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText(name).assertIsDisplayed()
+        org.junit.Assert.assertEquals("legacy", reviews.getString(id, null))
+        capture("open-hike-with-broken-intro")
+    }
+
+    @Test
     @Config(sdk = [35], qualifiers = "w393dp-h873dp-xxhdpi")
     fun archiveShowsDistinctImprintsAndSkipsTheIntroOnlyOnce() {
         RuntimeEnvironment.setFontScale(1f)
