@@ -385,7 +385,10 @@ class DemoDevice(
         require(java.nio.ByteBuffer.wrap(bytes,size,8).long==java.util.zip.CRC32().apply{update(bytes,0,size)}.value)
         DataInputStream(ByteArrayInputStream(bytes, 0, size)).use { input ->
             fun packet():ByteArray {val size=input.readInt();require(size in 2..1024);return ByteArray(size).also {input.readFully(it)}}
-            fun count()=input.readInt().also {require(it in 0..200_000)}
+            // Every counted item needs at least a four-byte length and
+            // two packet bytes, including archived records. Bound allocation
+            // by the bytes still present, also for older checkpoints.
+            fun count() = input.readInt().also { require(it in 0..(input.available() / 6)) }
             require(input.readInt()==0x56325331)
             lifecycle.value=Codec.decodeMsg(packet()) as HikeStateMsg
             lastAction=if(input.readBoolean())Codec.decodeCmd(packet()) as Cmd.HikeAction else null
