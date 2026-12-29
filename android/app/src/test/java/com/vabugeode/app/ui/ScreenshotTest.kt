@@ -2458,7 +2458,11 @@ class ScreenshotTest {
         val pause = compose.onNodeWithText("Пауза").fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
         org.junit.Assert.assertEquals(finish.height, pause.height, 1f)
-        shot("home-console-live")
+        // The general screenshot helper advances Android by six seconds.
+        // Capture the verified live state before it can age into the offline view.
+        settleHomeTransition()
+        compose.onNodeWithText("Идёт запись").assertIsDisplayed()
+        capture("home-console-live")
         assertMotionAboveNavigation()
         captureMotionReadout(vm, 22, PowerMode.MOVING, "home-pace-short")
         captureMotionReadout(vm, 52, PowerMode.CAMP, "home-pace-stopped")
