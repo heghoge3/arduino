@@ -69,6 +69,7 @@ REQUIRES = {
     "F36": {"F01", "F34"},
     "F68": {"F28"},  # Wake classification is shared with the corrected awake timer.
     "F71": {"F70"},  # Both the SD stub and log attachment rely on short-write handling.
+    "F93": {"F89"},  # Adjacent retained packet declarations in storage.h.
 }
 def git(*args, env=None, data=None):
     return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data)
