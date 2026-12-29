@@ -769,7 +769,9 @@ void logPoint(bool startAnchor=false, bool gap=false) {
   p.pressPa = isnan(N.env.pressHpa) ? 0 : (uint32_t)lroundf(N.env.pressHpa * 100);
   p.altBaro10 = s16(N.env.altBaro, 10);
   p.altGps10 = haveGps && N.altValid ? s16(N.altGps, 10) : proto::NA16;
-  if (P.altitudeEnabled) {
+  // A restart separator has a fresh pressure reading but no new filter
+  // estimate yet. Repeating the previous leg would count an offline climb.
+  if (P.altitudeEnabled && !gap) {
     const auto& parser = gps::parser();
     const auto& fix = parser.fix();
     const uint32_t ms = millis();

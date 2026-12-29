@@ -271,6 +271,49 @@ void timeout() {
   }
 }
 
+void altitudeAcrossRestart() {
+  for (bool automatic : {false,true}) {
+    start(60,10,80,true);
+    N.now=clockx::now();
+    N.env={true,16,16,80,1000,90,35};
+    P.altitudeEstimate.relativeM=20;
+    P.altitudeEstimate.correctionM=4.5;
+    P.altitudeFlags=proto::ALT_GPS_USED;
+    logPoint();
+    flushCamp();
+    // The filter was restored from SD. The ambient sample at power-up
+    // is current, while the relative estimate is still from the old leg.
+    t+=300;
+    N.now=clockx::now();
+    N.env={true,15,15,75,995,132,34};
+    P.recording=automatic;
+    H.phase=automatic ? hike::ACTIVE : hike::RECOVERY;
+    logPoint(false,true);
+    flushCamp();
+    H.phase=hike::ACTIVE;
+    resumeRecording(true);
+    t+=1;
+    N.now=clockx::now();
+    P.altitudeEstimate.relativeM=62;
+    P.altitudeFlags=0;
+    logPoint();
+    // Manual measurement pause has a genuine first reading, keep it.
+    P.measurementGapPending=true;
+    N.now+=60;
+    P.altitudeEstimate.relativeM=71;
+    logPoint();
+    records();
+    assert(storage::pointCount()==4);
+    assert(readAt(0).relativeAltM==20 && readAt(0).altCorrection10==45);
+    const auto gap=readAt(1);
+    assert(gap.src==proto::SRC_PAUSE && gap.breakBefore && gap.pressPa==99500);
+    assert(gap.altBaro10==1320 && gap.tempRaw100==1500 && gap.hum100==7500);
+    assert(gap.relativeAltM==proto::NA16 && gap.altCorrection10==proto::NA16 && !gap.altitudeFlags);
+    assert(readAt(2).relativeAltM==62 && readAt(2).altCorrection10==45);
+    assert(readAt(3).measurementGap && readAt(3).relativeAltM==71);
+  }
+}
+
 void sameSecondAnchor() {
   start();
   while(t<6) tick();
@@ -425,6 +468,7 @@ int main() {
   fflush(stdout);
   if(std::getenv("GPS_PROFILE_ONLY")) return 0;
   periods();
+  altitudeAcrossRestart();
   timeout();
   sameSecondAnchor();
   pauseAndFrequencyChange();
