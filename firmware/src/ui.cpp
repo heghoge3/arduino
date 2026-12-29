@@ -112,7 +112,7 @@ void openPageSensors() {
     compassusb::openPage(measurementsPaused());
 }
 uint32_t g_revision=0, g_phase=0, g_progressAt=0;
-bool g_recording=false, g_splashVisible=false;
+bool g_recording=false, g_splashVisible=false, g_progressVisible=false;
 compasspage::View g_compassFrame;
 uint32_t g_compassDrawAt=0;
 
@@ -163,7 +163,10 @@ Button poll(bool actionsBlocked) {
   const bool changed = g_revision!=H.revision || g_phase!=H.phase || g_recording!=P.recording;
   // Do not leave a frozen navigation arrow on screen during an exclusive operation.
   if (changed || actionsBlocked) bookmark.clear();
-  if (changed || (actionsBlocked && (g_menu.navigationPage() || g_menu.page==Page::Settings || g_menu.page==Page::Mark))) {
+  // Clear stale bearings and confirmations. A diagnostic key test need
+  // not interrupt a calibration. OTA stops its sensor separately.
+  if (changed || (actionsBlocked && (g_menu.navigationPage() || g_menu.page==Page::Settings ||
+      g_menu.confirming() || (g_menu.page==Page::Compass && !compassusb::pageCalibrating())))) {
     resetMenu();
     if (g_screenOn && g_displayOk) draw();
   }
@@ -194,9 +197,11 @@ Button poll(bool actionsBlocked) {
     }
   } else if (g_screenOn && displayPower.probeDue()) {
     draw();
-  } else if (g_screenOn && g_displayOk && g_menu.confirming() && event==Button::NONE &&
-             g_controls.lowerHeldMs(now) && now-g_progressAt>=250) {
-    draw(); // bound the extra transfers on the shared bus
+  } else if (g_screenOn && g_displayOk && g_menu.confirming() && event==Button::NONE) {
+    // A cancelled gesture has no menu event to clear its progress bar.
+    // Wait for a debounced release or a chord to avoid two writes per tap.
+    if ((g_controls.lowerHeldMs(now) && now-g_progressAt>=250) ||
+        (g_progressVisible && g_controls.downMask()!=2)) draw();
   }
   return event;
 }
@@ -350,6 +355,7 @@ void draw(bool periodic) {
   const bool compare=periodic && !firstFrame && !refresh && !g_pendingSplash[0];
   if (compare) memcpy(previous,oled.getBufferPtr(),sizeof(previous));
   oled.clearBuffer();
+  g_progressVisible=false;
   g_splashVisible=g_pendingSplash[0]!=0;
   if (g_splashVisible) {
     panel::splash(oled,g_pendingSplash);
@@ -370,7 +376,9 @@ void draw(bool periodic) {
         g_menu.recent=H.phase==hike::ACTIVE ? storage::recentMarks(H.id) : marks::Recent{};
       }
     }
-    panel::draw(oled,g_menu,g_controls.lowerHeldMs(g_progressAt));
+    const auto heldMs=g_controls.lowerHeldMs(g_progressAt);
+    g_progressVisible=g_menu.confirming() && heldMs;
+    panel::draw(oled,g_menu,heldMs);
   }
   if (compare && !memcmp(previous,oled.getBufferPtr(),sizeof(previous))) return;
   if (lcdBackend.gm) {

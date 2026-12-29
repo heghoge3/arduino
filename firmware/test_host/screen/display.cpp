@@ -57,7 +57,12 @@ void openPage(bool){++board.opens;}
 void closePage(){++board.closes;board.calibrating=false;}
 bool pageCalibrating(){return board.calibrating;}
 Result pageAction(compasspage::Action,bool){return Result::Done;}
-compasspage::View pageView(bool){return {};}
+compasspage::View pageView(bool){
+  compasspage::View v{};
+  v.state=board.calibrating?compasspage::State::Collecting:compasspage::State::Bearing;
+  v.degrees=127;
+  return v;
+}
 float navigationHeading(){return NAN;}
 }
 namespace radio {
@@ -185,10 +190,110 @@ void changedPixels() {
 }
 }
 
+namespace {
+void confirmLocks() {
+  struct Scenario {Page page; hike::Phase phase; Key action;};
+  for (const auto& action : {Scenario{Page::Finish,hike::ACTIVE,Key::HIKE_FINISH},
+                             Scenario{Page::Start,hike::IDLE,Key::HIKE_START},
+                             Scenario{Page::Resume,hike::RECOVERY,Key::HIKE_RESUME},
+                             Scenario{Page::PowerKeep,hike::ACTIVE,Key::POWER_OPEN},
+                             Scenario{Page::PowerEnd,hike::ACTIVE,Key::POWER_FINISH},
+                             Scenario{Page::Pair,hike::IDLE,Key::PAIR},
+                             Scenario{Page::Mark,hike::ACTIVE,Key::HIKE_MARK}}) {
+    for (bool blocked : {true,false}) {
+      start(action.phase,true);
+      ui::g_menu.page=action.page;
+      ui::g_menu.powerAvailable=true;
+      ui::draw();
+      poll(40,false,false,blocked);
+      poll(80);
+      poll(10,false,true);
+      poll(30,false,true);
+      const auto got=poll(1500,false,true);
+      assert(got==(blocked?Key::NONE:action.action));
+      assert(!ui::g_menu.confirming());
+    }
+  }
+}
+
+void cancelProgress() {
+  for (bool chord : {false,true}) {
+    start(hike::ACTIVE,true,UINT32_MAX-1400);
+    ui::g_menu.page=Page::Finish;
+    ui::draw();
+    const auto empty=board.shown;
+    poll(10,false,true);
+    poll(30,false,true);
+    assert(poll(1000,false,true)==Key::NONE && empty!=board.shown);
+    if (chord) assert(poll(50,true,true)==Key::NONE);
+    assert(poll(520)==Key::NONE);
+    assert(poll(30)==Key::NONE);
+    assert(ui::g_menu.page==Page::Finish && empty==board.shown);
+    const auto sent=board.sent;
+    for (int i=0;i<20;++i) {
+      poll(50); ui::draw(true);
+      assert(sent==board.sent);
+    }
+    poll(10,false,true);
+    poll(30,false,true);
+    assert(poll(1500,false,true)==Key::HIKE_FINISH);
+  }
+}
+}
+
+namespace {
+void confirmInterrupted() {
+  for (int cause=0;cause<5;++cause) {
+    start();
+    ui::g_menu.page=Page::Finish;
+    ui::draw();
+    poll(10,false,true);
+    poll(30,false,true);
+    assert(poll(1100,false,true)==Key::NONE);
+    if (cause==0) P.recording=false; // BLE pause, same hike revision
+    if (cause==1) H.phase=hike::ENDED;
+    if (cause==2) { ++H.id; ++H.revision; }
+    if (cause==3) H.phase=hike::RECOVERY;
+    assert(poll(450,false,true,cause==4)==Key::NONE);
+    assert(!ui::buttonPressed() && !ui::g_menu.confirming());
+    assert(poll(1600,false,true)==Key::NONE);
+    assert(poll(10)==Key::NONE && poll(30)==Key::NONE);
+    assert(!ui::anyHeld() && board.sounds.empty());
+  }
+}
+void compassLock() {
+  for (bool calibration : {false,true}) {
+    start();
+    ui::g_menu.page=Page::Compass;
+    board.calibrating=calibration;
+    ui::draw();
+    const auto frame=board.shown;
+    const auto closes=board.closes;
+    poll(40,false,false,true);
+    if (calibration) {
+      // A diagnostic key test can sample both keys during local calibration.
+      assert(ui::g_menu.page==Page::Compass && board.closes==closes);
+      poll(40,true,true,true);
+      poll(40,true,true,true);
+      assert(ui::buttonMask()==3 && !ui::buttonPressed());
+      board.calibrating=false; // OTA also stops the magnetometer
+      poll(40,false,false,true);
+    }
+    assert(ui::g_menu.page==Page::Home && board.closes==closes+1 && board.shown!=frame);
+    poll(40,false,false,true);
+    assert(board.closes==closes+1);
+  }
+}
+}
+
 int main(){
   u8g2_Setup_st7567_jlx12864_f(ui::oled.getU8g2(),U8G2_R0,u8x8_dummy_cb,u8x8_dummy_cb);
   ui::oled.clearBuffer();
+  confirmInterrupted();
+  compassLock();
+  confirmLocks();
+  cancelProgress();
   stableScreens();
   changedPixels();
-  puts("PASS: screen timeout, wake, unchanged and live pixels, transmission failure");
+  puts("PASS: timeout, wake, live pixels, transfer failure, locks, interrupted confirmations, compass");
 }
