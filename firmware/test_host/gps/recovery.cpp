@@ -97,13 +97,13 @@ void watchState() {}
 void publishReadings() {}
 #include "tick.inc"
 
-enum Signal { Sky, Silence, Void, Poor, Jump, Repeat, Mismatch };
+enum Signal { Sky, Silence, Void, Poor, Jump, Repeat, Mismatch, NearJump };
 void fix(Signal signal) {
   if (!gps::isOn() || signal==Silence) return;
   const uint32_t time=(signal==Repeat?0:clockx::now())%86400;
   char epoch[12],body[120],line[140];
   snprintf(epoch,sizeof(epoch),"%02u%02u%02u",time/3600,(time/60)%60,time%60);
-  const char* lat=signal==Jump?"5100.0000":"5000.0000";
+  const char* lat=signal==Jump?"5100.0000":(signal==NearJump?"5001.8450":"5000.0000");
   Serial1.input.clear();
   Serial1.cursor=0;
   snprintf(body,sizeof(body),"GNRMC,%s.000,%c,%s,N,02000.0000,E,2.4,90,210926,,,A",
@@ -533,6 +533,41 @@ void pauseDuringJump() {
 }
 }
 
+namespace {
+void preservePulseRecovery() {
+  // A poor RMC still advances warm-up. The first usable position can
+  // arrive at the exact 20-second deadline.
+  start();
+  while(t<20) tick(Poor);
+  tick(Sky);
+  assert(!N.gpsOn && records(10)==1);
+  assert(readAt(2).time==hikeId+20 && readAt(2).src==1);
+
+  // The last good anchor is the last checked fix, not the first stored
+  // fix. At 66 s, a 3.42 km leap exceeds 200 + 55 * (66 - 8) meters.
+  start();
+  while(t<60) tick();
+  while(t<=66) tick(NearJump);
+  assert(N.src==0 && N.recovering && (N.spoofMask & spoof::R_JUMP));
+
+  // The hiker opens navigation as the automatic search would end.
+  // Power cycling just beforehand loses already acquired RMCs or forces
+  // a receiver restart. The two lags are synthetic test conditions.
+  for (uint32_t lag:{1u,19u}) {
+    start();
+    while(t<60) tick();
+    const uint32_t first=lag==1 ? 83 : 84;
+    while(t<=first) {
+      ui::screen=ui::navigating=t>=80;
+      const bool ready=t>=78 && gps::onSeconds()>=lag;
+      tick(ready?Sky:Void);
+      if(t<=first) assert(N.src==0);
+    }
+    assert(N.gpsOn && N.src==1 && !N.recovering);
+  }
+}
+}
+
 int main() {
   if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
   if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
@@ -549,6 +584,7 @@ int main() {
   tunnelAndJump();
   economy();
   pauseDuringJump();
+  preservePulseRecovery();
   puts("PASS: pulses, timeout, lost signals, pause, frequency, camp, wake, tunnel, jumps");
   return 0;
 }
