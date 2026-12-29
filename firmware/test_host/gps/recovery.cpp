@@ -112,7 +112,14 @@ void publishReadings() {}
 
 enum Signal { Sky, Silence, Void, Poor, Jump, Repeat, Mismatch, NearJump };
 void fix(Signal signal) {
-  if (!gps::isOn() || signal==Silence) return;
+  if (!gps::isOn()) return;
+  if (signal==Silence) {
+    // The main loop still visits the empty port during a signal outage.
+    // A blocked main loop (with queued data) is exercised by queue.cpp.
+    assert(!Serial1.available());
+    gps::poll();
+    return;
+  }
   const uint32_t time=(signal==Repeat?0:clockx::now())%86400;
   char epoch[12],body[120],line[140];
   snprintf(epoch,sizeof(epoch),"%02u%02u%02u",time/3600,(time/60)%60,time%60);

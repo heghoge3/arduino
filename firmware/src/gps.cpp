@@ -18,6 +18,16 @@ nmea::FixWindow g_fixWindow;
 bool g_echo = false;
 uint32_t g_lastSentenceMs = 0;
 uint32_t g_onSinceMs = 0;
+#ifndef FAKE_SENSORS
+uint32_t g_lastPollMs = 0;
+#endif
+
+void resetReception() {
+  g_parser.resetForPowerCycle();
+  g_fixWindow.reset();
+  g_newFix = false;
+  g_lastFixCount = 0;
+}
 
 #ifdef FAKE_SENSORS
 // Two minutes of spoofing at the end of each ten-minute simulated walk.
@@ -109,16 +119,16 @@ void power(bool on) {
     Serial1.setRxBufferSize(2048);
     Serial1.begin(9600, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
     g_onSinceMs = millis();
+#ifndef FAKE_SENSORS
+    g_lastPollMs = g_onSinceMs;
+#endif
   } else {
     Serial1.end();
     // Иначе модуль паразитно питается через TX/RX (ТЗ, раздел 2)
     pinMode(PIN_GPS_RX, INPUT);
     pinMode(PIN_GPS_TX, INPUT);
     digitalWrite(PIN_GPS_EN, HIGH);
-    g_parser.resetForPowerCycle();
-    g_fixWindow.reset();
-    g_newFix = false;
-    g_lastFixCount = 0;
+    resetReception();
   }
 }
 
@@ -140,10 +150,17 @@ void poll() {
 #ifdef FAKE_SENSORS
   fakeTick();
 #else
+  // A stall (e.g. a long SD write) can leave a complete but expired
+  // position in the RX queue. UART bytes carry no reception timestamp.
+  // Drop only the ambiguous batch, including any unfinished sentence.
+  const uint32_t now = millis();
+  const bool stalled = now - g_lastPollMs >= nmea::FIX_LIFETIME_MS;
+  g_lastPollMs = now;
+  if (stalled) resetReception();
   while (Serial1.available()) {
     char c = Serial1.read();
     if (g_echo) Serial.write(c);
-    if (g_parser.feed(c,millis())) g_lastSentenceMs = millis();
+    if (!stalled && g_parser.feed(c,millis())) g_lastSentenceMs = millis();
   }
 #endif
   // Новый фикс — по RMC с достоверной позицией (раз в секунду)
