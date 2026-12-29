@@ -33,6 +33,9 @@ internal fun FirstConnectionScreen(
     permissions: AppPermissions,
     onStartPairing: () -> Unit,
     onArchive: () -> Unit,
+    readPaired: suspend (android.content.Context) -> List<PairedPolimer> = { ctx ->
+        withContext(Dispatchers.IO) { pairedPolimers(ctx) }
+    },
     onFinished: () -> Unit,
 ) {
     val context = LocalContext.current
@@ -46,7 +49,12 @@ internal fun FirstConnectionScreen(
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val canScan = permissions.bluetooth && (Build.VERSION.SDK_INT >= 31 || permissions.location)
     val bluetooth = canScan && bluetoothOn(context)
-    var paired by remember(bluetooth, selected) { mutableStateOf(emptyList<PairedPolimer>()) }
+    // A slow Android bond lookup is not evidence that this is a new phone.
+    // Wait for this visit's result before automatically choosing a nearby beacon.
+    var bondResult by remember(bluetooth, selected, lifecycle) {
+        mutableStateOf<List<PairedPolimer>?>(null)
+    }
+    val paired = bondResult.orEmpty()
     var discoverOther by rememberSaveable { mutableStateOf(false) }
     var requested by remember { mutableStateOf<PairedPolimer?>(null) }
     LaunchedEffect(lifecycle, bluetooth, selected, requested) {
@@ -55,8 +63,8 @@ internal fun FirstConnectionScreen(
             return@LaunchedEffect
         }
         val choice = requested
-        val current = withContext(Dispatchers.IO) { pairedPolimers(context) }
-        paired = current
+        val current = readPaired(context)
+        bondResult = current
         if (choice != null) {
             // The bond may have been removed while the screen was open.
             if (choice in current) vm.link.choosePaired(choice)
@@ -76,7 +84,7 @@ internal fun FirstConnectionScreen(
         }
     }
     val ready = nearby.filter { it.readyForPairing() }
-    val candidate = ready.singleOrNull()?.id
+    val candidate = ready.singleOrNull()?.id?.takeIf { bondResult != null || discoverOther }
     LaunchedEffect(scanner, candidate, searching, manual, lifecycle) {
         if (candidate == null || !searching || manual || lifecycle != Lifecycle.State.RESUMED) return@LaunchedEffect
         delay(850) // Allow nearby devices to advertise before choosing automatically.

@@ -12,6 +12,12 @@ import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import com.vabugeode.app.App
 import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.protocol.BeaconMsg
+import com.vabugeode.app.transport.BleScanner
+import com.vabugeode.app.transport.FoundGadget
+import com.vabugeode.app.ui.components.AppPermissions
+import com.vabugeode.app.ui.screens.FirstConnectionScreen
+import kotlinx.coroutines.CompletableDeferred
 import com.vabugeode.app.transport.pairedPolimers
 import com.vabugeode.app.ui.theme.VabuTheme
 import java.io.File
@@ -145,4 +151,42 @@ class PairedPolimerTest {
         await("Откройте меню")
         assertNull(vm.link.selectedId.value)
     }
+
+    private fun delayedBondLookup(hasBond: Boolean) {
+        if (hasBond) setup(device("12:34", "vabuGEOde")) else setup()
+        app.getSharedPreferences("link", 0).edit().clear().commit()
+        val vm = AppViewModel(app)
+        val gate = CompletableDeferred<Unit>()
+        compose.mainClock.autoAdvance = false
+        compose.setContent {
+            VabuTheme {
+                FirstConnectionScreen(
+                    vm, AppPermissions(bluetooth = true, location = false, notifications = false),
+                    onStartPairing = {}, onArchive = {},
+                    readPaired = { gate.await(); pairedPolimers(it) },
+                    onFinished = {},
+                )
+            }
+        }
+        step()
+        compose.onNodeWithContentDescription("Перейти к подключению").performClick()
+        val other = "AA:BB:CC:DD:56:78"
+        val beacon = BeaconMsg(1, Proto.B_WINDOW, 0, 21.7, 10, 0, null, 0, 0, 0)
+        val scanner = vm.link.scanner.value as BleScanner
+        scanner.found.value = mapOf(other to FoundGadget(other, "vabuGEOde", -50, beacon, System.currentTimeMillis()))
+        repeat(10) { step() }
+        assertNull("Auto-selection started before Android finished reading bonds", vm.link.selectedId.value)
+        gate.complete(Unit)
+        repeat(10) { step() }
+        if (hasBond) {
+            compose.onNodeWithText("Подключить · 12:34").assertIsDisplayed()
+            assertNull(vm.link.selectedId.value)
+            compose.onNodeWithText("Искать другой прибор").performClick()
+            repeat(10) { step() }
+        }
+        assertEquals(other, vm.link.selectedId.value)
+    }
+
+    @Test fun delayedKnownDeviceTakesPriorityOverANearbyBeacon() = delayedBondLookup(true)
+    @Test fun delayedEmptyBondListStillAllowsNormalAutoPairing() = delayedBondLookup(false)
 }
