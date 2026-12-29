@@ -256,6 +256,9 @@ object OfflineMap {
                     }
                     out.fd.sync()
                 }
+                if (fmt == Format.MBTILES && !containsRaster(tmp)) {
+                    throw IOException("В карте нет доступных снимков. Проверьте исходный файл")
+                }
                 if (total > 0 && tmp.length() != total) throw IOException("Файл карты скопирован не полностью")
                 val valid = if (fmt == Format.MBTILES) {
                     imported = MbTiles.fix(tmp)
