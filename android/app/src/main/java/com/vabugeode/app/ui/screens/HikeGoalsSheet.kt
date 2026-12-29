@@ -148,9 +148,11 @@ internal fun HikeGoalsSheet(
             Text("Выберите одну или несколько меток во вкладке «Метки».",
                 style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         } else {
-            val count = plan.goals.count { it.reached }
-            Text(if (count == plan.goals.size) "Все точки пройдены" else "Пройдено $count из ${plan.goals.size}",
-                style = MaterialTheme.typography.titleMedium, color = if (count == plan.goals.size) Palette.Good else Palette.Text)
+            if (!plan.recovered) {
+                val count = plan.goals.count { it.reached }
+                Text(if (count == plan.goals.size) "Все точки пройдены" else "Пройдено $count из ${plan.goals.size}",
+                    style = MaterialTheme.typography.titleMedium, color = if (count == plan.goals.size) Palette.Good else Palette.Text)
+            }
             if (fix == null) Text("Для расстояния и азимута ждём GPS.",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }

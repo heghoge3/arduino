@@ -124,6 +124,25 @@ class GoalRoadbookUiTest {
         assertEquals(GoalIcon.CIRCLE, order.goals.first().icon)
     }
 
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun incompleteListCannotClaimAllPointsArePassed() {
+        RuntimeEnvironment.setFontScale(1.6f)
+        val reached = route.goals.first().copy(reached = true)
+        val incomplete = route.copy(goals = listOf(reached), recovered = true)
+        var picked: Int? = null
+        compose.setContent { VabuTheme {
+            HikeGoalsSheet(incomplete, { _, _ -> }, { _, _ -> }, {}, null, {}, {},
+                actions = GoalActions(null, { _, _ -> }, { picked = it }, {}, null))
+        } }
+        capture("goal-recovered-passed")
+        compose.onNodeWithText("Все точки пройдены").assertDoesNotExist()
+        compose.onNodeWithText("Точка 1 · пройдена").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithContentDescription("Действия с точкой 1").performScrollTo().performClick()
+        compose.onNodeWithText("Пройти ещё раз").assertIsDisplayed().performClick()
+        assertEquals(1, picked)
+    }
+
     @Test fun aSinglePointHasNoDistanceRow() {
         show(route.copy(goals = route.goals.take(1)))
         compose.onNodeWithTag("leg-1-2").assertDoesNotExist()
