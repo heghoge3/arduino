@@ -1972,7 +1972,7 @@ void serviceLogRotation() {
 
   if (now-g_lastSecondMs>=900 || (!measurementsPaused() && now-g_lastAccelMs>=10)) return;
   const uint32_t before=dlog::syncEnd();
-  dlog::serviceRotation();
+  dlog::serviceRotation(inputsReleased);
   const uint32_t after=dlog::syncEnd();
   if (!pinned || after>=before) return;
 

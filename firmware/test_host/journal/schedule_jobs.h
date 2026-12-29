@@ -5,7 +5,8 @@ namespace {
 SyncJob g_sync, g_syncWait[3];
 uint32_t g_lastAccelMs=0,g_lastSecondMs=0;
 bool held=false, paused=false, off=false, archive=false, updating=false;
-bool inputsReleased() { return !held; }
+unsigned pressOnIo=0;
+bool inputsReleased() { return !held && (!pressOnIo || ioCalls<pressOnIo); }
 bool measurementsPaused() { return paused; }
 struct { bool busy() const { return off; } } g_sliderOff;
 struct {

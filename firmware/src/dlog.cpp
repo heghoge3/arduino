@@ -129,22 +129,24 @@ struct Generation {
   }
 };
 
+bool generationAbsent(const char* path) {
+  char full[32];
+  snprintf(full, sizeof(full), "/sd%s", path);
+  struct stat info{};
+  return !SD.exists(path) && stat(full, &info) != 0 && errno == ENOENT;
+}
+
 bool inspectGeneration(const char* path, Generation& out) {
   out = {};
   File f = SD.open(path, FILE_READ);
-  if (!f) {
-    char full[32];
-    snprintf(full, sizeof(full), "/sd%s", path);
-    struct stat info{};
-    return !SD.exists(path) && stat(full, &info) != 0 && errno == ENOENT;
-  }
+  if (!f) return generationAbsent(path);
   out.present = true;
   const size_t size = f.size();
   out.count = size / REC;
   auto readSequence = [&](uint32_t index, uint32_t& number) {
     uint8_t bytes[REC];
     proto::LogLine row{};
-    if (!f.seek(index*REC) || f.read(bytes,REC)!=REC || !bytes[0] || bytes[0]>=REC ||
+    if ((index && !f.seek(index*REC)) || f.read(bytes,REC)!=REC || !bytes[0] || bytes[0]>=REC ||
         !proto::decodeLog(bytes+1,bytes[0],row) || row.seq==logbuf::NO_SEQ) return false;
     number = row.seq;
     return true;
@@ -169,7 +171,7 @@ struct Rotation {
 
 // At most one phase per sensor loop. Never split a name change from
 // its readback: BLE and shutdown always see the same index as storage.
-bool rotateStep() {
+bool rotateStep(bool (*inputsReady)()) {
   auto& r = g_rotation;
   if (r.step==Step::Current) {
     if (!inspectGeneration(LOG_BIN,r.current) || !r.current.count || r.current.count!=g_nAll ||
@@ -185,15 +187,23 @@ bool rotateStep() {
         (previous.count && previous.last>=r.current.first)) return false;
     r.step = Step::Move;
     if (!previous.present) return true;
-    const bool removed = SD.remove(LOG_OLD);
-    Generation remaining;
-    if (!inspectGeneration(LOG_OLD,remaining) && !inspectGeneration(LOG_OLD,remaining)) {
-      g_attached = false;
-      return false;
+    // A slow read may overlap an OFF request. Let the main loop handle
+    // it first, without changing either file or trusting a stale check.
+    if (inputsReady && !inputsReady()) {
+      r.step = Step::Current;
+      return true;
     }
-    if (remaining.present) {
-      if (!remaining.same(previous)) g_attached = false;
-      return false;
+    const bool removed = SD.remove(LOG_OLD);
+    if (!generationAbsent(LOG_OLD)) {
+      Generation remaining;
+      if (!inspectGeneration(LOG_OLD,remaining) && !inspectGeneration(LOG_OLD,remaining)) {
+        g_attached = false;
+        return false;
+      }
+      if (remaining.present) {
+        if (!remaining.same(previous)) g_attached = false;
+        return false;
+      }
     }
     g_nOld = 0;
     return removed;
@@ -202,14 +212,14 @@ bool rotateStep() {
   const bool renamed = SD.rename(LOG_BIN,LOG_OLD);
   Generation dest, source;
   for (unsigned attempt=0;attempt<2;++attempt) {
-    if (!inspectGeneration(LOG_OLD,dest) || !inspectGeneration(LOG_BIN,source)) continue;
-    if (!source.present && dest.same(r.current)) {
+    if (!inspectGeneration(LOG_OLD,dest)) continue;
+    if (dest.same(r.current) && generationAbsent(LOG_BIN)) {
       g_nOld = r.current.count;
       g_nAll = 0;
       r.step = Step::Idle;
       return renamed;
     }
-    if (!dest.present && source.same(r.current)) return false;
+    if (!dest.present && inspectGeneration(LOG_BIN,source) && source.same(r.current)) return false;
     break;
   }
   // An ambiguous result must be re-indexed before appending again.
@@ -437,7 +447,7 @@ void flush() {
 
 bool rotationPending() { return g_rotation.step!=Step::Idle; }
 
-void serviceRotation() {
+void serviceRotation(bool (*inputsReady)()) {
   if (!rotationPending()) return;
   if (!g_attached || !storage::sdOk() || g_tornSeq!=logbuf::NO_SEQ) {
     g_rotation.step=Step::Idle;
@@ -449,7 +459,7 @@ void serviceRotation() {
     if (elapsed<40) return;
     if (elapsed>1000) g_rotation.step=Step::Current;  // Recheck after a long deferral.
   }
-  if (!rotateStep()) {
+  if (!rotateStep(inputsReady)) {
     g_rotation.step=Step::Idle;
     ++g_cnt.sdFail;
   }
