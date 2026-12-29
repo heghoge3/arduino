@@ -235,16 +235,26 @@ private fun Indicator(
     pulsing: Boolean = false,
     flashOnLight: Boolean = false,
 ) {
-    Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    val stacked = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp <
+        96 + 184 * androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}
+    @Composable fun Name(modifier: Modifier) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             SignalLamp(state.color, state.lit, pulsing = pulsing, flashOnLight = flashOnLight)
             SectionLabel(label)
         }
-        Text(state.text, Modifier.weight(1.3f), style = MaterialTheme.typography.labelMedium, color = state.color, textAlign = TextAlign.End)
+    }
+    if (stacked) {
+        Column(modifier) {
+            Name(Modifier)
+            Text(state.text, Modifier.padding(start = 16.dp), style = MaterialTheme.typography.labelMedium, color = state.color)
+        }
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Name(Modifier.weight(1f))
+            Text(state.text, Modifier.weight(1.3f), style = MaterialTheme.typography.labelMedium,
+                color = state.color, textAlign = TextAlign.End)
+        }
     }
 }
 
