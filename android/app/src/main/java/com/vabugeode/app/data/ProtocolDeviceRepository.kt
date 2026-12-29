@@ -469,6 +469,12 @@ class ProtocolDeviceRepository(
         marks.value = emptyList()
     }
     private var lastSats: SatsMsg? = null
+    private var satsReceivedAt: Long? = null
+    private fun clearSatellites() {
+        lastSats = null
+        lastSatsBytes = null
+        satsReceivedAt = null
+    }
     private var lastInfo: InfoMsg? = null
     private val accelerometer = AccelerometerDiagnostics()
     private var hikeStartSec: Long? = null
@@ -762,7 +768,6 @@ class ProtocolDeviceRepository(
         incomingJob?.cancel()
         clearSamples()
         verifiedMarkTime = 0L
-        lastSats = null
         lastInfo = null
         if (pdrOverride == null) _pdrSettings.value = defaultPdr
         accelerometer.reset()
@@ -783,7 +788,7 @@ class ProtocolDeviceRepository(
         receivedForSelectedDevice = false
         lastSeenMs.value = null
         lastStatusBytes = null
-        lastSatsBytes = null
+        clearSatellites()
         lastInfoBytes = null
         savedWithStatus = false
         attach(t)
@@ -1043,6 +1048,7 @@ class ProtocolDeviceRepository(
                 val was = link.value
                 if (st != was) {
                     connectionEpoch++
+                    clearSatellites()
                     settingReply?.second?.complete(null)
                     markReply?.complete(null)
                     _markDelivery.compareAndSet(MarkDelivery.UNKNOWN, MarkDelivery.CHECK_LIST)
@@ -1747,6 +1753,11 @@ class ProtocolDeviceRepository(
                 onStatus(msg, received)
             }
             is SatsMsg -> {
+                val now = elapsedMs()
+                val sample = p.receivedAtMs ?: now
+                if (now - sample !in 0L..SATELLITE_FRESH_MS ||
+                    sample < (satsReceivedAt ?: Long.MIN_VALUE)) return
+                satsReceivedAt = sample
                 lastSats = msg
                 lastSatsBytes = p.data
             }
@@ -1960,6 +1971,15 @@ class ProtocolDeviceRepository(
         stats.value = stats.value.copy(lastSeq = m.seq)
         // Получение STATUS не означает, что человек заметил тревогу.
         // ACK_ALERT подавил бы повторный сигнал самого прибора.
+        // SATS normally arrives every five seconds. Never reuse bars from a
+        // cached snapshot, a previous GPS wake or a stalled second channel.
+        if (m.flags and Proto.F_GPS_ON == 0) {
+            clearSatellites()
+            // Reject late events queued before the receiver was switched off.
+            satsReceivedAt = received
+        } else if (satsReceivedAt?.let { elapsedMs() - it in 0L..SATELLITE_FRESH_MS } != true) {
+            clearSatellites()
+        }
         val st = m.toStatus(lastSats)
         status.value = st
         statusReceivedAt = received
@@ -2008,7 +2028,7 @@ class ProtocolDeviceRepository(
             mode = PowerMode.entries.getOrElse(mode) { PowerMode.CAMP },
             recording = has(Proto.F_RECORDING),
             gps = GpsState(
-                gpsPolicy=policy,uncertain=uncertain,fix = fixE, satsUsed = satsUsed, satsInView = satsView, hdop = hdop ?: 99.9,
+                gpsPolicy=policy,uncertain=uncertain,fix = fixE, satsUsed = satsUsed, satsInView = satsView, hdop = hdop?.takeIf { it > 0 } ?: Double.NaN,
                 speedKmh = speedKmh, courseDeg = courseDeg, altGps = altGps,
                 satellites = satellites, spoof = (has(Proto.F_SPOOF) && !recovering), spoofMask = mask,
             ),
@@ -2053,6 +2073,7 @@ class ProtocolDeviceRepository(
     }
 
     companion object {
+        private const val SATELLITE_FRESH_MS = 10_000L
         const val STATUS_FRESH_MS = 5_000L
         private const val RECOVERY_INTERVAL_MS = 10_000L
         private const val HISTORY_IDLE_TIMEOUT_MS = 30_000L

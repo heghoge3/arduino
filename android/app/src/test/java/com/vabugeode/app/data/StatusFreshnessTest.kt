@@ -434,4 +434,45 @@ class StatusFreshnessTest {
         advanceTimeBy(500)
         assertEquals(LinkState.CONNECTED, g.state.value)
     }
+
+    @Test fun expiredBarsCannotReturnOnWakeOrOnTheNextConnection() = runTest {
+        val g = Gadget()
+        val r = ProtocolDeviceRepository(backgroundScope, g, emptyList(), elapsedMs = { testScheduler.currentTime })
+        runCurrent(); r.connect(); runCurrent()
+        val status = com.vabugeode.app.demo.DemoDevice(backgroundScope, autoStart = false)
+            .apply { restart(historyMin = 0, live = false) }.statusMsg(0)
+        var seq = 0
+        suspend fun refresh(on: Boolean = true): Int {
+            val flags = if (on) status.flags or Proto.F_GPS_ON else status.flags and Proto.F_GPS_ON.inv()
+            g.incoming.emit(Packet(Channel.STATUS, Codec.encode(status.copy(seq = seq++, flags = flags, hdop = null))))
+            runCurrent()
+            val gps = checkNotNull(r.status.value).gps
+            assertTrue(gps.hdop.isNaN())
+            return gps.satellites.size
+        }
+        suspend fun bars(size: Int = 1, stamp: Long = testScheduler.currentTime) {
+            val list = SatsMsg(List(size) { SatMsg(0, it + 1, 41, true) })
+            g.incoming.emit(Packet(Channel.EVENT, Codec.encode(list), stamp))
+            runCurrent()
+        }
+        bars()
+        assertEquals(1, refresh())
+        advanceTimeBy(10_000)
+        assertEquals(1, refresh())
+        advanceTimeBy(1)
+        assertEquals(0, refresh())
+        bars(2, 0)
+        assertEquals(0, refresh())
+        bars()
+        bars(2, testScheduler.currentTime - 100)
+        assertEquals(1, refresh())
+        assertEquals(0, refresh(false))
+        bars(2, testScheduler.currentTime - 25)
+        assertEquals(0, refresh())
+        bars()
+        assertEquals(1, refresh())
+        g.disconnect(); runCurrent()
+        g.connect(); runCurrent()
+        assertEquals(0, refresh())
+    }
 }
