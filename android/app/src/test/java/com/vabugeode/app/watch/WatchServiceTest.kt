@@ -311,6 +311,47 @@ class WatchServiceTest {
         }
     }
 
+    @Test @Config(sdk = [34, 35])
+    fun cachedScreenResultCannotClearNewerBackgroundWarning() {
+        prepare()
+        val adapter = app.getSystemService(BluetoothManager::class.java).adapter
+        val radio = shadowOf(adapter.bluetoothLeScanner)
+        val main = shadowOf(Looper.getMainLooper())
+        main.idleFor(java.time.Duration.ofSeconds(10))
+        val first = com.vabugeode.app.transport.scanFrame(adapter, a, android.os.SystemClock.elapsedRealtimeNanos())
+        val scope = kotlinx.coroutines.MainScope()
+        val borrowed = com.vabugeode.app.transport.BleScanner(app, scope)
+        borrowed.start()
+        try {
+            val ui = radio.scanCallbacks.single()
+            WatchService.sync(app, borrowed)
+            withService { service ->
+                service.onStartCommand(Intent(), 0, 1)
+                ui.onScanResult(1, first)
+                main.idleFor(java.time.Duration.ofSeconds(5))
+                WatchService.background()
+                main.idle()
+                val worker = radio.scanCallbacks.single { it !== ui }
+                worker.onScanResult(1, com.vabugeode.app.transport.scanFrame(adapter, a,
+                    android.os.SystemClock.elapsedRealtimeNanos(), Proto.AL_SD_ERROR))
+                main.idle()
+                assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+                WatchService.sync(app, borrowed)
+                main.idle()
+                assertEquals(Proto.AL_SD_ERROR, WatchPrefs(app).notifiedAlerts)
+                main.idleFor(java.time.Duration.ofSeconds(5))
+                ui.onScanResult(1, com.vabugeode.app.transport.scanFrame(adapter, a,
+                    android.os.SystemClock.elapsedRealtimeNanos()))
+                main.idle()
+                assertEquals(0, WatchPrefs(app).notifiedAlerts)
+            }
+        } finally {
+            borrowed.stop()
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
+        assertTrue(radio.scanCallbacks.isEmpty())
+    }
+
     @Test fun wallClockRollbackCannotSuppressSilenceReportOrBackgroundRecovery() {
         prepare()
         val scanner = shadowOf(app.getSystemService(BluetoothManager::class.java).adapter.bluetoothLeScanner)

@@ -149,6 +149,9 @@ class WatchService : Service() {
                 scanner.found.collect { all ->
                     val g = all[id] ?: return@collect
                     if (input.value != target || !prefs.enabled || id != selectedDevice(this@WatchService)) return@collect
+                    // On handover the screen can replay its last, older StateFlow value.
+                    val received = g.seenElapsedNanos?.div(1_000_000L)
+                    if (received != null && received <= (heardElapsedMs ?: -1L)) return@collect
                     onBeacon(g, ownScanner, prefs)
                 }
             }
@@ -200,7 +203,7 @@ class WatchService : Service() {
     private fun onBeacon(g: FoundGadget, save: Boolean, prefs: WatchPrefs) {
         if (g.seenAtMs == lastHeardMs || !canObserve()) return
         lastHeardMs = g.seenAtMs
-        heardElapsedMs = SystemClock.elapsedRealtime()
+        heardElapsedMs = g.seenElapsedNanos?.div(1_000_000L) ?: SystemClock.elapsedRealtime()
         val summary = beaconSummary(g.beacon)
         lastSummary = summary
         updateWatch(summary)

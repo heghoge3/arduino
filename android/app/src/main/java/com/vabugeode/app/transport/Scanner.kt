@@ -17,6 +17,8 @@ data class FoundGadget(
     val rssi: Int?,
     val beacon: BeaconMsg,
     val seenAtMs: Long,
+    /** Время приёма радио в пределах этой загрузки Android. На диск не пишем. */
+    val seenElapsedNanos: Long? = null,
 )
 
 /** Слушает маячки (docs/protocol.md, «Маячок»). Сводка видна без подключения. */

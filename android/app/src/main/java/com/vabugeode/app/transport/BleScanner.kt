@@ -14,6 +14,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
+import android.os.SystemClock
 import androidx.core.content.ContextCompat
 import com.vabugeode.app.log.AppLog
 import com.vabugeode.app.protocol.Codec
@@ -70,15 +71,26 @@ class BleScanner(
                 val beacon = Codec.decodeBeacon(data) ?: return
                 val id = result.device.address
                 if (address != null && id != address) return
+                // Android may deliver a batch late or out of order. The beacon counter wraps
+                // and restarts, so compare the radio timestamps separately for each address.
+                val now = SystemClock.elapsedRealtimeNanos()
+                val received = result.timestampNanos.takeIf { it in 1..now } ?: now
+                val age = now - received
+                if (age >= MAX_AGE_NS || received <= (found.value[id]?.seenElapsedNanos ?: -1L)) return
                 val name = result.scanRecord?.deviceName ?: "vabuGEOde"
-                found.value = found.value + (id to FoundGadget(id, name, result.rssi, beacon, System.currentTimeMillis()))
+                val seenAtMs = System.currentTimeMillis() - age / 1_000_000L
+                found.value = found.value + (id to FoundGadget(id, name, result.rssi, beacon, seenAtMs, received))
             } catch (_: SecurityException) {
                 stop()
                 error.value = NO_ACCESS
             }
         }
 
-        override fun onBatchScanResults(results: MutableList<ScanResult>) = results.forEach { onScanResult(0, it) }
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            if (callback !== this) return
+            // Publish the newest valid frame first so a resolved fault in this batch stays quiet.
+            results.sortedByDescending { it.timestampNanos }.forEach { onScanResult(0, it) }
+        }
 
         override fun onScanFailed(errorCode: Int) {
             if (callback !== this) return
@@ -145,8 +157,8 @@ class BleScanner(
         cleaner = scope.launch {
             while (isActive) {
                 delay(10_000)
-                val cutoff = System.currentTimeMillis() - 120_000
-                found.value = found.value.filterValues { it.seenAtMs > cutoff }
+                val cutoff = SystemClock.elapsedRealtimeNanos() - MAX_AGE_NS
+                found.value = found.value.filterValues { (it.seenElapsedNanos ?: 0L) > cutoff }
             }
         }
     }
@@ -179,6 +191,7 @@ class BleScanner(
     }
 
     private companion object {
+        const val MAX_AGE_NS = 120_000_000_000L
         const val NO_ACCESS = "Нет разрешения на поиск Bluetooth"
     }
 }
