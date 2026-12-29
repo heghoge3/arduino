@@ -1828,6 +1828,12 @@ void secondTick(uint32_t elapsedMs) {
   if (sdFault()) active |= proto::AL_SD_ERROR;
   updateAlerts(active);
 
+  // An unattended low-battery search has no consumer after the write.
+  // Leave the usual live fix window intact for the LCD, BLE and manual GPS.
+  const bool finishScheduled = scheduledGpsLog && hasGpsPosition &&
+      !ui::screenActive() && radio::state() == radio::State::OFF &&
+      !g_consoleGps.wanted(false, P.power.critical(), ms);
+  if (finishScheduled) applyGpsPower(false);
   publishReadings();
 
   // Самопроверка раз в минуту, часы — раз в 10 мин
