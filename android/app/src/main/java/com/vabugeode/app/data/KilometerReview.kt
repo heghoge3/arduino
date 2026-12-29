@@ -47,8 +47,9 @@ internal fun HikeReview.kilometerReview(route: HikeReplay? = null): KilometerRev
             sample.startMs < (end ?: startMs) || sample.endMs > endMs
         ) return null
         if (end != null && sample.startMs != end && distance > 0.0) {
-            val index = (distance / METERS_PER_KILOMETER).toInt()
-            if (distance % METERS_PER_KILOMETER == 0.0) boundaries += index else interruptions += index
+            val at = distance.alignKilometer()
+            val index = (at / METERS_PER_KILOMETER).toInt()
+            if (at % METERS_PER_KILOMETER == 0.0) boundaries += index else interruptions += index
         }
         end = sample.endMs
         distance += sample.meters
@@ -97,13 +98,14 @@ private fun HikeReview.recordedTimes(route: HikeReplay, count: Int): Map<Int, Lo
     for (sample in activitySamples()) {
         if (sample.meters <= 0.0) continue
         distance += sample.meters
-        val number = ceil(distance / METERS_PER_KILOMETER).toInt()
+        val at = distance.alignKilometer()
+        val number = ceil(at / METERS_PER_KILOMETER).toInt()
         if (number > count || fix == null) break
         while (fix != null && fix.tsMs < sample.endMs) fix = fixes.nextOrNull()
         if (fix?.tsMs != sample.endMs) continue
         val start = (number - 1) * METERS_PER_KILOMETER
         val end = minOf(number * METERS_PER_KILOMETER, activity.meters)
-        val offset = abs(distance - (start + end) / 2)
+        val offset = abs(at - (start + end) / 2)
         if (number !in result || offset < best) {
             result[number] = sample.endMs
             best = offset

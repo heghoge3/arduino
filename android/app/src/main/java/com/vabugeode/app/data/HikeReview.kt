@@ -6,11 +6,19 @@ import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 private const val HOUR_MS = 3_600_000L
 private const val STOP_MARK_MS = 10 * 60_000L
 internal const val METERS_PER_KILOMETER = 1000.0
+
+// 1250 шагов по 0,8 м дают ровно километр. В Double результат суммирования
+// может чуть отклониться в обе стороны. Не округляем замеры и реальные остатки.
+internal fun Double.alignKilometer(): Double {
+    val boundary = round(this / METERS_PER_KILOMETER) * METERS_PER_KILOMETER
+    return if (boundary > 0 && abs(this - boundary) <= 1e-6) boundary else this
+}
 
 internal data class HikeActivity(val movingMs: Long, val stoppedMs: Long, val meters: Double) {
     val paceSeconds: Int? get() = if (movingMs > 0 && meters > 0) (movingMs / meters).roundToInt() else null
@@ -77,7 +85,7 @@ internal class HikeReview(
                 if (previous != null && previous.endMs == sample.startMs) {
                     set(lastIndex, previous.copy(endMs = sample.endMs))
                 } else {
-                    add(PaceStopInterval(sample.startMs, sample.endMs, distance))
+                    add(PaceStopInterval(sample.startMs, sample.endMs, distance.alignKilometer()))
                 }
             }
         }
@@ -98,13 +106,14 @@ internal class HikeReview(
         var end: Long? = null
         val broken = mutableSetOf<Int>()
         for (sample in samples) {
-            if (sample.startMs != end && covered % METERS_PER_KILOMETER > 0) {
-                broken += (covered / METERS_PER_KILOMETER).toInt()
+            if (sample.startMs != end) {
+                val at = covered.alignKilometer()
+                if (at % METERS_PER_KILOMETER > 0) broken += (at / METERS_PER_KILOMETER).toInt()
             }
             covered += sample.meters
             end = sample.endMs
         }
-        (0 until (covered / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in broken }
+        (0 until (activity.meters / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in broken }
             .mapNotNull { i -> kilometer(i).seconds?.let { i to it } }
             .minByOrNull { it.second }
     }
@@ -124,7 +133,7 @@ internal class HikeReview(
                 if (sample.meters <= 0.0) continue
                 distance += sample.meters
                 elapsed += sample.endMs - sample.startMs
-                add(distance to elapsed)
+                add(distance.alignKilometer() to elapsed)
             }
         }
     }
@@ -171,7 +180,7 @@ internal class HikeReview(
                 meters += sample.meters * duration / (sample.endMs - sample.startMs)
             } else stopped += duration
         }
-        return HikeActivity(moving, stopped, meters)
+        return HikeActivity(moving, stopped, meters.alignKilometer())
     }
 }
 

@@ -210,7 +210,7 @@ private fun trackKm(track: List<TrackPoint>, segments: List<RouteSegment>, strid
         val b = track[i]
         if (continuousForPace(a, b) && stepsOnly(a, b)) meters += (b.steps - a.steps) * stride
     }
-    return meters/1000
+    return meters.alignKilometer() / METERS_PER_KILOMETER
 }
 
 fun distanceM(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

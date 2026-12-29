@@ -100,7 +100,7 @@ internal fun measuredActivity(track: List<TrackPoint>, start: Long, end: Long, s
             distance += meters * duration / (b.tsUtcMs - a.tsUtcMs)
         } else stoppedMs += duration
     }
-    return HikeActivity(movingMs, stoppedMs, distance)
+    return HikeActivity(movingMs, stoppedMs, distance.alignKilometer())
 }
 
 /** Latest continuous minute, with at least fifteen seconds of samples. */
