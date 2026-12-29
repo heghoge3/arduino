@@ -93,7 +93,11 @@ class DischargeAverage {
     measured_ = true;
     // No CHRG input on this board. Suppress the forecast during a voltage
     // step / sustained rise without claiming to detect a charger.
-    if ((previousV_ > 0 && voltage - previousV_ >= 0.08f) || restPercent(voltage) >= percent + 5)
+    // Quantise the change at the INA219 shunt resolution (10 uV).
+    // For example, 4.197 V - 4.117 V can round below 80 mV in float.
+    const bool step = previousV_ > 0 && voltage > previousV_ &&
+        lroundf((voltage - previousV_) * 100000.0f) >= 8000;
+    if (step || restPercent(voltage) >= percent + 5)
       settleMs_ = 120000;
     else
       settleMs_ = settleMs_ > dt ? settleMs_ - dt : 0;

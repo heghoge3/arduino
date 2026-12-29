@@ -113,6 +113,33 @@ void installed_capacity_sets_hours_and_rate() {
   TEST_ASSERT_EQUAL_FLOAT(0.0f,avg.hoursLeft(0,BATT_CAPACITY_MAH));
 }
 
+void rise_threshold_uses_the_shunt_resolution_while_walking() {
+  // 4.112 V bus + 5 mV shunt, 96%. At this SOC even an 80 mV
+  // jump is below the independent five-percent difference test.
+  auto volts=[](int bus, int shunt) { return float(bus*.001)+float(shunt*.01)/1000.0f; };
+  const float before=volts(4112,500);
+  const uint8_t pct=battery::restPercent(before);
+  TEST_ASSERT_EQUAL_UINT8(96,pct);
+  for (int delta : {7999,8000,8001}) {
+    battery::DischargeAverage avg;
+    for (unsigned i=0;i<60;++i) avg.observe(50,1000,true,false,before,pct);
+    TEST_ASSERT_EQUAL_FLOAT(96,avg.hoursLeft(pct,5000));
+    const int shunt=500+delta-8000;
+    const float after=volts(4192,shunt);
+    avg.observe(shunt*.1f,1000,true,false,after,pct);
+    TEST_ASSERT_TRUE(avg.state()==(delta>=8000 ? battery::Forecast::Rising : battery::Forecast::Ready));
+    if (delta<8000) continue;
+    TEST_ASSERT_EQUAL_FLOAT(0,avg.hoursLeft(pct,5000));
+    avg.observe(NAN,1000,true,false,after,pct);
+    TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Missing);
+    avg.observeDeep(2,60000);
+    for (unsigned i=0;i<119;++i) avg.observe(50,1000,true,false,after,pct);
+    TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Rising);
+    avg.observe(50,1000,true,false,after,pct);
+    TEST_ASSERT_TRUE(avg.state()==battery::Forecast::Ready);
+  }
+}
+
 void charging_step_hides_time_but_keeps_load() {
   battery::DischargeAverage avg;
   for(int i=0;i<60;++i) avg.observe(100,1000,false,true,3.90f,70);
@@ -306,6 +333,7 @@ int main() {
   RUN_TEST(sleeping_restores_estimate_but_cold_boot_starts_from_voltage);
   RUN_TEST(installed_capacity_sets_hours_and_rate);
   RUN_TEST(charging_step_hides_time_but_keeps_load);
+  RUN_TEST(rise_threshold_uses_the_shunt_resolution_while_walking);
   RUN_TEST(profile_survives_power_cycle_without_seeding_a_voltage);
   RUN_TEST(timer_wake_reuses_only_a_fresh_complete_idle_sample);
   RUN_TEST(sleep_result_requires_matching_trigger_and_complete_conversion);
