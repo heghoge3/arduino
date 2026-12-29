@@ -903,7 +903,7 @@ internal fun TrackMap(
     val offline = mapNeedsTrackOnly(context, mode, hasScheme)
     val noScheme = !hasScheme || schemeState is OfflineMap.State.None
     var unreadable by remember(mode, scheme, satellite) { mutableStateOf(false) }
-    LaunchedEffect(map, mode, reviewing, liveMap, gradientIndices.size, scheme, satellite, offline, noScheme) {
+    LaunchedEffect(map, mode, reviewing, liveMap, scheme, satellite, offline, noScheme) {
         val m = map ?: return@LaunchedEffect
         style = null
         val json = withContext(Dispatchers.IO) {
@@ -924,7 +924,7 @@ internal fun TrackMap(
         publishMapStyle({ callback -> m.setStyle(builder, callback) }) { s ->
             if (m.style !== s) return@publishMapStyle
             if (reviewing && mode == BaseMap.SCHEME) applyReviewBasemap(s)
-            setupLayers(s, reviewing, gradientIndices.size, liveMap)
+            setupLayers(s, reviewing, liveMap)
             style = s
         }
     }
@@ -965,8 +965,10 @@ internal fun TrackMap(
         }
         if (style === layerStyle && layerStyle.isFullyLoaded) source.setGeoJson(FeatureCollection.fromFeatures(features))
     }
+    val slots = remember(style) { ReplayGradientSlots() }
     LaunchedEffect(style, cursor?.route, marks, gradientIndices, completed, liveMap) {
-        val s = style ?: return@LaunchedEffect
+        val s = style?.takeIf { it.isFullyLoaded } ?: return@LaunchedEffect
+        if (cursor != null) s.syncReviewGradients(slots, gradientIndices.size)
         val route = cursor?.route ?: return@LaunchedEffect
         // The live screen draws a single frame per track snapshot.
         val timeline = if (liveMap) null else withContext(Dispatchers.Default) { ReplayLayerTimeline(route, marks) }
@@ -1156,7 +1158,7 @@ internal class TrackMapTouchContainer(context: Context, content: View) : FrameLa
 
 private fun hex(c: androidx.compose.ui.graphics.Color) = String.format("#%06X", 0xFFFFFF and c.toArgb())
 
-private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int, liveMap: Boolean) {
+private fun setupLayers(s: Style, reviewing: Boolean, liveMap: Boolean) {
     s.addSource(GeoJsonSource("track"))
     s.addSource(GeoJsonSource("marks"))
     s.addSource(GeoJsonSource("me"))
@@ -1174,7 +1176,7 @@ private fun setupLayers(s: Style, reviewing: Boolean, gradientSlots: Int, liveMa
             PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
         ).apply { setFilter(Expression.eq(Expression.get("src"), "gps")) }
     )
-    if (reviewing) setupReviewLayers(s, gradientSlots, liveMap)
+    if (reviewing) setupReviewLayers(s, liveMap)
     s.addLayer(
         LineLayer("track-pdr", "track").withProperties(
             PropertyFactory.lineColor(hex(if (reviewing) Palette.TextFaint else Palette.Pdr)),
@@ -1386,7 +1388,7 @@ internal fun reviewPinBitmap(pin: ReviewPin): Bitmap {
     return icon
 }
 
-private fun setupReviewLayers(s: Style, gradientSlots: Int, liveMap: Boolean) {
+private fun setupReviewLayers(s: Style, liveMap: Boolean) {
     s.addSource(GeoJsonSource("review-route"))
     s.addSource(GeoJsonSource("review-stops"))
     val color = Expression.toColor(Expression.get("color"))
@@ -1408,14 +1410,6 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int, liveMap: Boolean) {
         PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
     ).apply { setFilter(Expression.eq(Expression.get("src"), "pdr")) })
 
-    repeat(gradientSlots) { i ->
-        val id = "review-gradient-$i"
-        s.addSource(GeoJsonSource(id, GeoJsonOptions().withLineMetrics(true)))
-        s.addLayer(LineLayer(id, id).withProperties(
-            PropertyFactory.lineWidth(reviewRouteWidth(PositionSource.GPS).value),
-            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
-        ))
-    }
     for (pin in ReviewPin.entries) s.addImage(pin.image, reviewPinBitmap(pin))
     val finish = ReviewPin.FINISH
     val isFinish = Expression.eq(Expression.get("icon"), finish.image)
@@ -1441,6 +1435,34 @@ private fun setupReviewLayers(s: Style, gradientSlots: Int, liveMap: Boolean) {
             PropertyFactory.iconImage(Expression.get("icon")), PropertyFactory.iconAllowOverlap(true),
         ))
     }
+}
+
+// Keep the basemap intact when the track gains a segment after GPS recovery.
+// New layers belong to this Style only. Empty the obsolete slots after a shorter
+// snapshot and reuse them if the next track grows again (at most 64 layers).
+internal class ReplayGradientSlots {
+    private var installed = 0
+    private var visible = 0
+
+    fun sync(count: Int, install: (Int) -> Unit, hide: (Int) -> Unit) {
+        for (i in installed until count) install(i)
+        for (i in count until visible) hide(i)
+        installed = maxOf(installed, count)
+        visible = count
+    }
+}
+
+private fun Style.syncReviewGradients(slots: ReplayGradientSlots, count: Int) {
+    slots.sync(count, install = { i ->
+        val id = "review-gradient-$i"
+        addSource(GeoJsonSource(id, GeoJsonOptions().withLineMetrics(true)))
+        addLayerBelow(LineLayer(id, id).withProperties(
+            PropertyFactory.lineWidth(reviewRouteWidth(PositionSource.GPS).value),
+            PropertyFactory.lineCap(Property.LINE_CAP_ROUND), PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND),
+        ), "review-stop-pins")
+    }, hide = { i ->
+        getSourceAs<GeoJsonSource>("review-gradient-$i")?.setGeoJson(FeatureCollection.fromFeatures(emptyList<Feature>()))
+    })
 }
 
 private fun reviewGapLayer(id: String, source: String) = LineLayer(id, source).withProperties(
