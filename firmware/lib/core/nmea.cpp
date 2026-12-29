@@ -408,6 +408,30 @@ bool Parser::snrFresh(uint8_t system,uint32_t nowMs) const {
   return s.haveGsa&&s.completeGsv&&nowMs-s.gsaAt<=3000&&nowMs-s.gsvAt<=10000;
 }
 
+uint8_t Parser::satellitesInView(uint32_t nowMs) const {
+  uint8_t count=0;
+  for (const auto& s:sys_) if (nowMs-s.gsvAt<=10000) count+=s.n;
+  return count;
+}
+
+SatInfo Parser::visibleSatellite(size_t i,uint32_t nowMs) const {
+  // A new fragment changes pendingN, never the committed n/gsvAt pair.
+  // Reading per system also keeps a stale group from hiding a later one.
+  for (uint8_t sys=0; sys<4; ++sys) {
+    const auto& s=sys_[sys];
+    if (nowMs-s.gsvAt>10000) continue;
+    if (i>=s.n) { i-=s.n; continue; }
+    bool used=false;
+    if (s.haveGsa && nowMs-s.gsaAt<=3000) {
+      for (uint8_t j=0; j<s.nUsed; ++j) {
+        if (s.usedPrn[j]==s.prn[i]) { used=true; break; }
+      }
+    }
+    return SatInfo{sys,s.prn[i],s.snr[i],used};
+  }
+  return {};
+}
+
 void Parser::rebuildSats() {
   satCount_ = 0;
   for (uint8_t sys = 0; sys < 4; sys++) {

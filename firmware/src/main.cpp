@@ -670,16 +670,18 @@ void sendSats() {
   const size_t limit=radio::satelliteCapacity();
   if (!limit) return;
   const nmea::Parser& p = gps::parser();
+  const uint32_t now=millis();
+  const size_t count=p.satellitesInView(now);
   proto::Sat sats[proto::MAX_SATS];
   // Keep the receiver's order, reserving room for used satellites even
   // if a later constellation would otherwise be cut off by the MTU.
   size_t spare=limit;
-  if (p.satCount()>limit) {
-    for (size_t i=0; i<p.satCount() && spare; ++i) if (p.sat(i).used) --spare;
+  if (count>limit) {
+    for (size_t i=0; i<count && spare; ++i) if (p.visibleSatellite(i,now).used) --spare;
   }
   size_t n=0;
-  for (size_t i=0; i<p.satCount() && n<limit; ++i) {
-    const nmea::SatInfo& s = p.sat(i);
+  for (size_t i=0; i<count && n<limit; ++i) {
+    const nmea::SatInfo s = p.visibleSatellite(i,now);
     if (!s.used) {
       if (!spare) continue;
       --spare;
@@ -1993,7 +1995,7 @@ void applyGpsPower(bool wantGps) {
     N.recovering = false;
     N.spoofMask = 0;
   }
-  N.satsView = gps::parser().satCount();
+  N.satsView = gps::parser().satellitesInView(millis());
   if (!N.fix) {
     N.satsUsed = 0;
     N.speedKmh=0; N.altValid=false;

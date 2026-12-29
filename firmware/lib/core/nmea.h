@@ -48,6 +48,10 @@ class Parser {
   // Список спутников (из последних полных групп GSV по каждой системе)
   size_t satCount() const { return satCount_; }
   const SatInfo& sat(size_t i) const { return sats_[i]; }
+  // LCD and phone use the last complete report from each fresh system.
+  // Position quality checks continue to consume sat()/snrFresh().
+  uint8_t satellitesInView(uint32_t nowMs) const;
+  SatInfo visibleSatellite(size_t i,uint32_t nowMs) const;
   uint8_t systemsSeen() const { return systemsSeen_; }  // биты System
 
   // Счётчики для самопроверки
