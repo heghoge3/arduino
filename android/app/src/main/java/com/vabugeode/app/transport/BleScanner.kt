@@ -69,6 +69,8 @@ class BleScanner(
             try {
                 val data = result.scanRecord?.getManufacturerSpecificData(Proto.COMPANY_ID) ?: return
                 val beacon = Codec.decodeBeacon(data) ?: return
+                // A result already queued by Android can arrive after access was revoked.
+                if (!ensureScanAccess()) return
                 val id = result.device.address
                 if (address != null && id != address) return
                 // Android may deliver a batch late or out of order. The beacon counter wraps
@@ -100,12 +102,15 @@ class BleScanner(
         }
     }
 
+    private fun ensureScanAccess(): Boolean {
+        if (hasScanAccess(context)) return true
+        stop()
+        error.value = NO_ACCESS
+        return false
+    }
+
     override fun start() {
-        if (!hasScanAccess(context)) {
-            stop()
-            error.value = NO_ACCESS
-            return
-        }
+        if (!ensureScanAccess()) return
         if (scanning.value) return
         try {
             val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
@@ -138,7 +143,7 @@ class BleScanner(
             scanner.startScan(listOf(filter), settings, current)
             if (callback !== current) return
         } catch (_: SecurityException) {
-            reset()
+            stop()
             error.value = NO_ACCESS
             return
         } catch (_: IllegalStateException) {

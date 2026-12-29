@@ -61,6 +61,46 @@ class BleScannerTest {
         assertNotNull(scanner.error.value)
     }
 
+    @Suppress("DEPRECATION")
+    @Config(sdk = [34, 35])
+    @Test fun queuedResultAfterNearbyDeviceRevocationCannotReachTheDeviceListOrTriggerPairing() = runTest {
+        val app = RuntimeEnvironment.getApplication()
+        val adapter = app.getSystemService(android.bluetooth.BluetoothManager::class.java).adapter
+        shadowOf(adapter).setEnabled(true)
+        val scan = Manifest.permission.BLUETOOTH_SCAN
+        val connect = Manifest.permission.BLUETOOTH_CONNECT
+        val payload = com.vabugeode.app.protocol.Codec.encodeBeacon(
+            com.vabugeode.app.protocol.BeaconMsg(1, 0, 0, null, 86, 7, null, 0, 1, 0))
+        val raw = byteArrayOf((payload.size + 3).toByte(), -1, -1, -1) + payload
+        val record = android.bluetooth.le.ScanRecord::class.java
+            .getDeclaredMethod("parseFromBytes", ByteArray::class.java)
+            .apply { isAccessible = true }.invoke(null, raw) as android.bluetooth.le.ScanRecord
+        val address = "AA:BB:CC:DD:EE:01"
+        val scanner = BleScanner(app, backgroundScope)
+        try {
+            for (revoked in listOf(scan, connect)) {
+                shadowOf(app).grantPermissions(scan, connect)
+                scanner.start()
+                val radio = shadowOf(adapter.bluetoothLeScanner)
+                val old = radio.scanCallbacks.single()
+                val frame = android.bluetooth.le.ScanResult(adapter.getRemoteDevice(address), record, -65, 0)
+                shadowOf(app).denyPermissions(revoked)
+                old.onScanResult(1, frame)
+                assertTrue(scanner.found.value.isEmpty())
+                assertFalse(scanner.scanning.value)
+                assertTrue(scanner.error.value.orEmpty().contains("разрешения"))
+                assertTrue(radio.scanCallbacks.isEmpty())
+                shadowOf(app).grantPermissions(revoked)
+                scanner.start()
+                old.onScanResult(1, frame)
+                assertTrue(scanner.found.value.isEmpty())
+                radio.scanCallbacks.single().onScanResult(1, frame)
+                assertEquals(86, scanner.found.value.getValue(address).beacon.battPct)
+                scanner.stop()
+            }
+        } finally { scanner.stop() }
+    }
+
     @Test fun firstLaunchWithoutBluetoothPermissionDoesNotTouchProtectedAdapter()=runTest {
         val app=RuntimeEnvironment.getApplication()
         shadowOf(app).denyPermissions(Manifest.permission.BLUETOOTH_CONNECT,Manifest.permission.BLUETOOTH_SCAN)
