@@ -62,28 +62,64 @@ internal fun ReplayClockSheet(
     var input by rememberSaveable(start, zone.id, stateSaver = TextFieldValue.Saver) {
         mutableStateOf(timeField(cursor.format(editClock)))
     }
+    var fromPhoto by rememberSaveable(start, zone.id) { mutableStateOf(false) }
+    var exact by rememberSaveable(start, zone.id) { mutableStateOf<Long?>(null) }
+    var error by rememberSaveable(start, zone.id) { mutableStateOf<String?>(null) }
+    var reading by remember { mutableStateOf(false) }
+    fun manual() {
+        error = null
+        fromPhoto = false
+        exact = null
+    }
     val time = input.text
-    val result = remember(chosen, time, start, end, zone) { replayTimes(chosen, time, start, end, zone) }
+    val result = remember(chosen, time, start, end, zone, exact) {
+        val options = replayTimes(chosen, time, start, end, zone)
+        val captured = exact
+        if (captured == null) options
+        else {
+            // A camera offset distinguishes the two occurrences of a repeated hour.
+            val matching = options.choices.filter { it in captured until captured + 1000 }
+            if (matching.isEmpty()) options.copy(choices = emptyList(), problem = ClockProblem.OUTSIDE)
+            else options.copy(choices = matching)
+        }
+    }
     val dayStart = maxOf(start, chosen.atStartOfDay(zone).toInstant().toEpochMilli())
     val dayEnd = minOf(end, chosen.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1)
     HikeConfirmationSheet(onDismiss = close) {
-        Text("Момент на треке", style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+        @OptIn(ExperimentalLayoutApi::class)
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("Момент на треке", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+            PhotoMomentButton(busy = reading, reading = { reading = it }, zone = zone) { moment, problem ->
+                manual()
+                when {
+                    moment == null -> error = problem
+                    moment.date !in first..last -> error = "Снимок вне похода"
+                    else -> {
+                        day = moment.date.toEpochDay()
+                        input = timeField(moment.time)
+                        exact = moment.instant
+                        fromPhoto = true
+                    }
+                }
+            }
+        }
         if (first != last) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(enabled = chosen > first, onClick = { day-- }) {
+                IconButton(enabled = !reading && chosen > first, onClick = { manual(); day-- }) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий день")
                 }
                 Text(chosen.format(dateFormat), Modifier.weight(1f), textAlign = TextAlign.Center,
                     color = Palette.Geo, style = MaterialTheme.typography.titleSmall)
-                IconButton(enabled = chosen < last, onClick = { day++ }) {
+                IconButton(enabled = !reading && chosen < last, onClick = { manual(); day++ }) {
                     Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий день")
                 }
             }
         }
         OutlinedTextField(
             input, onValueChange = {
+                if (it.text != input.text) manual()
                 input = if (it.text.length <= 24) it else TextFieldValue(it.text.take(24))
-            },
+            }, enabled = !reading,
             label = { Text("Время") }, placeholder = { Text("ЧЧ:ММ") },
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             visualTransformation = ClockDigits,
@@ -92,21 +128,26 @@ internal fun ReplayClockSheet(
         )
         val range = if (dayStart > dayEnd) "Такого дня нет в этом часовом поясе"
             else "${Fmt.time(dayStart, zone)} – ${Fmt.time(dayEnd, zone)}"
-        val help = when (result.problem) {
+        val help = error ?: when (result.problem) {
             ClockProblem.INPUT -> "Например, 0815 или 08:15:30"
             ClockProblem.SKIPPED -> "При переводе часов это время пропущено"
             ClockProblem.OUTSIDE -> "Вне похода · $range"
-            null -> if (result.choices.size == 2) "В этот день часы перевели назад" else range
+            null -> when {
+                result.choices.size == 2 -> "В этот день часы перевели назад"
+                fromPhoto && exact == null -> "Часовой пояс телефона"
+                fromPhoto -> "Учтён часовой пояс снимка"
+                else -> range
+            }
         }
-        Text(help, color = if (result.problem == null) Palette.TextDim else Palette.Warn,
+        Text(help, color = if (result.problem == null && error == null) Palette.TextDim else Palette.Warn,
             style = MaterialTheme.typography.labelLarge)
         if (result.choices.size <= 1) {
-            CompactHikeButton("Показать", Icons.Filled.LocationOn, Palette.Good, result.choices.isNotEmpty(),
+            CompactHikeButton("Показать", Icons.Filled.LocationOn, Palette.Good, !reading && error == null && result.choices.isNotEmpty(),
                 true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { result.choices.singleOrNull()?.let(jump) }
         } else for (match in result.choices) {
             val offset = Instant.ofEpochMilli(match).atZone(zone).offset.id
             CompactHikeButton("${Fmt.time(match, zone)} · UTC${if (offset == "Z") "" else offset}",
-                Icons.Filled.AccessTime, Palette.Good, true, true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icons.Filled.AccessTime, Palette.Good, !reading && error == null, true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 jump(match)
             }
         }
