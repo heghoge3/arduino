@@ -315,10 +315,17 @@ class ProtocolDeviceRepository(
                 if (target !== transport || epoch != connectionEpoch || link.value != LinkState.CONNECTED ||
                     target.state.value != LinkState.CONNECTED || result != Proto.ACK_OK
                 ) {
-                    if (target === transport) _notices.tryEmit(
-                        if (confirmed) "Устройство отклонило изменение настройки"
-                        else "Нет подтверждения изменения от устройства. Переподключитесь и проверьте настройку."
-                    )
+                    if (target === transport && epoch == connectionEpoch) {
+                        val message = when {
+                            !attempted -> "Команда не отправлена. Попробуйте ещё раз."
+                            result == Proto.ACK_BUSY -> "Прибор занят или не смог сохранить настройку. Попробуйте ещё раз."
+                            result == Proto.ACK_BAD_ARGS -> "Прибор отклонил значение. Проверьте настройку."
+                            result == Proto.ACK_UNSUPPORTED -> "Эта прошивка не поддерживает настройку."
+                            result == Proto.ACK_NOT_BONDED -> "Для изменения настройки выполните сопряжение с прибором."
+                            else -> "Нет подтверждения изменения от устройства. Переподключитесь и проверьте настройку."
+                        }
+                        _notices.tryEmit(message)
+                    }
                     false
                 } else true
             } finally {
@@ -1723,11 +1730,13 @@ class ProtocolDeviceRepository(
                     markReply?.complete(msg.result)
                     return
                 }
-                settingReply?.let { (code,reply) -> if (code==msg.cmd) reply.complete(msg.result) }
+                val pendingSetting = settingReply?.takeIf { it.first == msg.cmd }
+                pendingSetting?.second?.complete(msg.result)
                 if (msg.result != Proto.ACK_OK && msg.cmd!=Proto.CMD_GET_HIKE_END && !(msg.cmd==Proto.CMD_ACHIEVEMENT && msg.result==Proto.ACK_BUSY)) {
                 hikeReply?.let { (code, _, reply) -> if (code == msg.cmd) reply.complete(msg.result) }
                 AppLog.w("BLE", "устройство отклонило ${cmdNameByCode(msg.cmd)}: ${ackText(msg.result)}")
-                _notices.tryEmit(if (msg.cmd == Proto.CMD_CALIB_COMPASS && msg.result == Proto.ACK_BAD_ARGS)
+                // changeSetting explains failures to its caller, including pre-submission failures.
+                if (pendingSetting == null) _notices.tryEmit(if (msg.cmd == Proto.CMD_CALIB_COMPASS && msg.result == Proto.ACK_BAD_ARGS)
                     "Калибровка не сохранена: вращайте по всем трём осям не менее 20 с, затем положите горизонтально и повторите."
                     else "Устройство отклонило ${cmdNameByCode(msg.cmd)}: ${ackText(msg.result)}")
                 }

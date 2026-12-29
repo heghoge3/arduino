@@ -5,6 +5,8 @@ import com.vabugeode.app.protocol.*
 import com.vabugeode.app.transport.*
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.advanceTimeBy
@@ -107,5 +109,32 @@ class SettingDeliveryTest {
         assertEquals(2, p.writes.size)
         assertFalse(r.settingBusy.value)
         assertEquals(3, p.onceCalls)
+    }
+
+    @Test fun oneActionableMessageForEachRejectionAndNoReconnectAdviceBeforeSubmission() = runTest {
+        val p = Peer()
+        val r = ProtocolDeviceRepository(backgroundScope, p, emptyList())
+        val notices = mutableListOf<String>()
+        backgroundScope.launch { r.notices.collect { notices.add(it) } }
+        r.connect()
+        advanceTimeBy(100)
+        p.identify()
+        advanceTimeBy(100)
+        notices.clear()
+        p.result = Proto.ACK_BUSY
+        assertFalse(r.setTemperatureOffset(100))
+        advanceTimeBy(50)
+        assertTrue(notices.single().contains("занят"))
+        notices.clear()
+        p.sendAllowed = false
+        assertFalse(r.setTemperatureOffset(100))
+        advanceTimeBy(50)
+        assertTrue(notices.single().contains("не отправлена"))
+        notices.clear()
+        p.sendAllowed = true
+        p.result = null
+        assertFalse(r.setTemperatureOffset(100))
+        advanceTimeBy(50)
+        assertTrue(notices.single().contains("Переподключитесь"))
     }
 }
