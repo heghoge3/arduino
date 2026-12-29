@@ -61,6 +61,11 @@ class Level {
 // including failed sleep conversions, never stand for zero current.
 enum class Forecast : uint8_t { Missing = 0, Learning = 1, Rising = 2, Ready = 3 };
 
+struct RuntimeEstimate {
+  Forecast state;
+  float hours;
+};
+
 struct LoadMean {
   float ma = 0;
   uint32_t ms = 0;
@@ -132,6 +137,15 @@ class DischargeAverage {
   float hoursLeft(uint8_t percent, uint32_t capacityMah) const {
     if (state() != Forecast::Ready || percent > 100) return 0;
     return capacityMah * (percent / 100.0f) / averageMa();
+  }
+  // BLE reports tenths of an hour in 16 bits. A long sleep with a very
+  // low load can exceed that range. LCD and phone must agree when the
+  // estimate cannot be represented, without discarding the measured load.
+  RuntimeEstimate runtime(uint8_t percent, uint32_t capacityMah) const {
+    const float h=hoursLeft(percent,capacityMah);
+    if (percent>100 || !std::isfinite(h) || h>UINT16_MAX/10.0f)
+      return {Forecast::Missing,0.0f};
+    return {state(),h};
   }
   const LoadProfile& profile() const { return profile_; }
   bool restore(const LoadProfile& p) {

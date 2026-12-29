@@ -574,15 +574,15 @@ proto::Status makeStatus() {
   m.heading10 = isfinite(heading) ? uint16_t(lroundf(heading * 10) % 3600) : 65535;
   m.distM = (uint32_t)P.distM;
   const auto& load = P.dischargeAverage.profile();
-  m.forecast = uint8_t(N.pwr.batteryKnown() ? P.dischargeAverage.state() : battery::Forecast::Missing);
+  const auto runtime = P.dischargeAverage.runtime(
+      N.pwr.batteryKnown() ? N.pwr.pct : 255, BATT_CAPACITY_MAH);
+  m.forecast = uint8_t(runtime.state);
   m.avgMa10 = load.all.tenths();
   m.movingMa10 = load.moving.tenths();
   m.restingMa10 = load.resting.tenths();
   m.bleMa10 = load.bluetooth.tenths();
   m.sleptS = P.sleptS;
-  const float left = N.pwr.batteryKnown() ?
-      P.dischargeAverage.hoursLeft(N.pwr.pct, BATT_CAPACITY_MAH) : 0.0f;
-  m.hoursLeft10 = (uint16_t)lroundf(fminf(left * 10, 65535));
+  m.hoursLeft10 = uint16_t(lroundf(runtime.hours * 10));
   m.seq = P.seq++;
   m.alerts = P.alerts.active();
   return m;

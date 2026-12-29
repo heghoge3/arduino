@@ -439,9 +439,10 @@ inline void batteryPage(U8G2& d) {
     snprintf(b,sizeof(b),"%.0f мА",N.pwr.currentMa);
     d.drawUTF8(40,46,b);
   }
-  switch (P.dischargeAverage.state()) {
+  const auto runtime=P.dischargeAverage.runtime(N.pwr.pct,BATT_CAPACITY_MAH);
+  switch (runtime.state) {
     case battery::Forecast::Ready:
-      snprintf(b,sizeof(b),"~%.0f ч",P.dischargeAverage.hoursLeft(N.pwr.pct,BATT_CAPACITY_MAH));
+      snprintf(b,sizeof(b),"~%.0f ч",runtime.hours);
       break;
     case battery::Forecast::Learning: snprintf(b,sizeof(b),"Оценка"); break;
     case battery::Forecast::Rising: snprintf(b,sizeof(b),"Рост В"); break;

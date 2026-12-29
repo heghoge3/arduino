@@ -527,6 +527,31 @@ void economy() {
   }
 }
 
+void longSleepForecasts() {
+  for (uint32_t seconds : {60,120}) {
+    start();
+    N.pwr={true,4.15f,75,100,false};
+    auto& avg=P.dischargeAverage;
+    for (int i=0;i<120;++i) avg.observe(75,1000,false,true,4.15f,100);
+    // Synthetic low sleep current, not a measured autonomy claim.
+    for (unsigned i=0;i<36000/seconds;++i) {
+      avg.observeDeep(.5f,seconds*1000);
+      avg.observe(75,250,false,false,4.15f,100);
+    }
+    const float h=avg.hoursLeft(100,5000);
+    const auto status=makeStatus();
+    assert(!(status.flags&proto::F_CHARGING));
+    assert(status.avgMa10>0 && status.battPct==100);
+    if (seconds==60) {
+      assert(h>6000 && h<6553.5f && status.hoursLeft10==lroundf(h*10));
+      assert(status.forecast==uint8_t(battery::Forecast::Ready));
+    } else {
+      assert(h>7500 && status.hoursLeft10==0);
+      assert(status.forecast==uint8_t(battery::Forecast::Missing));
+    }
+  }
+}
+
 void pauseDuringJump() {
   for(unsigned duration:{1,10,360}) {
     start(0);
@@ -659,6 +684,7 @@ int main() {
   periods();
   altitudeAcrossRestart();
   timeout();
+  longSleepForecasts();
   sameSecondAnchor();
   pauseAndFrequencyChange();
   campAndWake();
