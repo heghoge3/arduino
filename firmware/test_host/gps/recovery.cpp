@@ -2,6 +2,7 @@
 #include "Arduino.h"
 #include "fixture.h"
 #include "app.h"
+#include "sd_health.h"
 #include "setting_store.h"
 #include "config.h"
 #include "camp_sleep.h"
@@ -26,7 +27,14 @@ const char* testLatitude=nullptr;
 namespace compassusb { float heading() { return NAN; } }
 uint32_t millis() { return baseMs+t*1000; }
 void pinMode(int,int) {}
-void digitalWrite(int pin,int value) { assert(pin==PIN_GPS_EN); powerPin=value==LOW; }
+void digitalWrite(int pin,int value) {
+  if (pin==PIN_SD_CS) { assert(value==HIGH); return; }
+  assert(pin==PIN_GPS_EN);
+  powerPin=value==LOW;
+}
+int digitalRead(int pin){ assert(pin==PIN_SD_CS); return HIGH; }
+void delayMicroseconds(unsigned) {}
+storage::SdHealth g_sdHealth;
 namespace clockx {
 uint32_t now() { return hikeId+t; }
 uint32_t uptimeS() { return t; }
