@@ -71,7 +71,7 @@ internal class HikeReview(
     private val samples: List<ActivitySample>,
     val stops: List<HikeStop>,
     val altitude: AltitudeReview,
-    zone: ZoneId,
+    val zone: ZoneId,
     fromTrack: Boolean = false,
 ) {
     val durationMs = endMs - startMs
@@ -178,7 +178,7 @@ internal class HikeReview(
         return HikeHour(from, to, activityBetween(from, to))
     }
 
-    private fun activityBetween(from: Long, to: Long): HikeActivity {
+    internal fun activityBetween(from: Long, to: Long): HikeActivity {
         var moving = 0L
         var stopped = 0L
         var meters = 0.0
