@@ -425,7 +425,8 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
   return written && readCompletion(id,&check,size) && !memcmp(&check,data,size);
 }
 
-bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError) {
+static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError,
+                      File& csv, bool& reuse) {
   if (verifiedOnError) *verifiedOnError = false;
   if (!g_hike) return false;
   uint8_t pkt[proto::POINT_ALT_SIZE];
@@ -453,6 +454,12 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
     return match;
   };
   File b = SD.open(g_trackBin, FILE_APPEND);
+  if (!b && csv) {
+    // A card with just one free descriptor must still accept the binary point.
+    csv.close();
+    reuse = false;
+    b = SD.open(g_trackBin, FILE_APPEND);
+  }
   if (!b) return false;
   const size_t end = b.size();
   if (end == offset) {
@@ -502,9 +509,10 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
                   bool(p.altitudeFlags & proto::ALT_GPS_CORRECTION),
                   bool(p.altitudeFlags & proto::ALT_GPS_USED), p.gpsFixType, vdop, p.uncertain);
   }
-  File c = SD.open(g_trackCsv, FILE_APPEND);
-  const bool copied = c && n > 0 && size_t(n) < sizeof(line) && c.println(line) == (size_t)n + 2;
-  c.close();
+  if (!csv) csv = SD.open(g_trackCsv, FILE_APPEND);
+  const bool copied = csv && n > 0 && size_t(n) < sizeof(line) && csv.println(line) == (size_t)n + 2;
+  if (!reuse || !copied) csv.close();
+  else csv.flush();  // Arduino ESP32 VFS runs fflush + fsync on each completed row.
   if (!copied && verifiedOnError) {
     if (!p.startAnchor && !verified(width)) return false;
     *verifiedOnError = true;
@@ -514,6 +522,36 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
   ++g_sdPointCount;
   g_pointTail = Tail::Clean;
   return copied;
+}
+
+bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError) {
+  File csv;
+  bool reuse=false;
+  return appendRow(p,extra,verifiedOnError,csv,reuse);
+}
+
+uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE],uint8_t count,bool& error) {
+  // Retain only the CSV handle, only within this synchronous flush. Keep
+  // closing and validating the authoritative binary file for every row.
+  File csv;
+  uint8_t saved=0;
+  bool reuse=true;
+  while (saved<count) {
+    if (saved+1==count) reuse=false;
+    proto::Point p{};
+    bool verified=false;
+    if (!proto::decodePoint(packets[saved],proto::POINT_ALT_SIZE,p) ||
+        !appendRow(p,CsvExtra{0,NAN},&verified,csv,reuse)) {
+      error=true;
+      if (!verified) {
+        retainCampHead(packets[saved]);
+        break;
+      }
+    }
+    ++saved;
+  }
+  if (csv) csv.close();
+  return saved;
 }
 
 bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra) {

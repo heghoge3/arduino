@@ -24,6 +24,10 @@ struct FakeSD {
   bool failMkdir=false;
   int failSeek=0, shortRead=0, shortWrite=0;
   unsigned shortCsv=0;
+  unsigned csvOpens=0, csvCloses=0, csvSyncs=0, binaryOpens=0;
+  bool singleHandle=false;
+  unsigned limitedOpens=0;
+  String watchCsv, watchBin;
   bool loseWrite=false;
   String missOnce;
   size_t partial=0;
@@ -64,6 +68,11 @@ struct FakeSD {
     FakeSD& sd;
     size_t pos;
     bool directory=false;
+    File();
+    File(Bytes* b, FakeSD& owner, size_t offset, bool dir=false) :
+        bytes(b), sd(owner), pos(offset), directory(dir) {}
+    File(const File&)=default;
+    bool watched() const { return bytes && !sd.watchCsv.empty() && bytes==&sd.data[sd.watchCsv]; }
     bool isDirectory() const { return directory; }
     explicit operator bool() const { return bytes; }
     size_t size() const { return bytes?bytes->size():0; }
@@ -99,8 +108,8 @@ struct FakeSD {
       const String s=String(line)+"\r\n";
       return write(reinterpret_cast<const uint8_t*>(s.data()),s.size());
     }
-    void close() { bytes=nullptr; }
-    void flush() {}
+    void close() { if (watched()) ++sd.csvCloses; bytes=nullptr; }
+    void flush() { if (watched()) ++sd.csvSyncs; }
     String readString() { return String(bytes->begin(),bytes->end()); }
     size_t print(const char* text) { return write(reinterpret_cast<const uint8_t*>(text),strlen(text)); }
     template<class... Args> size_t printf(const char* fmt,Args... args) {
@@ -114,6 +123,11 @@ struct FakeSD {
     if (*mode=='r' && !exists(path)) return {nullptr,*this,0};
     if (dirs.count(path)) return {*mode=='r'?&directoryHandle:nullptr,*this,0,true};
     if (*mode=='w' && failCreate && !--failCreate) return {nullptr,*this,0};
+    if (*mode=='a' && watchBin==path) {
+      if (singleHandle && csvOpens>csvCloses) { ++limitedOpens; return {nullptr,*this,0}; }
+      ++binaryOpens;
+    }
+    if (*mode=='a' && watchCsv==path) ++csvOpens;
     const bool created=*mode=='a' && !data.count(path);
     auto& b=data[path];
     if (created) changed();
@@ -123,3 +137,4 @@ struct FakeSD {
 };
 using File=FakeSD::File;
 inline FakeSD SD;
+inline FakeSD::File::File() : bytes(nullptr),sd(SD),pos(0) {}

@@ -843,21 +843,7 @@ void onFix() {
 void flushCamp() {
   if (!P.campN) return;
   ensureStorage();
-  proto::Point p;
-  uint8_t saved=0;
-  while (saved<P.campN) {
-    bool verifiedOnError=false;
-    if (!proto::decodePoint(P.campBuf[saved],proto::POINT_ALT_SIZE,p) ||
-        !storage::appendPoint(p,storage::CsvExtra{0,NAN}, &verifiedOnError)) {
-      // A failed CSV copy must not enqueue a second copy of a verified POINT.
-      g_sdError=true;
-      if (!verifiedOnError) {
-        storage::retainCampHead(P.campBuf[saved]);
-        break;
-      }
-    }
-    saved++;
-  }
+  const uint8_t saved=storage::appendCamp(P.campBuf,P.campN,g_sdError);
   if (saved) {
     P.campN-=saved;
     memmove(P.campBuf,P.campBuf+saved,P.campN*proto::POINT_ALT_SIZE);
