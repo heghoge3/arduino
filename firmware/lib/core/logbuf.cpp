@@ -91,6 +91,7 @@ void Ring::assignSeq(uint32_t next) {
 }
 
 size_t formatLine(const proto::LogLine& l, char* out, size_t cap) {
+  if (!cap || !out) return 0;
   char ts[24];
   if (l.time >= 1000000000u) {
     int y;
@@ -102,8 +103,11 @@ size_t formatLine(const proto::LogLine& l, char* out, size_t cap) {
   } else {
     snprintf(ts, sizeof(ts), "----");
   }
-  int n = snprintf(out, cap, "%s +%lu %s %s %s", ts, (unsigned long)l.uptime, levelChar(l.level), moduleName(l.module),
-                   l.text);
+  // A stale or damaged RTC line may have a missing terminator. Use the
+  // same bounded length as the binary packet even for the readable copy.
+  const int count = int(proto::utf8Limit(l.text, l.textLen, proto::MAX_LOG_TEXT));
+  int n = snprintf(out, cap, "%s +%lu %s %s %.*s", ts, (unsigned long)l.uptime, levelChar(l.level),
+                   moduleName(l.module), count, l.text);
   if (n < 0) return 0;
   return (size_t)n < cap ? (size_t)n : cap - 1;
 }
@@ -123,7 +127,12 @@ long dayNumber(const char* s) {
   unsigned m = (s[4] - '0') * 10 + (s[5] - '0');
   unsigned d = (s[6] - '0') * 10 + (s[7] - '0');
   if (y < 2000 || m < 1 || m > 12 || d < 1 || d > 31) return -1;
-  return daysFromCivil(y, m, d);
+  // Cleanup must never treat an impossible filename as a later real date.
+  const long days = daysFromCivil(y, m, d);
+  int year;
+  unsigned month, day;
+  civil(days, year, month, day);
+  return year == y && month == m && day == d ? days : -1;
 }
 
 }  // namespace logbuf

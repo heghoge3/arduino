@@ -353,6 +353,41 @@ void test_log_ring() {
   TEST_ASSERT_FALSE(r.valid());
 }
 
+void test_log_text_boundary() {
+  proto::LogLine row{};
+  strcpy(row.text,"test previous");
+  row.textLen=4;
+  char out[180];
+  logbuf::formatLine(row,out,sizeof(out));
+  TEST_ASSERT_EQUAL_STRING("---- +0 E SYS test",out);
+  TEST_ASSERT_EQUAL_UINT32(0,logbuf::formatLine(row,nullptr,0));
+  TEST_ASSERT_EQUAL_UINT32(0,logbuf::formatLine(row,out,1));
+  TEST_ASSERT_EQUAL_CHAR(0,out[0]);
+  memset(row.text,'X',sizeof(row.text));
+  row.textLen=255;
+  TEST_ASSERT_EQUAL_UINT32(strlen("---- +0 E SYS ")+proto::MAX_LOG_TEXT,
+                           logbuf::formatLine(row,out,sizeof(out)));
+}
+
+void test_log_cleanup_valid_dates_only() {
+  TEST_ASSERT_EQUAL_INT32(-1,logbuf::dayNumber("20260431"));
+  TEST_ASSERT_EQUAL_INT32(-1,logbuf::dayNumber("21000229"));
+  const unsigned length[]={31,28,31,30,31,30,31,31,30,31,30,31};
+  long next=10957;  // 2000-01-01 UTC
+  for (int year=2000;year<2400;++year) {
+    const bool leap=year%4==0 && (year%100!=0 || year%400==0);
+    for (unsigned month=1;month<=12;++month) {
+      for (unsigned day=1;day<=31;++day) {
+        char name[16];
+        snprintf(name,sizeof(name),"%04d%02u%02u",year,month,day);
+        const long expected=day<=length[month-1]+(month==2 && leap) ? next++ : -1;
+        TEST_ASSERT_EQUAL_INT32(expected,logbuf::dayNumber(name));
+      }
+    }
+  }
+  TEST_ASSERT_EQUAL_INT32(10957+146097,next);
+}
+
 void test_log_format_and_days() {
   proto::LogLine l{};
   l.time = nmea::toUnix(2026, 10, 31, 14, 3, 22);
@@ -360,6 +395,7 @@ void test_log_format_and_days() {
   l.level = logbuf::INFO | logbuf::TIME_OK;
   l.module = logbuf::M_PWR;
   strcpy(l.text, "стоянка -> в пути");
+  l.textLen = strlen(l.text);
   char out[160];
   logbuf::formatLine(l, out, sizeof(out));
   TEST_ASSERT_EQUAL_STRING("2026-10-31 14:03:22 +125 I PWR стоянка -> в пути", out);
@@ -1322,5 +1358,7 @@ int main(int, char**) {
   RUN_TEST(test_log_vector);
   RUN_TEST(test_log_ring);
   RUN_TEST(test_log_format_and_days);
+  RUN_TEST(test_log_text_boundary);
+  RUN_TEST(test_log_cleanup_valid_dates_only);
   return UNITY_END();
 }
