@@ -20,7 +20,9 @@ namespace ota {
 using namespace otawire;
 namespace {
 constexpr uint32_t release=(uint32_t(FW_MAJOR)<<16)|(uint32_t(FW_MINOR)<<8)|FW_PATCH;
-#if defined(FAKE_SENSORS)
+#if defined(V2_START_GUARD)
+constexpr uint8_t buildFlags=4; // Local diagnostic image, never an OTA release.
+#elif defined(FAKE_SENSORS)
 constexpr uint8_t buildFlags=1;
 #else
 constexpr uint8_t buildFlags=POWER_SLIDER_BENCH?2:0;

@@ -1,4 +1,5 @@
 #include "storage.h"
+#include "guard_boot.h"
 
 #include <Arduino.h>
 #include <SD.h>
@@ -144,8 +145,11 @@ void fmtScaled(char* out, size_t cap, int32_t v, float scale, int digits, bool n
 bool begin() {
   if (!g_ramPoints) g_ramPoints = static_cast<uint8_t*>(ps_malloc(RAM_POINTS * proto::POINT_ALT_SIZE));
   if (!g_ramMarks) g_ramMarks = static_cast<uint8_t*>(ps_malloc(RAM_MARKS * MARK_REC));
+  guardedboot::enter(startguard::Phase::Bus);
   SPI.begin(PIN_SD_SCK, PIN_SD_MISO, PIN_SD_MOSI, PIN_SD_CS);
+  guardedboot::enter(startguard::Phase::Mount);
   g_sd = SD.begin(PIN_SD_CS, SPI, 4000000) && SD.cardType() != CARD_NONE;
+  guardedboot::enter(startguard::Phase::Files);
   if (g_sd) {
     if (!SD.exists("/tracks")) SD.mkdir("/tracks");
     if (!SD.exists("/marks")) SD.mkdir("/marks");

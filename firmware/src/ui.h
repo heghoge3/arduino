@@ -2,6 +2,9 @@
 #pragma once
 #include <stdint.h>
 #include "screen_input.h"
+#ifdef V2_START_GUARD
+#include "start_guard.h"
+#endif
 #include "hike_marks.h"
 #include "polimer_sounds.h"
 
@@ -23,6 +26,10 @@ bool anyHeld();
 bool buttonPressed();
 uint8_t buttonMask();
 
+#ifdef V2_START_GUARD
+bool guardNotice(startguard::Phase phase);
+void guardOff();
+#endif
 void beginSound();
 bool soundReady();  // Обработчик запущен, независимо от режима звука
 bool play(Sound s);  // Начат сигнал или поиск принят в очередь после тревоги

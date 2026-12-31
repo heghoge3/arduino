@@ -43,6 +43,7 @@
 #include "spoof.h"
 #include "gps_diagnostic.h"
 #include "storage.h"
+#include "guard_boot.h"
 #include "ui.h"
 #include "sound_events.h"
 
@@ -3007,6 +3008,7 @@ void setup() {
 
   memcpy(&P, g_rtcBlob, sizeof(P));
   if (P.magic != PERSIST_MAGIC) { initPersist(); cold=true; }
+  guardedboot::inspect(cold);
   if(cold){g_fixAnnounced=false;g_gpsDiagnostic=false;g_gpsDiagnosticCount=0;}
   if (cold || !g_parkingRadio || wake!=ESP_SLEEP_WAKEUP_TIMER) g_parkSampleUs=0;
   if (!cold && g_parkingRadio) P.stepDet.afterQuietCamp();
@@ -3120,6 +3122,7 @@ void setup() {
       LOGI(M_SYS, "настройки: GPS %s/%u с, маячок %u с, запись %u/%u с, отладка %s", S.gpsMode ? "импульсы" : "всегда",
            S.gpsPulseS, S.beaconS, S.logMovingS, S.logCampS, S.debug ? "вкл" : "выкл");
     }
+    guardedboot::enter(startguard::Phase::Clear);
     loadBlacklist();
     P.hikeStart=H.id;
     g_incompleteRestore=false;

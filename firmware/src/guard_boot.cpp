@@ -1,0 +1,129 @@
+#ifdef V2_START_GUARD
+#include "guard_boot.h"
+#include <Arduino.h>
+#include <Wire.h>
+#include <nvs.h>
+#include <driver/gpio.h>
+#include <esp_sleep.h>
+#include "backlight.h"
+#include "pins.h"
+#include "power.h"
+#include "power_profile.h"
+#include "ui.h"
+
+static_assert(POWER_SLIDER && !POWER_SLIDER_BENCH, "guard requires the real V2 slider");
+namespace guardedboot {
+using startguard::Phase;
+namespace {
+// Dedicated key in the existing diagnostics namespace. Do not initialize,
+// repair or erase the NVS partition here. A missing key means first use.
+struct Store {
+  uint8_t load() {
+    nvs_handle_t h;
+    esp_err_t err=nvs_open("diag",NVS_READONLY,&h);
+    if (err==ESP_ERR_NVS_NOT_FOUND) return 0;
+    if (err!=ESP_OK) return 0xff;
+    uint8_t raw=0;
+    err=nvs_get_u8(h,"startV1",&raw);
+    nvs_close(h);
+    if (err==ESP_ERR_NVS_NOT_FOUND) return 0;
+    return err==ESP_OK ? raw : 0xff;
+  }
+  bool save(uint8_t value) {
+    nvs_handle_t h;
+    if (nvs_open("diag",NVS_READWRITE,&h)!=ESP_OK) return false;
+    bool ok=nvs_set_u8(h,"startV1",value)==ESP_OK && nvs_commit(h)==ESP_OK;
+    nvs_close(h);
+    return ok;
+  }
+};
+Store store;
+startguard::Guard<Store> guard(store);
+
+bool released() {
+  return powergate::switchOn() && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_B);
+}
+
+// Park without a timer. No polling of the card, updates of the boot
+// counters or automatic retries. The next press only wakes the notice.
+bool rest() {
+  constexpr gpio_num_t pins[]={gpio_num_t(PIN_BTN_A),gpio_num_t(PIN_BTN_B),
+                              gpio_num_t(PIN_POWER_SWITCH)};
+  if (!released()) { delay(25); return false; }
+  bool ok=powergate::retainForSleep() && backlight::sleep() &&
+          esp_sleep_pd_config(ESP_PD_DOMAIN_RTC_PERIPH, ESP_PD_OPTION_ON)==ESP_OK;
+  for (auto pin:pins) ok=ok && gpio_wakeup_enable(pin,GPIO_INTR_LOW_LEVEL)==ESP_OK;
+  const bool armed=ok && esp_sleep_enable_gpio_wakeup()==ESP_OK;
+  const bool woke=armed && released() && esp_light_sleep_start()==ESP_OK;
+  if (armed) esp_sleep_disable_wakeup_source(ESP_SLEEP_WAKEUP_GPIO);
+  for (auto pin:pins) gpio_wakeup_disable(pin);
+  // Release the retained OFF before a subsequent LCD wake.
+  backlight::begin();
+  const bool press=woke || !released();
+  delay(20);
+  return press;
+}
+
+[[noreturn]] void stop(Phase phase, bool wireReady) {
+  Serial.printf("START GUARD %02x, reset=%d\n",unsigned(phase),int(esp_reset_reason()));
+  pinMode(PIN_BTN_A,INPUT_PULLUP);
+  pinMode(PIN_BTN_B,INPUT_PULLUP);
+  digitalWrite(PIN_GPS_EN,HIGH);
+  pinMode(PIN_GPS_EN,OUTPUT);
+  digitalWrite(PIN_BUZZER,LOW);
+  pinMode(PIN_BUZZER,OUTPUT);
+  bool show=true;
+  for (;;) {
+    if (!powergate::switchOn()) {
+      ui::guardOff();
+      delay(40);
+      if (powergate::releaseSliderHold()) {
+        // USB can keep the chip alive. No automatic reboot on reassertion.
+        while (!powergate::switchOn()) delay(40);
+        powergate::restoreSliderHold();
+      }
+      show=true;
+      continue;
+    }
+    if (!show) {
+      show=rest();
+      continue;
+    }
+    if (!backlight::set(true)) { show=false; continue; }
+    const auto settle=backlight::settleRemainingMs();
+    if (settle) delay(settle);
+    if (!powergate::switchOn()) continue;
+    if (!wireReady) {
+      wireReady=Wire.begin(PIN_SDA,PIN_SCL,100000);
+      if (wireReady) Wire.setTimeOut(50);
+    }
+    const bool visible=wireReady && ui::guardNotice(phase);
+    const uint32_t start=millis();
+    startguard::Retry retry(start);
+    while (powergate::switchOn() && millis()-start<15000) {
+      if (visible && phase!=Phase::Fault &&
+          retry.update(millis(),true,!digitalRead(PIN_BTN_A),!digitalRead(PIN_BTN_B)) &&
+          powergate::switchOn()) {
+        if (guard.release()) {
+          ui::guardOff();
+          ESP.restart();
+        }
+        phase=Phase::Fault;
+        ui::guardNotice(phase);
+      }
+      delay(10);
+    }
+    ui::guardOff();
+    show=false;
+  }
+}
+}
+void inspect(bool cold) {
+  const Phase phase=guard.inspect(cold);
+  if (phase!=Phase::Clear) stop(phase,false);
+}
+void enter(Phase phase) {
+  if (!guard.enter(phase)) stop(Phase::Fault,true);
+}
+}
+#endif

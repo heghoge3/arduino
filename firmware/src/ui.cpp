@@ -15,6 +15,9 @@
 #include "compass_usb.h"
 #include "config.h"
 #include "device_lcd.h"
+#ifdef V2_START_GUARD
+#include "guard_lcd.h"
+#endif
 #include "pins.h"
 #include "power.h"
 #include "radio.h"
@@ -446,6 +449,19 @@ void draw(bool periodic) {
   if (firstFrame && (digitalRead(PIN_BTN_A)==LOW || digitalRead(PIN_BTN_B)==LOW))
     g_controls.waitForRelease();
 }
+
+#ifdef V2_START_GUARD
+bool guardNotice(startguard::Phase phase) {
+  if (!ensureLcd()) return false;
+  oled.clearBuffer();
+  panel::guardedStart(oled,phase);
+  if (lcdBackend.gm)
+    return lcdBackend.gmTransfer(displayPower.state()==lcdpower::State::SoftReady,false);
+  oled.sendBuffer();
+  return true;
+}
+void guardOff() { displayPower.off(); }
+#endif
 
 void splash(const char* line2) {
   bookmark.clear();
