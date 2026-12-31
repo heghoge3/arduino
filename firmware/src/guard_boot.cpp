@@ -168,12 +168,13 @@ Request darkRequest(bool usbWindow, uint32_t since) {
   const uint8_t reason=uint8_t(esp_reset_reason());
   const uint8_t raw=uint8_t(esp_rom_get_reset_reason(0));
   const int init=__atomic_load_n(&firstNvsInit,__ATOMIC_RELAXED);
+  const bool readError=nvsReadFailed();
   // Fit the whole record in 64 bytes even for a failed init. A host can
   // miss the first line. Reprint only when the user requests the code.
   const auto report=[&] {
-    Serial.printf("GUARD %s reset=%u ROM=%02X SWD=%u init=%X v%u.%u.%u\n",
+    Serial.printf("GUARD %s reset=%u ROM=%02X SWD=%u init=%X v%u.%u.%u%s\n",
       startguard::label(phase),unsigned(reason),unsigned(raw),unsigned(swdFlag),unsigned(init),
-      unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
+      unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH),readError ? " rd=ERR" : "");
   };
   report();
   pinMode(PIN_BTN_A,INPUT_PULLUP);

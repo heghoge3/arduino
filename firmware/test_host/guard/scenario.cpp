@@ -392,8 +392,18 @@ int main(){
     assert(attempt()==Event::Deadline);
     assert(strstr(b.line,"GUARD NVS ") && !b.panelCalls && !b.attachCalls);
     assert(!b.writes && b.pending==-1 && b.phase==phase);
+    assert(strstr(b.line," init=0 ") && strstr(b.line," rd=ERR\n"));
     hiddenError=0;
   }
+  // A late USB reader gets the complete error even if init failed too.
+  b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
+  firstNvsInit=ESP_FAIL;
+  b.reason=b.rom=255;b.swd=1;b.darkKeys=1;b.monitorAt=1500;
+  failOnce();
+  assert(attempt()==Event::Deadline);
+  assert(b.reports==3 && b.received==1 && strlen(b.line)<=64);
+  assert(strstr(b.line," init=FFFFFFFF ") && strstr(b.line," rd=ERR\n"));
+  printf("Simulated: %s",b.line);
   // A genuine first use or an unrelated partition error is not a fault.
   for(auto part:{esp_partition_t{0,2,"nvs"},esp_partition_t{1,3,"nvs"},esp_partition_t{1,2,"other"}}) {
     b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
@@ -427,6 +437,7 @@ int main(){
       assert(b.panelCalls==(keys==2 ? 1u:0u));
       assert(!b.attachCalls && b.writes==(failure==4 ? 1:0));
       assert(strstr(b.line,"GUARD NVS ") && b.received==(keys ? 1u:0u));
+      assert(!strstr(b.line," rd="));
       if(keys==2) assert(b.firstPanelAt>=4200);
       else assert(!b.wireCalls && !b.frames);
     }
