@@ -149,6 +149,7 @@ bool begin() {
   if (!g_ramMarks) g_ramMarks = static_cast<uint8_t*>(ps_malloc(RAM_MARKS * MARK_REC));
   guardedboot::enter(startguard::Phase::Bus);
   struct Pins {
+    void pullUp(int pin) { pinMode(pin,INPUT_PULLUP); delayMicroseconds(250); }
     void high(int pin) { digitalWrite(pin,HIGH); }
     void output(int pin) { pinMode(pin,OUTPUT); }
     // ESP32 Arduino OUTPUT enables readback (GPIO_MODE_INPUT_OUTPUT).
