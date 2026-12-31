@@ -20,6 +20,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.components.recessedDisplay
+import com.vabugeode.app.log.readCardInput
 import com.vabugeode.app.log.BootChange
 import com.vabugeode.app.log.BootCounters
 import com.vabugeode.app.log.CardLog
@@ -53,7 +54,7 @@ internal fun CardReportScreen(
             report = withContext(Dispatchers.IO) {
                 val job = currentCoroutineContext()
                 require(source.scheme == "content")
-                checkNotNull(resolver.openInputStream(source)).use { input ->
+                readCardInput(resolver, source) { input ->
                     CardLog.read(input) { job.ensureActive() }
                 }
             }
@@ -224,7 +225,7 @@ private fun CompareBoots(first: BootCounters) {
             val newer = withContext(Dispatchers.IO) {
                 val job = currentCoroutineContext()
                 require(uri.scheme == "content")
-                checkNotNull(resolver.openInputStream(uri)).use { BootCounters.read(it) { job.ensureActive() } }
+                readCardInput(resolver, uri) { input -> BootCounters.read(input) { job.ensureActive() } }
             }
             if (newer == null) error = "Нет полных счётчиков запуска."
             else {
@@ -241,6 +242,15 @@ private fun CompareBoots(first: BootCounters) {
         pending = null
     }
     HorizontalDivider(color = Palette.Outline)
+    if (pending != null) {
+        // Keep the first report available if a card reader stalls.
+        ConsoleKey(Palette.Geo, { pending = null }, Modifier.fillMaxWidth().readingPanelSurface()) {
+            CircularProgressIndicator(Modifier.size(17.dp), color = Palette.Geo, strokeWidth = 2.dp)
+            Spacer(Modifier.width(10.dp))
+            Text("Прервать", color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
+        }
+        return
+    }
     val delta = change
     if (delta == null) {
         Text(error ?: "Нужен более свежий журнал или счётчики с того же прибора.",
@@ -261,20 +271,16 @@ private fun CompareBoots(first: BootCounters) {
                 color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (pending != null) {
-        CircularProgressIndicator(Modifier.size(24.dp),color = Palette.Geo)
-    } else {
-        ConsoleKey(Palette.Geo, {
-            try {
-                picker.launch(arrayOf("*/*"))
-            } catch (_: android.content.ActivityNotFoundException) {
-                change = null
-                error = "Не удалось открыть выбор файлов."
-            }
-        }, Modifier.fillMaxWidth().readingPanelSurface()) {
-            Text(if (delta == null) "Сравнить запуски" else "Сравнить ещё",
-                color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
+    ConsoleKey(Palette.Geo, {
+        try {
+            picker.launch(arrayOf("*/*"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            change = null
+            error = "Не удалось открыть выбор файлов."
         }
+    }, Modifier.fillMaxWidth().readingPanelSurface()) {
+        Text(if (delta == null) "Сравнить запуски" else "Сравнить ещё",
+            color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
     }
 }
 
