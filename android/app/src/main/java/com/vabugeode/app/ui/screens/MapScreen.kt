@@ -524,14 +524,15 @@ internal fun MapScreen(
 
     val creatingFor = goals.key
     if (creating && creatingFor != null) {
-        NewRouteMark(marks, goals.goals, fix?.takeUnless { current?.gps?.uncertain == true }, track,
+        val markFix = fix?.takeUnless { current?.gps?.uncertain == true }
+        NewRouteMark(marks, goals.goals, markFix, track,
             cancel = { creationName = null; showGoals = !showMarks },
             here = if (showMarks) null else ({ creationName = null; showMarks = true }),
             map = { localDraft(pick = true) },
             coordinates = { localDraft() },
-            history = { selected, choose ->
+            history = { selected, choose, search ->
                 val key = creatingFor
-                PastMarkHistory(vm, key, selected, choose) { mark ->
+                PastMarkHistory(vm, key, selected, choose, search, markFix) { mark ->
                     if (vm.hikeGoals.plan.value.key == key && vm.repo.currentTransport.key == key.device &&
                         vm.repo.hikeStartMs.value?.div(1000L) == key.hike) {
                         localDraft(mark.lat, mark.lon, mark.text.ifBlank { mark.type.title })

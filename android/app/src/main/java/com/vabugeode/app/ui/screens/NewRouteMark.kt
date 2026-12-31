@@ -23,13 +23,13 @@ import com.vabugeode.app.ui.components.*
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.roundToInt
 
-private enum class NewMarkStep { SOURCE, BASE, BEARING, TRACK, HISTORY }
+private enum class NewMarkStep { SOURCE, BASE, BEARING, TRACK, HISTORY, FIND }
 
 @Composable
 internal fun NewRouteMark(
     marks: List<Mark>, goals: List<HikeGoal>, fix: GoalFix?, track: List<TrackPoint>,
     here: (() -> Unit)?, cancel: () -> Unit, map: () -> Unit, coordinates: () -> Unit,
-    history: (@Composable (Long?, (Long?) -> Unit) -> Unit)? = null,
+    history: (@Composable (Long?, (Long?) -> Unit, Boolean) -> Unit)? = null,
     preview: (Double, Double, String) -> Unit,
 ) {
     var requested by rememberSaveable { mutableStateOf(NewMarkStep.SOURCE) }
@@ -62,7 +62,7 @@ internal fun NewRouteMark(
     }
     var sample by rememberSaveable(stateSaver = pointSaver) { mutableStateOf<Int?>(null) }
     val step = when {
-        requested == NewMarkStep.HISTORY && history == null -> NewMarkStep.SOURCE
+        (requested == NewMarkStep.HISTORY || requested == NewMarkStep.FIND) && history == null -> NewMarkStep.SOURCE
         requested == NewMarkStep.TRACK && sample == null -> NewMarkStep.SOURCE
         requested == NewMarkStep.BEARING && origin == null -> NewMarkStep.BASE
         else -> requested
@@ -70,6 +70,10 @@ internal fun NewRouteMark(
     val fields = rememberSaveableStateHolder()
     fun back() {
         when (step) {
+            NewMarkStep.FIND -> {
+                fields.removeState("pastSearch")
+                requested = NewMarkStep.HISTORY
+            }
             NewMarkStep.SOURCE -> cancel()
             NewMarkStep.HISTORY -> if (selectedHike != null) selectedHike = null else requested = NewMarkStep.SOURCE
             NewMarkStep.BEARING -> requested = NewMarkStep.BASE
@@ -88,6 +92,7 @@ internal fun NewRouteMark(
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             IconButton(onClick = ::back) {
                 val description = when {
+                    step == NewMarkStep.FIND -> "Назад к выбору похода"
                     step != NewMarkStep.HISTORY -> "Назад к меткам"
                     selectedHike == null -> "Назад к созданию метки"
                     else -> "Назад к выбору похода"
@@ -97,13 +102,22 @@ internal fun NewRouteMark(
             Text(when (step) {
                 NewMarkStep.BASE -> "Откуда отложить"
                 NewMarkStep.TRACK -> "Точка трека"
+                NewMarkStep.FIND -> "Поиск меток"
                 NewMarkStep.HISTORY -> if (selectedHike == null) "Выберите поход" else "Выберите метку"
                 else -> "Новая метка"
-            }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+            }, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+            if (step == NewMarkStep.HISTORY && selectedHike == null) {
+                IconButton({ requested = NewMarkStep.FIND }) {
+                    Icon(Icons.Filled.Search, "Поиск меток во всех походах", tint = Palette.Geo)
+                }
+            }
         }
         when (step) {
             NewMarkStep.HISTORY -> fields.SaveableStateProvider("history") {
-                history?.invoke(selectedHike) { selectedHike = it }
+                history?.invoke(selectedHike, { selectedHike = it }, false)
+            }
+            NewMarkStep.FIND -> fields.SaveableStateProvider("pastSearch") {
+                history?.invoke(null, {}, true)
             }
             NewMarkStep.SOURCE -> {
                 Column(Modifier.fillMaxWidth().readingPanelSurface().padding(horizontal = 12.dp)) {

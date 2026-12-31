@@ -27,7 +27,8 @@ import kotlinx.coroutines.flow.map
 
 @Composable
 internal fun PastMarkHistory(
-    vm: AppViewModel, current: HikeGoalKey, selected: Long?, choose: (Long?) -> Unit, onMark: (Mark) -> Unit,
+    vm: AppViewModel, current: HikeGoalKey, selected: Long?, choose: (Long?) -> Unit,
+    search: Boolean, fix: GoalFix?, onMark: (Mark) -> Unit,
 ) {
     var retry by remember(current) { mutableIntStateOf(0) }
     key(current, retry) {
@@ -40,9 +41,12 @@ internal fun PastMarkHistory(
             TextButton(onClick = { retry++ }) { Text("Попробовать снова") }
         } else {
             val edits = vm.hikeGoals.markEdits.collectAsStateWithLifecycle().value
-            PreviousPlaces(response?.getOrNull(), current, selected, choose, edits, vm::pastMarks) { mark ->
+            val select: (Mark) -> Unit = { mark ->
                 if (edits == vm.hikeGoals.markEdits.value) onMark(mark)
             }
+            val sourcesNow = response?.getOrNull()
+            if (search) SearchPastPlaces(sourcesNow, current, edits, fix, vm::pastMarks, select)
+            else PreviousPlaces(sourcesNow, current, selected, choose, edits, vm::pastMarks, select)
         }
     }
 }
@@ -106,7 +110,7 @@ internal fun PreviousPlaces(
 }
 
 @Composable
-private fun PlaceRow(title: String, subtitle: String, mark: Mark?, click: () -> Unit) {
+internal fun PlaceRow(title: String, subtitle: String, mark: Mark?, click: () -> Unit) {
     Row(Modifier.fillMaxWidth().quietClick(onClick = click).heightIn(min = 60.dp)
         .padding(horizontal = 12.dp, vertical = 10.dp), verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {

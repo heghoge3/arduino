@@ -47,7 +47,7 @@ class PreviousPlacesTest {
         val restore = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
         restore.setContent { VabuTheme {
             NewRouteMark(emptyList(), emptyList(), null, emptyList(), {}, {}, {}, {},
-                history = { selected, choose ->
+                history = { selected, choose, _ ->
                     PreviousPlaces(past, current, selected, choose, 0, { key ->
                         loaded += key
                         listOf(point, point.copy(id = -5, text = "Сосновая поляна", lat = 59.93321),
@@ -105,5 +105,95 @@ class PreviousPlacesTest {
         compose.runOnIdle { hikes.value = emptyList() }
         compose.onNodeWithText("Поход больше недоступен.").assertIsDisplayed()
         assertEquals(3, attempts)
+    }
+
+    private fun search(name: String) {
+        val near = point.copy(text = "Лесной родник", lat = point.lat!! + .001)
+        val far = point.copy(text = "Родник у дороги", lat = point.lat!! + .021)
+        val gps = mutableStateOf<GoalFix?>(GoalFix(1_798_500_000_000L, point.lat!!, point.lon!!))
+        val sources = mutableStateOf(past)
+        val edits = mutableStateOf(0)
+        var calls = 0
+        val load: suspend (HikeGoalKey) -> List<Mark> = {
+            calls++
+            when (it.hike) {
+                past[0].hike -> listOf(far)
+                past[1].hike -> if (edits.value == 0) listOf(near) else emptyList()
+                else -> listOf(point.copy(text = "Стоянка"))
+            }
+        }
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        restore.setContent { VabuTheme {
+            NewRouteMark(emptyList(), emptyList(), gps.value, emptyList(), {}, {}, {}, {},
+                history = { selected, choose, find ->
+                    if (find) SearchPastPlaces(sources.value, current, edits.value, gps.value, load) { chosen = it }
+                    else PreviousPlaces(sources.value, current, selected, choose, edits.value, load) { fail() }
+                }) { _, _, _ -> fail() }
+        } }
+        fun awaitRow(text: String) {
+            compose.waitUntil(5000) { compose.onAllNodesWithText(text).fetchSemanticsNodes().isNotEmpty() }
+        }
+        compose.onNodeWithText("Из прошлых походов").performScrollTo().performClick()
+        assertEquals(0, calls)
+        compose.onNodeWithContentDescription("Поиск меток во всех походах").performClick()
+        awaitRow(far.text)
+        compose.onNode(hasSetTextAction()).performTextInput("родник")
+        compose.onNodeWithText("Ближе").performClick()
+        awaitRow(near.text)
+        compose.onNodeWithText(near.text).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("111 м", substring = true).assertExists()
+        compose.onNodeWithText("Стоянка").assertDoesNotExist()
+        assertEquals(3, calls)
+        capture("past-near-$name")
+        compose.runOnIdle { gps.value = gps.value!!.copy(lat = far.lat!!) }
+        compose.onNodeWithText("111 м", substring = true).assertExists()
+        compose.runOnIdle { gps.value = null }
+        awaitRow(far.text)
+        compose.onNodeWithText("Ближе").assertDoesNotExist()
+        compose.onNodeWithText("111 м", substring = true).assertDoesNotExist()
+        assertEquals(3, calls)
+        restore.emulateSavedInstanceStateRestore()
+        awaitRow(far.text)
+        compose.onNodeWithText("Стоянка").assertDoesNotExist()
+        capture("past-search-$name")
+        compose.runOnIdle { edits.value++ }
+        awaitRow(far.text)
+        compose.onNodeWithText(near.text).assertDoesNotExist()
+        compose.runOnIdle { sources.value = past.drop(1) }
+        awaitRow("Метки не найдены")
+        compose.onNodeWithText(far.text).assertDoesNotExist()
+        compose.onNodeWithContentDescription("Назад к выбору похода").performScrollTo().performClick()
+        assertNull(chosen)
+        compose.onNodeWithContentDescription("Поиск меток во всех походах").performClick()
+        awaitRow("Стоянка")
+        compose.onNodeWithText("Стоянка").performScrollTo().performClick()
+        assertEquals("Стоянка", chosen?.text)
+    }
+
+    @Test fun crossHikeSearchAndDistanceOrder() = search("normal")
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun narrowSearchAndTextScale() {
+        RuntimeEnvironment.setFontScale(2f)
+        search("large")
+    }
+
+    @Test fun partialArchiveCanRecoverWithoutLosingQuery() {
+        var damaged = true
+        compose.setContent { VabuTheme {
+            SearchPastPlaces(past, current, 0, null, {
+                if (it.hike == trip.hike) {
+                    if (damaged) throw java.io.IOException()
+                    listOf(point)
+                } else listOf(point.copy(text = "Лес"))
+            }) { fail() }
+        } }
+        compose.onNode(hasSetTextAction()).performTextInput("родник")
+        compose.onNodeWithText("Часть походов недоступна").assertExists()
+        damaged = false
+        compose.onNodeWithText("Попробовать снова").performClick()
+        compose.waitUntil(5000) { compose.onAllNodesWithText(point.text).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Часть походов недоступна").assertDoesNotExist()
+        compose.onNodeWithText("Лес").assertDoesNotExist()
     }
 }
