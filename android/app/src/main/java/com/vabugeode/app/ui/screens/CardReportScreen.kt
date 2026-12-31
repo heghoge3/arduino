@@ -1,0 +1,161 @@
+package com.vabugeode.app.ui.screens
+
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.vabugeode.app.ui.theme.Fonts
+import com.vabugeode.app.ui.components.recessedDisplay
+import com.vabugeode.app.log.CardLog
+import com.vabugeode.app.log.CardReport
+import com.vabugeode.app.ui.components.ConsoleKey
+import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.theme.Palette
+import kotlinx.coroutines.*
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+internal fun CardReportScreen(
+    uri: Uri, padding: PaddingValues, choose: () -> Unit, close: () -> Unit,
+) {
+    val resolver = LocalContext.current.contentResolver
+    var report by remember(uri) { mutableStateOf<CardReport?>(null) }
+    var failure by remember(uri) { mutableStateOf<String?>(null) }
+    BackHandler(onBack = close)
+    LaunchedEffect(uri) {
+        try {
+            report = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                require(uri.scheme == "content")
+                checkNotNull(resolver.openInputStream(uri)).use { input ->
+                    CardLog.read(input) { job.ensureActive() }
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: CardLog.Unknown) {
+            failure = "Нужен файл all.bin, old.bin или дневной .log из папки logs."
+        } catch (_: CardLog.TooLarge) {
+            failure = "Файл больше 8 МБ. Выберите дневной журнал."
+        } catch (_: Exception) {
+            failure = "Не удалось прочитать файл. Проверьте доступ к копии журнала."
+        }
+    }
+    Column(Modifier.fillMaxSize().padding(padding)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = close) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад в журнал", tint = Palette.TextDim)
+            }
+            Text("Журнал с карты", color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+        }
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(16.dp, 4.dp, 16.dp, 24.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            report?.let { CardSummary(it) }
+            failure?.let { Text(it, color = Palette.Warn, style = MaterialTheme.typography.bodyMedium) }
+            if (report == null && failure == null) {
+                CircularProgressIndicator(Modifier.size(24.dp), color = Palette.Geo)
+            } else {
+                ConsoleKey(Palette.Geo, choose, Modifier.fillMaxWidth().readingPanelSurface()) {
+                    Text("Другой файл", color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun CardSummary(summary: CardReport) {
+    val date = summary.lastUtc?.let { Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault()) }
+    Column(Modifier.fillMaxWidth().recessedDisplay().padding(horizontal = 18.dp, vertical = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Последняя запись", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        if (date == null) {
+            Text("Время неизвестно", style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+        } else {
+            val day = date.format(DateTimeFormatter.ofPattern("dd.MM.yyyy", Locale.ROOT))
+            val clock = date.format(DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT))
+            val large = LocalDensity.current.fontScale > 1.15f
+            if (large) {
+                Text(day, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                Text(clock, fontFamily = Fonts.Pixel, fontSize = 30.sp, color = Palette.Geo)
+            } else {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(clock, fontFamily = Fonts.Pixel, fontSize = 32.sp, color = Palette.Geo)
+                    Text(day, style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                }
+            }
+        }
+        if (!summary.clockTrusted && date != null)
+            Text("Часы не проверены", color = Palette.Warn, style = MaterialTheme.typography.bodySmall)
+        HorizontalDivider(color = Palette.Outline)
+        summary.recording?.let { Fact("Запись похода", if (it) "Включена" else "Выключена") }
+        summary.voltageMv?.let { mv ->
+            val volts = String.format(Locale.ROOT, "%.3f", mv / 1000.0).replace('.', ',')
+            Fact("Батарея", listOfNotNull(summary.battery?.let { "$it%" }, "$volts В").joinToString(" · "))
+        }
+        summary.sdErrors?.let { Fact("Ошибки SD", "$it", it > 0) }
+        Fact("Строк в файле", summary.rows.toString())
+        if (summary.damaged > 0) Fact("Пропущено", summary.damaged.toString(), true)
+    }
+    if (summary.boot != null || summary.powerStarts != null) {
+        Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Последний запуск в файле", color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
+            summary.boot?.let {
+                val label = when (summary.reset) {
+                    1 -> "Подача питания"
+                    2 -> "Внешний сброс"
+                    3 -> "Сброс программой"
+                    4 -> "Сбой прошивки"
+                    5, 6, 7 -> "Сторожевой таймер"
+                    8 -> "Выход из сна"
+                    9 -> "Просадка питания"
+                    else -> "Включение"
+                }
+                Fact(label, "№$it")
+            }
+            if (summary.powerStarts != null) {
+                HorizontalDivider(color = Palette.Outline)
+                Text("Счётчики за всё время", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                Fact("По питанию", summary.powerStarts.toString())
+                Fact("Сбои прошивки", summary.panics?.toString() ?: "—")
+                Fact("Сторожевой таймер", summary.watchdogs?.toString() ?: "—")
+                Fact("Просадки", summary.brownouts?.toString() ?: "Нет данных")
+            }
+        }
+    }
+    Text("Время местное. Показаны данные из файла на момент записи.",
+        color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun Fact(name: String, value: String, warn: Boolean = false) {
+    val color = if (warn) Palette.Warn else Palette.Text
+    if (LocalDensity.current.fontScale > 1.15f) {
+        Column {
+            Text(name, color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
+            Text(value, color = color, style = MaterialTheme.typography.bodyMedium)
+        }
+    } else {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(name, Modifier.weight(1f).padding(end = 8.dp), color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
+            Text(value, color = color, style = MaterialTheme.typography.bodyMedium)
+        }
+    }
+}

@@ -116,6 +116,66 @@ class LogScreenLayoutTest {
         compose.runOnIdle { assertTrue(closed) }
     }
 
+    private fun card(label: String, scale: Float) {
+        RuntimeEnvironment.setFontScale(scale)
+        val app = RuntimeEnvironment.getApplication()
+        val vm = AppViewModel(app)
+        compose.setContent {
+            VabuTheme {
+                Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
+                    LogScreen(vm, PaddingValues(0.dp)) {}
+                }
+            }
+        }
+        val activity = org.robolectric.Shadows.shadowOf(compose.activity)
+        fun select(button: String, path: String, source: String?) {
+            compose.onNodeWithText(button).performScrollTo().performClick()
+            val request = activity.nextStartedActivityForResult
+            val uri = android.net.Uri.parse("content://test/$path")
+            org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(uri) {
+                source.orEmpty().byteInputStream()
+            }
+            compose.runOnUiThread {
+                activity.receiveResult(request.intent,
+                    if (source == null) android.app.Activity.RESULT_CANCELED else android.app.Activity.RESULT_OK,
+                    android.content.Intent().setData(uri))
+            }
+        }
+        compose.onNodeWithText("Прибор").performClick()
+        val pick = "Журнал с карты"
+        compose.onNodeWithText(pick).assertIsDisplayed()
+        capture("card-entry-$label")
+        select(pick, "cancel", null)
+        compose.onNodeWithContentDescription("Назад в журнал").assertDoesNotExist()
+        select(pick,"bad","not a log")
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Нужен файл", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        val text = listOf("SYS включение #42: питание (код 1), прошивка 0.1.64",
+            "SYS перезагрузки: питание 11, сбой 0, сторож 0, про",
+            "SYS ST mode=0 rec=1 gps=0/0",
+            "SENS ENV T=21.1 U=4.058 I=15.3 90% mAh=365 avg=17.6",
+            "SYS ERR env=0 pwr=0 acc=0 sd=0").joinToString("\n") { "2026-12-30 02:39:07 +100 I $it" }
+        select("Другой файл","bad",text)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Включена").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("90% · 4,058 В").assertExists()
+        compose.onNodeWithContentDescription("Поделиться журналом").assertDoesNotExist()
+        capture("card-summary-$label")
+        compose.onNodeWithText("Нет данных").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Другой файл").performScrollTo().assertIsDisplayed()
+        capture("card-end-$label")
+        compose.onNodeWithContentDescription("Назад в журнал").performClick()
+        compose.onNodeWithText(pick).assertIsDisplayed()
+    }
+
+    @Test @Config(qualifiers = "w393dp-h850dp-xhdpi")
+    fun cardNormal() = card("normal", 1f)
+
+    @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun cardNarrow() = card("large", 2f)
+
     @Test
     @Config(qualifiers = "w393dp-h850dp-xhdpi")
     fun normal() = show("normal", 1f)

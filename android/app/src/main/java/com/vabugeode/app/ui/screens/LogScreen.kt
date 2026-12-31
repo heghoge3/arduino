@@ -1,5 +1,8 @@
 package com.vabugeode.app.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.content.Context
 import android.content.Intent
 import androidx.compose.foundation.background
@@ -107,6 +110,29 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
+    var card by remember { mutableStateOf<Uri?>(null) }
+    var cardRead by remember { mutableStateOf(0) }
+    var pickerFailed by remember { mutableStateOf(false) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            card = uri
+            cardRead++
+        }
+    }
+    fun chooseCard() {
+        pickerFailed = false
+        try {
+            picker.launch(arrayOf("*/*"))
+        } catch (_: android.content.ActivityNotFoundException) {
+            card = null
+            pickerFailed = true
+        }
+    }
+    card?.let {
+        key(it, cardRead) { CardReportScreen(it, contentPadding, ::chooseCard) { card = null } }
+        return
+    }
+
     val filters = listOf("Все", "Прибор", "Телефон")
     val lines = key(device, source, problems) {
         val feed = remember { vm.logLines(device, source, problems) }
@@ -206,6 +232,16 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
                                 color = if (active) Palette.Geo else Palette.TextDim)
                         }
                     }
+                }
+                if (source == 1) {
+                    Spacer(Modifier.height(8.dp))
+                    ConsoleKey(Palette.Geo, ::chooseCard, Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline)) {
+                        Text("Журнал с карты", Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Palette.Geo,
+                            style = MaterialTheme.typography.labelMedium)
+                    }
+                    if (pickerFailed) Text("Нет приложения для выбора файла.", color = Palette.Warn,
+                        style = MaterialTheme.typography.bodyMedium)
                 }
                 if (failure) Text("Не удалось подготовить файл или открыть меню отправки. Попробуйте ещё раз.",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.Bad)
