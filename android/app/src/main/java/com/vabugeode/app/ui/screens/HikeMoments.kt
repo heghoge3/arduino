@@ -23,6 +23,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.*
 import com.vabugeode.app.model.TrackPoint
+import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
@@ -34,6 +35,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToLong
 
@@ -43,6 +46,7 @@ internal enum class MomentKind(val color: Color) {
     FAR(Palette.Geo),
     RETURN(Palette.Good),
     PACE(Palette.Good),
+    FIVE(Palette.Good),
     WALK(Palette.Geo),
     REST(Palette.Warn),
     CAMP(Palette.Warn),
@@ -60,6 +64,7 @@ internal enum class MomentKind(val color: Color) {
 
 internal data class HikeMoment(
     val time: Long, val label: String, val value: String, val kind: MomentKind, val hasPosition: Boolean = true,
+    val since: Long? = null,
 )
 
 private val MomentKind.boundary get() = this == MomentKind.START || this == MomentKind.FINISH
@@ -114,8 +119,37 @@ private fun extremes(
     return Extremes(a.takeIf { it.second == min }, b.takeIf { it.second == max })
 }
 
+private val shortDayTime = DateTimeFormatter.ofPattern("dd.MM HH:mm", Locale.ROOT)
+private val clockWithOffset = DateTimeFormatter.ofPattern("HH:mm xxx", Locale.ROOT)
+
+internal fun stretchCaption(start: Long, end: Long, severalDays: Boolean, zone: ZoneId): String {
+    val begin = Instant.ofEpochMilli(start).atZone(zone)
+    val finish = Instant.ofEpochMilli(end).atZone(zone)
+    if (begin.toLocalDate() != finish.toLocalDate())
+        return "${begin.format(shortDayTime)}\n${finish.format(shortDayTime)}"
+    // The local clock can run backwards during the autumn change of time.
+    if (begin.offset != finish.offset)
+        return "${begin.format(clockWithOffset)}\n${finish.format(clockWithOffset)}"
+    val span = "${Fmt.time(start, zone)}–${Fmt.time(end, zone)}"
+    return if (severalDays) "${Fmt.dayMonth(end, zone)} · $span" else span
+}
+
+internal fun FastFive.moment(route: HikeReplay?): HikeMoment {
+    // The replay cursor is at the finish. Do not send a tap into a gap,
+    // a synthetic line or the first point, which is not yet visible.
+    val located = route?.lines?.any { line ->
+        line.source == PositionSource.GPS && line.points.size >= 2 &&
+            endMs > line.points.first().tsMs && endMs <= line.points.last().tsMs
+    } == true
+    val seconds = (elapsedMs + 500) / 1000
+    val time = if (seconds >= 3600) Fmt.duration(seconds * 1000)
+        else "${seconds / 60} мин ${(seconds % 60).toString().padStart(2, '0')} с"
+    return HikeMoment(endMs, "Лучшие 5 км", time, MomentKind.FIVE, located, startMs)
+}
+
 internal fun hikeMoments(
     review: HikeReview, data: HikeMeasurementData, sun: SunSchedule?, track: List<TrackPoint> = emptyList(),
+    route: HikeReplay? = null,
 ): List<HikeMoment> = buildList {
     add(HikeMoment(review.startMs, "Старт", "", MomentKind.START))
     hikeLandmarks(track, review.startMs, review.endMs)?.let { route ->
@@ -145,6 +179,7 @@ internal fun hikeMoments(
             add(HikeMoment(it, "Лучший км · №${i + 1}", "${Fmt.pace(pace)} мин/км", MomentKind.PACE))
         }
     }
+    review.fastFive()?.let { add(it.moment(route)) }
     if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км", MomentKind.WALK))
     val longestStop = review.stops.maxByOrNull { it.endMs - it.startMs }
     for (stop in review.stops) {
@@ -199,7 +234,7 @@ private enum class MomentTopic { ROUTE, MOVEMENT, REST, TERRAIN, WEATHER, SUN }
 
 private val MomentKind.topic get() = when (this) {
     MomentKind.START, MomentKind.FINISH, MomentKind.FAR, MomentKind.RETURN -> MomentTopic.ROUTE
-    MomentKind.PACE, MomentKind.WALK -> MomentTopic.MOVEMENT
+    MomentKind.PACE, MomentKind.FIVE, MomentKind.WALK -> MomentTopic.MOVEMENT
     MomentKind.REST, MomentKind.CAMP -> MomentTopic.REST
     MomentKind.PEAK, MomentKind.LOW, MomentKind.ASCENT, MomentKind.DESCENT -> MomentTopic.TERRAIN
     MomentKind.COLD, MomentKind.WARM, MomentKind.HUMIDITY, MomentKind.PRESSURE -> MomentTopic.WEATHER
@@ -264,13 +299,15 @@ internal fun MomentsPanel(moments: List<HikeMoment>, hasMap: Boolean, seek: (Lon
             val interactive = hasMap && m.hasPosition
             val sun = m.kind == MomentKind.SUNSET || m.kind == MomentKind.SUNRISE
             val caption = when {
+                m.since != null -> stretchCaption(m.since, m.time, severalDays, zone)
                 sun -> Fmt.dayMonth(m.time)
                 severalDays -> "${Fmt.dayMonth(m.time)} · ${Fmt.time(m.time)}"
                 else -> Fmt.time(m.time)
             }
+            val mapLabel = if (m.kind == MomentKind.FIVE) "Финиш лучших 5 км на карте" else "Показать на карте"
             Row(
                 Modifier.fillMaxWidth().heightIn(min = if (boundary) 48.dp else 60.dp)
-                    .then(if (interactive) Modifier.quietClick("Показать на карте") { seek(m.time) } else Modifier)
+                    .then(if (interactive) Modifier.quietClick(mapLabel) { seek(m.time) } else Modifier)
                     .drawBehind {
                         val x = 17.dp.toPx()
                         val gap = 17.dp.toPx()

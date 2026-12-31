@@ -173,7 +173,7 @@ internal fun HikeDetailsReview(
                     val measurements = hikeMeasurementData(track, review)
                     val route = hikeReplay(track, review.stops, strideMeters)
                     HikeReviewContent(review, route, sun, measurements,
-                        if (completed) hikeMoments(review, measurements, sun, track) else emptyList(),
+                        if (completed) hikeMoments(review, measurements, sun, track, route) else emptyList(),
                         if (completed) review.kilometerReview(route) else null)
                 }
             }
