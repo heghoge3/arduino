@@ -16,9 +16,9 @@ struct Store {
   }
 };
 using Boot = Guard<Store>;
-const Phase steps[] = {Phase::Bus, Phase::Mount, Phase::Files, Phase::Clear};
+const Phase steps[] = {Phase::Bus, Phase::Mount, Phase::Files, Phase::Track, Phase::Clear};
 void cuts_after_each_step() {
-  for (int cut=1; cut<=3; ++cut) {
+  for (int cut=1; cut<=4; ++cut) {
     Store s;
     Boot boot(s);
     TEST_ASSERT_TRUE(boot.inspect(true)==Phase::Clear);
@@ -42,7 +42,7 @@ void good_start_and_wakes() {
   Boot boot(s);
   boot.inspect(true);
   for (auto next:steps) TEST_ASSERT_TRUE(boot.enter(next));
-  TEST_ASSERT_EQUAL_UINT(4,s.writes);
+  TEST_ASSERT_EQUAL_UINT(5,s.writes);
   TEST_ASSERT_EQUAL_UINT(0,s.raw);
   unsigned reads=s.reads;
   for (unsigned i=0;i<2000;++i) {
@@ -51,7 +51,18 @@ void good_start_and_wakes() {
     for (auto next:steps) TEST_ASSERT_TRUE(wake.enter(next));
   }
   TEST_ASSERT_EQUAL_UINT(reads,s.reads);
+  TEST_ASSERT_EQUAL_UINT(5,s.writes);
+}
+void optional_track_and_unambiguous_labels() {
+  Store s;
+  Boot boot(s);
+  boot.inspect(true);
+  for (auto next:steps) if (next!=Phase::Track) TEST_ASSERT_TRUE(boot.enter(next));
   TEST_ASSERT_EQUAL_UINT(4,s.writes);
+  TEST_ASSERT_EQUAL_UINT(0,s.raw);
+  const char* names[]={"01","02","03","04","00"};
+  for(int i=0;i<5;++i) TEST_ASSERT_EQUAL_STRING(names[i],label(steps[i]));
+  TEST_ASSERT_EQUAL_STRING("NVS",label(Phase::Fault));
 }
 void rejects_invalid_and_changed_record() {
   for (int i=1;i<256;++i) {
@@ -65,7 +76,7 @@ void rejects_invalid_and_changed_record() {
   }
 }
 void fails_closed_on_io_and_order() {
-  for (int cut=0;cut<4;++cut) for(int lost=0;lost<=1;++lost) {
+  for (int cut=0;cut<5;++cut) for(int lost=0;lost<=1;++lost) {
     Store s;
     Boot boot(s);
     boot.inspect(true);
@@ -112,6 +123,7 @@ void retry_needs_fresh_hold_and_release() {
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(cuts_after_each_step);
+  RUN_TEST(optional_track_and_unambiguous_labels);
   RUN_TEST(good_start_and_wakes);
   RUN_TEST(rejects_invalid_and_changed_record);
   RUN_TEST(fails_closed_on_io_and_order);

@@ -118,7 +118,7 @@ static void resetLogic(){
 }
 static void boot(){
   guardedboot::inspect(true);
-  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Clear}) guardedboot::enter(p);
+  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Track,Phase::Clear}) guardedboot::enter(p);
 }
 static Event attempt(){
   try {boot();} catch (Event e) {return e;}
@@ -128,13 +128,13 @@ static Event attempt(){
 int main(){
   resetLogic();
   boot();
-  assert(b.phase==0 && b.writes==4);
+  assert(b.phase==0 && b.writes==5);
   resetLogic();
   b={};
   guardedboot::inspect(false);
-  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Clear}) guardedboot::enter(p);
+  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Track,Phase::Clear}) guardedboot::enter(p);
   assert(!b.opens && !b.writes);
-  for(int n=1;n<=3;++n){
+  for(int n=1;n<=4;++n){
     b={};
     resetLogic();
     b.cut=n;
@@ -161,12 +161,12 @@ int main(){
       }
     }
   }
-  for(int n=1;n<=4;++n) {
+  for(int n=1;n<=5;++n) {
     b={};
     resetLogic();
     b.failed=n;
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
   }
-  puts("PASS cold/warm startup, 3 cuts, 30 input and power cases, 4 failed commits");
+  puts("PASS cold/warm startup, 4 cuts, 40 input and power cases, 5 failed commits");
 }

@@ -65,7 +65,7 @@ bool rest() {
 }
 
 [[noreturn]] void stop(Phase phase, bool wireReady) {
-  Serial.printf("START GUARD %02x, reset=%d\n",unsigned(phase),int(esp_reset_reason()));
+  Serial.printf("START GUARD %s, reset=%d\n",startguard::label(phase),int(esp_reset_reason()));
   pinMode(PIN_BTN_A,INPUT_PULLUP);
   pinMode(PIN_BTN_B,INPUT_PULLUP);
   digitalWrite(PIN_GPS_EN,HIGH);

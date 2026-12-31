@@ -5,12 +5,26 @@
 // of VDD. RTC memory alone cannot protect a series of POWERON resets.
 namespace startguard {
 enum class Phase : uint8_t {
-  Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Fault = 0xff
+  Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34, Fault = 0xff
 };
 inline Phase decode(uint8_t raw) {
   switch (Phase(raw)) {
-    case Phase::Clear: case Phase::Bus: case Phase::Mount: case Phase::Files: return Phase(raw);
+    case Phase::Clear: case Phase::Bus: case Phase::Mount: case Phase::Files:
+    case Phase::Track: return Phase(raw);
     default: return Phase::Fault;
+  }
+}
+
+// Keep the panel and the USB log in agreement. Numeric values stored
+// in diag/startV1 are internal, not user-facing stage numbers.
+inline const char* label(Phase phase) {
+  switch(phase) {
+    case Phase::Bus: return "01";
+    case Phase::Mount: return "02";
+    case Phase::Files: return "03";
+    case Phase::Track: return "04";
+    case Phase::Clear: return "00";
+    default: return "NVS";
   }
 }
 
@@ -47,7 +61,8 @@ class Guard {
     if (!((phase == Phase::Clear && next == Phase::Bus) ||
           (phase == Phase::Bus && next == Phase::Mount) ||
           (phase == Phase::Mount && next == Phase::Files) ||
-          (phase == Phase::Files && next == Phase::Clear))) {
+          (phase == Phase::Files && (next == Phase::Clear || next == Phase::Track)) ||
+          (phase == Phase::Track && next == Phase::Clear))) {
       stopped = true;
       phase = Phase::Fault;
       return false;

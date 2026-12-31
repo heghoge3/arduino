@@ -3151,11 +3151,11 @@ void setup() {
       LOGI(M_SYS, "настройки: GPS %s/%u с, маячок %u с, запись %u/%u с, отладка %s", S.gpsMode ? "импульсы" : "всегда",
            S.gpsPulseS, S.beaconS, S.logMovingS, S.logCampS, S.debug ? "вкл" : "выкл");
     }
-    guardedboot::enter(startguard::Phase::Clear);
     loadBlacklist();
     P.hikeStart=H.id;
     g_incompleteRestore=false;
     if (H.id && H.phase!=hike::ERROR) {
+      guardedboot::enter(startguard::Phase::Track);
       storage::openHike(H.id);
       P.altitudeEnabled = storage::altitudeTrack();
       AltitudeCheckpoint altitudeState{};
@@ -3167,6 +3167,7 @@ void setup() {
       if (g_prefs.getBytesLength("energy")==sizeof(energy)) g_prefs.getBytes("energy",&energy,sizeof(energy));
       if (energy.hike==H.id && isfinite(energy.used) && energy.used>=0) P.usedMah=energy.used;
     }
+    guardedboot::enter(startguard::Phase::Clear);
     P.recording=false;
     g_shiftFromPoint=g_shiftFromMark=NO_SHIFT;
     P.nextLogAt=N.now; P.nextBeaconAt=N.now;
