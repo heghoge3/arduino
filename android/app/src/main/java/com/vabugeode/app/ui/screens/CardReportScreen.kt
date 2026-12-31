@@ -160,6 +160,16 @@ internal fun CardSummary(summary: CardReport) {
             }
         }
     }
+    summary.gaps?.let { gaps ->
+        val numbers = if (gaps.lastStart == gaps.lastEnd) "№${gaps.lastStart}"
+            else "№${gaps.lastStart}–${gaps.lastEnd}"
+        Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline).padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Нумерация запусков", color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
+            Fact("Нет в файле", gaps.missing.toString())
+            Fact("Последний пропуск", numbers)
+        }
+    }
     DelayReport(summary)
     Text("Время местное. Показаны данные из файла на момент записи.",
         color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)

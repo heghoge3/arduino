@@ -186,6 +186,17 @@ class LogScreenLayoutTest {
         capture("delay-$label")
         compose.onNodeWithText("2 ч 36 мин").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Пуск чипа").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Нумерация запусков").assertDoesNotExist()
+        val incomplete = listOf(17, 20, 21, 22, 25).joinToString("\n") {
+            "2026-12-27 09:14:23 +0 I SYS включение #$it: питание (код 1), прошивка 0.1.51"
+        }
+        select("Другой файл", "gaps", incomplete)
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Нумерация запусков").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("4").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("№23–24").performScrollTo().assertIsDisplayed()
+        capture("gaps-$label")
         select("Другой файл","usb","2026-12-30 02:40:00 +0 I SYS включение #43: другое [0] 0.1.62 ROM=15")
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Сброс через USB").fetchSemanticsNodes().isNotEmpty()
@@ -194,6 +205,7 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("90% · 4,058 В").assertDoesNotExist()
         compose.onNodeWithText("Последняя").assertDoesNotExist()
         compose.onNodeWithText("Выходы из сна").assertDoesNotExist()
+        compose.onNodeWithText("Нумерация запусков").assertDoesNotExist()
         capture("card-usb-$label")
         compose.onNodeWithContentDescription("Назад в журнал").performClick()
         compose.onNodeWithText(pick).assertIsDisplayed()
