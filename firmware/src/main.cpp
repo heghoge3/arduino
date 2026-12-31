@@ -3184,7 +3184,7 @@ void setup() {
       if (g_prefs.getBytesLength("energy")==sizeof(energy)) g_prefs.getBytes("energy",&energy,sizeof(energy));
       if (energy.hike==H.id && isfinite(energy.used) && energy.used>=0) P.usedMah=energy.used;
     }
-    guardedboot::enter(startguard::Phase::Clear);
+    guardedboot::enter(startguard::Phase::Resume);
     P.recording=false;
     g_shiftFromPoint=g_shiftFromMark=NO_SHIFT;
     P.nextLogAt=N.now; P.nextBeaconAt=N.now;
@@ -3211,6 +3211,7 @@ void setup() {
     openButtonReconnectWindow();
   }
   ota::begin();
+  if (cold) guardedboot::enter(startguard::Phase::Clear);
   g_lastSecondMs = millis() - 1000;  // первый тик — сразу, не ждать секунду
 }
 

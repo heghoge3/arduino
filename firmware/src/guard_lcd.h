@@ -17,6 +17,7 @@ inline void guardedStart(U8G2& d, startguard::Phase phase) {
                   phase == Phase::Mount ? "Запуск microSD" :
                   phase == Phase::Files ? "Файлы на microSD" :
                   phase == Phase::Track ? "Чтение похода" :
+                  phase == Phase::Resume ? "Замеры и связь" :
                   phase == Phase::Recover ? "Возврат к замерам" :
                   phase == Phase::Window ? "Старт Bluetooth" :
                   phase == Phase::Beacon ? "Маячок Bluetooth" :

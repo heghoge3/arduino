@@ -13,6 +13,7 @@
 #include "backlight.h"
 #include "pins.h"
 #include "power.h"
+#include "radio.h"
 #include "power_profile.h"
 #include "ui.h"
 
@@ -50,6 +51,9 @@ RTC_NOINIT_ATTR startguard::Trace trace;
 bool release(Phase phase) {
   if (startguard::rtcPhase(phase)) {
     if (trace.get()!=phase) return false;
+    // A surviving nested trace can refine a persistent 05. Only the exact
+    // previously validated NVS value authorizes clearing that record.
+    if (guard.resumeInterrupted() && !guard.release()) return false;
   } else if (!guard.release()) return false;
   trace.mark(Phase::Clear);
   return true;
@@ -153,9 +157,12 @@ bool rest() {
 }
 void inspect(bool cold) {
   const Phase phase=guard.inspect(cold);
-  if (phase!=Phase::Clear) stop(phase,false);
   // A normal timer or key wake isn't evidence of an interrupted call.
   const Phase previous=cold ? trace.get() : Phase::Clear;
+  if (phase==Phase::Resume &&
+      (previous==Phase::Recover || previous==Phase::Window || previous==Phase::Camp))
+    stop(previous,false);
+  if (phase!=Phase::Clear) stop(phase,false);
   if (previous!=Phase::Clear) stop(previous,false);
   trace.mark(Phase::Clear);
   // A hard loss of power can also erase RTC evidence. Protect the sensor
@@ -168,7 +175,14 @@ Phase mark(Phase phase) {
   return previous;
 }
 void enter(Phase phase) {
-  if (!guard.enter(phase)) stop(Phase::Fault,true);
+  if (!guard.enter(phase)) {
+    if (phase==Phase::Clear) {
+      // The window may already be open when the last flash write fails.
+      radio::disconnect();
+      radio::shutdown();
+    }
+    stop(Phase::Fault,true);
+  }
 }
 }
 #endif
