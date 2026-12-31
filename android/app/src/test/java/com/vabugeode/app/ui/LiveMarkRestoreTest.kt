@@ -80,6 +80,27 @@ class LiveMarkRestoreTest {
         advance()
     }
 
+    @Test fun swappingDoesNotSubmitAndRestoresThePair() {
+        val vm = start()
+        openEditor()
+        val button = "Поменять широту и долготу местами"
+        val swap = checkNotNull(compose.onNodeWithContentDescription(button)
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        val oldSave = checkNotNull(compose.onNodeWithText("Сохранить на телефоне").performScrollTo()
+            .fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        compose.runOnIdle { swap(); oldSave() }
+        advance()
+        recreate()
+        assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        compose.onNodeWithText("Родник").assertExists()
+        tap("Сохранить на телефоне")
+        val pin = vm.hikeGoals.plan.value.savedMarks.single()
+        assertEquals(30.32, pin.lat)
+        assertEquals(59.95, pin.lon)
+        assertEquals("Родник", pin.text)
+        assertNull(vm.demo.hikeTarget)
+    }
+
     @Test fun restoreFromSettingsThenBackThroughMapQueryAndOriginalTab() {
         val vm = start()
         val key = vm.hikeGoals.plan.value.key

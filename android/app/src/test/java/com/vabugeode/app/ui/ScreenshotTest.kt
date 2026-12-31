@@ -4462,6 +4462,48 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun markedCoordinatesMayOnlyBeSwappedExplicitly() {
+        var result: Pair<Double, Double>? = null
+        compose.setContent { VabuTheme {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f)
+            ) {
+                Surface {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        com.vabugeode.app.ui.screens.HikeTargetForm("30.31", "59.93", true, localName = "Лагерь",
+                            origin = com.vabugeode.app.data.GoalFix(1000, 59.92, 30.31),
+                            onConfirm = { a, b -> result = a to b }, onClearTarget = {})
+                    }
+                }
+            }
+        } }
+        compose.mainClock.autoAdvance = true
+        val swap = "Поменять широту и долготу местами"
+        val action = compose.onNodeWithContentDescription(swap)
+        val stale = requireNotNull(action.fetchSemanticsNode().config[SemanticsActions.OnClick].action)
+        action.assertIsDisplayed().assertHeightIsEqualTo(48.dp).assertWidthIsEqualTo(48.dp)
+        capture("pin-swap-before")
+        action.performClick()
+        compose.onNodeWithText("1,11", substring = true).assertIsDisplayed()
+        capture("pin-swap-after")
+        action.performClick()
+        compose.onNodeWithText("1,11", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Долгота").performTextReplacement("120")
+        compose.runOnIdle { stale() }
+        compose.onNodeWithText("120").assertExists()
+        compose.onNodeWithContentDescription(swap).assertDoesNotExist()
+        compose.onNodeWithText("Долгота").performTextReplacement("−3,2")
+        compose.onNodeWithText("Широта").performTextReplacement("120.34")
+        compose.onNodeWithContentDescription(swap).performScrollTo().performClick()
+        compose.onNodeWithText("−3,2").assertExists()
+        org.junit.Assert.assertNull(result)
+        compose.onNodeWithText("Сохранить на телефоне").performScrollTo().performClick()
+        org.junit.Assert.assertEquals(-3.2 to 120.34, result)
+    }
+
+    @Test
     fun hikeTargetFormLocksTheExactCoordinatesAwaitingConfirmation() {
         compose.setContent { VabuTheme {
             com.vabugeode.app.ui.screens.HikeTargetForm(

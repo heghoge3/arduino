@@ -19,6 +19,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.unit.dp
@@ -61,20 +62,41 @@ internal fun HikeTargetForm(
         )
     }
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(if (local) Icons.Filled.Place else Icons.Filled.Memory, null, tint = Palette.Geo)
+        val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
+        Row(Modifier.fillMaxWidth().heightIn(min = if (local) 48.dp else 0.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
+            if (!local || !large) {
+                Icon(if (local) Icons.Filled.Place else Icons.Filled.Memory, null, tint = Palette.Geo)
+            }
             Text(when {
                 local -> "Новая метка"
                 active -> "Цель текущего похода"
                 else -> "Цель следующего похода"
-            }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+            }, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+            if (local && available && !saving) {
+                val oldLat = latitude
+                val oldLon = longitude
+                val newLat = coordinate(oldLon, 90)
+                val newLon = coordinate(oldLat, 180)
+                if (newLat != null && newLon != null && newLat != newLon) {
+                    IconButton(modifier = Modifier.size(48.dp), onClick = {
+                        // Do not overwrite an edit from the same frame. The
+                        // previous Save callback checks the pair as well.
+                        if (latitude == oldLat && longitude == oldLon) {
+                            latitude = oldLon
+                            longitude = oldLat
+                        }
+                    }) {
+                        Icon(Icons.Filled.SwapVert, "Поменять широту и долготу местами", tint = Palette.Geo)
+                    }
+                }
+            }
         }
         if (!local) Text(when {
             active -> "Стрелка «Трек» будет вести к этой точке до смены цели или конца похода."
             else -> "На приборе стрелка «Трек» покажет направление по прямой к этой цели."
         }, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         if (localName != null) {
-            val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
             OutlinedTextField(
                 value = localName, onValueChange = { if (it.length <= GOAL_NAME_LIMIT) onNameChange(it) },
                 label = { Text(if (large) "Название" else "Название (по желанию)") },
@@ -90,7 +112,6 @@ internal fun HikeTargetForm(
         if (local && available && lat != null && lon != null && (lat != 0.0 || lon != 0.0) &&
             origin != null && origin.valid && (origin.lat != 0.0 || origin.lon != 0.0)) {
             directionBetween(origin.lat, origin.lon, lat, lon)?.let { direction ->
-                val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
                 val prefix = when {
                     direction.metres <= GOAL_RADIUS_M -> ""
                     large -> "По прямой\n"
