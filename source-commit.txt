@@ -1,0 +1,11 @@
+ПОЛИМЕР Тест 107 · com.vabugeode.app.night 0.10.75-night.12
+OTA 0.1.66 · ESP32-S3 s3 · wiring 3 · profile 1 · release 322
+OTA app.bin SHA256 ff3d4a3e2294c5fe9958bee3636f6f67b8a39de39c036c15ce93aa0ddb4745b9
+
+Исходники сборки в локальной резервной копии polimer-107.bundle
+Приложение с комплектом OTA 3fe38b858f46b5befd20bce3c5cc2d5383083a9f
+Прошивка b9a59f375d411651a71d1eb3f783ee08e19995de
+
+Опубликованные базовые версии
+Android 106 https://github.com/heghoge3/arduino/commit/547ba4664d47e9fd042a31d37518e20036cfa6c1
+Прошивка 0.1.65 https://github.com/heghoge3/arduino/commit/119469fabdacc0b3e58f67dbe4e67cd628c7dfdb
