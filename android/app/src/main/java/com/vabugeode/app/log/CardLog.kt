@@ -33,6 +33,7 @@ internal data class CardReport(
     val wakes: CardWakes? = null,
     val gaps: BootGaps? = null,
     val probe: CardProbe? = null,
+    val pairedCounters: BootCounters? = null,
 )
 
 /** Only explicit outcomes. Older '?' and numeric fields cannot identify a failed probe. */
@@ -89,6 +90,8 @@ internal object CardLog {
         var bytes = 0
         var report = CardReport()
         val wakes = WakeBlock()
+        var awaitingTotals = false
+        var paired: BootCounters? = null
         var gaps: BootGaps? = null
         var inOrder = true
 
@@ -97,6 +100,15 @@ internal object CardLog {
             wakes.accept(row)
             val previous = report.boot
             report = if (row == null) report.copy(damaged = report.damaged + 1) else report.append(row)
+            // Never subtract numbers from different launches. Each supported
+            // boot writes its cumulative totals immediately after its header.
+            val header = row != null && row.module == 0 && bootHeader(row.text)
+            if (header) paired = null
+            if (row != null && row.module == 0 &&
+                (row.text.startsWith("перезагрузки:") || row.text.startsWith("пит "))) {
+                paired = if (awaitingTotals) BootCounters.from(report) else null
+            }
+            awaitingTotals = header
             // With a corrupt slot, an unnumbered boot, a reset counter or a
             // shuffled file, a missing number could have been seen already.
             if (inOrder && (row == null || row.module == 0 && bootHeader(row.text))) {
@@ -125,7 +137,7 @@ internal object CardLog {
         }
         if (used > 0) accept()
         if (report.rows == 0) throw Unknown()
-        return report.copy(wakes = wakes.result, gaps = gaps)
+        return report.copy(wakes = wakes.result, gaps = gaps, pairedCounters = paired.takeIf { inOrder })
     }
 
     private fun unpack(buf: ByteArray, size: Int): LogMsg? {
