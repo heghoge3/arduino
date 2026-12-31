@@ -454,10 +454,11 @@ void draw(bool periodic) {
 }
 
 #ifdef V2_START_GUARD
-bool guardNotice(startguard::Phase phase) {
+bool guardNotice(startguard::Phase phase, const startguard::Info* info) {
   if (!ensureLcd()) return false;
   oled.clearBuffer();
-  panel::guardedStart(oled,phase);
+  if (info) panel::bootInfo(oled,*info);
+  else panel::guardedStart(oled,phase);
   if (lcdBackend.gm)
     return lcdBackend.gmTransfer(displayPower.state()==lcdpower::State::SoftReady,false);
   oled.sendBuffer();

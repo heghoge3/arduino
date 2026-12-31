@@ -5,6 +5,8 @@
 #include <nvs.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
+#include <esp_rom_sys.h>
+#include <esp_timer.h>
 #include "backlight.h"
 #include "pins.h"
 #include "power.h"
@@ -98,13 +100,22 @@ bool rest() {
       wireReady=Wire.begin(PIN_SDA,PIN_SCL,100000);
       if (wireReady) Wire.setTimeOut(50);
     }
-    const bool visible=wireReady && ui::guardNotice(phase);
+    bool visible=wireReady && ui::guardNotice(phase);
     const uint32_t start=millis();
     startguard::Retry retry(start);
+    startguard::InfoKey infoKey(start);
+    bool showingInfo=false;
     while (powergate::switchOn() && millis()-start<15000) {
-      if (visible && phase!=Phase::Fault &&
-          retry.update(millis(),true,!digitalRead(PIN_BTN_A),!digitalRead(PIN_BTN_B)) &&
-          powergate::switchOn()) {
+      const bool a=!digitalRead(PIN_BTN_A);
+      const bool b=!digitalRead(PIN_BTN_B);
+      if (visible && phase!=Phase::Fault && infoKey.update(millis(),a,b)) {
+        showingInfo=!showingInfo;
+        const startguard::Info info{uint8_t(esp_reset_reason()),uint8_t(esp_rom_get_reset_reason(0)),
+                                    uint32_t(esp_timer_get_time()/1000000)};
+        visible=ui::guardNotice(phase,showingInfo ? &info : nullptr);
+        retry=startguard::Retry(millis());
+      } else if (visible && !showingInfo && phase!=Phase::Fault &&
+                 retry.update(millis(),true,a,b) && powergate::switchOn()) {
         if (cleared || guard.release()) {
           cleared=true;
           ui::guardOff();

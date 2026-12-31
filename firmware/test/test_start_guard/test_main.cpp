@@ -119,6 +119,25 @@ void retry_needs_fresh_hold_and_release() {
   TEST_ASSERT_TRUE(poll(11700,false));
   TEST_ASSERT_FALSE(poll(12000,false));
 }
+void detail_press_needs_release_and_must_not_share_retry() {
+  for (int i=0;i<512;i++) {
+    const uint32_t t=i==0 ? 0u : UINT32_MAX-uint32_t(i);
+    InfoKey key(t);
+    TEST_ASSERT_FALSE(key.update(t+100,true,false));
+    TEST_ASSERT_FALSE(key.update(t+200,false,false));
+    TEST_ASSERT_FALSE(key.update(t+220,true,false));
+    TEST_ASSERT_FALSE(key.update(t+279,true,false));
+    TEST_ASSERT_TRUE(key.update(t+280,true,false));
+    TEST_ASSERT_FALSE(key.update(t+4000,true,false));
+    TEST_ASSERT_FALSE(key.update(t+4100,false,false));
+    TEST_ASSERT_FALSE(key.update(t+4110,true,false));
+    TEST_ASSERT_FALSE(key.update(t+4200,true,true));
+    TEST_ASSERT_FALSE(key.update(t+4400,true,false));
+    TEST_ASSERT_FALSE(key.update(t+4500,false,false));
+    TEST_ASSERT_FALSE(key.update(t+4600,true,false));
+    TEST_ASSERT_TRUE(key.update(t+4660,true,false));
+  }
+}
 }
 int main(int, char**) {
   UNITY_BEGIN();
@@ -128,5 +147,6 @@ int main(int, char**) {
   RUN_TEST(rejects_invalid_and_changed_record);
   RUN_TEST(fails_closed_on_io_and_order);
   RUN_TEST(retry_needs_fresh_hold_and_release);
+  RUN_TEST(detail_press_needs_release_and_must_not_share_retry);
   return UNITY_END();
 }

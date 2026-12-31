@@ -1,5 +1,6 @@
 #pragma once
 #include "lcd_widgets.h"
+#include <stdio.h>
 #include "start_guard.h"
 
 namespace panel {
@@ -17,8 +18,46 @@ inline void guardedStart(U8G2& d, startguard::Phase phase) {
                   phase == Phase::Track ? "Чтение похода" : "Память настроек");
   lcd::small(d);
   lcd::text(d,0,41,"Запись не идёт");
-  d.drawHLine(0,48,128);
-  if (phase == Phase::Fault) lcd::text(d,0,61,"Выключите прибор");
-  else lcd::key(d,0,false,"Повторить  2 с");
+  if (phase == Phase::Fault) {
+    d.drawHLine(0,50,128);
+    lcd::text(d,0,61,"Выключите прибор");
+  } else lcd::footer(d,"Код","Повтор 2 с");
+}
+
+inline const char* bootTitle(const startguard::Info& details) {
+  switch (details.reason) {
+    case 1: return "Пуск чипа";
+    case 2: return "Внешний сброс";
+    case 3: return "Перезапуск ПО";
+    case 4: return "Сбой прошивки";
+    case 5: case 6: case 7: return "Сторожевой таймер";
+    case 8: return "Выход из сна";
+    case 9: return "Просадка питания";
+    case 10: return "Сброс SDIO";
+    default:
+      if (details.rom==0x15 || details.rom==0x16) return "Сброс через USB";
+      return "Причина неизвестна";
+  }
+}
+
+// A snapshot of this boot. The retained stage belongs to the previous boot.
+inline void bootInfo(U8G2& d, const startguard::Info& details) {
+  char line[48];
+  lcd::normal(d);
+  lcd::text(d,0,9,"Этот запуск");
+  lcd::small(d);
+  snprintf(line,sizeof(line),"ROM 0x%02X",unsigned(details.rom));
+  lcd::right(d,9,line);
+  d.drawHLine(0,12,128);
+  lcd::normal(d);
+  lcd::text(d,0,27,bootTitle(details));
+  lcd::small(d);
+  const unsigned long t=details.seconds;
+  if (t<60) snprintf(line,sizeof(line),"С пуска %lu с",t);
+  else if (t<3600) snprintf(line,sizeof(line),"С пуска %lu мин %02lu с",t/60,t%60);
+  else if (t<86400) snprintf(line,sizeof(line),"С пуска %lu ч %02lu мин",t/3600,t/60%60);
+  else snprintf(line,sizeof(line),"С пуска %lu д %02lu ч",t/86400,t/3600%24);
+  lcd::text(d,0,41,line);
+  lcd::footer(d,"Назад","");
 }
 }

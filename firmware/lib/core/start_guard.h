@@ -113,4 +113,30 @@ class Retry {
     return false;
   }
 };
+
+struct Info {
+  uint8_t reason;
+  uint8_t rom;
+  uint32_t seconds;
+};
+
+// A press that woke the display or coincided with B never changes pages.
+// Re-arm only after both buttons have been released for 100 ms.
+class InfoKey {
+  enum class State { Locked, Idle, Pressing };
+  State state = State::Locked;
+  uint32_t since;
+ public:
+  explicit InfoKey(uint32_t now) : since(now) {}
+  bool update(uint32_t now,bool a,bool b) {
+    if (b) { state=State::Locked; since=now; return false; }
+    if (state==State::Locked) {
+      if (a) since=now;
+      else if (now-since>=100) state=State::Idle;
+    } else if (!a) state=State::Idle;
+    else if (state==State::Idle) { state=State::Pressing; since=now; }
+    else if (now-since>=60) { state=State::Locked; since=now; return true; }
+    return false;
+  }
+};
 }

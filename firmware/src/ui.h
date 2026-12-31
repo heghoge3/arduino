@@ -27,7 +27,7 @@ bool buttonPressed();
 uint8_t buttonMask();
 
 #ifdef V2_START_GUARD
-bool guardNotice(startguard::Phase phase);
+bool guardNotice(startguard::Phase phase, const startguard::Info* info=nullptr);
 void guardOff();
 #endif
 void beginSound();

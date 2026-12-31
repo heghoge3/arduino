@@ -8,11 +8,11 @@
 using startguard::Phase;
 namespace {
 enum class Event { Deadline, Reset, Cut, CommitFailed };
-enum class Input { None, Held, Short, Retry, Off, Chord, OffInCommit, BackOn, Wake, LostDisplay };
+enum class Input { None, Held, Short, Retry, Off, Chord, OffInCommit, BackOn, Wake, Info, Back, RetryAfter, TooShort, HoldA, Late, LostInfo, LostDisplay };
 struct State {
   Input input=Input::None;
   int phase=-1, pending=-1;
-  int cut=0, failed=0, opens=0, writes=0, releases=0, sleeps=0, frames=0;
+  int cut=0, failed=0, opens=0, writes=0, releases=0, sleeps=0, frames=0, details=0;
   uint32_t ms=0,limit=38000;
   bool on=true, lit=false;
   Phase shown=Phase::Clear;
@@ -26,6 +26,8 @@ constexpr int ESP_PD_DOMAIN_RTC_PERIPH=0, ESP_PD_OPTION_ON=1;
 constexpr int GPIO_INTR_LOW_LEVEL=0, ESP_SLEEP_WAKEUP_GPIO=1;
 constexpr int LOW=0,HIGH=1,INPUT_PULLUP=2,OUTPUT=3;
 int esp_reset_reason(){return 1;}
+int esp_rom_get_reset_reason(int cpu){assert(cpu==0);return 1;}
+int64_t esp_timer_get_time(){return int64_t(b.ms)*1000;}
 uint32_t millis(){return b.ms;}
 void delay(unsigned ms){
   b.ms+=ms;
@@ -41,6 +43,16 @@ void digitalWrite(int pin,int n){
 }
 int digitalRead(int pin){
   assert(pin==PIN_BTN_A || pin==PIN_BTN_B);
+  if(b.input==Input::HoldA) return pin==PIN_BTN_A ? LOW : HIGH;
+  if(b.input==Input::Late) return pin==PIN_BTN_A && b.ms>=318000 && b.ms<318600 ? LOW : HIGH;
+  if(b.input==Input::TooShort) return pin==PIN_BTN_A && b.ms>=900 && b.ms<950 ? LOW : HIGH;
+  if(b.input==Input::Info || b.input==Input::LostInfo ||
+     b.input==Input::Back || b.input==Input::RetryAfter) {
+    if(pin==PIN_BTN_A) return (b.ms>=900 && b.ms<1250) ||
+        (b.input!=Input::Info && b.ms>=5100 && b.ms<5450) ? LOW : HIGH;
+    return (b.ms>=1300 && b.ms<4500) ||
+        (b.input==Input::RetryAfter && b.ms>=6100 && b.ms<8300) ? LOW : HIGH;
+  }
   if (pin==PIN_BTN_A) return b.input==Input::Chord && b.ms>=1800 && b.ms<2200 ? LOW:HIGH;
   if (b.input==Input::Held) return LOW;
   if (b.input==Input::None) return HIGH;
@@ -85,7 +97,8 @@ int gpio_wakeup_disable(int){return ESP_OK;}
 int esp_light_sleep_start(){
   assert(!b.lit);
   ++b.sleeps;
-  delay(b.input==Input::Wake && b.sleeps==1 ? 600:30000);
+  if (b.input==Input::Late && b.sleeps==1) delay(301000);
+  else delay(b.input==Input::Wake && b.sleeps==1 ? 600:30000);
   return ESP_OK;
 }
 struct { bool begin(int,int,int){return true;} void setTimeOut(int){} } Wire;
@@ -105,10 +118,16 @@ bool begin(){return true;}
 bool sleep(){b.lit=false; return true;}
 }
 namespace ui {
-bool guardNotice(Phase p){
+bool guardNotice(Phase p,const startguard::Info* info){
   assert(b.lit && b.on);
   ++b.frames;
   b.shown=p;
+  if (info) {
+    ++b.details;
+    assert(info->rom==1 && info->reason==1 && info->seconds==b.ms/1000);
+    if(b.input==Input::Late) assert(info->seconds>=318);
+    if(b.input==Input::LostInfo) return false;
+  }
   return b.input!=Input::LostDisplay;
 }
 void guardOff(){b.lit=false;}
@@ -141,13 +160,20 @@ int main(){
     assert(attempt()==Event::Cut);
     int persistent=b.phase;
     for(auto input:{Input::None,Input::Held,Input::Short,Input::Off,Input::Chord,
-                    Input::Wake,Input::LostDisplay,Input::Retry,Input::OffInCommit,Input::BackOn}){
+                    Input::Wake,Input::LostDisplay,Input::Retry,Input::OffInCommit,Input::BackOn,
+                    Input::Info,Input::Back,Input::RetryAfter,Input::TooShort,Input::HoldA,Input::Late,Input::LostInfo}){
       b={};
       resetLogic();
       b.phase=persistent;
       b.input=input;
+      if(input==Input::Late) b.limit=350000;
       const auto outcome=attempt();
-      if(input==Input::Retry) {
+      if(input==Input::Info || input==Input::Back || input==Input::RetryAfter ||
+         input==Input::Late || input==Input::LostInfo) assert(b.details==1);
+      else assert(!b.details);
+      if(input==Input::Info || input==Input::LostInfo) assert(b.frames==2);
+      if(input==Input::Back || input==Input::RetryAfter || input==Input::Late) assert(b.frames==3);
+      if(input==Input::Retry || input==Input::RetryAfter) {
         assert(outcome==Event::Reset && b.writes==1 && b.phase==0 && !b.lit);
       } else if(input==Input::OffInCommit || input==Input::BackOn) {
         assert(b.writes==1 && b.phase==0);
@@ -168,5 +194,5 @@ int main(){
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
   }
-  puts("PASS cold/warm startup, 4 cuts, 40 input and power cases, 5 failed commits");
+  puts("PASS cold/warm startup, 4 cuts, 68 input and power cases, 5 failed commits");
 }
