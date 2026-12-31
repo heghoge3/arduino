@@ -1,4 +1,5 @@
 #include <cassert>
+#include "camp_csv.h"
 #include <cstdio>
 #include <cstring>
 #include <new>
@@ -170,6 +171,7 @@ struct {
   uint32_t nextBeaconAt=0,lastFlushAt=0;
   unsigned campN=0;
   uint8_t campBuf[2][1]={};
+  storage::CsvExtra campCsv[2]={};
 } P;
 struct { uint32_t now=10; bool gpsOn=false; } N;
 struct { uint16_t beaconS=30; } S;
@@ -205,10 +207,11 @@ void sendSats(){assert(false);}
 namespace proto { constexpr int POINT_ALT_SIZE=1; }
 bool g_sdError=false;
 namespace storage {
+using ::storage::consumeCamp;
 bool sdOk(){return true;}
 int archivePressure(){observe(Phase::Reserve);return 2;}
 bool ensureArchiveReserve(){observe(Phase::Reserve);return true;}
-uint8_t appendCamp(uint8_t (*)[1],unsigned n,bool&){observe(Phase::Camp);return n;}
+uint8_t appendCamp(uint8_t (*)[1],const ::storage::CsvExtra*,unsigned n,bool&){observe(Phase::Camp);return n;}
 }
 void saveRecordCheckpoint(){observe(Phase::Camp);}
 #define LOGW(...) assert(false)

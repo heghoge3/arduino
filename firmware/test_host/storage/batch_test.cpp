@@ -3,6 +3,7 @@ namespace {
 struct State {
   uint8_t campN=0;
   uint8_t campBuf[15][proto::POINT_ALT_SIZE];
+  storage::CsvExtra campCsv[15];
   uint32_t lastFlushAt=0;
 } P;
 struct { uint32_t now=hikeId+17; } N;
@@ -22,6 +23,7 @@ void prepare(bool altitude,unsigned n,bool limited) {
     p.tempRaw100=-1000+i;
     p.tempCorr100=500+i;
     p.battMv=4050;
+    P.campCsv[i]={float(7*i), i==5 ? NAN : 15.3f + i*0.5f};
     assert(proto::encodePoint(p,P.campBuf[i],proto::POINT_ALT_SIZE,true)==proto::POINT_ALT_SIZE);
   }
 }
@@ -42,11 +44,14 @@ void exercise(bool altitude,unsigned n,bool limited) {
   for(unsigned i=0;i<n;++i) {
     proto::Point p{};
     assert(proto::decodePoint(P.campBuf[i],proto::POINT_ALT_SIZE,p));
-    assert(storage::appendPoint(p,{0,NAN}));
+    assert(storage::appendPoint(p,P.campCsv[i]));
   }
   assert(binary==SD.data[track] && text==SD.data[csv]);
 }
 void failedWrite(bool altitude,unsigned where) {
+  prepare(altitude,15,false);
+  flushCamp();
+  const auto full=SD.data[csv];
   prepare(altitude,15,false);
   SD.shortWrite=where;
   flushCamp();
@@ -54,6 +59,7 @@ void failedWrite(bool altitude,unsigned where) {
   if (where%2==1) {
     assert(P.campN==15-where/2);
     flushCamp();
+    assert(SD.data[csv]==full); // The delayed current still belongs to this row.
   }
   assert(!P.campN && SD.csvCloses==SD.csvOpens && storage::pointCount()==15);
   for(unsigned i=0;i<15;i++) {

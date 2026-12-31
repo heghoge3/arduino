@@ -4,6 +4,7 @@ struct State {
   uint32_t hikeStart=hikeId,lastFlushAt=0;
   uint8_t campN=0;
   uint8_t campBuf[3][proto::POINT_ALT_SIZE];
+  storage::CsvExtra campCsv[3];
 } P;
 struct { uint32_t now=hikeId+4; } N;
 bool g_storageReady, g_sdError;
@@ -27,6 +28,8 @@ void prepare(bool altitude,size_t cut) {
   P.campN=2;
   for(unsigned i=0;i<2;++i)
     assert(proto::encodePoint(point(i+2),P.campBuf[i],proto::POINT_ALT_SIZE,true)==proto::POINT_ALT_SIZE);
+  P.campCsv[0]={25.0f,17.4f};
+  P.campCsv[1]={35.0f,38.2f};
   auto width=SD.data[track].size();
   if (cut==width+1) { SD.shortCsv=1; SD.shortRead=1; }
   else if (cut==width) SD.underreport=true;
@@ -65,6 +68,11 @@ void correctDuringRetry(bool altitude,size_t cut,bool sleep,int32_t d) {
   correctClock(d);
   wake();
   complete(altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE);
+  const auto& text=SD.data[csv];
+  const std::string rows(text.begin(),text.end());
+  assert(rows.find(",38.2,3,")!=std::string::npos);
+  if (cut < (altitude?proto::POINT_ALT_SIZE:proto::POINT_SIZE))
+    assert(rows.find(",17.4,2,")!=std::string::npos);
   for(unsigned i=0;i<3;i++) {
     proto::Point p{};
     assert(storage::readPoint(i,p));

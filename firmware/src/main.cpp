@@ -314,8 +314,7 @@ void ensureStorage() {
     storage::openHike(P.hikeStart);
     const auto replay = storage::restoreCampHead(P.campN ? P.campBuf[0] : nullptr);
     if (replay == storage::CampReplay::Saved) {
-      --P.campN;
-      memmove(P.campBuf, P.campBuf+1, P.campN*proto::POINT_ALT_SIZE);
+      storage::consumeCamp(P,1);
       saveRecordCheckpoint();
       LOGW(M_SD, "Точка уже на SD после сна, CSV не проверен");
     } else if (replay == storage::CampReplay::Blocked) {
@@ -359,15 +358,14 @@ void onClockJump(int32_t d) {
   // а докачка «с последней точки» пропускает новые). Телефон шлёт время первой командой, до докачки
   if (H.phase != hike::ENDED && (d > 60 || d < -60) && g_shiftFromPoint != NO_SHIFT) {
     ensureStorage();  // после сна SD ещё может быть не открыта: иначе старые точки не сдвинутся
-    const auto pending = storage::finishCampHeadBeforeShift(P.campN ? P.campBuf[0] : nullptr);
+    const auto pending = storage::finishCampHeadBeforeShift(P.campN ? P.campBuf[0] : nullptr, P.campCsv[0]);
     if (pending == storage::CampReplay::Blocked) {
       // Preserve the exact old packet for a later retry on a verified card.
       g_sdError = true;
       LOGW(M_SD, "Время старых записей не исправлено, запись на SD не закончена");
     } else {
       if (pending == storage::CampReplay::Saved) {
-        --P.campN;
-        memmove(P.campBuf, P.campBuf+1, P.campN*proto::POINT_ALT_SIZE);
+        storage::consumeCamp(P,1);
       }
       storage::shiftTimes(g_shiftFromPoint, g_shiftFromMark, d);
       proto::Point p;
@@ -864,10 +862,9 @@ void flushCamp() {
   const auto parent=guardedboot::mark(startguard::Phase::Camp);
 #endif
   ensureStorage();
-  const uint8_t saved=storage::appendCamp(P.campBuf,P.campN,g_sdError);
+  const uint8_t saved=storage::appendCamp(P.campBuf,P.campCsv,P.campN,g_sdError);
   if (saved) {
-    P.campN-=saved;
-    memmove(P.campBuf,P.campBuf+saved,P.campN*proto::POINT_ALT_SIZE);
+    storage::consumeCamp(P,saved);
     saveRecordCheckpoint();
   }
   if (!P.campN) P.lastFlushAt=N.now;
@@ -969,6 +966,7 @@ void logPoint(bool gap=false) {
       P.distance.breakGeometry();
       return;
     }
+    P.campCsv[P.campN] = {p.src == 1 ? N.courseDeg : 0.0f, N.pwr.ok ? N.pwr.currentMa : NAN};
     ++P.campN;
     P.lastPointTime = p.time;
     if (P.campN >= CAMP_BUF || N.now - P.lastFlushAt >= SD_FLUSH_S) flushCamp();

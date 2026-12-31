@@ -8,16 +8,12 @@
 #include <stdint.h>
 
 #include "proto.h"
+#include "camp_csv.h"
 #include "hike_marks.h"
 #include "mark_destination.h"
 #include "hike_state.h"
 
 namespace storage {
-
-struct CsvExtra {
-  float courseDeg;
-  float battMa;
-};
 
 bool begin();
 bool sdOk();
@@ -34,7 +30,7 @@ enum class CampReplay { None, Saved, Blocked };
 void retainCampHead(const uint8_t* head);
 CampReplay restoreCampHead(const uint8_t* head);
 // Finish only an interrupted write before its original bytes change.
-CampReplay finishCampHeadBeforeShift(const uint8_t* head);
+CampReplay finishCampHeadBeforeShift(const uint8_t* head, const CsvExtra& extra);
 struct VolatileTail { uint32_t points, marks; };
 // Unconfirmed binary records outside the retained camp queue. No card I/O.
 VolatileTail volatileTail(const uint8_t* head);
@@ -71,7 +67,8 @@ void renameHike(uint32_t newStart);
 // On failure a camp flush may discard the item only after a binary read-back.
 // Save one camp queue in order. Return the number of committed head rows.
 // A CSV-only error flags the session but never repeats a verified binary point.
-uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE],uint8_t count,bool& error);
+uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE], const CsvExtra* extra,
+                   uint8_t count, bool& error);
 bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError=nullptr);
 // Outside the RTC camp queue, retry an interrupted binary append exactly once.
 bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra);

@@ -4,6 +4,7 @@ namespace {
 struct {
   uint8_t campN;
   uint8_t campBuf[3][proto::POINT_ALT_SIZE];
+  storage::CsvExtra campCsv[3];
   uint32_t lastFlushAt;
 } P;
 struct { uint32_t now; } N;

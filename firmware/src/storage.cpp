@@ -272,7 +272,7 @@ void retainCampHead(const uint8_t* head) {
   }
 }
 
-CampReplay finishCampHeadBeforeShift(const uint8_t* head) {
+CampReplay finishCampHeadBeforeShift(const uint8_t* head, const CsvExtra& extra) {
   if (!head || !g_campAttempt.hike) return CampReplay::None;
   // Do not change the timestamp of a partial row: the SD prefix and
   // the retained packet must still be identical for a safe retry.
@@ -286,7 +286,7 @@ CampReplay finishCampHeadBeforeShift(const uint8_t* head) {
   bool verified=false;
   if (!proto::decodePoint(head, proto::POINT_ALT_SIZE, p)) return CampReplay::Blocked;
   // A failed CSV does not invalidate a verified binary packet.
-  return (appendPoint(p, CsvExtra{0,NAN}, &verified) || verified)
+  return (appendPoint(p, extra, &verified) || verified)
       ? CampReplay::Saved : CampReplay::Blocked;
 }
 
@@ -574,7 +574,8 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
   return appendRow(p,extra,verifiedOnError,csv,reuse);
 }
 
-uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE],uint8_t count,bool& error) {
+uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE], const CsvExtra* extra,
+                   uint8_t count, bool& error) {
   // Retain only the CSV handle, only within this synchronous flush. Keep
   // closing and validating the authoritative binary file for every row.
   File csv;
@@ -585,7 +586,7 @@ uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE],uint8_t count
     proto::Point p{};
     bool verified=false;
     if (!proto::decodePoint(packets[saved],proto::POINT_ALT_SIZE,p) ||
-        !appendRow(p,CsvExtra{0,NAN},&verified,csv,reuse)) {
+        !appendRow(p,extra[saved],&verified,csv,reuse)) {
       error=true;
       if (!verified) {
         retainCampHead(packets[saved]);

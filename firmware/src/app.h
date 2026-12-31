@@ -6,6 +6,7 @@
 #include "logic.h"
 #include "device_options.h"
 #include "proto.h"
+#include "camp_csv.h"
 #include "sensors.h"
 #include "spoof.h"
 #include "steps.h"
@@ -17,7 +18,7 @@
 #include "pressure_trend.h"
 #include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x56424742;  // Retain the power-history read fault during deep sleep.
+constexpr uint32_t PERSIST_MAGIC = 0x56424743;  // Retain CSV-only measurements with the RTC camp queue.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки NVS. Общие поля меняются с прибора и по BLE.
@@ -87,6 +88,7 @@ struct Persist {
   // Буфер записей на стоянке (пакеты POINT)
   uint8_t campN;
   uint8_t campBuf[CAMP_BUF][proto::POINT_ALT_SIZE];
+  storage::CsvExtra campCsv[CAMP_BUF];
 };
 
 // Текущее «мгновенное» состояние — для STATUS, маячка, экрана
