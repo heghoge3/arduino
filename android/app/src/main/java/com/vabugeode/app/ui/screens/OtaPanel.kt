@@ -11,6 +11,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.ota.OTA_WAITING
 import com.vabugeode.app.ota.OtaUi
+import com.vabugeode.app.ota.startupCheck
+import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.components.Panel
@@ -162,19 +164,55 @@ fun OtaPanel(vm: AppViewModel) {
         confirm = false
         vm.repo.ota.start(state)
     }
+    val refreshDevice = state.caps?.takeIf {
+        gate == UpdateGate.READY && !state.busy && !state.awaitingBoot &&
+            it.startupCheck()?.recheck == true
+    }?.deviceId
+    // A QUERY can precede the firmware's three-second self-check. Refresh once,
+    // only while this panel is visible. A new reply for the same device is not a new timer.
+    LaunchedEffect(refreshDevice) {
+        if (refreshDevice != null) {
+            delay(4500)
+            if (vm.repo.foreground && vm.repo.ota.state.value.caps?.deviceId == refreshDevice)
+                vm.repo.ota.check()
+        }
+    }
+    OtaStatusCard(state, gate, canUpdate, { vm.repo.refreshLive() },
+        { vm.repo.ota.check() }, { confirm = true })
+}
+
+@Composable
+internal fun OtaStatusCard(
+    state: OtaUi, gate: UpdateGate, canUpdate: Boolean,
+    onLive: () -> Unit, onCheck: () -> Unit, onOffer: () -> Unit,
+) {
     Panel {
         SectionLabel("Прошивка прибора")
         Spacer(Modifier.height(8.dp))
         UpdateStatus(state, gate)
-        if (!state.busy && !canUpdate) state.caps?.let { Text("На приборе ${it.version}") }
+        if (!state.busy && !canUpdate) state.caps?.let { caps ->
+            val check = caps.startupCheck()
+            if (check == null || state.awaitingBoot) {
+                Text("На приборе ${caps.version}")
+            } else {
+                Spacer(Modifier.height(12.dp))
+                HorizontalDivider(color = Palette.TextDim.copy(alpha = 0.24f))
+                Spacer(Modifier.height(8.dp))
+                val small = MaterialTheme.typography.bodySmall
+                Text("На приборе  ${check.installed}", style = small)
+                Text("Запись OTA  ${check.recorded}", style = small)
+                Text("Код  ${check.code}", style = small, color = Palette.TextDim)
+                Spacer(Modifier.height(8.dp))
+            }
+        }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             if (gate == UpdateGate.STATUS && !state.busy && !state.awaitingBoot) {
-                OutlinedButton(onClick = { vm.repo.refreshLive() }) { Text("Запросить показания") }
+                OutlinedButton(onClick = onLive) { Text("Запросить показания") }
             } else {
                 OutlinedButton(enabled = !state.busy && gate == UpdateGate.READY,
-                    onClick = { vm.repo.ota.check() }) { Text("Проверить") }
+                    onClick = onCheck) { Text("Проверить") }
             }
-            if (canUpdate) Button(onClick = { confirm = true }) { Text("Обновить") }
+            if (canUpdate) Button(onClick = onOffer) { Text("Обновить") }
         }
     }
 }

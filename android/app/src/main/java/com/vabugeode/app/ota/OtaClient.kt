@@ -111,7 +111,7 @@ class OtaClient(private val scope:CoroutineScope,private val send:suspend(ByteAr
    "Версия ${c.version} совпадает, но образ отличается. Повторная установка этой версии запрещена"
   c.release>=b.release -> "Установлена версия ${c.version}. Обновление не требуется"
   c.release<b.minimumRelease -> "Версия ${c.version} слишком старая для прямого обновления до ${b.version}"
-  !c.confirmed -> "Дождитесь подтверждения запуска прибора и повторите проверку"
+  !c.confirmed -> c.startupCheck()?.message ?: "Прибор не подтвердил запуск"
   !ready() -> { checkedReady=false; OTA_WAITING }
   !c.eligible -> "Прибор пока не готов. Проверьте питание (от 50%, 3,8 В) и повторите проверку"
   else -> null
