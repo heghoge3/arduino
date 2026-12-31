@@ -28,6 +28,7 @@
 #include "current_sync.h"
 #include "setting_store.h"
 #include "dlog.h"
+#include "boot_report.h"
 #include "gps.h"
 #include "gps_override.h"
 #include "hike_target.h"
@@ -2914,36 +2915,33 @@ uint8_t buildChecks(proto::Check* c) {
 // ---------------------------------------------------------------------------
 
 // Причина включения: счётчики в NVS (раз за включение — флеш не изнашиваем) и строка в журнал
-void logBoot(Preferences& prefs) {
-  esp_reset_reason_t rr = esp_reset_reason();
-  const char* why;
-  uint8_t level = logbuf::INFO;
-  switch (rr) {
-    case ESP_RST_POWERON: why = "питание"; break;
-    case ESP_RST_EXT: why = "кнопка RESET"; break;
-    case ESP_RST_SW: why = "программный сброс"; break;
-    case ESP_RST_PANIC: why = "СБОЙ ПРОШИВКИ (panic)"; level = logbuf::ERR; break;
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT: why = "СТОРОЖЕВОЙ ТАЙМЕР (зависание)"; level = logbuf::ERR; break;
-    case ESP_RST_BROWNOUT: why = "ПРОСАДКА ПИТАНИЯ"; level = logbuf::ERR; break;
-    default: why = "другое"; break;
-  }
+void logBoot() {
+  const esp_reset_reason_t rr = esp_reset_reason();
+  static_assert(ESP_RST_POWERON==1 && ESP_RST_PANIC==4 && ESP_RST_INT_WDT==5 &&
+                ESP_RST_TASK_WDT==6 && ESP_RST_WDT==7 && ESP_RST_BROWNOUT==9,"reset cause mapping");
+  const bool fault=rr==ESP_RST_PANIC || rr==ESP_RST_INT_WDT || rr==ESP_RST_TASK_WDT ||
+                   rr==ESP_RST_WDT || rr==ESP_RST_BROWNOUT;
   Preferences d;
-  d.begin("diag", false);
-  char key[8];
-  snprintf(key, sizeof(key), "r%d", (int)rr);
-  d.putULong(key, d.getULong(key, 0) + 1);
-  uint32_t boots = d.getULong("boots", 0) + 1;
-  d.putULong("boots", boots);
-  dlog::log(level, logbuf::M_SYS, "включение #%lu: %s (код %d), прошивка %u.%u.%u, %s", (unsigned long)boots, why, (int)rr,
-            FW_MAJOR, FW_MINOR, FW_PATCH, ESP.getChipModel());
-  LOGI(M_SYS, "перезагрузки: питание %lu, сбой %lu, сторож %lu, просадка %lu", (unsigned long)d.getULong("r1", 0),
-       (unsigned long)d.getULong("r4", 0),
-       (unsigned long)(d.getULong("r5", 0) + d.getULong("r6", 0) + d.getULong("r7", 0)),
-       (unsigned long)d.getULong("r9", 0));
+  char key[12];
+  snprintf(key,sizeof(key),"r%u",unsigned(rr));
+  const bool opened=d.begin("diag",false);
+  const uint32_t previous=opened ? d.getULong("boots",0) : 0;
+  const uint32_t reasonCount=opened ? d.getULong(key,0) : 0;
+  if (!opened || previous==UINT32_MAX || reasonCount==UINT32_MAX ||
+      d.putULong(key,reasonCount+1)!=4 || d.putULong("boots",previous+1)!=4) {
+    if (opened) d.end();
+    LOGE(M_SYS,"сброс [%u] %u.%u.%u, счётчики NVS недоступны",unsigned(rr),
+         unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
+    return;
+  }
+  bootreport::Lines lines;
+  lines.format(previous+1,rr,FW_MAJOR,FW_MINOR,FW_PATCH);
+  lines.summary(d.getULong("r1",0),d.getULong("r4",0),
+                uint64_t(d.getULong("r5",0))+d.getULong("r6",0)+d.getULong("r7",0),
+                d.getULong("r9",0));
   d.end();
-  (void)prefs;
+  dlog::log(fault ? logbuf::ERR : logbuf::INFO,logbuf::M_SYS,"%s",lines.boot);
+  LOGI(M_SYS,"%s",lines.totals);
 }
 
 bool saveDeviceOption(options::Item item,uint16_t value) {
@@ -3054,7 +3052,7 @@ void setup() {
     g_maxParkGapMs=0; g_parkSampleUs=0; g_parkingRadio=false;
     initPersist(); P.bootCount=1; P.recording=false; applySettings();
     restoreLoadProfile();
-    logBoot(g_prefs);
+    logBoot();
     if (!rtcOk) LOGE(M_RTC, "DS3231: нет ответа I2C 0x68; проверь питание, SDA/SCL и общий GND");
     else if (!clockx::trusted()) LOGW(M_RTC, "часы не проверены: стояли или не ставились");
   } else {
