@@ -1,0 +1,10 @@
+ПОЛИМЕР Лаб 01  •  0.10.75-night.11-lab.1 (106)
+com.vabugeode.app.lab
+experiment/polimer-lab-night11
+https://github.com/heghoge3/arduino/commit/59db42aa10719bab8fe12ac6f7f19f31516eaa0d
+
+Основа приложения 0.10.75-night.11 (106)
+https://github.com/heghoge3/arduino/commit/daf80d4ee6d034062b3c2f36ac92e37c98b21e98
+
+Прошивка 0.1.65 (в APK лаборатории не включена)
+https://github.com/heghoge3/arduino/commit/9a6177dc92ff4e8f0d0c7e0110b61de8e3c94f3c
