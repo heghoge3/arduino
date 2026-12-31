@@ -810,7 +810,7 @@ private fun ReviewPlayButton(playing: Boolean, onToggle: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ReviewScrubber(
+internal fun ReviewScrubber(
     progress: Float, label: String, stops: List<Pair<Float, Float>>,
     onChange: (Float) -> Unit, modifier: Modifier,
 ) {

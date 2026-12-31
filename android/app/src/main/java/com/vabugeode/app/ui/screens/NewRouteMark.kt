@@ -16,11 +16,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.*
 import com.vabugeode.app.model.Mark
-import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.*
 import com.vabugeode.app.ui.theme.Palette
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class NewMarkStep { SOURCE, BASE, BEARING, TRACK, HISTORY, FIND }
@@ -43,11 +46,10 @@ internal fun NewRouteMark(
         )
     }
     var origin by rememberSaveable(stateSaver = originSaver) { mutableStateOf<HikeGoal?>(null) }
-    // Freeze the recorded points for the lifetime of the picker. Incoming fixes must not shift a selection.
-    val recorded = remember {
-        track.filter { it.src == PositionSource.GPS && it.isRoutePoint() &&
-            it.tsUtcMs > 0 && (it.lat != 0.0 || it.lon != 0.0) }
-    }
+    val picker = remember { TrackMarkPicker(track) }
+    val recorded = picker.fixes
+    var clock by rememberSaveable { mutableStateOf(false) }
+    val zone = ZoneId.systemDefault()
     // A longer or corrected track must not silently replace the chosen fix on restore.
     val pointSaver = remember(recorded) {
         listSaver<Int?, Any>(
@@ -86,6 +88,19 @@ internal fun NewRouteMark(
     }
     if (step == NewMarkStep.BEARING) {
         BearingPointSheet(checkNotNull(origin), ::back) { lat, lon -> preview(lat, lon, "") }
+        return
+    }
+    if (step == NewMarkStep.TRACK && clock && picker.canSeek) {
+        ReplayClockSheet(
+            start = recorded.first().tsUtcMs, end = recorded.last().tsUtcMs,
+            selected = recorded[checkNotNull(sample)].tsUtcMs, zone = zone,
+            close = { clock = false }, available = { picker.indexAt(it) != null },
+        ) { time ->
+            picker.indexAt(time)?.let {
+                sample = it
+                clock = false
+            }
+        }
         return
     }
     HikeConfirmationSheet(onDismiss = ::back) {
@@ -144,6 +159,7 @@ internal fun NewRouteMark(
                     if (recorded.isNotEmpty()) {
                         HorizontalDivider(color = Palette.Outline)
                         GoalLink("Из трека", Icons.Filled.Route) {
+                            clock = false
                             sample = recorded.lastIndex
                             requested = NewMarkStep.TRACK
                         }
@@ -197,8 +213,22 @@ internal fun NewRouteMark(
                 val point = recorded[index]
                 Column(Modifier.fillMaxWidth().recessedDisplay().padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SectionLabel("Запись GPS")
-                    Text(Fmt.dateTime(point.tsUtcMs), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+                    val stamp = Instant.ofEpochMilli(point.tsUtcMs).atZone(zone)
+                    val day = remember { DateTimeFormatter.ofPattern("d MMM yyyy", Locale("ru")) }
+                    SectionLabel(stamp.format(day))
+                    val time = Fmt.timeSec(point.tsUtcMs)
+                    val action = if (picker.canSeek) Modifier.quietClick("Найти по времени или фото") { clock = true }
+                        else Modifier
+                    Row(Modifier.fillMaxWidth().then(action).heightIn(min = 48.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(time, Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.titleLarge)
+                        if (picker.canSeek) {
+                            Icon(Icons.Filled.AccessTime, null, Modifier.size(19.dp), tint = Palette.Geo)
+                            if (androidx.compose.ui.platform.LocalDensity.current.fontScale <= 1.3f) {
+                                Text("Найти", color = Palette.Geo, style = MaterialTheme.typography.labelLarge)
+                            }
+                        }
+                    }
                     Text(Fmt.coord(point.lat, point.lon), color = Palette.Geo, style = MaterialTheme.typography.titleMedium)
                 }
                 if (recorded.size > 1) {
@@ -206,8 +236,12 @@ internal fun NewRouteMark(
                         IconButton({ sample = sample?.minus(1)?.coerceAtLeast(0) }, enabled = index > 0) {
                             Icon(Icons.Filled.Remove, "Предыдущий замер")
                         }
-                        Slider(index.toFloat(), { sample = it.roundToInt().coerceIn(recorded.indices) },
-                            Modifier.weight(1f), valueRange = 0f..recorded.lastIndex.toFloat())
+                        ReviewScrubber(
+                            progress = index.toFloat() / recorded.lastIndex,
+                            label = Fmt.timeSec(point.tsUtcMs), stops = emptyList(),
+                            onChange = { sample = (it * recorded.lastIndex).roundToInt().coerceIn(recorded.indices) },
+                            modifier = Modifier.weight(1f),
+                        )
                         IconButton({ sample = sample?.plus(1)?.coerceAtMost(recorded.lastIndex) }, enabled = index < recorded.lastIndex) {
                             Icon(Icons.Filled.Add, "Следующий замер")
                         }

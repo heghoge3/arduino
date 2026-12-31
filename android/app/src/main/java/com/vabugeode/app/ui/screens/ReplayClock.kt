@@ -67,7 +67,7 @@ internal class ReplayPins(
 @Composable
 internal fun ReplayClockSheet(
     start: Long, end: Long, selected: Long, zone: ZoneId, close: () -> Unit,
-    pins: ReplayPins? = null, jump: (Long) -> Unit,
+    pins: ReplayPins? = null, available: ((Long) -> Boolean)? = null, jump: (Long) -> Unit,
 ) {
     val first = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
     val last = Instant.ofEpochMilli(end).atZone(zone).toLocalDate()
@@ -170,7 +170,9 @@ internal fun ReplayClockSheet(
         )
         val range = if (dayStart > dayEnd) "Такого дня нет в этом часовом поясе"
             else "${Fmt.time(dayStart, zone)} – ${Fmt.time(dayEnd, zone)}"
-        val help = error ?: when (result.problem) {
+        fun supported(time: Long) = available?.invoke(time) != false
+        val missing = result.choices.isNotEmpty() && result.choices.none(::supported)
+        val help = error ?: if (missing) "Рядом нет надёжной точки GPS" else when (result.problem) {
             ClockProblem.INPUT -> "Например, 0815 или 08:15:30"
             ClockProblem.SKIPPED -> "При переводе часов это время пропущено"
             ClockProblem.OUTSIDE -> "Вне похода · $range"
@@ -181,10 +183,11 @@ internal fun ReplayClockSheet(
                 else -> range
             }
         }
-        Text(help, color = if (result.problem == null && error == null) Palette.TextDim else Palette.Warn,
+        Text(help, color = if (result.problem == null && error == null && !missing) Palette.TextDim else Palette.Warn,
             style = MaterialTheme.typography.labelLarge)
         if (result.choices.size <= 1) {
-            CompactHikeButton("Показать", Icons.Filled.Map, Palette.Good, !reading && error == null && result.choices.isNotEmpty(),
+            CompactHikeButton(if (available == null) "Показать" else "Найти точку", Icons.Filled.Map,
+                Palette.Good, !reading && error == null && !missing && result.choices.isNotEmpty(),
                 true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { result.choices.singleOrNull()?.let(jump) }
             if (pins != null && chosenTime != null) {
                 when {
@@ -202,7 +205,8 @@ internal fun ReplayClockSheet(
         } else for (match in result.choices) {
             val offset = Instant.ofEpochMilli(match).atZone(zone).offset.id
             CompactHikeButton("${Fmt.time(match, zone)} · UTC${if (offset == "Z") "" else offset}",
-                Icons.Filled.AccessTime, Palette.Good, !reading && error == null, true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Icons.Filled.AccessTime, Palette.Good, !reading && error == null && supported(match),
+                true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
                 jump(match)
             }
         }
