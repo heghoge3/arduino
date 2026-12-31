@@ -255,7 +255,7 @@ void cleanup() {
 
 }  // namespace
 
-void begin(uint32_t sleptMs) {
+void begin(uint64_t sleptUs) {
   if (!g_ring.valid()) {
     g_ring.init();
     g_tornSeq = logbuf::NO_SEQ;
@@ -265,7 +265,7 @@ void begin(uint32_t sleptMs) {
     g_upBase = 0;
     g_upRemainderUs = 0;
   } else if (esp_reset_reason()==ESP_RST_DEEPSLEEP) {
-    accrueUs(uint64_t(sleptMs)*1000);
+    accrueUs(sleptUs);
   }
   g_cnt.dropped = g_ring.dropped;
 }

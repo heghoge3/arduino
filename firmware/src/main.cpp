@@ -3026,7 +3026,7 @@ void setup() {
   setCpuFrequencyMhz(80);  // BLE и датчикам хватает, ток меньше
   Serial.begin(115200);
   g_bootMs = millis();
-  dlog::begin(g_deepCycle.logElapsedMs(bootUs,g_parkingRadio));
+  dlog::begin(g_deepCycle.logElapsedUs(bootUs,g_parkingRadio));
   if(!backlightOk)LOGW(M_PWR,"LCD supply GPIO init failed; control disabled");
   if(POWER_SLIDER_BENCH)LOGW(M_PWR,"SLIDER_BENCH: USB only, virtual switch; no physical GPIO or OTA receiver");
 

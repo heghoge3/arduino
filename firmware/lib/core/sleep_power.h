@@ -41,10 +41,15 @@ struct Cycle {
 
   // Logs follow real time, including the short radio reset and the boot
   // delay. Only the energy estimate caps this at the scheduled interval.
-  uint32_t logElapsedMs(uint64_t bootUs, bool parked) const {
+  uint64_t logElapsedUs(uint64_t bootUs, bool parked) const {
     if (!startUs || bootUs <= startUs || plannedMs > MaxMs || (!plannedMs && !parked)) return 0;
-    const uint64_t ms = (bootUs - startUs) / 1000;
-    return ms > plannedMs + 10000u ? 0u : uint32_t(ms);
+    const uint64_t us = bootUs - startUs;
+    // Keep the existing millisecond validity window, including its last tick.
+    return us >= uint64_t(plannedMs + 10001u) * 1000 ? 0u : us;
+  }
+
+  uint32_t logElapsedMs(uint64_t bootUs, bool parked) const {
+    return uint32_t(logElapsedUs(bootUs, parked) / 1000);
   }
 
   uint32_t elapsedMs(uint64_t bootUs) const {

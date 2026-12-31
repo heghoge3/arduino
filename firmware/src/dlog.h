@@ -11,7 +11,7 @@
 namespace dlog {
 
 // Сразу после включения/пробуждения, до всего остального
-void begin(uint32_t sleptMs);
+void begin(uint64_t sleptUs);
 // SD готова: узнать номер последней строки, раздать номера, удалить журналы старше 30 дней
 void attachStorage();
 
