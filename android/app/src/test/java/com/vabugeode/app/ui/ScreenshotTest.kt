@@ -4384,6 +4384,7 @@ class ScreenshotTest {
         compose.onNodeWithText("30.31").assertExists()
         compose.onNodeWithText("Родник").assertExists()
         org.junit.Assert.assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        compose.onNodeWithText("По прямой", substring = true).assertIsDisplayed()
         capture("pin-link-ready", withDialog = true)
         tap("Сохранить на телефоне")
         val plan = vm.hikeGoals.plan.value
@@ -4397,6 +4398,8 @@ class ScreenshotTest {
     @Config(qualifiers = "w320dp-h640dp-xhdpi")
     fun mapPointLinkWithLargeTextAndNarrowScreen() {
         var result: Pair<Double, Double>? = null
+        val origin = androidx.compose.runtime.mutableStateOf<com.vabugeode.app.data.GoalFix?>(
+            com.vabugeode.app.data.GoalFix(123, -3.21, 120.34))
         compose.setContent { VabuTheme {
             val density = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(
@@ -4404,7 +4407,7 @@ class ScreenshotTest {
             ) {
                 Surface {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-                        com.vabugeode.app.ui.screens.HikeTargetForm("", "", true, localName = "Лагерь",
+                        com.vabugeode.app.ui.screens.HikeTargetForm("", "", true, localName = "Лагерь", origin = origin.value,
                             onConfirm = { a, b -> result = a to b }, onClearTarget = {})
                     }
                 }
@@ -4413,10 +4416,19 @@ class ScreenshotTest {
         compose.mainClock.autoAdvance = true
         compose.onNodeWithText("Широта").performScrollTo().performTextReplacement("https://maps.app.goo.gl/example")
         compose.onNodeWithText("Точка не найдена. Вставьте координаты.").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("По прямой", substring = true).assertDoesNotExist()
         capture("pin-link-large-error")
         compose.onNodeWithText("Широта").performTextReplacement("https://openstreetmap.org/?mlat=-3.2&mlon=120.34#map=10/1/2")
         compose.onNodeWithText("Сохранить на телефоне").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("По прямой", substring = true).assertIsDisplayed()
         capture("pin-link-large")
+        for (noFix in listOf(null, com.vabugeode.app.data.GoalFix(0, 59.0, 30.0),
+            com.vabugeode.app.data.GoalFix(2, 0.0, 0.0))) {
+            compose.runOnIdle { origin.value = noFix }
+            compose.onNodeWithText("По прямой", substring = true).assertDoesNotExist()
+        }
+        compose.runOnIdle { origin.value = com.vabugeode.app.data.GoalFix(6, -3.2, 120.34) }
+        compose.onNodeWithText("Рядом", substring = true).assertExists()
         org.junit.Assert.assertNull(result)
         compose.onNodeWithText("Сохранить на телефоне").performClick()
         org.junit.Assert.assertEquals(-3.2 to 120.34, result)

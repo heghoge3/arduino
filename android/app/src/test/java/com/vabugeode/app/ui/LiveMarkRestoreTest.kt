@@ -139,6 +139,20 @@ class LiveMarkRestoreTest {
         assertTrue(vm.hikeGoals.plan.value.goals.isEmpty())
     }
 
+    @Test fun previewFollowsRecordingWithoutMovingThePin() {
+        val vm = start()
+        openEditor()
+        compose.onNodeWithText("По прямой", substring = true).assertExists()
+        compose.runOnIdle { vm.repo.setRecording(false) }
+        waitFor { vm.repo.status.value?.recording == false }
+        compose.onNodeWithText("По прямой", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("59.95").assertExists()
+        compose.onNodeWithText("30.32").assertExists()
+        compose.onNodeWithText("Сохранить на телефоне").assertIsEnabled()
+        assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        assertNull(vm.demo.hikeTarget)
+    }
+
     @Test fun aButtonFromADisposedEditorCannotSaveTheDraft() {
         val vm = start()
         openEditor()

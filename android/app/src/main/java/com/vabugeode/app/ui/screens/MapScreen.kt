@@ -345,40 +345,6 @@ internal fun MapScreen(
         draft = GoalDraft(key, lat?.goalText().orEmpty(), lon?.goalText().orEmpty(),
             goalName(if (showMarks) suggestedName.ifBlank { name } else name), picking = pick)
     }
-    val editor = draft
-    if (editor != null && !picking) {
-        // The modal owns a separate composition. Keep its edited coordinates with this draft.
-        val fields = rememberSaveableStateHolder()
-        val editorScope = rememberCoroutineScope()
-        val available = editor.local == goals.key
-        fun close() {
-            if (!editorScope.isActive || draft == null) return
-            draft = null
-            showGoals = !showMarks && available
-        }
-        HikeConfirmationSheet(onDismiss = ::close) {
-            fields.SaveableStateProvider(editor.local.preferenceKey) {
-                HikeTargetForm(
-                    editor.lat, editor.lon, available,
-                    onConfirm = { lat, lon ->
-                        if (editorScope.isActive && draft === editor && editor.local == vm.hikeGoals.plan.value.key &&
-                            vm.repo.currentTransport === selectedDevice) {
-                            val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
-                            if (pin != null) {
-                                selected = chosen + pin
-                                showMarks = false
-                                browse = true
-                                close()
-                            }
-                        }
-                    },
-                    onClearTarget = {}, localName = editor.name,
-                    onNameChange = { if (editorScope.isActive) draft = draft?.copy(name = it) },
-                )
-            }
-        }
-    }
-
     val live = link == LinkState.CONNECTED && fresh
     val current = status
     val camping = live && current?.recording == true && when (current.mode) {
@@ -398,6 +364,42 @@ internal fun MapScreen(
     val currentSession = !vm.repo.supportsLifecycle() || (lifecycleFresh &&
         lifecycle?.phase == HikeStateMsg.ACTIVE && lifecycle?.hike == goals.key?.hike)
     val fix = report?.takeIf { live && current?.recording == true && currentSession && !pending }
+    val markFix = fix?.takeUnless { current?.gps?.uncertain == true }
+    val editor = draft
+    if (editor != null && !picking) {
+        // The modal owns a separate composition. Keep its edited coordinates with this draft.
+        val fields = rememberSaveableStateHolder()
+        val editorScope = rememberCoroutineScope()
+        val available = editor.local == goals.key
+        fun close() {
+            if (!editorScope.isActive || draft == null) return
+            draft = null
+            showGoals = !showMarks && available
+        }
+        HikeConfirmationSheet(onDismiss = ::close) {
+            fields.SaveableStateProvider(editor.local.preferenceKey) {
+                HikeTargetForm(
+                    editor.lat, editor.lon, available,
+                    origin = markFix,
+                    onConfirm = { lat, lon ->
+                        if (editorScope.isActive && draft === editor && editor.local == vm.hikeGoals.plan.value.key &&
+                            vm.repo.currentTransport === selectedDevice) {
+                            val pin = vm.hikeGoals.saveMark(editor.local, lat, lon, editor.name)
+                            if (pin != null) {
+                                selected = chosen + pin
+                                showMarks = false
+                                browse = true
+                                close()
+                            }
+                        }
+                    },
+                    onClearTarget = {}, localName = editor.name,
+                    onNameChange = { if (editorScope.isActive) draft = draft?.copy(name = it) },
+                )
+            }
+        }
+    }
+
     val reportedPoint = report?.let { ReplayPoint(it.timeMs, it.lat, it.lon) }
     val lastPoint = remember(track) {
         track.lastGpsPoint()
@@ -524,7 +526,6 @@ internal fun MapScreen(
 
     val creatingFor = goals.key
     if (creating && creatingFor != null) {
-        val markFix = fix?.takeUnless { current?.gps?.uncertain == true }
         NewRouteMark(marks, goals.goals, markFix, track,
             cancel = { creationName = null; showGoals = !showMarks },
             here = if (showMarks) null else ({ creationName = null; showMarks = true }),

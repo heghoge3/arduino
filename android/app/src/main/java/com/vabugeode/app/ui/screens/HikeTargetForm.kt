@@ -9,6 +9,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import com.vabugeode.app.data.GOAL_NAME_LIMIT
+import com.vabugeode.app.data.GOAL_RADIUS_M
+import com.vabugeode.app.data.GoalFix
+import com.vabugeode.app.data.directionBetween
+import com.vabugeode.app.data.valid
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -34,6 +38,7 @@ internal fun HikeTargetForm(
     localName: String? = null,
     onNameChange: (String) -> Unit = {},
     saving: Boolean = false,
+    origin: GoalFix? = null,
 ) {
     var latitude by rememberSaveable(initialLat) { mutableStateOf(initialLat) }
     var longitude by rememberSaveable(initialLon) { mutableStateOf(initialLon) }
@@ -81,6 +86,19 @@ internal fun HikeTargetForm(
         CoordinatePairFields(latitude, longitude, !saving, showExamples = true) { a, b ->
             if (a != null) latitude = a
             if (b != null) longitude = b
+        }
+        if (local && available && lat != null && lon != null && (lat != 0.0 || lon != 0.0) &&
+            origin != null && origin.valid && (origin.lat != 0.0 || origin.lon != 0.0)) {
+            directionBetween(origin.lat, origin.lon, lat, lon)?.let { direction ->
+                val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
+                val prefix = when {
+                    direction.metres <= GOAL_RADIUS_M -> ""
+                    large -> "По прямой\n"
+                    else -> "По прямой · "
+                }
+                Text(prefix + direction.description(), color = Palette.Geo,
+                    style = MaterialTheme.typography.labelLarge)
+            }
         }
         if (local && lat == 0.0 && lon == 0.0) {
             Text("Нулевая пара означает отсутствие позиции.", color = Palette.Warn,
