@@ -267,7 +267,7 @@ private fun DeviceDetails(i: DeviceInfo, st: DeviceStatus) {
                 Text("Нет замера батареи", color = Palette.TextDim)
             }
             Text(
-                "Датчик измеряет нагрузку прибора, в том числе при зарядке. Ток во сне неизвестен." +
+                "Датчик показывает расход прибора даже при зарядке." +
                     if (pw.load != null) " Bluetooth учитывается и в пути, и на стоянке." else "",
                 style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
             )

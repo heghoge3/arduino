@@ -618,8 +618,10 @@ object Codec {
                     load = if (power) {
                         val code = r.u8()
                         val state = ForecastState.entries.firstOrNull { it.code == code } ?: ForecastState.MISSING
-                        fun mean() = r.u16().takeIf { it in 10..32000 }?.div(10.0)
-                        BatteryLoad(state, mean(), mean(), mean(), mean(), r.u32())
+                        // Only the overall and resting profiles include deep sleep.
+                        // Zero means no sample. Awake readings start at 1 mA.
+                        fun mean(minTenths: Int) = r.u16().takeIf { it in minTenths..32000 }?.div(10.0)
+                        BatteryLoad(state, mean(1), mean(10), mean(1), mean(10), r.u32())
                     } else null,
                 ).let {
                     val source = it.src and 0x0f

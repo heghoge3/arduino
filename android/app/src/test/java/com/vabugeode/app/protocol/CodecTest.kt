@@ -36,6 +36,19 @@ class CodecTest {
         assertEquals(session, Codec.decodeCmd(Codec.encode(session)))
     }
 
+    @Test fun deepSleepAllowsTenthsOfAMilliampOnlyInTheTwoProfilesThatIncludeIt() {
+        for (raw in (0..10) + listOf(31999, 32000, 32001, 65535)) {
+            val current = raw / 10.0
+            val load = BatteryLoad(ForecastState.READY, current, current, current, current, 3600)
+            val actual = Codec.decodeMsg(Codec.encode(status.copy(load = load)))
+            val sleep = current.takeIf { raw in 1..32000 }
+            val awake = current.takeIf { raw in 10..32000 }
+            assertEquals("raw=$raw", status.copy(load = BatteryLoad(
+                ForecastState.READY, sleep, awake, sleep, awake, 3600
+            )), actual)
+        }
+    }
+
     @Test fun preserveGpsOnEquatorAndPrimeMeridianButNotMissingPairs() {
         for (src in listOf(1, 2, 0x81)) {
             listOf(status.copy(src = src, lat = 0.0), status.copy(src = src, lon = 0.0),
