@@ -31,6 +31,10 @@ struct State {
   uint32_t firstPress=0,pressWidth=0;
   int pressMask=0;
   bool offDuringWait=false;
+  bool gateFault=false,cycleSlider=false;
+  int darkKeys=0;
+  uint32_t firstPanelAt=0,monitorAt=0;
+  unsigned received=0;
   char line[65]={};
   Phase shown=Phase::Clear;
 } b;
@@ -60,6 +64,7 @@ void delay(unsigned ms){
   if (b.input==Input::Off && b.ms>2500) b.on=false;
   if (b.input==Input::BackOn && b.ms>=4200) b.on=true;
   if (b.offDuringWait && b.ms>=160) b.on=false;
+  if (b.cycleSlider) b.on=b.ms<520 || b.ms>=1020;
   if (b.ms>=b.limit) throw Event::Deadline;
 }
 void pinMode(int pin,int){
@@ -70,12 +75,21 @@ void digitalWrite(int pin,int n){
 }
 int digitalRead(int pin){
   assert(pin==PIN_BTN_A || pin==PIN_BTN_B);
+  if (b.darkKeys) {
+    const bool upper=(b.ms>=300 && b.ms<550) || (b.ms>=2000 && b.ms<2420);
+    const bool lower=b.darkKeys==2 && b.ms>=4200 && b.ms<7700;
+    return (pin==PIN_BTN_A?upper:lower) ? LOW : HIGH;
+  }
   if (b.pressMask && !b.panelCalls) {
     const bool pressed=b.ms>=b.firstPress && b.ms-b.firstPress<b.pressWidth;
     return pressed && (b.pressMask & (pin==PIN_BTN_A ? 1:2)) ? LOW:HIGH;
   }
   if(b.input==Input::RetryFailed && pin==PIN_BTN_A) return b.ms>=4000 && b.ms<4300 ? LOW : HIGH;
   if(b.input==Input::HoldA) return pin==PIN_BTN_A ? LOW : HIGH;
+  // The late code request follows an explicit B wake on a protected
+  // panel. A GPIO wake by itself is never permission to power the LCD.
+  if(b.input==Input::Late && b.phase==int(Phase::Prepare) && pin==PIN_BTN_B)
+    return b.ms>=316500 && b.ms<317200 ? LOW : HIGH;
   if(b.input==Input::Late) return pin==PIN_BTN_A && b.ms>=318000 && b.ms<318600 ? LOW : HIGH;
   if(b.input==Input::TooShort) return pin==PIN_BTN_A && b.ms>=900 && b.ms<950 ? LOW : HIGH;
   if(b.input==Input::Info || b.input==Input::LostInfo ||
@@ -128,6 +142,7 @@ int esp_sleep_disable_wakeup_source(int){return ESP_OK;}
 int gpio_wakeup_disable(int){return ESP_OK;}
 int esp_light_sleep_start(){
   assert(!b.lit);
+  if(b.darkKeys && b.ms<300) { delay(300-b.ms);return ESP_OK; }
   if(b.pressMask && !b.panelCalls && b.firstPress>b.ms){
     delay(b.firstPress-b.ms);
     return ESP_OK;
@@ -160,6 +175,7 @@ struct {
     } else if(b.reports) assert(!strcmp(text,b.line));
     strcpy(b.line,text);
     ++b.reports;
+    if (b.ms>=b.monitorAt) ++b.received;
   }
 } Serial;
 struct { [[noreturn]] void restart(){ throw Event::Reset; } } ESP;
@@ -189,14 +205,16 @@ void restoreSliderHold(){assert(b.on);}
 namespace backlight {
 bool set(bool on){
   if(on) {
+    if (!b.panelCalls) b.firstPanelAt=b.ms;
     ++b.panelCalls;
+    if (b.gateFault) return false;
     if(b.cutAtPanel==1) throw Event::Cut;
   }
   b.lit=on; return true;
 }
 uint32_t settleRemainingMs(){return 500;}
 bool begin(){return true;}
-bool sleep(){b.lit=false; return true;}
+bool sleep(){b.lit=false; return !b.gateFault;}
 }
 namespace ui {
 bool guardNotice(Phase p,const startguard::Info* info){
@@ -392,9 +410,34 @@ int main(){
   guardedboot::inspect(false);
   throughPins();
   assert(!b.opens && !b.writes && !b.reads && b.attachCalls==3);
+  // On P0 the first report may have preceded USB enumeration. An upper
+  // key press must not even attempt to energize the suspect panel.
+  for(int code=0;code<256;++code) for(int keys:{1,2}) {
+    b={};resetLogic();b.phase=int(Phase::Prepare);
+    b.darkKeys=keys;b.monitorAt=1500;b.rom=code;b.swd=code&1;
+    assert(attempt()==Event::Deadline);
+    assert(b.received==1 && b.reports==3 && b.reads==1);
+    assert(strstr(b.line,"GUARD P0 ") && !b.writes && !b.attachCalls);
+    assert(b.panelCalls==unsigned(keys==2) && b.frames==int(keys==2));
+    assert(!b.panelCalls || b.firstPanelAt>=4260);
+    assert(!b.lit && b.phase==int(Phase::Prepare));
+  }
+  for(auto phase:{Phase::Clock,Phase::Mount,Phase::Files,Phase::Prepare}) {
+    b={}; resetLogic();b.phase=int(phase);b.gateFault=true;b.monitorAt=1500;
+    b.darkKeys=2;
+    assert(attempt()==Event::Deadline);
+    assert(b.reports==3 && b.received==1 && b.reads==1 && !b.writes);
+    assert(!b.wireCalls && !b.frames && !b.attachCalls && !b.lit);
+    assert(b.panelCalls==(phase==Phase::Prepare?1u:2u));
+  }
+  b={};resetLogic();b.phase=int(Phase::Prepare);
+  b.firstPress=250;b.pressMask=2;b.pressWidth=200;b.cycleSlider=true;
+  assert(attempt()==Event::Deadline && b.releases==1 && !b.writes);
+  assert(b.panelCalls==1 && !b.wireCalls && !b.frames);
+  puts("PASS: 512 P0 delayed USB cases, 4 failed LCD gates and OFF/ON during settle");
   // In P0 the first guard frame itself would reproduce these failures.
   // Model four more boots after every cut with RTC and RAM cleared.
-  for(int at:{1,2,3}) for(int key:{1,2}){
+  for(int at:{1,2,3}) for(int key:{2}){
     for (int cycle=0;cycle<5;++cycle) {
       b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
       b.phase=int(Phase::Prepare);
@@ -416,14 +459,15 @@ int main(){
     b.phase=int(Phase::Prepare);
     b.pressMask=key;b.firstPress=start;b.pressWidth=width;
     assert(attempt()==Event::Deadline);
-    const bool expected=start==250 && width>=200 && key!=3;
+    const bool expected=start==250 && width>=200 && key==2;
     assert((b.panelCalls!=0)==expected && (b.frames!=0)==expected);
-    assert(!b.writes && !b.attachCalls && b.reports==1 && b.phase==int(Phase::Prepare));
+    assert(!b.writes && !b.attachCalls && b.phase==int(Phase::Prepare));
+    assert(b.reports==(start==250 && width>=200 && key==1 ? 2u:1u));
   }
   b={};resetLogic();b.phase=int(Phase::Prepare);
   b.firstPress=150;b.pressMask=2;b.pressWidth=400;b.offDuringWait=true;
   assert(attempt()==Event::Deadline && b.releases==1 && !b.writes && !b.panelCalls);
-  puts("PASS: P0 safe startup, 30 power loss attempts, 30 key histories and OFF");
+  puts("PASS: P0 safe startup, 15 power loss attempts, 30 key histories and OFF");
   unsigned calls=0;
   for(int pin:{PIN_SD_SCK,PIN_SD_MISO,PIN_SD_MOSI}){
     b={};
@@ -453,7 +497,7 @@ int main(){
       resetLogic();
       b.phase=persistent;
       if (persistent==int(Phase::Prepare)) {
-        b.pressMask=1;b.firstPress=150;b.pressWidth=150;
+        b.pressMask=2;b.firstPress=150;b.pressWidth=150;
       }
       b.input=input;
       // Other bits including SWD auto-feed must not affect the flag.
@@ -471,7 +515,7 @@ int main(){
         assert(outcome==Event::Reset && b.writes==1 && b.phase==0 && !b.lit);
       } else if(input==Input::OffInCommit || input==Input::BackOn) {
         assert(b.writes==1 && b.phase==0);
-        if(input==Input::BackOn) assert(b.frames==2);
+        if(input==Input::BackOn) assert(b.frames==(persistent==int(Phase::Prepare)?1:2));
         assert(outcome==Event::Deadline && b.releases==1 && !b.lit);
       } else {
         assert(outcome==Event::Deadline && b.writes==0 && b.phase==persistent);

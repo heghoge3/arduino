@@ -108,22 +108,26 @@ bool rest() {
 // P0 includes the panel supply, bus init and the first frame. Repeating
 // any of them just to show the warning could cause another cold reset.
 // A wake signal alone is insufficient: require a fresh, stable single key.
-bool requestPanel() {
+enum class Request { None, Code, Panel };
+Request darkRequest(bool usbWindow, uint32_t since) {
   const uint32_t start=millis();
   while (millis()-start<100) {
-    if (!released()) { delay(20); return false; }
+    if (!released()) { delay(20); return Request::None; }
     delay(10);
   }
-  if (released()) rest();
+  // Light sleep can disconnect the native USB port. After a code
+  // request leave time to attach the monitor and press A again.
+  while (usbWindow && millis()-since<15000 && released()) delay(10);
+  while (released()) rest();
   const bool a=!digitalRead(PIN_BTN_A), b=!digitalRead(PIN_BTN_B);
-  if (!powergate::switchOn() || a==b) return false;
+  if (!powergate::switchOn() || a==b) return Request::None;
   const uint32_t pressed=millis();
   do {
     delay(10);
     if (!powergate::switchOn() || (!digitalRead(PIN_BTN_A))!=a ||
-        (!digitalRead(PIN_BTN_B))!=b) return false;
+        (!digitalRead(PIN_BTN_B))!=b) return Request::None;
   } while (millis()-pressed<60);
-  return true;
+  return a ? Request::Code : Request::Panel;
 }
 
 [[noreturn]] void stop(Phase phase, bool wireReady) {
@@ -147,7 +151,9 @@ bool requestPanel() {
   pinMode(PIN_GPS_EN,OUTPUT);
   digitalWrite(PIN_BUZZER,LOW);
   pinMode(PIN_BUZZER,OUTPUT);
-  bool awaitPanel=phase==Phase::Prepare;
+  const bool protectPanel=phase==Phase::Prepare;
+  bool dark=protectPanel, usbWindow=false;
+  uint32_t lastCode=0;
   bool show=true;
   bool cleared=false;
   for (;;) {
@@ -159,18 +165,31 @@ bool requestPanel() {
         while (!powergate::switchOn()) delay(40);
         powergate::restoreSliderHold();
       }
+      dark=dark || protectPanel;
+      usbWindow=false;
       show=true;
       continue;
     }
-    if (awaitPanel) {
-      if (!requestPanel()) continue;
-      awaitPanel=false;
+    if (dark) {
+      const Request request=darkRequest(usbWindow,lastCode);
+      if (request==Request::None) continue;
+      if (request==Request::Code) {
+        report();
+        lastCode=millis();
+        usbWindow=true;
+        continue;
+      }
+      usbWindow=false;
+      show=true;
     }
     if (!show) {
       show=rest();
       continue;
     }
-    if (!backlight::set(true)) { show=false; continue; }
+    // A failed gate must not trap a user behind an unavailable LCD.
+    // Leave the marker untouched. Only a fresh B can request another try.
+    if (!backlight::set(true)) { dark=true; continue; }
+    dark=protectPanel;
     const auto settle=backlight::settleRemainingMs();
     if (settle) delay(settle);
     if (!powergate::switchOn()) continue;
