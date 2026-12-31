@@ -19,6 +19,7 @@ import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.log.CardLog
 import com.vabugeode.app.log.CardReport
+import com.vabugeode.app.log.LoopDelay
 import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
@@ -149,6 +150,7 @@ internal fun CardSummary(summary: CardReport) {
             }
         }
     }
+    DelayReport(summary)
     Text("Время местное. Показаны данные из файла на момент записи.",
         color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
 }
@@ -166,5 +168,62 @@ private fun Fact(name: String, value: String, warn: Boolean = false) {
             Text(name, Modifier.weight(1f).padding(end = 8.dp), color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
             Text(value, color = color, style = MaterialTheme.typography.bodyMedium)
         }
+    }
+}
+
+@Composable
+private fun DelayReport(summary: CardReport) {
+    val last = summary.lastDelay ?: return
+    val peak = summary.longestDelay
+    Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline).padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Задержки > 2\u00a0с · ${summary.delayCount}", color = Palette.Geo,
+            style = MaterialTheme.typography.labelMedium)
+        DelayReading("Последняя", last)
+        if (peak != null && peak.totalMs > last.totalMs) {
+            HorizontalDivider(color = Palette.Outline)
+            DelayReading("Самая долгая", peak)
+        }
+    }
+}
+
+private fun span(ms: Long): String {
+    val seconds = ms / 1000
+    return when {
+        seconds >= 3600 -> "${seconds / 3600} ч ${seconds / 60 % 60} мин"
+        seconds >= 60 -> "${seconds / 60} мин ${seconds % 60} с"
+        seconds == 0L -> "$ms мс"
+        ms % 1000 == 0L -> "$seconds с"
+        else -> "$seconds," + (ms % 1000).toString().padStart(3, '0').trimEnd('0') + " с"
+    }
+}
+
+@Composable
+private fun DelayReading(title: String, delay: LoopDelay) {
+    Fact(title, span(delay.totalMs))
+    delay.utc?.let {
+        val date = Instant.ofEpochSecond(it).atZone(ZoneId.systemDefault())
+        val stamp = date.format(DateTimeFormatter.ofPattern("dd.MM · HH:mm:ss", Locale.ROOT))
+        Text(if (delay.trusted) stamp else "$stamp · часы не проверены",
+            color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+    }
+    val step = when (delay.stage) {
+        "FRONT" -> "Управление"
+        "SENSE" -> "Датчики и GPS"
+        "TICK" -> "Обработка данных"
+        "POINT" -> "Запись точки"
+        "LOG" -> "Журнал"
+        "LCD" -> "Экран"
+        "CMD" -> "Команды"
+        "SYNC" -> "Синхронизация"
+        "CARD" -> "Обслуживание SD"
+        "BLE" -> "Bluetooth"
+        "USB" -> "Консоль USB"
+        "IDLE" -> "Ожидание"
+        else -> null
+    }
+    if (step != null && delay.stageMs != null) {
+        val sep = if (LocalDensity.current.fontScale > 1.15f) "\n" else " · "
+        Text("$step$sep${span(delay.stageMs)}", color = Palette.Geo, style = MaterialTheme.typography.bodyMedium)
     }
 }

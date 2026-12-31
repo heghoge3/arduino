@@ -156,7 +156,11 @@ class LogScreenLayoutTest {
             "SYS ST mode=0 rec=1 gps=0/0",
             "SENS ENV T=21.1 U=4.058 I=15.3 90% mAh=365 avg=17.6",
             "SYS ERR env=0 pwr=0 acc=0 sd=0").joinToString("\n") { "2026-12-30 02:39:07 +100 I $it" }
-        select("Другой файл","bad",text)
+        val withDelays = text.replace("2026-12-30 02:39:07 +100 I SYS ST",
+            "2026-12-28 18:05:23 +4 W SYS цикл стоял 9397624 мс\n" +
+            "2026-12-30 02:35:49 +5 W SYS цикл стоял 2050 мс | POINT 2042\n" +
+            "2026-12-30 02:39:07 +100 I SYS ST")
+        select("Другой файл","bad",withDelays)
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Включена").fetchSemanticsNodes().isNotEmpty()
         }
@@ -166,6 +170,12 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Нет данных").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Другой файл").performScrollTo().assertIsDisplayed()
         capture("card-end-$label")
+        compose.onNodeWithText("Задержки > 2\u00a0с · 2").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("2,05 с").assertIsDisplayed()
+        val stage = if (scale > 1.15f) "Запись точки\n2,042 с" else "Запись точки · 2,042 с"
+        compose.onNodeWithText(stage).assertIsDisplayed()
+        capture("delay-$label")
+        compose.onNodeWithText("2 ч 36 мин").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Пуск чипа").performScrollTo().assertIsDisplayed()
         select("Другой файл","usb","2026-12-30 02:40:00 +0 I SYS включение #43: другое [0] 0.1.62 ROM=15")
         compose.waitUntil(10_000) {
@@ -173,6 +183,7 @@ class LogScreenLayoutTest {
         }
         compose.onNodeWithText("0x15").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("90% · 4,058 В").assertDoesNotExist()
+        compose.onNodeWithText("Последняя").assertDoesNotExist()
         capture("card-usb-$label")
         compose.onNodeWithContentDescription("Назад в журнал").performClick()
         compose.onNodeWithText(pick).assertIsDisplayed()
