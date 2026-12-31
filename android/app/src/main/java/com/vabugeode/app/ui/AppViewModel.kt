@@ -424,6 +424,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Поход, который сейчас пишет подключённый гаджет — его не удаляем, он тут же скачается снова */
     fun isCurrent(h: HikeSummary) = repo.currentTransport.key == h.device && repo.hikeStartMs.value == h.hike * 1000
 
+    /** Load only the chosen previous track, while its comparison is open. */
+    internal suspend fun comparePaths(before: HikeSummary, now: HikeSummary, track: List<TrackPoint>) =
+        withContext(Dispatchers.IO) {
+            fun HikeSummary.range() = startMs..(completedAtMs ?: endMs)
+            if (before.demo != now.demo || !hikeRevisionMatches(before) || !hikeRevisionMatches(now)) {
+                return@withContext null
+            }
+            val older = com.vabugeode.app.data.excludeBlacklisted(
+                dao.loadTrack(before.device, before.hike), repo.blacklist.value)
+            val pair = withContext(Dispatchers.Default) {
+                com.vabugeode.app.data.trackPair(older, before.range(), track, now.range())
+            }
+            pair?.takeIf { hikeRevisionMatches(before) && hikeRevisionMatches(now) }
+        }
+
     suspend fun renameHike(h: HikeSummary, name: String): Boolean = withContext(Dispatchers.IO) {
         val title = name.trim().ifBlank { null }
         if (title != null && title.length > com.vabugeode.app.backup.MAX_HIKE_TITLE) return@withContext false

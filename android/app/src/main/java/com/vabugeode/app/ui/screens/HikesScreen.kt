@@ -685,7 +685,12 @@ private fun HikeDetail(
                 if (protected && completed) ComparePanel(vm, h)
                 if (completed && deletionSending == null && LocalFinishStage.current == FinishStage.DONE) {
                     val history by vm.hikes.collectAsStateWithLifecycle()
-                    HikeVersus(h, history.orEmpty(), vm.repo.currentTransport.key, currentStart?.div(1000L))
+                    HikeVersus(h, history.orEmpty(), vm.repo.currentTransport.key, currentStart?.div(1000L)) { before ->
+                        val currentTrack = data?.first
+                        if (currentTrack != null && loadedRevision == h.contentRevision) {
+                            ComparePaths { vm.comparePaths(before, h, currentTrack) }
+                        }
+                    }
                 }
             },
             journal = {

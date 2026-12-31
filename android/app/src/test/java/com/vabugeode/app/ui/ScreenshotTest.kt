@@ -3450,6 +3450,57 @@ class ScreenshotTest {
     @Config(sdk = [35], qualifiers = "w320dp-h568dp-xhdpi")
     fun gpxRejectsAReplacementDuringFileSelection() = openGpx(2f, "changed", save = true, replace = true)
 
+    @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun compareTwoFinishedTracksFromTheArchive() {
+        val app = RuntimeEnvironment.getApplication()
+        val device = "two-local-recordings"
+        val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false)
+        demo.restart(historyMin = 1, live = false)
+        val seed = demo.recorded().first.last()
+        val dao = StoreDb.get(app).dao()
+        runBlocking(Dispatchers.IO) {
+            for (day in 0..1) {
+                val start = 1_798_761_600L + day * 86400
+                dao.putPoints((0..180).map { i ->
+                    val time = start + i * 30L
+                    val phi = 2 * Math.PI * i / 180
+                    val change = if (day == 1 && i in 20..110) .002 * kotlin.math.sin((i-20) * Math.PI/90) else 0.0
+                    val p = seed.copy(timeUtc = time, lat = 60.1 + .004 * kotlin.math.cos(phi) + change,
+                        lon = 30.1 + .016 * kotlin.math.sin(phi) + .002 * kotlin.math.sin(phi*4),
+                        src = 1, sats = 8, hdop = 1.2, steps = 42L*i, speedKmh = 4.5,
+                        breakBefore = i == 150, measurementGap = false, uncertain = false, spoof = false)
+                    PointRow(device,start,time,Codec.encode(p))
+                })
+                dao.putHike(HikeRow(device, start, if (day==0) "Старая тропа" else "К водопаду"))
+                val state = HikeStateMsg(HikeStateMsg.ENDED,HikeStateMsg.ARCHIVE,1,start,start+5400,0)
+                dao.putHikeState(HikeStateRow(device,start,state.revision,Codec.encode(state)))
+            }
+        }
+        val vm = AppViewModel(app)
+        compose.mainClock.autoAdvance = false
+        compose.setContent { VabuTheme { App(vm) } }
+        fun awaitLabel(value: String) {
+            compose.waitUntil(20_000) {
+                ShadowLooper.idleMainLooper()
+                compose.mainClock.advanceTimeBy(100)
+                compose.onAllNodesWithText(value, ignoreCase = true).fetchSemanticsNodes().isNotEmpty()
+            }
+        }
+        compose.onNodeWithText("Походы").performClick()
+        awaitLabel("К водопаду")
+        compose.onNodeWithText("К водопаду").performClick()
+        awaitLabel("Тогда и сейчас")
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Тогда и сейчас").performScrollTo().performClick()
+        compose.onNodeWithText("Сравнить треки").performScrollTo().performClick()
+        awaitLabel("По координатам GPS")
+        compose.onNodeWithText("Сейчас").performScrollTo().performClick().assertIsSelected()
+        compose.onNodeWithText("Оба").performClick().assertIsSelected()
+        compose.onNodeWithText("Старая тропа").assertExists()
+        capture("two-tracks-archive")
+    }
+
     private fun openGpx(scale: Float, name: String, save: Boolean, replace: Boolean = false) {
         RuntimeEnvironment.setFontScale(scale)
         val app = RuntimeEnvironment.getApplication()

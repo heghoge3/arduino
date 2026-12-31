@@ -29,7 +29,10 @@ import com.vabugeode.app.ui.components.*
 import com.vabugeode.app.ui.theme.Palette
 
 @Composable
-internal fun HikeVersus(now: HikeSummary, history: List<HikeSummary>, liveDevice: String, liveHike: Long?) {
+internal fun HikeVersus(
+    now: HikeSummary, history: List<HikeSummary>, liveDevice: String, liveHike: Long?,
+    paths: @Composable (HikeSummary) -> Unit = {},
+) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     val earlier = remember(now, history, liveDevice, liveHike, expanded) {
         earlierHikes(now, history, liveDevice, liveHike, expanded)
@@ -72,6 +75,11 @@ internal fun HikeVersus(now: HikeSummary, history: List<HikeSummary>, liveDevice
                 }
             }
         } else {
+            if (before.preview.isNotEmpty() && now.preview.isNotEmpty()) {
+                key(before.device, before.hike, before.contentRevision, now.device, now.hike, now.contentRevision) {
+                    paths(before)
+                }
+            }
             rows.forEach { row ->
                 HorizontalDivider(color = Palette.Outline)
                 ComparisonLine(row)
