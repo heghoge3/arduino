@@ -124,4 +124,34 @@ class CardLogTest {
         assertEquals(2043L, daily.lastDelay?.stageMs)
         assertEquals(false, daily.lastDelay?.trusted)
     }
+
+    @Test fun plannedWakesRemainSeparateFromLifetimePowerStarts() {
+        val previous = block("пит 53 сбой 0 WDT 0 спад U 2")
+        val start = block("SYS heap=304K min=296K psram=2045K sd=? up=128901s boots=1983")
+        val middle = block("ERR env=0 sd=0") + block("CAMP light=63483s",1) +
+            block("CAMP polls 100ms=35685",1) + block("DEEP ok=765",1)
+        val last = block("WAKE timer=1980 btn=2 motion=0 ble=4 reject=0")
+        val snapshot = start + middle + last
+        val parsed = parse(previous + snapshot)
+        assertEquals(53L, parsed.powerStarts)
+        assertEquals(CardWakes(1980,2,0), parsed.wakes)
+        assertEquals(1982L, parsed.wakes?.total)
+        assertNull(parse(start + last).wakes)
+        assertNull(parse(start + middle + ByteArray(100) + last).wakes)
+        assertNull(parse(start + middle + block("WAKE timer=1980 btn=2 motion=1 ble=4 reject=0")).wakes)
+        assertNull(parse(snapshot + block("ST mode=0 rec=1")).wakes)
+        assertNull(parse(snapshot + block("сброс [9] 0.1.62, ошибка NVS")).wakes)
+    }
+
+    @Test fun wakeSummaryMayCrossOneSecondButNeverJoinUnrelatedReadings() {
+        val lines = listOf("SYS SYS heap=300K boots=10","SYS ERR sd=1","PWR CAMP light=0s",
+            "PWR CAMP polls 100ms=12","PWR DEEP ok=9","SYS WAKE timer=6 btn=2 motion=1 ble=1 reject=0")
+        fun at(second: Int) = parse(lines.mapIndexed { i, body ->
+            val t = if (i == 5) second else 40
+            "2026-12-30 02:35:$t +44 I $body"
+        }.joinToString("\n").toByteArray())
+        assertEquals(CardWakes(6,2,1), at(41).wakes)
+        assertNull(at(42).wakes)
+        assertNull(at(39).wakes)
+    }
 }

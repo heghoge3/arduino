@@ -30,6 +30,7 @@ internal data class CardReport(
     val delayCount: Int = 0,
     val lastDelay: LoopDelay? = null,
     val longestDelay: LoopDelay? = null,
+    val wakes: CardWakes? = null,
 )
 
 /** all.bin/old.bin contain 100-byte slots. Daily logs are UTF-8 UTC, not phone local time. */
@@ -78,9 +79,11 @@ internal object CardLog {
         var tooLong = false
         var bytes = 0
         var report = CardReport()
+        val wakes = WakeBlock()
 
         fun accept() {
             val row = if (tooLong) null else if (binary) unpack(slot, used) else parse(slot, used)
+            wakes.accept(row)
             report = if (row == null) report.copy(damaged = report.damaged + 1) else report.append(row)
             used = 0
             tooLong = false
@@ -98,7 +101,7 @@ internal object CardLog {
         }
         if (used > 0) accept()
         if (report.rows == 0) throw Unknown()
-        return report
+        return report.copy(wakes = wakes.result)
     }
 
     private fun unpack(buf: ByteArray, size: Int): LogMsg? {
