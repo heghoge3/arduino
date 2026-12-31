@@ -31,8 +31,12 @@ import org.robolectric.annotation.GraphicsMode
 class ChargePreviewTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
     private val state = androidx.compose.runtime.mutableStateOf<Departure?>(null)
-    private val healthy = Departure("80 %", "SD доступна", "3D · спутников 9", "Запись не идёт",
-        emptyList(), 80, false, PowerState(3.9, 80.0, 80, false, 0.0, 50.0).chargeOutlook())
+    private fun sample(percent: Int, hours: Double): Departure {
+        val power = PowerState(3.9, 80.0, percent, false, 0.0, hours)
+        return Departure("$percent %", "SD доступна", "3D · спутников 9", "Запись не идёт",
+            emptyList(), percent, false, power.chargeOutlook(), power.toReserveMinutes())
+    }
+    private val healthy = sample(80, 50.0)
 
     private fun show(scale: Float) {
         RuntimeEnvironment.setFontScale(scale)
@@ -57,10 +61,12 @@ class ChargePreviewTest {
         compose.onNodeWithText("≈ 67 %").assertIsDisplayed()
         compose.onNodeWithText("≈ 42 %").assertIsDisplayed()
         compose.onNodeWithText("Меньше 5 %").assertIsDisplayed()
+        compose.onNodeWithText("≈ 40 ч").assertIsDisplayed()
         shot("charge-open")
         compose.runOnIdle { state.value = null }
         compose.onNodeWithText("Нет свежих показаний").assertIsDisplayed()
         compose.onNodeWithText("≈ 67 %").assertDoesNotExist()
+        compose.onNodeWithText("До 15 %").assertDoesNotExist()
         compose.runOnIdle { state.value = healthy.copy(charging=true, outlook=emptyList()) }
         compose.onNodeWithText("Прогноз заряда").assertDoesNotExist()
     }
@@ -68,12 +74,17 @@ class ChargePreviewTest {
     @Test @Config(qualifiers="w320dp-h720dp-xhdpi")
     fun doubleTextAndWarning() {
         show(2f)
-        compose.runOnIdle { state.value = healthy.copy(outlook = listOf(ChargeAt(8,12),ChargeAt(24,0))) }
+        compose.runOnIdle { state.value = sample(80, 9.4) }
         compose.onNodeWithText("Прогноз заряда").performScrollTo().performClick()
         compose.onNodeWithText("Меньше 5 %").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("≈ 12 %").assertIsDisplayed()
         compose.onNodeWithText("Через 48 ч").assertDoesNotExist()
+        compose.onNodeWithText("≈ 7 ч 30 мин").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("До 15 %").performScrollTo().assertIsDisplayed()
         shot("charge-large")
+        compose.runOnIdle { state.value = sample(16, 2.4) }
+        compose.onNodeWithText("< 15 мин").performScrollTo().assertIsDisplayed()
+        shot("charge-soon")
         compose.onNodeWithText("Прогноз заряда").performScrollTo().performClick()
         compose.onNodeWithText("Карта памяти").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("≈ 12 %").assertDoesNotExist()

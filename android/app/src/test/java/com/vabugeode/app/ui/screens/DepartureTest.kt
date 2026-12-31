@@ -26,6 +26,39 @@ class DepartureTest {
         assertTrue(report(status.copy(alerts=Proto.AL_CRIT_BATT)).outlook.isEmpty())
     }
 
+    @Test fun stopAtTheReserveWithTheSameLoadAndNeverSuggestItDuringAnAlert() {
+        assertEquals(2437, report(status).toReserveMinutes)
+        assertEquals("≈ 40 ч", reserveLabel(2437))
+        assertEquals("≈ 11 ч 30 мин", reserveLabel(719))
+        assertEquals("≈ 1 ч", reserveLabel(89))
+        assertEquals("≈ 45 мин", reserveLabel(59))
+        assertEquals("< 15 мин", reserveLabel(0))
+        assertNull(report(status.copy(alerts = Proto.AL_CRIT_BATT)).toReserveMinutes)
+        assertNull(report(status.copy(alerts = Proto.AL_LOW_BATT)).toReserveMinutes)
+        val b = status.power
+        assertNull(b.copy(charging = true).toReserveMinutes())
+        assertNull(b.copy(voltage = Double.NaN).toReserveMinutes())
+        assertNull(b.copy(hoursLeft = 0.0).toReserveMinutes())
+        assertNull(b.copy(hoursLeft = Double.NaN).toReserveMinutes())
+        assertNull(b.copy(load = BatteryLoad(ForecastState.entries.first { it != ForecastState.READY },
+            80.0, null, null, null, 0)).toReserveMinutes())
+        for (n in 0..15) assertNull(b.copy(percent = n).toReserveMinutes())
+    }
+
+    @Test fun reserveTimeIsRoundedDownAndAgreesWithEveryVisibleForecast() {
+        val random = kotlin.random.Random(31)
+        repeat(10000) {
+            val power = status.power.copy(percent = random.nextInt(16, 101),
+                hoursLeft = random.nextInt(1, 65536) / 10.0)
+            val minutes = power.toReserveMinutes()!!
+            val precise = 60 * power.hoursLeft * (1.0 - 15.0 / power.percent)
+            assertTrue(minutes <= precise + 1e-8 && minutes + 1 > precise + 1e-8)
+            for ((hours, estimate) in power.chargeOutlook()) {
+                assertEquals(minutes < hours * 60, estimate < 15)
+            }
+        }
+    }
+
     @Test fun chargeForecastRequiresValidPowerAndAStableEstimate() {
         val b = status.power
         val profile = BatteryLoad(ForecastState.READY, 80.0, null, null, null, 0)

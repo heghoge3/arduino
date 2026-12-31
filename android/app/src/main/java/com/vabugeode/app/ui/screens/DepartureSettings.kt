@@ -41,6 +41,7 @@ internal data class Departure(
     val power: String, val sd: String, val gps: String, val recording: String,
     val issues: List<GadgetIssue>, val percent: Int? = null, val charging: Boolean = false,
     val outlook: List<ChargeAt> = emptyList(),
+    val toReserveMinutes: Int? = null,
 ) {
     val summary get() = issues.firstOrNull { it.critical }?.title ?: issues.firstOrNull()?.title
         ?: "$power · $sd"
@@ -77,7 +78,8 @@ internal fun departure(
     }
     return Departure(power, sd, gps, if (status.recording) "Идёт запись" else "Запись не идёт", issues,
         battery.percent.takeIf { battery.batteryKnown && it in 0..100 }, battery.charging,
-        if (issues.any { it.key.startsWith("battery-") && it.critical }) emptyList() else battery.chargeOutlook())
+        if (issues.any { it.key.startsWith("battery-") && it.critical }) emptyList() else battery.chargeOutlook(),
+        if (issues.any { it.key.startsWith("battery-") }) null else battery.toReserveMinutes())
 }
 
 @Composable
@@ -122,7 +124,7 @@ internal fun DeparturePanel(state: Departure?, phone: PhoneFiles, source: Source
                 Meter(state.percent / 100f, tint)
                 Spacer(Modifier.height(10.dp))
             } else DepartureRow("Аккумулятор", state.power)
-            if (state.outlook.isNotEmpty()) ChargePreview(state.outlook)
+            if (state.outlook.isNotEmpty()) ChargePreview(state.outlook, state.toReserveMinutes)
             DepartureRow("Карта памяти", state.sd)
             DepartureRow("GPS", state.gps)
             DepartureRow("Поход", state.recording)
@@ -148,12 +150,24 @@ internal fun DeparturePanel(state: Departure?, phone: PhoneFiles, source: Source
         style = MaterialTheme.typography.bodyMedium)
 }
 
+// Coarse intervals avoid promising the last minute before the reserve.
+internal fun reserveLabel(minutes: Int): String = when {
+    minutes < 15 -> "< 15 мин"
+    minutes < 60 -> "≈ ${minutes / 15 * 15} мин"
+    minutes < 12 * 60 && minutes % 60 >= 30 -> "≈ ${minutes / 60} ч 30 мин"
+    else -> "≈ ${minutes / 60} ч"
+}
+
 @Composable
-private fun ChargePreview(outlook: List<ChargeAt>) {
+private fun ChargePreview(outlook: List<ChargeAt>, toReserveMinutes: Int?) {
     var expanded by rememberSaveable { mutableStateOf(false) }
     PanelDisclosure("Прогноз заряда", expanded, { expanded = !expanded })
     if (!expanded) return
     Text("При прежнем расходе", color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+    if (toReserveMinutes != null) {
+        DepartureRow("До 15 %", reserveLabel(toReserveMinutes),
+            if (toReserveMinutes < 60) Palette.Warn else Palette.Geo)
+    }
     for ((hours, percent) in outlook) {
         DepartureRow("Через $hours ч", if (percent < 5) "Меньше 5 %" else "≈ $percent %", when {
             percent < 5 -> Palette.Bad
