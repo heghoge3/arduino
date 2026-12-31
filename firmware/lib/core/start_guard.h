@@ -6,8 +6,9 @@
 namespace startguard {
 enum class Phase : uint8_t {
   Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34,
-  // R1-R5 are volatile evidence only. decode() must reject them in NVS.
+  // R1-R7 are volatile evidence only. decode() must reject them in NVS.
   Recover = 0xa1, Window = 0xa2, Beacon = 0xa3, Reopen = 0xa4, Log = 0xa5,
+  Reserve = 0xa6, Camp = 0xa7,
   Fault = 0xff
 };
 inline Phase decode(uint8_t raw) {
@@ -19,7 +20,7 @@ inline Phase decode(uint8_t raw) {
 }
 
 inline bool rtcPhase(Phase p) {
-  return uint8_t(p)>=uint8_t(Phase::Recover) && uint8_t(p)<=uint8_t(Phase::Log);
+  return uint8_t(p)>=uint8_t(Phase::Recover) && uint8_t(p)<=uint8_t(Phase::Camp);
 }
 
 // Two aligned words in RTC NOINIT. Reject an interrupted update or arbitrary
@@ -52,6 +53,8 @@ inline const char* label(Phase phase) {
     case Phase::Beacon: return "R3";
     case Phase::Reopen: return "R4";
     case Phase::Log: return "R5";
+    case Phase::Reserve: return "R6";
+    case Phase::Camp: return "R7";
     case Phase::Clear: return "00";
     default: return "NVS";
   }

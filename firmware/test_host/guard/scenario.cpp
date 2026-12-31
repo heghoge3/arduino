@@ -147,7 +147,9 @@ bool g_storageReady=false,bootPaused=false;
 unsigned g_tick=1;
 struct {
   struct { unsigned beaconIntervalS(unsigned){return 60;} } power;
-  uint32_t nextBeaconAt=0;
+  uint32_t nextBeaconAt=0,lastFlushAt=0;
+  unsigned campN=0;
+  uint8_t campBuf[2][1]={};
 } P;
 struct { uint32_t now=10; bool gpsOn=false; } N;
 struct { uint16_t beaconS=30; } S;
@@ -164,7 +166,7 @@ void ensureStorage(){
 }
 namespace dlog {
 unsigned pending(){return 12;}
-void flush(){observe(Phase::Log);}
+void flush(){observe(guardedboot::trace.get()==Phase::Camp ? Phase::Camp : Phase::Log);}
 }
 void readEnvAndPower(){observe(Phase::Recover);}
 void recoverColdBoot(){observe(Phase::Recover);}
@@ -180,7 +182,18 @@ bool live(){return false;}
 }
 void sendCurrentStatus(){assert(false);}
 void sendSats(){assert(false);}
+namespace proto { constexpr int POINT_ALT_SIZE=1; }
+bool g_sdError=false;
+namespace storage {
+bool sdOk(){return true;}
+int archivePressure(){observe(Phase::Reserve);return 2;}
+bool ensureArchiveReserve(){observe(Phase::Reserve);return true;}
+uint8_t appendCamp(uint8_t (*)[1],unsigned n,bool&){observe(Phase::Camp);return n;}
+}
+void saveRecordCheckpoint(){observe(Phase::Camp);}
+#define LOGW(...) assert(false)
 #include "runtime.inc"
+#undef LOGW
 void run(Phase interruption){
   cut=interruption;
   calls=0;
@@ -196,7 +209,17 @@ void run(Phase interruption){
     flushLog();
     assert(guardedboot::trace.get()==Phase::Clear);
     flushLog();
-    assert(guardedboot::trace.get()==Phase::Clear && calls==7 && cut==Phase::Clear);
+    assert(guardedboot::trace.get()==Phase::Clear && calls==7);
+    reserve();
+    assert(guardedboot::trace.get()==Phase::Clear && calls==9);
+    guardedboot::mark(Phase::Recover);
+    P.campN=0;
+    flushCamp();
+    assert(guardedboot::trace.get()==Phase::Recover && calls==9);
+    P.campN=1;
+    flushCamp();
+    assert(guardedboot::trace.get()==Phase::Recover && calls==12 && cut==Phase::Clear);
+    guardedboot::mark(Phase::Clear);
   } catch (Event e) {
     assert(e==Event::Cut && cut!=Phase::Clear && guardedboot::trace.get()==cut);
   }
@@ -268,7 +291,7 @@ int main(){
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
   }
   live::run(Phase::Clear);
-  for(auto phase:{Phase::Recover,Phase::Window,Phase::Beacon,Phase::Reopen,Phase::Log}){
+  for(auto phase:{Phase::Recover,Phase::Window,Phase::Beacon,Phase::Reopen,Phase::Log,Phase::Reserve,Phase::Camp}){
     for(auto input:{Input::None,Input::Held,Input::Off,Input::Wake,Input::Info,
                     Input::LostDisplay,Input::Retry,Input::RetryAfter}) {
       b={};
@@ -308,5 +331,5 @@ int main(){
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && !b.writes);
   }
-  puts("PASS cold/warm startup, 4 cuts, 68 input and power cases, 5 failed commits, 55 RTC cases");
+  puts("PASS cold/warm startup, 4 cuts, 68 input and power cases, 5 failed commits, 77 RTC cases");
 }

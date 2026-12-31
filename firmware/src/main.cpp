@@ -844,6 +844,9 @@ void onFix() {
 
 void flushCamp() {
   if (!P.campN) return;
+#ifdef V2_START_GUARD
+  const auto parent=guardedboot::mark(startguard::Phase::Camp);
+#endif
   ensureStorage();
   const uint8_t saved=storage::appendCamp(P.campBuf,P.campN,g_sdError);
   if (saved) {
@@ -853,6 +856,9 @@ void flushCamp() {
   }
   if (!P.campN) P.lastFlushAt=N.now;
   dlog::flush();
+#ifdef V2_START_GUARD
+  guardedboot::mark(parent);
+#endif
 }
 
 proto::Point makeTrackPoint(bool gap,const proto::Command* anchor=nullptr) {
@@ -3352,8 +3358,10 @@ void loop() {
     if (elapsedMs >= 1000 && H.phase == hike::ACTIVE && g_storageReady && !g_sync.active &&
         !g_archive.active() && clockx::uptimeS() - g_reserveCheckS >= 60) {
       g_reserveCheckS = clockx::uptimeS();
+      guardedboot::mark(startguard::Phase::Reserve);
       if (storage::sdOk() && storage::archivePressure() == 2 && !storage::ensureArchiveReserve())
         LOGW(M_SD,"Мало места на SD, нет подтверждённых копий для очистки");
+      guardedboot::mark(startguard::Phase::Clear);
     }
   }
   serviceLogRotation();

@@ -159,7 +159,11 @@ void inspect(bool cold) {
   if (previous!=Phase::Clear) stop(previous,false);
   trace.mark(Phase::Clear);
 }
-void mark(Phase phase) { trace.mark(phase); }
+Phase mark(Phase phase) {
+  const Phase previous=trace.get();
+  trace.mark(phase);
+  return previous;
+}
 void enter(Phase phase) {
   if (!guard.enter(phase)) stop(Phase::Fault,true);
 }

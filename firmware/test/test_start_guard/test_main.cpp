@@ -20,11 +20,11 @@ const Phase steps[] = {Phase::Bus, Phase::Mount, Phase::Files, Phase::Track, Pha
 void rtc_trace_rejects_bad_words_and_invalid_stages() {
   Trace ram{};
   TEST_ASSERT_TRUE(ram.get()==Phase::Clear);
-  const char* labels[]={"R1","R2","R3","R4","R5"};
+  const char* labels[]={"R1","R2","R3","R4","R5","R6","R7"};
   for(int n=0;n<256;n++) {
     auto phase=Phase(n);
     ram.mark(phase);
-    if(n<0xa1 || n>0xa5) {
+    if(n<0xa1 || n>0xa7) {
       TEST_ASSERT_TRUE(ram.get()==Phase::Clear);
       continue;
     }

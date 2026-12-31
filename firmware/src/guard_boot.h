@@ -3,11 +3,11 @@
 namespace guardedboot {
 #ifdef V2_START_GUARD
 void inspect(bool cold);
-void mark(startguard::Phase phase);
+startguard::Phase mark(startguard::Phase phase);
 void enter(startguard::Phase phase);
 #else
 inline void inspect(bool) {}
-inline void mark(startguard::Phase) {}
+inline startguard::Phase mark(startguard::Phase) { return startguard::Phase::Clear; }
 inline void enter(startguard::Phase) {}
 #endif
 }

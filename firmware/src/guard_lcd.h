@@ -20,7 +20,9 @@ inline void guardedStart(U8G2& d, startguard::Phase phase) {
                   phase == Phase::Window ? "Старт Bluetooth" :
                   phase == Phase::Beacon ? "Маячок Bluetooth" :
                   phase == Phase::Reopen ? "Карта для журнала" :
-                  phase == Phase::Log ? "Запись журнала" : "Память настроек");
+                  phase == Phase::Log ? "Запись журнала" :
+                  phase == Phase::Reserve ? "Место на карте" :
+                  phase == Phase::Camp ? "Запись точек" : "Память настроек");
   lcd::small(d);
   lcd::text(d,0,41,"Запись не идёт");
   if (phase == Phase::Fault) {
