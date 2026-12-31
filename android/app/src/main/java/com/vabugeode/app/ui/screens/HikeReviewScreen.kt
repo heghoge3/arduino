@@ -221,6 +221,10 @@ internal fun HikeDetailsReview(
         remove = markStore?.let { store -> { pin -> store.deleteMark(markKey, pin, archive = true) } },
         restore = if (hidden.isEmpty()) null else ({ markStore?.restoreMarks(markKey) }),
         onOpen = playback::open)
+    if (completed && review.startMs == hike.startMs && review.endMs == end) {
+        val temperature = content.measurements.measurements.first { it.kind == HikeMeasurementKind.TEMPERATURE }
+        HikeDaysPanel(review, route, temperature.points, playback::open)
+    }
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
     val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }

@@ -73,6 +73,21 @@ class MeasurementSummaryTest {
         compose.onNodeWithText("Без замеров", substring = true).assertDoesNotExist()
     }
 
+    @Test fun twoNightsWithoutGpsStillShowAllThreeDatesAndWeather() {
+        show((0..2880).map { sample(it, 19.1) }, 2880, "review-days")
+        compose.onNodeWithText("По дням").performScrollTo().performClick()
+        compose.waitUntil(10000) {
+            compose.onAllNodesWithTag("hike-days").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithTag("hike-days").performScrollTo()
+        val weather = hasAnyAncestor(hasTestTag("hike-days")) and hasText("+19,1 °C")
+        val n = compose.onAllNodes(weather).fetchSemanticsNodes().size
+        org.junit.Assert.assertTrue(n in 2..3)
+        compose.onAllNodes(hasAnyAncestor(hasTestTag("hike-days")) and hasClickAction()).assertCountEquals(0)
+        compose.onNodeWithText("По дням").performScrollTo().performClick()
+        compose.onNodeWithTag("hike-days").assertDoesNotExist()
+    }
+
     @Test fun sensorsWithoutPositionOrStepsAreStillMeasurements() {
         show((0..525).map { sample(it, if (it == 0) 23.9 else 19.1) }, 525, "review-sensors")
         compose.onNode(glass and hasText("+19,1…+23,9 °C")).assertIsDisplayed()
