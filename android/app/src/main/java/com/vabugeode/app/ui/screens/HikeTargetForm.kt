@@ -40,13 +40,6 @@ internal fun HikeTargetForm(
     val local = localName != null
     val lat = coordinate(latitude, 90)
     val lon = coordinate(longitude, 180)
-    fun update(input: String, north: Boolean) {
-        val pair = coordinatePair(input)
-        if (pair != null) {
-            latitude = pair.first.goalText()
-            longitude = pair.second.goalText()
-        } else if (north) latitude = input.take(128) else longitude = input.take(128)
-    }
     var confirmClear by remember(available) { mutableStateOf(false) }
     if (confirmClear && available) {
         AlertDialog(
@@ -71,27 +64,27 @@ internal fun HikeTargetForm(
                 else -> "Цель следующего похода"
             }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
         }
-        Text(when {
-            local -> "После сохранения метку можно выбрать целью."
+        if (!local) Text(when {
             active -> "Стрелка «Трек» будет вести к этой точке до смены цели или конца похода."
             else -> "На приборе стрелка «Трек» покажет направление по прямой к этой цели."
         }, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         if (localName != null) {
+            val large = androidx.compose.ui.platform.LocalDensity.current.fontScale >= 1.4f
             OutlinedTextField(
                 value = localName, onValueChange = { if (it.length <= GOAL_NAME_LIMIT) onNameChange(it) },
-                label = { Text("Название (по желанию)") }, singleLine = true, shape = RoundedCornerShape(6.dp),
+                label = { Text(if (large) "Название" else "Название (по желанию)") },
+                placeholder = if (large) ({ Text("Необязательно") }) else null,
+                singleLine = true, shape = RoundedCornerShape(6.dp),
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        CoordinateField("Широта", latitude, 90, lat == null, enabled = !saving) { update(it, true) }
-        CoordinateField("Долгота", longitude, 180, lon == null, enabled = !saving) { update(it, false) }
+        CoordinatePairFields(latitude, longitude, !saving, showExamples = true) { a, b ->
+            if (a != null) latitude = a
+            if (b != null) longitude = b
+        }
         if (local && lat == 0.0 && lon == 0.0) {
             Text("Нулевая пара означает отсутствие позиции.", color = Palette.Warn,
                 style = MaterialTheme.typography.labelMedium)
-        }
-        if (latitude.isBlank() && longitude.isBlank()) {
-            Text("В одно поле · пара координат или ссылка geo:\n59.93, 30.31  ·  59°55′48″N 30°18′36″E\nС прибора · N59°55.800′ E30°18.600′",
-                style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
         if (!local) CompactHikeButton("Выбрать на карте", Icons.Filled.Map, Palette.Geo, !saving, false,
             Modifier.fillMaxWidth().heightIn(min = 48.dp)) { onMap(latitude to longitude) }
@@ -126,13 +119,47 @@ internal fun HikeTargetForm(
 }
 
 @Composable
-internal fun CoordinateField(label: String, value: String, limit: Int, invalid: Boolean, enabled: Boolean, onChange: (String) -> Unit) {
-    val error = invalid && value.isNotBlank()
+internal fun CoordinatePairFields(
+    latitude: String, longitude: String, enabled: Boolean, showExamples: Boolean = false,
+    // A null component means leave it untouched. Two keyboard edits can
+    // arrive before recomposition, so never send a captured sibling value.
+    onEdit: (String?, String?) -> Unit,
+) {
+    var rejectedLink by rememberSaveable { mutableStateOf<Boolean?>(null) }
+    fun update(input: String, north: Boolean) {
+        if (!enabled) return
+        val point = coordinatePair(input)
+        if (point != null) {
+            rejectedLink = null
+            onEdit(point.first.goalText(), point.second.goalText())
+            return
+        }
+        // Never put an unparsed link (possibly with private parameters)
+        // in a saved draft. A failed paste also invalidates the old pin.
+        val link = input.contains("://") || input.trimStart().startsWith("geo:", ignoreCase = true)
+        rejectedLink = if (link) north else null
+        val value = if (link) "" else input.take(128)
+        if (north) onEdit(value, null) else onEdit(null, value)
+    }
+    CoordinateField("Широта", latitude, 90, rejectedLink == true, enabled) { update(it, true) }
+    CoordinateField("Долгота", longitude, 180, rejectedLink == false, enabled) { update(it, false) }
+    if (showExamples && rejectedLink == null && latitude.isBlank() && longitude.isBlank()) {
+        Text("Вставьте пару координат или ссылку на точку.\n59.93, 30.31  ·  59°55′48″N 30°18′36″E\nС прибора · N59°55.800′ E30°18.600′",
+            style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+    }
+}
+
+@Composable
+private fun CoordinateField(label: String, value: String, limit: Int, rejectedLink: Boolean,
+                            enabled: Boolean, onChange: (String) -> Unit) {
+    val error = rejectedLink || value.isNotBlank() && coordinate(value, limit) == null
     OutlinedTextField(
         value, onChange, enabled = enabled, label = { Text(label) }, singleLine = true, shape = RoundedCornerShape(6.dp),
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
         modifier = Modifier.fillMaxWidth(), isError = error,
-        supportingText = if (error) ({ Text("$label от −$limit до $limit°") }) else null,
+        supportingText = if (error) ({
+            Text(if (rejectedLink) "Точка не найдена. Вставьте координаты." else "$label от −$limit до $limit°")
+        }) else null,
         trailingIcon = {
             TextButton(enabled = enabled, modifier = Modifier.semantics { contentDescription = "Изменить знак · $label" }, onClick = {
                 val input = value.trim().replace('−', '-')

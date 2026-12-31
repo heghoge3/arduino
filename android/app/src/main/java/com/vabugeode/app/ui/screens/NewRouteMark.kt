@@ -176,18 +176,17 @@ internal fun NewRouteMark(
                 if (manual) {
                     var lat by rememberSaveable { mutableStateOf("") }
                     var lon by rememberSaveable { mutableStateOf("") }
-                    fun change(value: String, north: Boolean) {
-                        val pair = coordinatePair(value)
-                        if (pair != null) { lat = pair.first.goalText(); lon = pair.second.goalText() }
-                        else if (north) lat = value.take(128) else lon = value.take(128)
-                    }
                     val a = coordinate(lat, 90)
                     val b = coordinate(lon, 180)
-                    CoordinateField("Широта", lat, 90, a == null, true) { change(it, true) }
-                    CoordinateField("Долгота", lon, 180, b == null, true) { change(it, false) }
+                    CoordinatePairFields(lat, lon, enabled = true) { x, y ->
+                        if (x != null) lat = x
+                        if (y != null) lon = y
+                    }
                     HikeActionButton("Задать азимут", Icons.Filled.Explore, Palette.Geo,
                         a != null && b != null && !(a == 0.0 && b == 0.0), Modifier.fillMaxWidth()) {
-                        if (a != null && b != null) project(a, b, Fmt.coord(a, b))
+                        if (a != null && b != null && a == coordinate(lat, 90) && b == coordinate(lon, 180)) {
+                            project(a, b, Fmt.coord(a, b))
+                        }
                     }
                 }
             }

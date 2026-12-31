@@ -4284,6 +4284,106 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(sdk = [35], qualifiers = "w360dp-h800dp-xhdpi")
+    fun mapPointLinkOnlyCreatesTheConfirmedLocalPin() {
+        val vm = startedMap()
+        fun tap(text: String) {
+            compose.onNodeWithText(text).performScrollTo().assertIsDisplayed().performClick()
+            compose.mainClock.advanceTimeBy(600)
+        }
+        tap("Метки и цели")
+        tap("Новая метка")
+        compose.mainClock.advanceTimeBy(600)
+        tap("Ввести координаты")
+        compose.onNodeWithText("Широта").assertIsDisplayed()
+        compose.waitForIdle()
+        compose.mainClock.advanceTimeBy(500)
+        capture("pin-link-hint", withDialog = true)
+        compose.onNodeWithText("Название (по желанию)").performTextReplacement("Родник")
+        compose.onNodeWithText("Широта").performTextReplacement("https://maps.google.com/?q=61.1,33.2")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("61.1").assertExists()
+        compose.onNodeWithText("33.2").assertExists()
+        compose.onNodeWithText("Долгота").performTextReplacement("https://yandex.ru/maps/?ll=20,50")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Сохранить на телефоне").assertIsNotEnabled()
+        compose.onNodeWithText("Точка не найдена. Вставьте координаты.").assertIsDisplayed()
+        compose.onNodeWithText("https://", substring = true).assertDoesNotExist()
+        capture("pin-link-rejected", withDialog = true)
+        compose.onNodeWithText("Долгота").performTextReplacement(
+            "https://yandex.ru/maps/?ll=20%2C50&whatshere%5Bpoint%5D=30.31%2C59.93")
+        compose.mainClock.advanceTimeBy(300)
+        compose.onNodeWithText("Точка не найдена. Вставьте координаты.").assertDoesNotExist()
+        compose.onNodeWithText("59.93").assertExists()
+        compose.onNodeWithText("30.31").assertExists()
+        compose.onNodeWithText("Родник").assertExists()
+        org.junit.Assert.assertTrue(vm.hikeGoals.plan.value.savedMarks.isEmpty())
+        capture("pin-link-ready", withDialog = true)
+        tap("Сохранить на телефоне")
+        val plan = vm.hikeGoals.plan.value
+        org.junit.Assert.assertTrue(plan.goals.isEmpty())
+        org.junit.Assert.assertNull(vm.demo.hikeTarget)
+        org.junit.Assert.assertEquals("Родник", plan.savedMarks.single().text)
+        org.junit.Assert.assertEquals(59.93 to 30.31, plan.savedMarks.single().let { it.lat to it.lon })
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun mapPointLinkWithLargeTextAndNarrowScreen() {
+        var result: Pair<Double, Double>? = null
+        compose.setContent { VabuTheme {
+            val density = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalDensity provides androidx.compose.ui.unit.Density(density.density, 2f)
+            ) {
+                Surface {
+                    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
+                        com.vabugeode.app.ui.screens.HikeTargetForm("", "", true, localName = "Лагерь",
+                            onConfirm = { a, b -> result = a to b }, onClearTarget = {})
+                    }
+                }
+            }
+        } }
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithText("Широта").performScrollTo().performTextReplacement("https://maps.app.goo.gl/example")
+        compose.onNodeWithText("Точка не найдена. Вставьте координаты.").performScrollTo().assertIsDisplayed()
+        capture("pin-link-large-error")
+        compose.onNodeWithText("Широта").performTextReplacement("https://openstreetmap.org/?mlat=-3.2&mlon=120.34#map=10/1/2")
+        compose.onNodeWithText("Сохранить на телефоне").performScrollTo().assertIsDisplayed()
+        capture("pin-link-large")
+        org.junit.Assert.assertNull(result)
+        compose.onNodeWithText("Сохранить на телефоне").performClick()
+        org.junit.Assert.assertEquals(-3.2 to 120.34, result)
+    }
+
+    @Test
+    fun mapPointLinkKeepsSameFrameManualEditsAndNeverConfirmsOldValues() {
+        var result: Pair<Double, Double>? = null
+        compose.setContent { VabuTheme {
+            com.vabugeode.app.ui.screens.HikeTargetForm("10", "20", true, localName = "Лагерь",
+                onConfirm = { a, b -> result = a to b }, onClearTarget = {})
+        } }
+        compose.mainClock.advanceTimeBy(300)
+        fun edit(label: String) = requireNotNull(compose.onNodeWithText(label).fetchSemanticsNode()
+            .config[SemanticsActions.SetText].action)
+        val north = edit("Широта")
+        val east = edit("Долгота")
+        val save = requireNotNull(compose.onNodeWithText("Сохранить на телефоне").fetchSemanticsNode()
+            .config[SemanticsActions.OnClick].action)
+        compose.runOnIdle {
+            north(AnnotatedString("59.95"))
+            east(AnnotatedString("30.32"))
+            save()
+        }
+        compose.mainClock.advanceTimeBy(300)
+        org.junit.Assert.assertNull(result)
+        compose.onNodeWithText("59.95").assertExists()
+        compose.onNodeWithText("30.32").assertExists()
+        compose.onNodeWithText("Сохранить на телефоне").performClick()
+        org.junit.Assert.assertEquals(59.95 to 30.32, result)
+    }
+
+    @Test
     fun hikeTargetFormLocksTheExactCoordinatesAwaitingConfirmation() {
         compose.setContent { VabuTheme {
             com.vabugeode.app.ui.screens.HikeTargetForm(
