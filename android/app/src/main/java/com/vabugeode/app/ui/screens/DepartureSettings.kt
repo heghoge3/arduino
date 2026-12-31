@@ -6,6 +6,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BluetoothDisabled
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.sp
@@ -19,6 +20,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import com.vabugeode.app.ui.components.PanelDisclosure
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -35,6 +40,7 @@ import com.vabugeode.app.ui.theme.Palette
 internal data class Departure(
     val power: String, val sd: String, val gps: String, val recording: String,
     val issues: List<GadgetIssue>, val percent: Int? = null, val charging: Boolean = false,
+    val outlook: List<ChargeAt> = emptyList(),
 ) {
     val summary get() = issues.firstOrNull { it.critical }?.title ?: issues.firstOrNull()?.title
         ?: "$power · $sd"
@@ -70,7 +76,8 @@ internal fun departure(
         else -> "Нет проверенной позиции"
     }
     return Departure(power, sd, gps, if (status.recording) "Идёт запись" else "Запись не идёт", issues,
-        battery.percent.takeIf { battery.batteryKnown && it in 0..100 }, battery.charging)
+        battery.percent.takeIf { battery.batteryKnown && it in 0..100 }, battery.charging,
+        if (issues.any { it.key.startsWith("battery-") && it.critical }) emptyList() else battery.chargeOutlook())
 }
 
 @Composable
@@ -115,6 +122,7 @@ internal fun DeparturePanel(state: Departure?, phone: PhoneFiles, source: Source
                 Meter(state.percent / 100f, tint)
                 Spacer(Modifier.height(10.dp))
             } else DepartureRow("Аккумулятор", state.power)
+            if (state.outlook.isNotEmpty()) ChargePreview(state.outlook)
             DepartureRow("Карта памяти", state.sd)
             DepartureRow("GPS", state.gps)
             DepartureRow("Поход", state.recording)
@@ -141,17 +149,33 @@ internal fun DeparturePanel(state: Departure?, phone: PhoneFiles, source: Source
 }
 
 @Composable
-private fun DepartureRow(label: String, value: String) {
+private fun ChargePreview(outlook: List<ChargeAt>) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    PanelDisclosure("Прогноз заряда", expanded, { expanded = !expanded })
+    if (!expanded) return
+    Text("При прежнем расходе", color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
+    for ((hours, percent) in outlook) {
+        DepartureRow("Через $hours ч", if (percent < 5) "Меньше 5 %" else "≈ $percent %", when {
+            percent < 5 -> Palette.Bad
+            percent < 15 -> Palette.Warn
+            else -> Palette.Battery
+        })
+    }
+    HorizontalDivider(Modifier.padding(vertical = 8.dp), color = Palette.Outline)
+}
+
+@Composable
+private fun DepartureRow(label: String, value: String, tint: Color = Palette.Text) {
     val modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp).semantics(mergeDescendants = true) {}
     if (LocalDensity.current.fontScale > 1.25f) {
         Column(modifier) {
             Text(label, color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
-            Text(value, color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+            Text(value, color = tint, style = MaterialTheme.typography.titleMedium)
         }
     } else {
         Row(modifier, horizontalArrangement = Arrangement.SpaceBetween) {
             Text(label, Modifier.weight(.42f), color = Palette.TextDim, style = MaterialTheme.typography.bodyMedium)
-            Text(value, Modifier.weight(.58f), color = Palette.Text, style = MaterialTheme.typography.bodyMedium,
+            Text(value, Modifier.weight(.58f), color = tint, style = MaterialTheme.typography.bodyMedium,
                 textAlign = androidx.compose.ui.text.style.TextAlign.End)
         }
     }

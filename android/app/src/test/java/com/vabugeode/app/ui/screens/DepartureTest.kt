@@ -18,6 +18,53 @@ class DepartureTest {
     private fun report(s: DeviceStatus, checks: List<SelfCheck> = emptyList()) =
         checkNotNull(departure(LinkState.CONNECTED, true, s, checks))
 
+    @Test fun tripChargeForThreeHorizonsUsesCurrentRuntimeAndKeepsTheSummary() {
+        val state = report(status)
+        assertEquals(listOf(ChargeAt(8,67),ChargeAt(24,42),ChargeAt(48,3)), state.outlook)
+        assertEquals("80 % · SD доступна", state.summary)
+        assertTrue(report(status.copy(mode=PowerMode.CRITICAL)).outlook.isEmpty())
+        assertTrue(report(status.copy(alerts=Proto.AL_CRIT_BATT)).outlook.isEmpty())
+    }
+
+    @Test fun chargeForecastRequiresValidPowerAndAStableEstimate() {
+        val b = status.power
+        val profile = BatteryLoad(ForecastState.READY, 80.0, null, null, null, 0)
+        assertEquals(b.chargeOutlook(), b.copy(load = profile).chargeOutlook())
+        for (f in ForecastState.entries - ForecastState.READY)
+            assertTrue(b.copy(load = profile.copy(state=f)).chargeOutlook().isEmpty())
+        for (h in listOf(0.0, -0.1, Double.NaN, Double.POSITIVE_INFINITY, 6553.6))
+            assertTrue(b.copy(hoursLeft = h).chargeOutlook().isEmpty())
+        for (n in listOf(-1,0,4,101,255)) assertTrue(b.copy(percent=n).chargeOutlook().isEmpty())
+        assertTrue(b.copy(charging=true).chargeOutlook().isEmpty())
+        assertTrue(b.copy(voltage=Double.NaN).chargeOutlook().isEmpty())
+    }
+
+    @Test fun roundedChargeCannotHideAWarnOrSuggestRecoveryAfterTheFirstCriticalEstimate() {
+        val b = status.power
+        val random = kotlin.random.Random(31226)
+        repeat(10000) {
+            val current = random.nextInt(5,101)
+            val tenths = random.nextInt(1,1500)
+            val forecast = b.copy(hoursLeft=tenths / 10.0, percent=current).chargeOutlook()
+            var previous = current
+            for ((i, h) in listOf(8,24,48).withIndex()) {
+                val (hours, estimate) = forecast[i]
+                assertEquals(h, hours)
+                val num = current * (tenths - 10*h)
+                assertEquals(num < 15 * tenths, estimate < 15)
+                assertEquals(num < 5 * tenths, estimate < 5)
+                assertTrue(estimate in 0..previous)
+                if (estimate < 5) {
+                    assertEquals(i+1,forecast.size)
+                    break
+                }
+                previous = estimate
+            }
+        }
+        assertEquals(5,b.copy(percent=15,hoursLeft=12.0).chargeOutlook().first().percent)
+        assertEquals(15,b.copy(percent=75,hoursLeft=10.0).chargeOutlook().first().percent)
+    }
+
     @Test fun neverReuseStaleData() {
         assertNull(departure(LinkState.CONNECTED, false, status, emptyList()))
         assertNull(departure(LinkState.DISCONNECTED, true, status, emptyList()))
