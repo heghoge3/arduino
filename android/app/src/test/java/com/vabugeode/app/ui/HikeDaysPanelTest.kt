@@ -50,7 +50,7 @@ class HikeDaysPanelTest {
         val route = HikeReplay(listOf(ReplayLine(listOf(17L,18L,32L).map {
             ReplayPoint(t + it * hour, 50.0 + it / 200, 21.0)
         },PositionSource.GPS)), emptyList())
-        val moments = hikeMoments(review,hikeMeasurementData(emptyList(),review),null,route = route)
+        val moments = hikeMoments(review,hikeMeasurementData(emptyList(),review),null)
         val temps = listOf(t+17*hour to 8.5, t+20*hour to 2.0, t+24*hour to -1.5,
             t+32*hour to 11.6, t+49*hour to 1.8)
         compose.setContent {
