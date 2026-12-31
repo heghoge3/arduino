@@ -603,7 +603,9 @@ void longSleepForecasts() {
     auto& avg=P.dischargeAverage;
     for (int i=0;i<120;++i) avg.observe(75,1000,false,true,4.15f,100);
     // Synthetic low sleep current, not a measured autonomy claim.
-    for (unsigned i=0;i<36000/seconds;++i) {
+    // Keep a full 24 h at this load after the initial radio session
+    // has completely aged out of the first hourly bucket.
+    for (unsigned i=0;i<26*3600/seconds;++i) {
       avg.observeDeep(.5f,seconds*1000);
       avg.observe(75,250,false,false,4.15f,100);
     }

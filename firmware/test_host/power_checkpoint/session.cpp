@@ -60,7 +60,7 @@ void mandatoryFirst() {
     const bool saved=saveSession();
     assert(saved==(remaining>=4));
     assert(g_prefs.writes.size()<=5);
-    assert(g_prefs.data.count("load-v1")==unsigned(remaining==5));
+    assert(g_prefs.data.count("load-v2")==unsigned(remaining==5));
     if(!saved)continue;
     assert(H.phase==hike::RECOVERY && H.id==P.hikeStart && hike::valid(H));
     assert(g_prefs.getULong("last",0)==P.lastPointTime && !g_prefs.getBool("rec",true));
@@ -71,21 +71,21 @@ void mandatoryFirst() {
   for(const char* key : {"life","last","energy","rec"}) for(bool read : {false,true}) {
     setup();
     (read?g_prefs.unreadable:g_prefs.deny)=key;
-    assert(!saveSession() && !g_prefs.data.count("load-v1"));
+    assert(!saveSession() && !g_prefs.data.count("load-v2"));
   }
 }
 
 void day(bool fail) {
   setup();
-  if (fail)g_prefs.deny="load-v1";
+  if (fail)g_prefs.deny="load-v2";
   for(unsigned t=60;t<=86400;++t) {
     if(t>60)P.dischargeAverage.observe(40+t%3,1000,true,false,3.90f,70);
     saveLoadProfile();
   }
   assert(g_prefs.writes.size()==96);
   assert(saveSession());
-  assert(g_prefs.writes.size()==101 && g_prefs.writes.back()=="load-v1");
-  assert(g_prefs.data.count("load-v1")==unsigned(!fail));
+  assert(g_prefs.writes.size()==101 && g_prefs.writes.back()=="load-v2");
+  assert(g_prefs.data.count("load-v2")==unsigned(!fail));
   assert(!P.dischargeAverage.needsSave(true));
 }
 } // namespace

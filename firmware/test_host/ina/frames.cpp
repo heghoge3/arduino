@@ -138,7 +138,7 @@ void faults() {
       assert(p.ok && p.batteryKnown() && p.pct==0 && std::isnan(p.currentMa));
       battery::DischargeAverage avg;
       assert(avg.observe(p.currentMa,1000,true,false,p.voltage,p.pct)==0);
-      assert(avg.state()==battery::Forecast::Missing && avg.profile().all.ms==0);
+      assert(avg.state()==battery::Forecast::Missing && avg.profile().all.durationMs()==0);
     }
   }
   for(unsigned i=0;i<4;++i) {

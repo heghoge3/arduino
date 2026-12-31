@@ -82,10 +82,74 @@ struct LoadMean {
   uint16_t tenths() const { return ms >= 60000 ? uint16_t(lroundf(ma * 10)) : 0; }
 };
 
-struct LoadProfile {
+// Exact layout of the previous NVS blob. Keep it readable after an OTA.
+struct LegacyLoadProfile {
   uint32_t version = 1;
   LoadMean all, moving, resting, bluetooth;
 };
+
+// Only valid, measured time advances this window. A phone session, a new
+// hike and a clock correction are not boundaries. Store one mean per hour,
+// plus the exact integral for the hour in progress, not 86400 samples.
+struct DayMean {
+  static constexpr uint32_t hourMs = 3600000;
+  static constexpr uint8_t hours = 24;
+  double partialMaMs = 0;
+  float history[hours] = {};
+  uint32_t partialMs = 0;
+  uint8_t count = 0, next = 0;
+
+  void add(float ma, uint32_t dt) {
+    while (dt) {
+      const uint32_t remaining = hourMs - partialMs;
+      const uint32_t span = dt < remaining ? dt : remaining;
+      partialMaMs += double(ma) * span;
+      partialMs += span;
+      dt -= span;
+      if (partialMs == hourMs) {
+        history[next] = float(partialMaMs / hourMs);
+        next = (next + 1) % hours;
+        if (count < hours) ++count;
+        partialMaMs = 0;
+        partialMs = 0;
+      }
+    }
+  }
+
+  uint32_t durationMs() const {
+    return count * hourMs + (count < hours ? partialMs : 0);
+  }
+  float averageMa() const {
+    if (!durationMs()) return 0;
+    double sum = partialMaMs;
+    for (uint8_t i = 0; i < count; ++i) {
+      // Fade out the oldest hour as the new partial hour replaces it.
+      const uint32_t expired = count == hours && i == next ? partialMs : 0;
+      sum += double(history[i]) * (hourMs - expired);
+    }
+    return float(sum / durationMs());
+  }
+  uint16_t tenths() const {
+    return durationMs() >= 60000 ? uint16_t(lroundf(averageMa() * 10)) : 0;
+  }
+  bool valid() const {
+    if (count > hours || next >= hours || (count < hours && next != count) ||
+        partialMs >= hourMs || !std::isfinite(partialMaMs) ||
+        partialMaMs < 0.1 * partialMs || partialMaMs > 3200.0 * partialMs) return false;
+    for (uint8_t i = 0; i < count; ++i)
+      if (!(history[i] >= 0.1f && history[i] <= 3200)) return false;
+    return true;
+  }
+};
+
+struct LoadProfile {
+  uint32_t version = 2;
+  DayMean all;
+  LoadMean moving, resting, bluetooth;
+};
+
+static_assert(sizeof(LoadProfile)==144 && sizeof(LegacyLoadProfile)==36,
+              "profile layout must stay compatible with 0.1.64 and 0.1.62");
 
 class DischargeAverage {
  public:
@@ -107,7 +171,7 @@ class DischargeAverage {
     else
       settleMs_ = settleMs_ > dt ? settleMs_ - dt : 0;
     previousV_ = voltage;
-    profile_.all.add(current, dt);
+    addLoad(current, dt);
     (moving ? profile_.moving : profile_.resting).add(current, dt);
     if (ble) profile_.bluetooth.add(current, dt);
     if (freshMs_ < 60000) freshMs_ += dt;
@@ -121,7 +185,7 @@ class DischargeAverage {
   float observeDeep(float ma, uint32_t ms) {
     if (!std::isfinite(ma) || ma < 0.1f || ma >= 400 || ms < 100 || ms > sleep_power::MaxMs)
       return 0;
-    profile_.all.add(ma, ms);
+    addLoad(ma, ms);
     profile_.resting.add(ma, ms);
     if (dirtyMs_ < 900000) dirtyMs_ += ms;
     return ma * ms / 3600000.0f;
@@ -133,10 +197,10 @@ class DischargeAverage {
     if (freshMs_ < 60000) return Forecast::Learning;
     return Forecast::Ready;
   }
-  float averageMa() const { return profile_.all.ma; }
+  float averageMa() const { return profile_.all.averageMa(); }
   float hoursLeft(uint8_t percent, uint32_t capacityMah) const {
-    if (state() != Forecast::Ready || percent > 100) return 0;
-    return capacityMah * (percent / 100.0f) / averageMa();
+    if (state() != Forecast::Ready || percent > 100 || !(forecastMa_ > 0)) return 0;
+    return capacityMah * (percent / 100.0f) / forecastMa_;
   }
   // BLE reports tenths of an hour in 16 bits. A long sleep with a very
   // low load can exceed that range. LCD and phone must agree when the
@@ -149,24 +213,45 @@ class DischargeAverage {
   }
   const LoadProfile& profile() const { return profile_; }
   bool restore(const LoadProfile& p) {
-    // Only the overall and resting profiles can include sub-mA shunt samples.
-    if (p.version != 1 || p.all.ms < 60000 || !p.all.valid(0.1f) ||
+    if (p.version != 2 || !p.all.valid() || p.all.durationMs() < 60000 ||
         !p.moving.valid() || !p.resting.valid(0.1f) || !p.bluetooth.valid()) return false;
     *this = DischargeAverage();
     profile_ = p;
-    // Relearn after hardware/settings changes. Never restore voltage, charge
-    // level or permission to display hours from a previous power cycle.
-    for (auto mean : {&profile_.all, &profile_.moving, &profile_.resting, &profile_.bluetooth})
+    // Keep actual exposure for the daily mean, including after power-off.
+    // The short mode-specific diagnostics still relearn after a restart.
+    for (auto mean : {&profile_.moving, &profile_.resting, &profile_.bluetooth})
       if (mean->ms > 300000) mean->ms = 300000;
     saved_ = true;
     return true;
   }
+  bool restoreLegacy(const LegacyLoadProfile& p) {
+    if (p.version != 1 || !p.all.valid(0.1f) || p.all.ms < 60000) return false;
+    LoadProfile migrated;
+    // The old EMA represents at most 30 minutes. Never seed a fictitious day.
+    migrated.all.add(p.all.ma, p.all.ms);
+    migrated.moving = p.moving;
+    migrated.resting = p.resting;
+    migrated.bluetooth = p.bluetooth;
+    return restore(migrated);
+  }
   bool needsSave(bool shutdown) const {
-    return dirtyMs_ && profile_.all.ms >= 60000 && (shutdown || !saved_ || dirtyMs_ >= 900000);
+    return dirtyMs_ && profile_.all.durationMs() >= 60000 && (shutdown || !saved_ || dirtyMs_ >= 900000);
   }
   void checkpointAttempted() { dirtyMs_ = 0; saved_ = true; }
 
  private:
+  void addLoad(float ma, uint32_t dt) {
+    profile_.all.add(ma, dt);
+    // Refresh the time estimate at most once per measured minute. Keep
+    // charge, low-battery controls and diagnostic currents live at all times.
+    sinceForecastMs_ += dt;
+    if (sinceForecastMs_ >= 60000) {
+      forecastMa_ = averageMa();
+      sinceForecastMs_ = 0;
+    }
+  }
+  float forecastMa_ = 0;
+  uint32_t sinceForecastMs_ = 0;
   LoadProfile profile_;
   float previousV_ = 0;
   uint32_t freshMs_ = 0, settleMs_ = 0, dirtyMs_ = 0;

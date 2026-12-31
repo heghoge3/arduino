@@ -214,18 +214,24 @@ void saveLoadProfile(bool shutdown = false) {
   auto& avg = P.dischargeAverage;
   if (!avg.needsSave(shutdown)) return;
   const auto& state = avg.profile();
-  if (g_prefs.putBytes("load-v1", &state, sizeof(state)) != sizeof(state))
+  if (g_prefs.putBytes("load-v2", &state, sizeof(state)) != sizeof(state))
     LOGW(M_PWR, "не удалось сохранить средний ток");
   avg.checkpointAttempted();
 }
 
 void restoreLoadProfile() {
-  if (!g_prefs.isKey("load-v1")) return;
-  battery::LoadProfile state{};
-  if (g_prefs.getBytesLength("load-v1") != sizeof(state) ||
-      g_prefs.getBytes("load-v1", &state, sizeof(state)) != sizeof(state) ||
-      !P.dischargeAverage.restore(state))
-    LOGW(M_PWR, "история тока недоступна, собираю заново");
+  if (g_prefs.isKey("load-v2")) {
+    battery::LoadProfile state{};
+    if (g_prefs.getBytesLength("load-v2") == sizeof(state) &&
+        g_prefs.getBytes("load-v2", &state, sizeof(state)) == sizeof(state) &&
+        P.dischargeAverage.restore(state)) return;
+  } else if (g_prefs.isKey("load-v1")) {
+    battery::LegacyLoadProfile state{};
+    if (g_prefs.getBytesLength("load-v1") == sizeof(state) &&
+        g_prefs.getBytes("load-v1", &state, sizeof(state)) == sizeof(state) &&
+        P.dischargeAverage.restoreLegacy(state)) return;
+  } else return;
+  LOGW(M_PWR, "история тока недоступна, собираю заново");
 }
 
 struct EnergyCheckpoint { uint32_t hike; float used; };
@@ -2619,7 +2625,7 @@ void printHardware() {
   compassusb::diagnostics();
   const auto& load = P.dischargeAverage.profile();
   Serial.printf("LOAD avg=%.1f moving=%.1f camp=%.1f BLE=%.1f sleep=%lus forecast=%u\n",
-      load.all.ma, load.moving.ma, load.resting.ma, load.bluetooth.ma,
+      load.all.averageMa(), load.moving.ma, load.resting.ma, load.bluetooth.ma,
       (unsigned long)P.sleptS, unsigned(P.dischargeAverage.state()));
   Serial.printf("DEEP ok=%lu miss=%lu last=%lums mA=%.1f\n", (unsigned long)P.deepSamples,
       (unsigned long)P.deepMissed, (unsigned long)P.deepLastMs, P.deepLastMa);

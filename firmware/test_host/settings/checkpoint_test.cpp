@@ -40,10 +40,10 @@ bool day(unsigned period,bool moving,Failure fault) {
   }
   printf("day mode=%s period=%u fault=%d points=%u reads=%u last=%u energy=%u altitude=%u profile=%u changed=%u/%u/%u/%u\n",
          moving?"moving":"camp",period,int(fault),points,g_prefs.reads,calls("last"),calls("energy"),
-         calls("altitude"),calls("load-v1"),g_prefs.changes["last"],g_prefs.changes["energy"],
-         g_prefs.changes["altitude"],g_prefs.changes["load-v1"]);
+         calls("altitude"),calls("load-v2"),g_prefs.changes["last"],g_prefs.changes["energy"],
+         g_prefs.changes["altitude"],g_prefs.changes["load-v2"]);
   fflush(stdout);
-  assert(calls("load-v1")==96 && g_prefs.changes["altitude"]==1);
+  assert(calls("load-v2")==96 && g_prefs.changes["altitude"]==1);
   return g_prefs.reads<=(moving?1u:0u) && calls("last")==expected && calls("energy")==expected &&
          calls("altitude")==expected && g_prefs.changes["energy"]==expected;
 }

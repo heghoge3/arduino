@@ -17,7 +17,7 @@
 #include "pressure_trend.h"
 #include "battery_forecast.h"
 
-constexpr uint32_t PERSIST_MAGIC = 0x56424740;  // RTC snapshot retains pressure sample intervals.
+constexpr uint32_t PERSIST_MAGIC = 0x56424741;  // Pressure intervals and the 24-hour load history.
 constexpr uint8_t CAMP_BUF = 15;                // записей на стоянке до сброса на SD
 
 // Настройки NVS. Общие поля меняются с прибора и по BLE.
