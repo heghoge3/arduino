@@ -181,6 +181,20 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     fun rename(key: HikeGoalKey, id: Int, name: String) =
         edit(key) { goals -> goals.map { if (it.id == id) it.copy(name = goalName(name)) else it } }
 
+    /** Confirm exactly the list shown in the preview. Never re-arm an unfinished plan. */
+    fun returnVia(expected: HikeGoalPlan, start: Mark): Boolean {
+        val old = current.value
+        val owner = old.key ?: return false
+        if (owner != expected.key || old.goals != expected.goals || !old.canReturnVia(start) ||
+            start.recordKey in hidden(owner)) return false
+        val id = availableIds(old.goals).firstOrNull() ?: return false
+        val finish = HikeGoal(id, start.lat!!, start.lon!!, GoalIcon.CIRCLE, name = "Старт", markId = START_MARK)
+        edit(owner) { goals ->
+            goals.asReversed().mapIndexed { index, goal -> goal.copy(reached = index == 0) } + finish
+        }
+        return true
+    }
+
     fun navigateTo(key: HikeGoalKey, id: Int) = edit(key, id) { goals ->
         val point = goals.firstOrNull { it.id == id } ?: return@edit goals
         listOf(point.copy(reached = false)) + goals.filterNot { it.id == id }
