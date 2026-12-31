@@ -1,0 +1,101 @@
+#pragma once
+#include <stdint.h>
+
+// The value names the next operation, not a diagnosis. It must survive loss
+// of VDD. RTC memory alone cannot protect a series of POWERON resets.
+namespace startguard {
+enum class Phase : uint8_t {
+  Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Fault = 0xff
+};
+inline Phase decode(uint8_t raw) {
+  switch (Phase(raw)) {
+    case Phase::Clear: case Phase::Bus: case Phase::Mount: case Phase::Files: return Phase(raw);
+    default: return Phase::Fault;
+  }
+}
+
+// On a normal cold boot we mark only the hazardous interval. No writes on
+// normal timer/button wakes or while displaying an interrupted startup.
+template<class Store>
+class Guard {
+  Store& store;
+  Phase phase = Phase::Clear;
+  bool active = false;
+  bool stopped = false;
+  bool save(Phase next) {
+    if (!store.save(uint8_t(next)) || decode(store.load()) != next) {
+      phase = Phase::Fault;
+      stopped = true;
+      return false;
+    }
+    phase = next;
+    return true;
+  }
+ public:
+  explicit Guard(Store& s) : store(s) {}
+  Phase inspect(bool cold) {
+    if (cold) {
+      active = true;
+      phase = decode(store.load());
+      stopped = phase != Phase::Clear;
+    }
+    return phase;
+  }
+  bool enter(Phase next) {
+    if (!active) return true;
+    if (stopped) return false;
+    if (!((phase == Phase::Clear && next == Phase::Bus) ||
+          (phase == Phase::Bus && next == Phase::Mount) ||
+          (phase == Phase::Mount && next == Phase::Files) ||
+          (phase == Phase::Files && next == Phase::Clear))) {
+      stopped = true;
+      phase = Phase::Fault;
+      return false;
+    }
+    if (!save(next)) return false;
+    if (next == Phase::Clear) active = false;
+    return true;
+  }
+  // An unknown or unreadable record is never overwritten by the UI.
+  bool release() {
+    return stopped && phase != Phase::Clear && phase != Phase::Fault &&
+           decode(store.load()) == phase && save(Phase::Clear);
+  }
+};
+
+// Require a fresh press after an initial stable release, no chords or
+// keys held through power-on. Retry only after releasing the held key.
+class Retry {
+  enum class State { Locked, Idle, Pressed, Ready, Released, Done };
+  State state = State::Locked;
+  uint32_t since = 0;
+ public:
+  explicit Retry(uint32_t now) : since(now) {}
+  bool update(uint32_t now, bool on, bool a, bool b) {
+    if (state == State::Done) return false;
+    if (!on || a) { state = State::Locked; since = now; return false; }
+    switch (state) {
+      case State::Locked:
+        if (b) since = now;
+        else if (now-since >= 100) state = State::Idle;
+        break;
+      case State::Idle:
+        if (b) { since = now; state = State::Pressed; }
+        break;
+      case State::Pressed:
+        if (!b) state = State::Idle;
+        else if (now-since >= 2000) state = State::Ready;
+        break;
+      case State::Ready:
+        if (!b) { since = now; state = State::Released; }
+        break;
+      case State::Released:
+        if (b) state = State::Ready;
+        else if (now-since >= 100) { state = State::Done; return true; }
+        break;
+      case State::Done: break;
+    }
+    return false;
+  }
+};
+}

@@ -1,0 +1,120 @@
+#include <unity.h>
+#include "start_guard.h"
+using namespace startguard;
+void setUp() {}
+void tearDown() {}
+namespace {
+struct Store {
+  uint8_t raw = 0;
+  unsigned reads = 0, writes = 0;
+  bool full = false, lost = false;
+  uint8_t load() { ++reads; return raw; }
+  bool save(uint8_t value) {
+    ++writes;
+    if (!full && !lost) raw = value;
+    return !full;
+  }
+};
+using Boot = Guard<Store>;
+const Phase steps[] = {Phase::Bus, Phase::Mount, Phase::Files, Phase::Clear};
+void cuts_after_each_step() {
+  for (int cut=1; cut<=3; ++cut) {
+    Store s;
+    Boot boot(s);
+    TEST_ASSERT_TRUE(boot.inspect(true)==Phase::Clear);
+    for (int i=0;i<cut;++i) TEST_ASSERT_TRUE(boot.enter(steps[i]));
+    for (int i=0;i<5000;++i) {
+      Boot reboot(s);
+      TEST_ASSERT_TRUE(reboot.inspect(true)==steps[cut-1]);
+      TEST_ASSERT_FALSE(reboot.enter(Phase::Bus));
+    }
+    TEST_ASSERT_EQUAL_UINT(cut,s.writes);
+    Boot retry(s);
+    retry.inspect(true);
+    TEST_ASSERT_TRUE(retry.release());
+    TEST_ASSERT_FALSE(retry.release());
+    Boot fresh(s);
+    TEST_ASSERT_TRUE(fresh.inspect(true)==Phase::Clear);
+  }
+}
+void good_start_and_wakes() {
+  Store s;
+  Boot boot(s);
+  boot.inspect(true);
+  for (auto next:steps) TEST_ASSERT_TRUE(boot.enter(next));
+  TEST_ASSERT_EQUAL_UINT(4,s.writes);
+  TEST_ASSERT_EQUAL_UINT(0,s.raw);
+  unsigned reads=s.reads;
+  for (unsigned i=0;i<2000;++i) {
+    Boot wake(s);
+    TEST_ASSERT_TRUE(wake.inspect(false)==Phase::Clear);
+    for (auto next:steps) TEST_ASSERT_TRUE(wake.enter(next));
+  }
+  TEST_ASSERT_EQUAL_UINT(reads,s.reads);
+  TEST_ASSERT_EQUAL_UINT(4,s.writes);
+}
+void rejects_invalid_and_changed_record() {
+  for (int i=1;i<256;++i) {
+    Store s;
+    s.raw=i;
+    Boot boot(s);
+    TEST_ASSERT_TRUE(boot.inspect(true)!=Phase::Clear);
+    s.raw=uint8_t(i+1);
+    TEST_ASSERT_FALSE(boot.release());
+    TEST_ASSERT_EQUAL_UINT(0,s.writes);
+  }
+}
+void fails_closed_on_io_and_order() {
+  for (int cut=0;cut<4;++cut) for(int lost=0;lost<=1;++lost) {
+    Store s;
+    Boot boot(s);
+    boot.inspect(true);
+    for(int i=0;i<cut;++i) TEST_ASSERT_TRUE(boot.enter(steps[i]));
+    s.full=!lost; s.lost=lost;
+    TEST_ASSERT_FALSE(boot.enter(steps[cut]));
+    TEST_ASSERT_FALSE(boot.release());
+    TEST_ASSERT_FALSE(boot.enter(Phase::Bus));
+  }
+  Store s;
+  Boot boot(s);
+  boot.inspect(true);
+  TEST_ASSERT_FALSE(boot.enter(Phase::Mount));
+  TEST_ASSERT_EQUAL_UINT(0,s.writes);
+}
+void retry_needs_fresh_hold_and_release() {
+  uint32_t start=0xffffff00;
+  Retry r(start);
+  auto poll=[&](uint32_t t,bool b,bool a=false,bool on=true){
+    return r.update(start+t,on,a,b);
+  };
+  TEST_ASSERT_FALSE(poll(0,true));
+  TEST_ASSERT_FALSE(poll(2500,true));
+  TEST_ASSERT_FALSE(poll(2550,false));
+  TEST_ASSERT_FALSE(poll(2650,false));
+  TEST_ASSERT_FALSE(poll(2700,true));
+  TEST_ASSERT_FALSE(poll(4699,false));
+  TEST_ASSERT_FALSE(poll(4700,true));
+  TEST_ASSERT_FALSE(poll(6800,true,true));
+  TEST_ASSERT_FALSE(poll(7000,false));
+  TEST_ASSERT_FALSE(poll(7100,true));
+  TEST_ASSERT_FALSE(poll(9100,true));
+  TEST_ASSERT_FALSE(poll(9150,false,false,false));
+  TEST_ASSERT_FALSE(poll(9300,false));
+  TEST_ASSERT_FALSE(poll(9400,true));
+  TEST_ASSERT_FALSE(poll(11400,true));
+  TEST_ASSERT_FALSE(poll(11500,false));
+  TEST_ASSERT_FALSE(poll(11590,true));
+  TEST_ASSERT_FALSE(poll(11600,false));
+  TEST_ASSERT_TRUE(poll(11700,false));
+  TEST_ASSERT_FALSE(poll(12000,false));
+}
+}
+int main(int, char**) {
+  UNITY_BEGIN();
+  RUN_TEST(cuts_after_each_step);
+  RUN_TEST(good_start_and_wakes);
+  RUN_TEST(rejects_invalid_and_changed_record);
+  RUN_TEST(fails_closed_on_io_and_order);
+  RUN_TEST(retry_needs_fresh_hold_and_release);
+  return UNITY_END();
+}
