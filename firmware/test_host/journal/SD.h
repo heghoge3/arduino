@@ -18,6 +18,7 @@ inline void operation() {
   if (duringIO) duringIO();
 }
 inline size_t partial=0;
+inline Bytes* refuseFileSeek=nullptr;
 inline Bytes* shortFile=nullptr;
 inline size_t shortLimit=0;
 inline unsigned writes=0;
@@ -33,7 +34,7 @@ struct File {
   const char* name() const { return ""; }
   File openNextFile() { return {}; }
   size_t size() const { return data?data->size():0; }
-  bool seek(size_t at,int how=0) { operation(); pos=how==SeekEnd?size()+at:at; return data && !refuseSeek && pos<=size(); }
+  bool seek(size_t at,int how=0) { operation(); pos=how==SeekEnd?size()+at:at; return data && data!=refuseFileSeek && !refuseSeek && pos<=size(); }
   size_t position() const { return pos; }
   size_t read(uint8_t* out,size_t n) {
     operation();

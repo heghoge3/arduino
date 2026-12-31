@@ -40,9 +40,28 @@ void accrueUs(uint64_t us) {
   g_upRemainderUs=uint32_t(us%1000000);
 }
 RTC_DATA_ATTR long g_cleanedDay = 0;
-// If a partial daily line survived, put the next entry on its own line.
-// Zero means clean, one means nodate. Retain across normal deep sleep only.
-RTC_DATA_ATTR uint32_t g_partialDay = 0;
+// A clean ending is only known for this day and across normal sleep.
+// The first append after losing RTC state also checks for a torn line.
+RTC_DATA_ATTR uint32_t g_cleanDay = 0;
+
+bool openDaily(File& txt, const char* path, uint32_t id, bool& separate) {
+  separate = false;
+  const bool check = id != g_cleanDay;
+  txt = SD.open(path, check ? "a+" : FILE_APPEND);
+  if (!txt || txt.isDirectory()) return false;
+  if (!check) return true;
+  if (!txt.seek(0, SeekEnd)) return false;
+  const size_t end = txt.position();
+  if (end == size_t(-1)) return false;
+  if (end) {
+    uint8_t last;
+    // The direction change on an update stream requires a positioning call.
+    if (!txt.seek(end - 1) || txt.read(&last, 1) != 1 ||
+        !txt.seek(0, SeekEnd) || txt.position() != end) return false;
+    separate = last != '\n';
+  }
+  return true;
+}
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool g_debug = true;
@@ -405,7 +424,7 @@ static void flushRows() {
   }
   bool checkEnd = true;
   File txt;
-  bool dailyError = false;
+  bool dailyError = false, separate = false;
   char curDay[12] = "";
   uint32_t done = 0;
   for (uint32_t i = 0; i < n; i++) {
@@ -455,25 +474,32 @@ static void flushRows() {
       char day[12];
       if (l.time) logbuf::dayName(l.time, day, sizeof(day));
       else strcpy(day, "nodate");
+      const uint32_t id = 1u + l.time / 86400u;
       if (strcmp(day, curDay) != 0) {
         if (txt) txt.close();
         char path[32];
         snprintf(path, sizeof(path), "/logs/%s.log", day);
-        txt = SD.open(path, FILE_APPEND);
+        if (!openDaily(txt, path, id, separate)) {
+          txt.close();
+          g_cleanDay = 0;
+        }
         strcpy(curDay, day);
       }
       if (txt) {
-        const uint32_t id = 1u + l.time / 86400u;
         char line[200];
-        const size_t prefix = id == g_partialDay ? 1 : 0;
+        const size_t prefix = separate ? 1 : 0;
         if (prefix) line[0] = '\n';
         size_t k = prefix + logbuf::formatLine(l, line + prefix, sizeof(line) - 1 - prefix);
         line[k++] = '\n';
         const size_t written = txt.write((const uint8_t*)line, k);
         if (written != k) {
           dailyError = true;
-          if (written) g_partialDay = id;
-        } else if (prefix) g_partialDay = 0;
+          g_cleanDay = 0;
+          if (written) separate = true;
+        } else {
+          g_cleanDay = id;
+          separate = false;
+        }
       } else dailyError = true;
     }
     done++;

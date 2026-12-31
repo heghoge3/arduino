@@ -18,6 +18,8 @@ int main() {
   assert(!duringIO && dlog::pending()==1 && dlog::urgent());
   assert(dlog::flushForShutdown());
   LOGI(M_SYS,"initial");
+  dlog::flush(); // First batch also checks the previous daily ending.
+  LOGI(M_SYS,"initial");
   const auto before=ioCalls;
   dlog::flush();
   const auto calls=ioCalls-before;

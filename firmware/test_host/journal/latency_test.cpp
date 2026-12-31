@@ -10,7 +10,7 @@ void exercise(unsigned latency) {
   ioUs=latency;
   ioCalls=0;
   dlog::flush();
-  assert(ioCalls==5 && !SD.removes && !SD.renames);
+  assert(ioCalls==6 && !SD.removes && !SD.renames);
   unsigned active=step();
   pressOnIo=3;
   const unsigned interrupted=step();
