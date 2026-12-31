@@ -61,6 +61,7 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.GoalIcon
+import com.vabugeode.app.data.canReturnVia
 import com.vabugeode.app.data.HikeGoalPlan
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
@@ -72,6 +73,7 @@ internal class GoalActions(
     val locate: (HikeGoal) -> Unit,
     val sync: com.vabugeode.app.data.TargetState?,
     val project: ((Double, Double) -> Unit)? = null,
+    val returnOption: ReturnOption? = null,
 )
 
 internal fun GoalDirection.description(): String {
@@ -111,7 +113,17 @@ internal fun HikeGoalsSheet(
         return
     }
     androidx.compose.runtime.LaunchedEffect(anchor) { if (anchor == null) origin = null }
+    val start = actions?.returnOption?.start
+    val canReturn = remember(plan.key, plan.goals, plan.recovered, start) {
+        start != null && plan.canReturnVia(start)
+    }
+    val option = actions?.returnOption?.takeIf { !browse && canReturn }
+    var preview by remember(plan.key, plan.goals, option?.start) { mutableStateOf(false) }
     HikeConfirmationSheet(onDismiss = onClose) {
+        if (preview && option != null && actions?.toStart != null) {
+            ReturnPathPreview(plan, option, actions.toStart, back = { preview = false })
+            return@HikeConfirmationSheet
+        }
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text("Метки и цели", Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.titleLarge, color = Palette.Text)
             IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть точки") }
@@ -162,7 +174,9 @@ internal fun HikeGoalsSheet(
         }
         actions?.toStart?.let { home ->
             CompactHikeButton("К старту", Icons.Filled.GpsFixed, Palette.Geo, true, true,
-                Modifier.fillMaxWidth().heightIn(min = 48.dp), home)
+                Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                if (option == null) home() else preview = true
+            }
         }
         var pendingRemoval by remember(plan.key) { mutableStateOf<Int?>(null) }
         var editing by remember(plan.key) { mutableStateOf<Int?>(null) }

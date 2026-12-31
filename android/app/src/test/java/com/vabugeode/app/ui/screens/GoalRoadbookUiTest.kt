@@ -204,4 +204,56 @@ class GoalRoadbookUiTest {
             checkOrder(ids)
         }
     }
+
+    private fun returnTrip(label: String, via: Boolean) {
+        val start = com.vabugeode.app.model.Mark(START_MARK, 18000L, com.vabugeode.app.model.MarkType.TEXT,
+            "Старт", 59.90, 30.18)
+        var direct = 0
+        var reverse = 0
+        var plan by androidx.compose.runtime.mutableStateOf(route.copy(goals = route.goals.map { it.copy(reached = true) }))
+        compose.setContent { VabuTheme {
+            HikeGoalsSheet(plan, { _, _ -> }, { _, _ -> }, {}, null, {}, {},
+                actions = GoalActions({ direct++ }, { _, _ -> }, {}, {}, null,
+                    returnOption = ReturnOption(start) { reverse++; plan = route }))
+        } }
+        fun open() {
+            compose.onNodeWithText("К старту").performScrollTo().performClick()
+            compose.mainClock.advanceTimeBy(500)
+            compose.onNodeWithText("Возврат").performScrollTo().assertIsDisplayed()
+        }
+        open()
+        capture("return-$label")
+        compose.onNodeWithText("Через цели").assertIsDisplayed()
+        compose.onNodeWithText("Сразу к старту").assertIsDisplayed()
+        compose.onNodeWithContentDescription("Назад к целям").performClick()
+        compose.onNodeWithText("Все точки пройдены").performScrollTo().assertIsDisplayed()
+        assertEquals(0, direct + reverse)
+        open()
+        compose.onNodeWithText("Лагерь").assertIsDisplayed()
+        compose.onNodeWithTag("leg-3-2").assertIsDisplayed()
+        compose.onNodeWithText("Родник").assertIsDisplayed()
+        compose.onNodeWithTag("back-path").performScrollToIndex(3)
+        compose.onNodeWithText("Старт").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithTag("leg-1-0").assertExists()
+        val name = if (via) "Через цели" else "Сразу к старту"
+        compose.onNodeWithText(name).performScrollTo().assertIsDisplayed()
+        capture("return-$label-end")
+        compose.onNodeWithText(name).performClick()
+        assertEquals(if (via) 1 else 0, reverse)
+        assertEquals(if (via) 0 else 1, direct)
+        if (via) {
+            compose.onNodeWithText("Возврат").assertDoesNotExist()
+            compose.onNodeWithText("К старту").performScrollTo().performClick()
+            assertEquals(1, direct)
+        }
+    }
+
+    @Test fun previewDoesNotCommitAndOnlyReversesOnConfirmation() = returnTrip("normal", true)
+
+    @Test
+    @Config(qualifiers = "w320dp-h568dp-xhdpi")
+    fun canStillReturnDirectlyWithLargeText() {
+        RuntimeEnvironment.setFontScale(2f)
+        returnTrip("large", false)
+    }
 }

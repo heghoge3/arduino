@@ -599,6 +599,15 @@ internal fun MapScreen(
             actions = GoalActions(
                 toStart = if (startPin?.canNavigate == true &&
                     goals.activeGoal?.markId != START_MARK) ::returnToStart else null,
+                returnOption = startPin?.let { pin ->
+                    ReturnOption(pin) {
+                        if (choicesScope.isActive && showGoals && !browse &&
+                            vm.repo.currentTransport === selectedDevice && vm.hikeGoals.returnVia(goals, pin)) {
+                            selected = emptyList()
+                            addedGoal = null
+                        }
+                    }
+                },
                 rename = { id, name -> vm.hikeGoals.rename(goals.key, id, name) },
                 navigate = { id -> vm.hikeGoals.navigateTo(goals.key, id) },
                 locate = { focusGoal = it; showGoals = false },
