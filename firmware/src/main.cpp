@@ -2916,7 +2916,7 @@ uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb) {
 
 // ---------------------------------------------------------------------------
 
-// Причина включения: счётчики в NVS (раз за включение — флеш не изнашиваем) и строка в журнал
+// Cold starts only. The diagnostic counters are independent of hike state.
 void logBoot() {
   const esp_reset_reason_t rr = esp_reset_reason();
   // This SDK folds USB UART, USB JTAG and power glitches into UNKNOWN.
@@ -2926,25 +2926,50 @@ void logBoot() {
                 ESP_RST_TASK_WDT==6 && ESP_RST_WDT==7 && ESP_RST_BROWNOUT==9,"reset cause mapping");
   const bool fault=rr==ESP_RST_PANIC || rr==ESP_RST_INT_WDT || rr==ESP_RST_TASK_WDT ||
                    rr==ESP_RST_WDT || rr==ESP_RST_BROWNOUT;
-  Preferences d;
+  // Preferences::getULong returns the default for an I/O failure too.
+  // Read every input first. Only a genuinely absent key starts at zero.
+  nvs_handle_t handle{};
+  const bool opened=nvs_open("diag",NVS_READWRITE,&handle)==ESP_OK;
+  auto read=[&](const char* name,uint32_t& value) {
+    const auto err=nvs_get_u32(handle,name,&value);
+    if (err==ESP_ERR_NVS_NOT_FOUND) value=0;
+    return err==ESP_OK || err==ESP_ERR_NVS_NOT_FOUND;
+  };
+  uint32_t boots=0, reason=0;
   char key[12];
   snprintf(key,sizeof(key),"r%u",unsigned(rr));
-  const bool opened=d.begin("diag",false);
-  const uint32_t previous=opened ? d.getULong("boots",0) : 0;
-  const uint32_t reasonCount=opened ? d.getULong(key,0) : 0;
-  if (!opened || previous==UINT32_MAX || reasonCount==UINT32_MAX ||
-      d.putULong(key,reasonCount+1)!=4 || d.putULong("boots",previous+1)!=4) {
-    if (opened) d.end();
+  bool ok=opened && read("boots",boots) && read(key,reason) &&
+          boots<UINT32_MAX && reason<UINT32_MAX;
+  uint32_t counts[ESP_RST_BROWNOUT+1]{};
+  for (auto code : {ESP_RST_POWERON, ESP_RST_PANIC, ESP_RST_INT_WDT,
+                   ESP_RST_TASK_WDT, ESP_RST_WDT, ESP_RST_BROWNOUT}) {
+    if (!ok) break;
+    if (code==rr) counts[code]=reason+1;
+    else {
+      char name[12];
+      snprintf(name,sizeof(name),"r%u",unsigned(code));
+      ok=read(name,counts[code]);
+    }
+  }
+  if (ok) {
+    ++boots;
+    ++reason;
+    // One commit, not a transaction. Report failures without retrying
+    // either key, even if a physical write may already have completed.
+    ok=nvs_set_u32(handle,key,reason)==ESP_OK && nvs_set_u32(handle,"boots",boots)==ESP_OK &&
+       nvs_commit(handle)==ESP_OK;
+  }
+  if (opened) nvs_close(handle);
+  if (!ok) {
     LOGE(M_SYS,"сброс [%u] %u.%u.%u, ошибка NVS ROM=%02X",unsigned(rr),
          unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH),unsigned(raw));
     return;
   }
   bootreport::Lines lines;
-  lines.format(previous+1,rr,FW_MAJOR,FW_MINOR,FW_PATCH,raw);
-  lines.summary(d.getULong("r1",0),d.getULong("r4",0),
-                uint64_t(d.getULong("r5",0))+d.getULong("r6",0)+d.getULong("r7",0),
-                d.getULong("r9",0));
-  d.end();
+  lines.format(boots,rr,FW_MAJOR,FW_MINOR,FW_PATCH,raw);
+  lines.summary(counts[ESP_RST_POWERON],counts[ESP_RST_PANIC],
+                uint64_t(counts[ESP_RST_INT_WDT])+counts[ESP_RST_TASK_WDT]+counts[ESP_RST_WDT],
+                counts[ESP_RST_BROWNOUT]);
   dlog::log(fault ? logbuf::ERR : logbuf::INFO,logbuf::M_SYS,"%s",lines.boot);
   LOGI(M_SYS,"%s",lines.totals);
 }
