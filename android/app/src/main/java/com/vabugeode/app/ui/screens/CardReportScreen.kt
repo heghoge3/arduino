@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.sp
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.log.CardLog
+import com.vabugeode.app.log.CardProbe
 import com.vabugeode.app.log.CardReport
 import com.vabugeode.app.log.LoopDelay
 import com.vabugeode.app.ui.components.ConsoleKey
@@ -110,7 +111,17 @@ internal fun CardSummary(summary: CardReport) {
             val volts = String.format(Locale.ROOT, "%.3f", mv / 1000.0).replace('.', ',')
             Fact("Батарея", listOfNotNull(summary.battery?.let { "$it%" }, "$volts В").joinToString(" · "))
         }
-        summary.sdErrors?.let { Fact("Ошибки SD", "$it", it > 0) }
+        when (summary.probe) {
+            CardProbe.SKIPPED -> Fact("Карта SD", "Без опроса")
+            CardProbe.MOUNT_FAILED -> Fact("Карта SD", "Нет доступа", true)
+            CardProbe.READ_FAILED -> Fact("Карта SD", "Объём не прочитан", true)
+            null -> Unit
+        }
+        // The SD failure counter covers only some operations. A zero value
+        // does not contradict a separate mount or capacity error.
+        summary.sdErrors?.takeIf { it > 0 || summary.probe == null }?.let {
+            Fact("Ошибки SD", "$it", it > 0)
+        }
         summary.wakes?.takeIf { it.total > 0 }?.let { wakes ->
             Fact("Выходы из сна", wakes.total.toString())
             val sources = listOfNotNull(

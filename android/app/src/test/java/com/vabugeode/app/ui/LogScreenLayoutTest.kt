@@ -207,6 +207,23 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Выходы из сна").assertDoesNotExist()
         compose.onNodeWithText("Нумерация запусков").assertDoesNotExist()
         capture("card-usb-$label")
+        for ((code, expected) in listOf("idle" to "Без опроса", "mount" to "Нет доступа", "io" to "Объём не прочитан")) {
+            select("Другой файл", "card-$code", text.replace("sd=?", "sd=$code"))
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(expected).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(expected).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Ошибки SD").assertDoesNotExist()
+            compose.onNodeWithText("Сброс через USB").assertDoesNotExist()
+            capture("probe-$code-$label")
+        }
+        select("Другой файл", "card-old", text.replace("sd=0", "sd=3"))
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Ошибки SD").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("Карта SD").assertDoesNotExist()
+        compose.onNodeWithText("Объём не прочитан").assertDoesNotExist()
+        compose.onNodeWithText("3").assertExists()
         compose.onNodeWithContentDescription("Назад в журнал").performClick()
         compose.onNodeWithText(pick).assertIsDisplayed()
     }
