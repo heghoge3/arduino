@@ -34,8 +34,10 @@ void camp(bool altitude,int fault,size_t cut=1) {
   flushCamp();
   if (fault) assert(g_sdError);
   else assert(SD.reads==0);
-  if (fault==1) assert(!P.campN && SD.reads==1);
-  if (fault==10) assert(!P.campN && SD.reads==3);
+  // One binary verification per CSV failure plus one boundary check
+  // before the next row. No extra reads on a healthy batch.
+  if (fault==1) assert(!P.campN && SD.reads==2);
+  if (fault==10) assert(!P.campN && SD.reads==5);
   if (fault>=2 && fault<=9) {
     assert(P.campN==3);
     proto::Point cached{};

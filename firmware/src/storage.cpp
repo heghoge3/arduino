@@ -93,11 +93,17 @@ constexpr char altitudeHeader[] = TRACK_CSV_COLUMNS
   ",estimated_relative_m,correction_m,alt_gps_raw,mpu_still,moving,stationary,gps_correction,gps_used,fix_type,vdop,uncertain";
 #undef TRACK_CSV_COLUMNS
 
-bool ensureHeader(const char* path, const char* header, bool checkEmpty=false) {
+// Retain a known clean boundary over normal sleeps only. A cold boot has
+// no evidence that the final println finished, even with a complete POINT.
+RTC_DATA_ATTR uint32_t cleanCsvHike=0;
+
+bool ensureHeader(const char* path, const char* header, bool checkEmpty=false, uint32_t trackId=0) {
   if (!checkEmpty && SD.exists(path)) return true;
   // exists() can also fail on I/O errors. Do not truncate a surviving CSV.
   File f = SD.open(path, FILE_APPEND);
-  const bool ok=f && (f.size() || f.println(header)==strlen(header)+2);
+  const bool fresh=f && !f.size();
+  const bool ok=f && (!fresh || f.println(header)==strlen(header)+2);
+  if (fresh && trackId) cleanCsvHike=ok ? trackId : 0;
   f.close();
   return ok;
 }
@@ -216,7 +222,7 @@ void openHike(uint32_t hikeStart) {
     if (g_altitudeTrack) strcpy(g_trackBin,altitude);
     g_trackReady = g_altitudeTrack!=legacy && fileRecords(g_trackBin,pointWidth(),g_sdPointCount,g_partialTrack);
     if (g_trackReady) {
-      ensureHeader(g_trackCsv, g_altitudeTrack ? altitudeHeader : legacyHeader);
+      ensureHeader(g_trackCsv, g_altitudeTrack ? altitudeHeader : legacyHeader, cleanCsvHike!=g_hike, g_hike);
       ensureHeader(g_markCsv, markHeader);
     }
     File f = SD.open(g_markBin, FILE_READ);
@@ -371,6 +377,7 @@ bool prepareHike(uint32_t id) {
   if (!startFile(altitude,nullptr,true) || !startFile(markBin,nullptr,true) ||
       !ensureHeader(csv,altitudeHeader,true) || !ensureHeader(markCsv,markHeader,true) ||
       !startFile(csv,altitudeHeader,true) || !startFile(markCsv,markHeader,true)) return false;
+  cleanCsvHike=id;  // startFile verified the exact header including CRLF.
   openHike(id);
   return g_altitudeTrack && !g_sdPointCount && !g_marks.total && verifyClosedCheckpoint();
 }
@@ -441,12 +448,10 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
   return written && readCompletion(id,&check,size) && !memcmp(&check,data,size);
 }
 
-// A reported partial println can leave the next text sample attached to
-// a damaged one. Keep the binary record authoritative. Only check the
-// last byte after that error, never add a read to a healthy moving track.
-static RTC_DATA_ATTR uint32_t partialCsvHike=0;
+// A short write or a power cut can leave the next text sample attached
+// to an incomplete row. Preserve that prefix, never rewrite the binary.
 static bool separateCsvTail() {
-  if (partialCsvHike!=g_hike) return true;
+  if (cleanCsvHike==g_hike) return true;
   for (int pass=0;pass<2;++pass) {
     File tail=SD.open(g_trackCsv,FILE_READ);
     const size_t size=tail ? tail.size() : 0;
@@ -455,7 +460,7 @@ static bool separateCsvTail() {
     tail.close();
     if (!read) return false;
     if (end=='\n') {
-      partialCsvHike=0;
+      cleanCsvHike=g_hike;
       return true;
     }
     if (pass) return false;
@@ -554,7 +559,7 @@ static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifi
   if (!csv && separateCsvTail()) csv = SD.open(g_trackCsv, FILE_APPEND);
   const size_t sent=csv && n>0 && size_t(n)<sizeof(line) ? csv.println(line) : 0;
   const bool copied=sent && sent==size_t(n)+2;
-  if (sent && !copied) partialCsvHike=g_hike;
+  if (!copied) cleanCsvHike=0;
   if (!reuse || !copied) csv.close();
   else csv.flush();  // Arduino ESP32 VFS runs fflush + fsync on each completed row.
   if (!copied && verifiedOnError) {

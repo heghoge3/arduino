@@ -133,7 +133,7 @@ struct FakeSD {
       if (singleHandle && csvOpens>csvCloses) { ++limitedOpens; return {nullptr,*this,0}; }
       ++binaryOpens;
     }
-    if (*mode=='a' && watchCsv==path) ++csvOpens;
+    if (watchCsv==path) ++csvOpens;  // Includes tail reads, as does close().
     const bool created=*mode=='a' && !data.count(path);
     auto& b=data[path];
     if (created) changed();
