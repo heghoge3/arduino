@@ -13,6 +13,23 @@ class CardLogTest {
     }
     private fun parse(bytes: ByteArray) = CardLog.read(ByteArrayInputStream(bytes))
 
+    @Test fun savedReportAndComparisonFitInFourKiBWithAllNestedTypes() {
+        val first = BootCounters(42, 11, 0, 0, 1)
+        val delta = first.until(BootCounters(4243, 4212, 0, 0, 1))!!
+        val report = CardReport(rows = 9, damaged = 1, lastUtc = 17, clockTrusted = true,
+            boot = 42, reset = 1, recording = true, voltageMv = 4058, battery = 90,
+            sdErrors = 3, brownouts = 1, powerStarts = 11, panics = 0, watchdogs = 0,
+            romCode = 1, delayCount = 2, lastDelay = LoopDelay(2050, 17, true, "POINT", 2042),
+            longestDelay = LoopDelay(9397624, 8, false), wakes = CardWakes(3, 1, 0),
+            gaps = BootGaps(2, 9, 10), probe = CardProbe.READ_FAILED, pairedCounters = first)
+        fun size(value: java.io.Serializable): Int {
+            val bytes = java.io.ByteArrayOutputStream()
+            java.io.ObjectOutputStream(bytes).use { it.writeObject(value) }
+            return bytes.size()
+        }
+        assertTrue(size(report) + size(delta) < 4096)
+    }
+
     @Test fun onlyExplicitProbeCodesFromASystemSnapshotCanDescribeSdAccess() {
         fun sample(code: String, module: Int = 0) =
             block("SYS heap=300K min=220K psram=2045K sd=$code up=900s boots=35", module)

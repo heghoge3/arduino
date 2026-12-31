@@ -120,7 +120,8 @@ class LogScreenLayoutTest {
         RuntimeEnvironment.setFontScale(scale)
         val app = RuntimeEnvironment.getApplication()
         val vm = AppViewModel(app)
-        compose.setContent {
+        val restore = androidx.compose.ui.test.junit4.StateRestorationTester(compose)
+        restore.setContent {
             VabuTheme {
                 Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
                     LogScreen(vm, PaddingValues(0.dp)) {}
@@ -128,9 +129,10 @@ class LogScreenLayoutTest {
             }
         }
         val activity = org.robolectric.Shadows.shadowOf(compose.activity)
-        fun select(button: String, path: String, source: String?) {
+        fun select(button: String, path: String, source: String?, duringPicker: Boolean = false) {
             compose.onNodeWithText(button).performScrollTo().performClick()
             val request = activity.nextStartedActivityForResult
+            if (duringPicker) restore.emulateSavedInstanceStateRestore()
             val uri = android.net.Uri.parse("content://test/$path")
             org.robolectric.Shadows.shadowOf(app.contentResolver).registerInputStreamSupplier(uri) {
                 source.orEmpty().byteInputStream()
@@ -165,7 +167,7 @@ class LogScreenLayoutTest {
             "2026-12-28 18:05:23 +4 W SYS цикл стоял 9397624 мс\n" +
             "2026-12-30 02:35:49 +5 W SYS цикл стоял 2050 мс | POINT 2042\n" +
             "2026-12-30 02:39:07 +100 I SYS ST")
-        select("Другой файл","bad",withDelays)
+        select("Другой файл","same",withDelays)
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Включена").fetchSemanticsNodes().isNotEmpty()
         }
@@ -191,7 +193,7 @@ class LogScreenLayoutTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Проверьте порядок файлов и прибор.").fetchSemanticsNodes().isNotEmpty()
         }
-        select(compare, "same", newer)
+        select(compare, "same", newer, duringPicker = true)
         compose.waitUntil(10_000) { compose.onAllNodesWithText(again).fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithText("№42 → №4243").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("+4201").performScrollTo().assertIsDisplayed()
@@ -199,6 +201,13 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Столько же", substring = true).assertExists()
         compose.onNodeWithText("№42 → №4243").performScrollTo().assertIsDisplayed()
         capture("compare-ok-$label")
+        // Do not reread the first URI on rotation. The same URI already
+        // points to the NEW data, so a second read could hide the delta.
+        restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("+4201").assertExists()
+        compose.onNodeWithText("№42 → №4243").assertIsDisplayed()
+        compose.onNodeWithText("90% · 4,058 В").assertExists()
+        capture("compare-restored-$label")
         select(again, "same", null)
         compose.onNodeWithText("+4201").assertExists()
         select(again, "same", newer.replace("питание 4212, сбой 0", "питание 4210, сбой 2"))
@@ -211,6 +220,9 @@ class LogScreenLayoutTest {
         compose.waitUntil(10_000) {
             compose.onAllNodesWithText("Нужен журнал", substring = true).fetchSemanticsNodes().isNotEmpty()
         }
+        compose.onNodeWithText("+4201").assertDoesNotExist()
+        restore.emulateSavedInstanceStateRestore()
+        compose.onNodeWithText("Нужен журнал", substring = true).assertExists()
         compose.onNodeWithText("+4201").assertDoesNotExist()
         select(compare, "same", withDelays)
         compose.waitUntil(10_000) { compose.onAllNodesWithText("Новых запусков").fetchSemanticsNodes().isNotEmpty() }

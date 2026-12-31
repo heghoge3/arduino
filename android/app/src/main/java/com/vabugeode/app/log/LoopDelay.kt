@@ -9,7 +9,7 @@ internal data class LoopDelay(
     val trusted: Boolean,
     val stage: String? = null,
     val stageMs: Long? = null,
-) {
+) : java.io.Serializable {
     companion object {
         private val event = Regex("""цикл стоял (\d{1,10}) мс(?: \| ([A-Z]{2,5}) (\d{1,10}))?""")
         private val known = setOf("FRONT", "SENSE", "TICK", "POINT", "LOG", "LCD", "CMD", "SYNC", "CARD", "BLE", "USB", "IDLE")

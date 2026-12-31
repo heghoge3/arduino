@@ -4,7 +4,7 @@ import com.vabugeode.app.protocol.LogMsg
 import com.vabugeode.app.protocol.Proto
 
 /** SYS boots includes one cold start. Never add normal sleep exits to NVS reset counts. */
-internal data class CardWakes(val timer: Long, val buttons: Long, val motion: Long) {
+internal data class CardWakes(val timer: Long, val buttons: Long, val motion: Long) : java.io.Serializable {
     val total get() = timer + buttons + motion
 }
 

@@ -34,13 +34,13 @@ internal data class CardReport(
     val gaps: BootGaps? = null,
     val probe: CardProbe? = null,
     val pairedCounters: BootCounters? = null,
-)
+) : java.io.Serializable
 
 /** Only explicit outcomes. Older '?' and numeric fields cannot identify a failed probe. */
 internal enum class CardProbe { SKIPPED, MOUNT_FAILED, READ_FAILED }
 
 /** Only gaps between two observed numbers in this file. No timing or cause inferred. */
-internal data class BootGaps(val missing: Long, val lastStart: Long, val lastEnd: Long)
+internal data class BootGaps(val missing: Long, val lastStart: Long, val lastEnd: Long) : java.io.Serializable
 
 /** all.bin/old.bin contain 100-byte slots. Daily logs are UTF-8 UTC, not phone local time. */
 internal object CardLog {

@@ -11,6 +11,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -36,18 +37,22 @@ import java.util.Locale
 
 @Composable
 internal fun CardReportScreen(
-    uri: Uri, padding: PaddingValues, choose: () -> Unit, close: () -> Unit,
+    uri: Uri?, padding: PaddingValues, choose: () -> Unit, close: () -> Unit,
 ) {
     val resolver = LocalContext.current.contentResolver
-    var report by remember(uri) { mutableStateOf<CardReport?>(null) }
-    var failure by remember(uri) { mutableStateOf<String?>(null) }
+    // Retain the provider URI only for an unfinished read. Keep the
+    // decoded numbers across recreation, never the raw log or its text.
+    var pending by rememberSaveable { mutableStateOf(uri) }
+    var report by rememberSaveable { mutableStateOf<CardReport?>(null) }
+    var failure by rememberSaveable { mutableStateOf<String?>(null) }
     BackHandler(onBack = close)
-    LaunchedEffect(uri) {
+    LaunchedEffect(pending) {
+        val source = pending ?: return@LaunchedEffect
         try {
             report = withContext(Dispatchers.IO) {
                 val job = currentCoroutineContext()
-                require(uri.scheme == "content")
-                checkNotNull(resolver.openInputStream(uri)).use { input ->
+                require(source.scheme == "content")
+                checkNotNull(resolver.openInputStream(source)).use { input ->
                     CardLog.read(input) { job.ensureActive() }
                 }
             }
@@ -60,6 +65,7 @@ internal fun CardReportScreen(
         } catch (_: Exception) {
             failure = "Не удалось прочитать файл. Проверьте доступ к копии журнала."
         }
+        pending = null
     }
     Column(Modifier.fillMaxSize().padding(padding)) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
@@ -195,37 +201,36 @@ internal fun CardSummary(summary: CardReport) {
 @Composable
 private fun CompareBoots(first: BootCounters) {
     val resolver = LocalContext.current.contentResolver
-    val scope = rememberCoroutineScope()
-    var reading by remember(first) { mutableStateOf(false) }
-    var error by remember(first) { mutableStateOf<String?>(null) }
-    var change by remember(first) { mutableStateOf<BootChange?>(null) }
+    var pending by rememberSaveable(first) { mutableStateOf<Uri?>(null) }
+    var error by rememberSaveable(first) { mutableStateOf<String?>(null) }
+    var change by rememberSaveable(first) { mutableStateOf<BootChange?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
-        reading = true
+        pending = uri
         change = null
         error = null
-        scope.launch {
-            try {
-                val newer = withContext(Dispatchers.IO) {
-                    val job = currentCoroutineContext()
-                    require(uri.scheme == "content")
-                    checkNotNull(resolver.openInputStream(uri)).use { BootCounters.read(it) { job.ensureActive() } }
-                }
-                if (newer == null) error = "Нет полных счётчиков запуска."
-                else {
-                    change = first.until(newer)
-                    if (change == null) error = "Проверьте порядок файлов и прибор."
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (_: CardLog.TooLarge) {
-                error = "Выберите файл до 8 МБ."
-            } catch (_: Exception) {
-                error = "Нужен журнал с карты или POLIMER-reset.txt."
-            } finally {
-                reading = false
+    }
+    LaunchedEffect(pending) {
+        val uri = pending ?: return@LaunchedEffect
+        try {
+            val newer = withContext(Dispatchers.IO) {
+                val job = currentCoroutineContext()
+                require(uri.scheme == "content")
+                checkNotNull(resolver.openInputStream(uri)).use { BootCounters.read(it) { job.ensureActive() } }
             }
+            if (newer == null) error = "Нет полных счётчиков запуска."
+            else {
+                change = first.until(newer)
+                if (change == null) error = "Проверьте порядок файлов и прибор."
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: CardLog.TooLarge) {
+            error = "Выберите файл до 8 МБ."
+        } catch (_: Exception) {
+            error = "Нужен журнал с карты или POLIMER-reset.txt."
         }
+        pending = null
     }
     HorizontalDivider(color = Palette.Outline)
     val delta = change
@@ -248,7 +253,7 @@ private fun CompareBoots(first: BootCounters) {
                 color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
         }
     }
-    if (reading) {
+    if (pending != null) {
         CircularProgressIndicator(Modifier.size(24.dp),color = Palette.Geo)
     } else {
         ConsoleKey(Palette.Geo, {

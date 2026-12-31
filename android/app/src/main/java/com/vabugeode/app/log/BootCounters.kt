@@ -10,7 +10,7 @@ internal data class BootCounters(
     val crashes: Long?,
     val watchdogs: Long?,
     val brownouts: Long?,
-) {
+) : java.io.Serializable {
     private fun consistent(): Boolean {
         val values = listOfNotNull(power, crashes, watchdogs, brownouts)
         return number in 1..0xffff_ffffL && values.all { it in 0..number } && values.sum() <= number
@@ -86,6 +86,6 @@ internal data class BootChange(
     val crashes: Long?,
     val watchdogs: Long?,
     val brownouts: Long?,
-) {
+) : java.io.Serializable {
     val total: Long get() = after - before
 }

@@ -111,7 +111,7 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
     val scope = rememberCoroutineScope()
 
     var card by remember { mutableStateOf<Uri?>(null) }
-    var cardRead by remember { mutableStateOf(0) }
+    var cardRead by rememberSaveable { mutableStateOf(0) }
     var pickerFailed by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -125,11 +125,19 @@ fun LogScreen(vm: AppViewModel, contentPadding: PaddingValues, onClose: () -> Un
             picker.launch(arrayOf("*/*"))
         } catch (_: android.content.ActivityNotFoundException) {
             card = null
+            cardRead = 0
             pickerFailed = true
         }
     }
-    card?.let {
-        key(it, cardRead) { CardReportScreen(it, contentPadding, ::chooseCard) { card = null } }
+    if (cardRead != 0) {
+        // A picker may return the same URI for a different file. Each
+        // explicit selection opens a new snapshot, rotation keeps it.
+        key(cardRead) {
+            CardReportScreen(card, contentPadding, ::chooseCard) {
+                card = null
+                cardRead = 0
+            }
+        }
         return
     }
 
