@@ -2544,6 +2544,7 @@ class ScreenshotTest {
         compose.onNodeWithContentDescription("Действия с походом").performClick()
         settleHomeTransition()
         compose.onNodeWithText("Переименовать поход").assertIsDisplayed()
+        compose.onNodeWithText("Скопировать итоги").assertDoesNotExist()
         compose.onNodeWithText("Удалить поход").assertDoesNotExist()
     }
 
@@ -3723,6 +3724,15 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(400)
         compose.onNodeWithTag("hike-actions").assertIsDisplayed()
         capture("review-actions", withMenu = true)
+        compose.onNodeWithText("Скопировать итоги").assertIsDisplayed().performClick()
+        compose.mainClock.advanceTimeBy(400)
+        val copied = app.getSystemService(android.content.ClipboardManager::class.java)!!
+            .primaryClip!!.getItemAt(0).text.toString()
+        org.junit.Assert.assertTrue(copied.startsWith("Поход · ") && copied.contains("км · 3 ч 00 мин"))
+        org.junit.Assert.assertTrue(copied.contains("Температура"))
+        org.junit.Assert.assertFalse(copied.contains("Тропа у озера"))
+        compose.onNodeWithContentDescription("Действия с походом").performClick()
+        compose.mainClock.advanceTimeBy(400)
         compose.onNodeWithText("Удалить поход").performClick()
         compose.mainClock.advanceTimeBy(500)
         compose.onNodeWithText("Удалить поход?").assertIsDisplayed()
@@ -4108,6 +4118,11 @@ class ScreenshotTest {
         org.junit.Assert.assertTrue(title.top in edit.top..edit.center.y)
         org.junit.Assert.assertEquals(title.left, date.left, 1f)
         org.junit.Assert.assertTrue(title.bottom <= date.top)
+        compose.mainClock.autoAdvance = true
+        compose.onNodeWithContentDescription("Действия с походом").performClick()
+        compose.onNodeWithText("Скопировать итоги").assertIsDisplayed()
+        compose.mainClock.advanceTimeBy(400)
+        capture("review-actions-narrow", withMenu = true)
     }
 
     @Test

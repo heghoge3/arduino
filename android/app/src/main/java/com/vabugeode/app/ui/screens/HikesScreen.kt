@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.DropdownMenu
@@ -612,6 +613,12 @@ private fun HikeDetail(
                             rename = true
                         }
                         if (completed && deletionSending == null && loadedRevision == h.contentRevision) {
+                            remember(h) { hikeReceipt(h) }?.let { text ->
+                                HikeMenuAction("Скопировать итоги", icon = Icons.Outlined.ContentCopy) {
+                                    menu = false
+                                    copyHikeReceipt(context, text)
+                                }
+                            }
                             HikeMenuAction("Сохранить GPX", icon = Icons.Filled.SaveAlt) {
                                 menu = false
                                 export = true
