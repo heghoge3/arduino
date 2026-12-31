@@ -1,0 +1,5 @@
+Android 4a6b8c063fd978dd48b5ecba8dd4c2ac2b105dc4
+com.vabugeode.app.night 0.10.75-night.10 105
+Firmware 9a6177dc92ff4e8f0d0c7e0110b61de8e3c94f3c
+ESP32-S3 s3 0.1.65 wiring 3 profile 1
+OTA app.bin SHA256 7abb5a64a31a3aaf51fb1a4dee5597be91cf55e0ba37f7d9cf5e4d00542c002d
