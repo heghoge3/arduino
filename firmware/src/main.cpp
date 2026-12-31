@@ -3200,8 +3200,9 @@ void setup() {
           altitudeState.hike == H.id) P.altitudeFilter.restore(altitudeState.filter);
       g_incompleteRestore = !restoreSavedTrack(false) && H.phase!=hike::ENDED;
       EnergyCheckpoint energy{};
-      if (g_prefs.getBytesLength("energy")==sizeof(energy)) g_prefs.getBytes("energy",&energy,sizeof(energy));
-      if (energy.hike==H.id && isfinite(energy.used) && energy.used>=0) P.usedMah=energy.used;
+      // A failed read can leave a valid hike id and only part of the float.
+      if (g_prefs.getBytes("energy",&energy,sizeof(energy))==sizeof(energy) &&
+          energy.hike==H.id && isfinite(energy.used) && energy.used>=0) P.usedMah=energy.used;
     }
     guardedboot::enter(startguard::Phase::Resume);
     P.recording=false;
