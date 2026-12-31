@@ -1,0 +1,130 @@
+package com.vabugeode.app.log
+
+import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.LogMsg
+import com.vabugeode.app.protocol.Proto
+import com.vabugeode.app.protocol.ProtocolException
+import java.io.InputStream
+import java.time.DateTimeException
+import java.time.LocalDateTime
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+
+/** Local, read-only snapshot. Keep only typed numbers, never private messages or positions. */
+internal data class CardReport(
+    val rows: Int = 0,
+    val damaged: Int = 0,
+    val lastUtc: Long? = null,
+    val clockTrusted: Boolean = false,
+    val boot: Long? = null,
+    val reset: Int? = null,
+    val recording: Boolean? = null,
+    val voltageMv: Int? = null,
+    val battery: Int? = null,
+    val sdErrors: Long? = null,
+    val brownouts: Long? = null,
+    val powerStarts: Long? = null,
+    val panics: Long? = null,
+    val watchdogs: Long? = null,
+)
+
+/** all.bin/old.bin contain 100-byte slots. Daily logs are UTF-8 UTC, not phone local time. */
+internal object CardLog {
+    class Unknown : Exception()
+    class TooLarge : Exception()
+
+    private const val LIMIT = 8 * 1024 * 1024
+    private val date = DateTimeFormatter.ofPattern("uuuu-MM-dd HH:mm:ss", java.util.Locale.ROOT)
+        .withResolverStyle(java.time.format.ResolverStyle.STRICT)
+    private val daily = Regex("""(----|[0-9-]{10} [0-9:]{8})(\??) \+\d{1,10} [EWID] ([A-Z]{2,6}) (.*)""")
+    private val bootPattern = Regex("""^включение #(\d{1,10}): .*?(?:\(код (\d{1,3})\)|\[(\d{1,3})])""")
+    private val old = Regex("""^перезагрузки: питание (\d+), сбой (\d+), сторож (\d+)(?:, просадка (\d+))?""")
+    private val totals = Regex("""^пит (\d+) сбой (\d+) WDT (\d+) спад U (\d+)$""")
+    private val state = Regex("""^ST mode=\d+ rec=([01])(?: |$)""")
+    private val batteryPattern = Regex(""" U=(\d)\.(\d{3}) I=\S+ (\d{1,3})%""")
+    private val sd = Regex(""" sd=(\d{1,10})(?: |$)""")
+
+    fun read(input: InputStream, checkActive: () -> Unit = {}): CardReport {
+        val stream = input.buffered()
+        stream.mark(4)
+        val first = stream.read()
+        val second = stream.read()
+        stream.reset()
+        if (first < 0 || second < 0) throw Unknown()
+        val binary = second == Proto.VERSION || (first != 45 && first !in 48..57)
+        val slot = ByteArray(if (binary) 100 else 256)
+        var used = 0
+        var tooLong = false
+        var bytes = 0
+        var report = CardReport()
+
+        fun accept() {
+            val row = if (tooLong) null else if (binary) unpack(slot, used) else parse(slot, used)
+            report = if (row == null) report.copy(damaged = report.damaged + 1) else report.append(row)
+            used = 0
+            tooLong = false
+        }
+        while (true) {
+            if (bytes % 8192 == 0) checkActive()
+            val byte = stream.read()
+            if (byte == -1) break
+            if (++bytes > LIMIT) throw TooLarge()
+            if (!binary && byte == 10) accept()
+            else {
+                if (used < slot.size) slot[used++] = byte.toByte() else tooLong = true
+                if (binary && used == slot.size) accept()
+            }
+        }
+        if (used > 0) accept()
+        if (report.rows == 0) throw Unknown()
+        return report
+    }
+
+    private fun unpack(buf: ByteArray, size: Int): LogMsg? {
+        val length = buf[0].toInt()
+        if (size != 100 || length !in 17..(17 + Proto.MAX_LOG_TEXT) ||
+            buf[1].toInt() != Proto.VERSION || buf[2].toInt() != Proto.MSG_LOG ||
+            buf[15].toInt() and 0x7c != 0 || buf[16].toInt() !in LogText.MODULES.indices
+        ) return null
+        return try {
+            (Codec.decodeMsg(buf.copyOfRange(1, length + 1)) as? LogMsg)?.takeUnless { '\uFFFD' in it.text }
+        } catch (_: ProtocolException) { null }
+    }
+
+    private fun parse(buf: ByteArray, size: Int): LogMsg? {
+        val line = String(buf, 0, size, Charsets.UTF_8).removeSuffix("\r")
+        if ('\uFFFD' in line) return null
+        val (stamp, doubt, tag, body) = daily.matchEntire(line)?.destructured ?: return null
+        val module = LogText.MODULES.indexOf(tag)
+        if (module < 0) return null
+        val utc = if (stamp == "----") 0L else try {
+            LocalDateTime.parse(stamp, date).toEpochSecond(ZoneOffset.UTC)
+        } catch (_: DateTimeException) { return null }
+        return LogMsg(0, utc, 0, 0, doubt.isEmpty() && utc > 0, module, body)
+    }
+
+    private fun CardReport.append(row: LogMsg): CardReport {
+        val line = row.text
+        val next = copy(rows = rows + 1, lastUtc = row.timeUtc.takeIf { it > 0 }, clockTrusted = row.timeOk)
+        if (row.module == 4 && line.startsWith("ENV ")) {
+            val fields = batteryPattern.find(line)?.groupValues
+            val mv = fields?.let { it[1].toInt() * 1000 + it[2].toInt() }
+            return next.copy(voltageMv = mv, battery = fields?.get(3)?.toInt()?.takeIf { it <= 100 })
+        }
+        if (row.module != 0) return next
+        // Never combine a current boot with readings left over from an older one.
+        if (line.startsWith("включение #") || line.startsWith("сброс [")) {
+            val fields = bootPattern.find(line)?.groupValues
+            return CardReport(next.rows, next.damaged, next.lastUtc, next.clockTrusted,
+                boot = fields?.get(1)?.toLongOrNull(),
+                reset = fields?.let { it[2].ifEmpty { it[3] }.toIntOrNull() })
+        }
+        val fields = (totals.find(line) ?: old.find(line))?.groupValues
+        if (fields != null) return next.copy(powerStarts = fields[1].toLongOrNull(), panics = fields[2].toLongOrNull(),
+            watchdogs = fields[3].toLongOrNull(), brownouts = fields[4].toLongOrNull())
+        if (line.startsWith("ST ")) return next.copy(recording = state.find(line)?.let { it.groupValues[1] == "1" },
+            voltageMv = null, battery = null, sdErrors = null)
+        if (line.startsWith("ERR ")) return next.copy(sdErrors = sd.find(line)?.groupValues?.get(1)?.toLongOrNull())
+        return next
+    }
+}
