@@ -23,6 +23,9 @@ struct State {
 }
 using nvs_handle_t=unsigned;
 using esp_err_t=int;
+constexpr int ESP_FAIL=-1, ESP_ERR_NVS_NO_FREE_PAGES=0x110d, ESP_ERR_NVS_NEW_VERSION_FOUND=0x1110;
+static int nvsResult;
+extern "C" esp_err_t __real_nvs_flash_init(){return nvsResult;}
 using gpio_num_t=int;
 constexpr int ESP_OK=0, ESP_ERR_NVS_NOT_FOUND=1, NVS_READONLY=0,NVS_READWRITE=1;
 constexpr int ESP_PD_DOMAIN_RTC_PERIPH=0, ESP_PD_OPTION_ON=1;
@@ -242,6 +245,23 @@ static Event attempt(){
   return Event::CommitFailed;
 }
 int main(){
+  for (bool cold:{false,true}) for(int fault:{NotStarted,ESP_ERR_NVS_NO_FREE_PAGES,
+                                             ESP_ERR_NVS_NEW_VERSION_FOUND,0x1101,ESP_FAIL}) {
+    b={};resetLogic();
+    firstNvsInit=NotStarted;
+    if(fault!=NotStarted) {
+      nvsResult=fault;
+      assert(__wrap_nvs_flash_init()==(fault==0x1101 ? fault : ESP_FAIL));
+      nvsResult=0;
+      assert(__wrap_nvs_flash_init()==ESP_OK && firstNvsInit==fault);
+    }
+    b.input=Input::Retry;
+    try{guardedboot::inspect(cold);assert(false);}
+    catch(Event e){assert(e==Event::Deadline && b.shown==Phase::Fault && !b.opens && !b.writes);}
+  }
+  b={};
+  firstNvsInit=NotStarted; nvsResult=0;
+  assert(__wrap_nvs_flash_init()==ESP_OK);
   resetLogic();
   boot();
   assert(b.phase==0 && b.writes==7 && !b.radioStopped && !b.reads);
@@ -353,5 +373,5 @@ int main(){
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && !b.writes);
   }
-  puts("PASS cold/warm startup, 6 cuts, 102 input and power cases, 7 failed commits, 77 RTC cases and 15 nested records");
+  puts("PASS cold/warm startup, 6 cuts, 102 input and power cases, 7 failed commits, 77 RTC cases and 15 nested records, 10 NVS startup faults");
 }

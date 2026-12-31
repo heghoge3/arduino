@@ -4,6 +4,7 @@
 #include <esp_attr.h>
 #include <Wire.h>
 #include <nvs.h>
+#include <nvs_flash.h>
 #include <soc/soc.h>
 #include <soc/rtc_cntl_reg.h>
 #include <driver/gpio.h>
@@ -16,6 +17,25 @@
 #include "radio.h"
 #include "power_profile.h"
 #include "ui.h"
+
+// NVS init boundary
+// Arduino 2.0.17 and NimBLE 1.4.x auto-format the default partition on
+// these two init errors. Preserve failure, never signal success or allow
+// that fallback during diagnosis. Retain the original first error even
+// if another component attempts to initialise NVS again.
+namespace {
+constexpr int NotStarted = -2;
+int firstNvsInit = NotStarted;
+}
+extern "C" esp_err_t __real_nvs_flash_init();
+extern "C" esp_err_t __wrap_nvs_flash_init() {
+  const esp_err_t status=__real_nvs_flash_init();
+  int expected=NotStarted;
+  __atomic_compare_exchange_n(&firstNvsInit,&expected,int(status),false,__ATOMIC_RELAXED,__ATOMIC_RELAXED);
+  if (status==ESP_ERR_NVS_NO_FREE_PAGES || status==ESP_ERR_NVS_NEW_VERSION_FOUND) return ESP_FAIL;
+  return status;
+}
+// End of NVS init boundary
 
 static_assert(POWER_SLIDER && !POWER_SLIDER_BENCH, "guard requires the real V2 slider");
 namespace guardedboot {
@@ -156,6 +176,13 @@ bool rest() {
 }
 }
 void inspect(bool cold) {
+  // Runs on warm boots as well, before settings, logBoot or BLE. Fail
+  // closed if a framework update silently bypasses the linker wrapper.
+  const int status=__atomic_load_n(&firstNvsInit,__ATOMIC_RELAXED);
+  if (status!=ESP_OK) {
+    Serial.printf("START GUARD NVS init=%d\n",status);
+    stop(Phase::Fault,false);
+  }
   const Phase phase=guard.inspect(cold);
   // A normal timer or key wake isn't evidence of an interrupted call.
   const Phase previous=cold ? trace.get() : Phase::Clear;
