@@ -425,6 +425,32 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
   return written && readCompletion(id,&check,size) && !memcmp(&check,data,size);
 }
 
+// A reported partial println can leave the next text sample attached to
+// a damaged one. Keep the binary record authoritative. Only check the
+// last byte after that error, never add a read to a healthy moving track.
+static RTC_DATA_ATTR uint32_t partialCsvHike=0;
+static bool separateCsvTail() {
+  if (partialCsvHike!=g_hike) return true;
+  for (int pass=0;pass<2;++pass) {
+    File tail=SD.open(g_trackCsv,FILE_READ);
+    const size_t size=tail ? tail.size() : 0;
+    uint8_t end=0;
+    const bool read=size && tail.seek(size-1) && tail.read(&end,1)==1;
+    tail.close();
+    if (!read) return false;
+    if (end=='\n') {
+      partialCsvHike=0;
+      return true;
+    }
+    if (pass) return false;
+    File separator=SD.open(g_trackCsv,FILE_APPEND);
+    if (!separator || separator.size()!=size) { separator.close(); return false; }
+    separator.print(end=='\r' ? "\n" : "\r\n");
+    separator.close();  // A fresh read decides even when the return count was wrong.
+  }
+  return false;
+}
+
 static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError,
                       File& csv, bool& reuse) {
   if (verifiedOnError) *verifiedOnError = false;
@@ -509,8 +535,10 @@ static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifi
                   bool(p.altitudeFlags & proto::ALT_GPS_CORRECTION),
                   bool(p.altitudeFlags & proto::ALT_GPS_USED), p.gpsFixType, vdop, p.uncertain);
   }
-  if (!csv) csv = SD.open(g_trackCsv, FILE_APPEND);
-  const bool copied = csv && n > 0 && size_t(n) < sizeof(line) && csv.println(line) == (size_t)n + 2;
+  if (!csv && separateCsvTail()) csv = SD.open(g_trackCsv, FILE_APPEND);
+  const size_t sent=csv && n>0 && size_t(n)<sizeof(line) ? csv.println(line) : 0;
+  const bool copied=sent && sent==size_t(n)+2;
+  if (sent && !copied) partialCsvHike=g_hike;
   if (!reuse || !copied) csv.close();
   else csv.flush();  // Arduino ESP32 VFS runs fflush + fsync on each completed row.
   if (!copied && verifiedOnError) {

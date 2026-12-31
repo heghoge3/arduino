@@ -24,6 +24,8 @@ struct FakeSD {
   bool failMkdir=false;
   int failSeek=0, shortRead=0, shortWrite=0;
   unsigned shortCsv=0;
+  size_t partialCsv=0;
+  bool underreportCsv=false;
   unsigned csvOpens=0, csvCloses=0, csvSyncs=0, binaryOpens=0;
   bool singleHandle=false;
   unsigned limitedOpens=0;
@@ -105,6 +107,8 @@ struct FakeSD {
     }
     size_t println(const char* line="") {
       if (sd.shortCsv) { --sd.shortCsv; return 0; }
+      if (sd.partialCsv) { sd.partial=sd.partialCsv; sd.partialCsv=0; }
+      if (sd.underreportCsv) { sd.underreport=true; sd.underreportCsv=false; }
       const String s=String(line)+"\r\n";
       return write(reinterpret_cast<const uint8_t*>(s.data()),s.size());
     }
