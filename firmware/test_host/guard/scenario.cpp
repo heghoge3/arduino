@@ -1,6 +1,8 @@
 #include <cassert>
 #include "camp_csv.h"
 #include <cstdio>
+#include <cstdarg>
+#include "config.h"
 #include <cstring>
 #include <new>
 #include <initializer_list>
@@ -20,6 +22,9 @@ struct State {
   unsigned reads=0, attachCalls=0;
   int interruptAt=-1;
   uint32_t swd=0;
+  uint8_t reason=1,rom=1;
+  unsigned reports=0;
+  char line[65]={};
   Phase shown=Phase::Clear;
 } b;
 }
@@ -39,8 +44,8 @@ uint32_t REG_READ(uint32_t addr) {
   ++b.reads;
   return b.swd;
 }
-int esp_reset_reason(){return 1;}
-int esp_rom_get_reset_reason(int cpu){assert(cpu==0);return 1;}
+int esp_reset_reason(){return b.reason;}
+int esp_rom_get_reset_reason(int cpu){assert(cpu==0);return b.rom;}
 int64_t esp_timer_get_time(){return int64_t(b.ms)*1000;}
 uint32_t millis(){return b.ms;}
 void delay(unsigned ms){
@@ -116,7 +121,20 @@ int esp_light_sleep_start(){
   return ESP_OK;
 }
 struct { bool begin(int,int,int){return true;} void setTimeOut(int){} } Wire;
-struct { void printf(const char*,...){} } Serial;
+struct {
+  void printf(const char* fmt,...) {
+    char text[128];
+    va_list ap;
+    va_start(ap,fmt);
+    int n=vsnprintf(text,sizeof(text),fmt,ap);
+    va_end(ap);
+    assert(n>0 && n<=64 && text[n-1]=='\n');
+    assert(strstr(text,"reset=") && strstr(text,"ROM=") && strstr(text,"SWD="));
+    if(b.reports) assert(!strcmp(text,b.line));
+    strcpy(b.line,text);
+    ++b.reports;
+  }
+} Serial;
 struct { [[noreturn]] void restart(){ throw Event::Reset; } } ESP;
 struct spi_t { unsigned routed=0; };
 static void route(spi_t* spi, int8_t pin, int expected, Phase phase) {
@@ -155,7 +173,7 @@ bool guardNotice(Phase p,const startguard::Info* info){
   if (info) {
     ++b.details;
     assert(b.reads==1 && info->swdFlag==bool(b.swd & 1u));
-    assert(info->rom==1 && info->reason==1 && info->seconds==b.ms/1000);
+    assert(info->rom==b.rom && info->reason==b.reason && info->seconds==b.ms/1000);
     if(b.input==Input::Late) assert(info->seconds>=318);
     if(b.input==Input::LostInfo) return false;
   }
@@ -283,12 +301,30 @@ int main(){
     b.input=Input::Retry;
     try{guardedboot::inspect(cold);assert(false);}
     catch(Event e){assert(e==Event::Deadline && b.shown==Phase::Fault && !b.opens && !b.writes);}
+    char expected[65];
+    snprintf(expected,sizeof(expected),"GUARD NVS reset=1 ROM=01 SWD=0 init=%X v%u.%u.%u\n",
+             unsigned(fault),unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
+    assert(b.reports==1 && !strcmp(expected,b.line));
   }
   b={};
   firstNvsInit=NotStarted; nvsResult=0;
   assert(__wrap_nvs_flash_init()==ESP_OK);
-  resetLogic();
+  for(unsigned rom=0;rom<256;rom++) {
+    b={}; resetLogic(); b.phase=int(Phase::Clock);
+    b.rom=uint8_t(rom);
+    b.reason=b.rom==0x15?0:255;
+    b.swd=rom&1u;
+    b.input=Input::Info;
+    assert(attempt()==Event::Deadline);
+    char expected[65];
+    snprintf(expected,sizeof(expected),"GUARD S1 reset=%u ROM=%02X SWD=%u init=0 v%u.%u.%u\n",
+             unsigned(b.reason),rom,b.swd,unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
+    assert(!strcmp(b.line,expected) && b.reports==2 && b.details==1 && !b.writes && b.reads==1);
+    if(rom==0x15) std::printf("Simulated: %s",b.line);
+  }
+  b={}; resetLogic();
   boot();
+  assert(!b.reports);
   assert(b.phase==0 && b.writes==10 && !b.radioStopped && !b.reads);
   resetLogic();
   b={};
@@ -332,6 +368,7 @@ int main(){
       if(input==Input::Info || input==Input::Back || input==Input::RetryAfter ||
          input==Input::Late || input==Input::LostInfo) assert(b.details==1);
       else assert(!b.details);
+      assert(b.reports==1u+unsigned(b.details));
       if(input==Input::Info || input==Input::LostInfo) assert(b.frames==2);
       if(input==Input::Back || input==Input::RetryAfter || input==Input::Late) assert(b.frames==3);
       if(input==Input::Retry || input==Input::RetryAfter) {

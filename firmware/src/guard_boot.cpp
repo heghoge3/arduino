@@ -13,6 +13,7 @@
 #include <esp_rom_sys.h>
 #include <esp_timer.h>
 #include "backlight.h"
+#include "config.h"
 #include "pins.h"
 #include "power.h"
 #include "radio.h"
@@ -108,7 +109,17 @@ bool rest() {
   // Sample once before the LCD loop. Never acknowledge or configure the
   // watchdog. A clear flag does not exclude a reset before this code ran.
   const bool swdFlag=(REG_READ(RTC_CNTL_SWD_CONF_REG) & RTC_CNTL_SWD_RESET_FLAG)!=0;
-  Serial.printf("START GUARD %s, reset=%d SWD=%d\n",startguard::label(phase),int(esp_reset_reason()),int(swdFlag));
+  const uint8_t reason=uint8_t(esp_reset_reason());
+  const uint8_t raw=uint8_t(esp_rom_get_reset_reason(0));
+  const int init=__atomic_load_n(&firstNvsInit,__ATOMIC_RELAXED);
+  // Fit the whole record in 64 bytes even for a failed init. A host can
+  // miss the first line. Reprint only when the user requests the code.
+  const auto report=[&] {
+    Serial.printf("GUARD %s reset=%u ROM=%02X SWD=%u init=%X v%u.%u.%u\n",
+      startguard::label(phase),unsigned(reason),unsigned(raw),unsigned(swdFlag),unsigned(init),
+      unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
+  };
+  report();
   pinMode(PIN_BTN_A,INPUT_PULLUP);
   pinMode(PIN_BTN_B,INPUT_PULLUP);
   digitalWrite(PIN_GPS_EN,HIGH);
@@ -151,8 +162,8 @@ bool rest() {
       const bool b=!digitalRead(PIN_BTN_B);
       if (visible && phase!=Phase::Fault && infoKey.update(millis(),a,b)) {
         showingInfo=!showingInfo;
-        const startguard::Info info{uint8_t(esp_reset_reason()),uint8_t(esp_rom_get_reset_reason(0)),
-                                    uint32_t(esp_timer_get_time()/1000000),swdFlag};
+        if (showingInfo) report();
+        const startguard::Info info{reason,raw,uint32_t(esp_timer_get_time()/1000000),swdFlag};
         visible=ui::guardNotice(phase,showingInfo ? &info : nullptr);
         retry=startguard::Retry(millis());
       } else if (visible && !showingInfo && phase!=Phase::Fault &&
@@ -181,7 +192,6 @@ void inspect(bool cold) {
   // closed if a framework update silently bypasses the linker wrapper.
   const int status=__atomic_load_n(&firstNvsInit,__ATOMIC_RELAXED);
   if (status!=ESP_OK) {
-    Serial.printf("START GUARD NVS init=%d\n",status);
     stop(Phase::Fault,false);
   }
   const Phase phase=guard.inspect(cold);
