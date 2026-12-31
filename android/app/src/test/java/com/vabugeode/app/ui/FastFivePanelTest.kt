@@ -52,6 +52,8 @@ class FastFivePanelTest {
         val moments = hikeMoments(review,hikeMeasurementData(emptyList(),review),null, route = route)
         val goal = moments.single { it.kind == MomentKind.FIVE }
         assertEquals(gps,goal.hasPosition)
+        assertEquals(gps,moments.single { it.kind == MomentKind.PACE }.hasPosition)
+        assertEquals(gps,moments.single { it.kind == MomentKind.WALK }.hasPosition)
         assertEquals(samples[5].endMs,goal.time)
         assertEquals(samples[0].endMs,goal.since)
         assertEquals("43 мин 38 с",goal.value)
@@ -72,7 +74,11 @@ class FastFivePanelTest {
         if (gps) {
             row.assertHasClickAction().performClick()
             assertEquals(goal.time,sought)
-        } else row.assertHasNoClickAction()
+        } else {
+            row.assertHasNoClickAction()
+            compose.onNodeWithText("Лучший км · №6").assertHasNoClickAction()
+            compose.onNodeWithText("Без остановок").assertHasNoClickAction()
+        }
         val caption = if (name == "day") "15:13–15:56" else "28.12 23:33\n29.12 00:16"
         compose.onNodeWithText(caption).performScrollTo().assertIsDisplayed()
         shot("five-$name")

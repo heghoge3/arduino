@@ -134,13 +134,16 @@ internal fun stretchCaption(start: Long, end: Long, severalDays: Boolean, zone: 
     return if (severalDays) "${Fmt.dayMonth(end, zone)} · $span" else span
 }
 
-internal fun FastFive.moment(route: HikeReplay?): HikeMoment {
-    // The replay cursor is at the finish. Do not send a tap into a gap,
-    // a synthetic line or the first point, which is not yet visible.
-    val located = route?.lines?.any { line ->
-        line.source == PositionSource.GPS && line.points.size >= 2 &&
-            endMs > line.points.first().tsMs && endMs <= line.points.last().tsMs
+// A replay line is visible only after its first point. Do not send a tap
+// to the last known position before a gap or to a synthetic line.
+private fun HikeReplay?.locatedAt(time: Long, gpsOnly: Boolean = false) =
+    this?.lines?.any { line ->
+        (line.source == PositionSource.GPS || !gpsOnly && line.source == PositionSource.PDR) &&
+            line.points.size >= 2 && time > line.points.first().tsMs && time <= line.points.last().tsMs
     } == true
+
+internal fun FastFive.moment(route: HikeReplay?): HikeMoment {
+    val located = route.locatedAt(endMs, gpsOnly = true)
     val seconds = (elapsedMs + 500) / 1000
     val time = if (seconds >= 3600) Fmt.duration(seconds * 1000)
         else "${seconds / 60} мин ${(seconds % 60).toString().padStart(2, '0')} с"
@@ -176,11 +179,11 @@ internal fun hikeMoments(
     }
     review.fastestKilometer?.let { (i, pace) ->
         review.timeAtDistance((i + 1) * 1000.0)?.let {
-            add(HikeMoment(it, "Лучший км · №${i + 1}", "${Fmt.pace(pace)} мин/км", MomentKind.PACE))
+            add(HikeMoment(it, "Лучший км · №${i + 1}", "${Fmt.pace(pace)} мин/км", MomentKind.PACE, route.locatedAt(it)))
         }
     }
     review.fastFive()?.let { add(it.moment(route)) }
-    if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км", MomentKind.WALK))
+    if (longest >= 100) add(HikeMoment(finish, "Без остановок", "${Fmt.num(longest / 1000, 2)} км", MomentKind.WALK, route.locatedAt(finish)))
     val longestStop = review.stops.maxByOrNull { it.endMs - it.startMs }
     for (stop in review.stops) {
         val best = stop === longestStop
