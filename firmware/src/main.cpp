@@ -1873,9 +1873,13 @@ void heartbeat() {
        N.spoofMask, (unsigned long)P.stepDet.count(), (unsigned long)P.distM);
   LOGI(M_SENS, "ENV T=%.2f/%.2f P=%.1f H=%.0f U=%.3f I=%.1f %s mAh=%.0f avg=%.1f", N.env.tempRaw, N.env.tempCorr,
        N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, chargeForLog(charge), P.usedMah, P.dischargeAverage.averageMa());
-  LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%luM up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
+  // Zero free bytes is a valid measurement. Do not mount the card for a snapshot.
+  char sdSpace[16]="?";
+  uint32_t mb=0;
+  if (g_storageReady && storage::readFreeMb(mb)) snprintf(sdSpace,sizeof(sdSpace),"%luM",(unsigned long)mb);
+  LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%s up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
        (unsigned long)(ESP.getMinFreeHeap() / 1024), (unsigned long)(ESP.getFreePsram() / 1024),
-       (unsigned long)storage::freeMb(), (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
+       sdSpace, (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
   LOGI(M_SYS, "ERR env=%lu pwr=%lu acc=%lu sd=%lu nmea=%lu/%lu drop=%lu loop=%lums", (unsigned long)c.envFail,
        (unsigned long)c.powerFail, (unsigned long)c.accelFail, (unsigned long)c.sdFail,
        (unsigned long)g.checksumErrors(), (unsigned long)g.sentences(), (unsigned long)c.dropped,
@@ -3108,8 +3112,10 @@ void setup() {
     ensureStorage();
     {
       const sensors::Presence& pr = sensors::presence();
-      if (storage::sdOk()) LOGI(M_SD, "SD %lu МБ, свободно %lu МБ", (unsigned long)storage::totalMb(), (unsigned long)storage::freeMb());
-      else LOGE(M_SD, "SD не найдена — трек только в памяти");
+      uint32_t freeMb=0;
+      if (!storage::sdOk()) LOGE(M_SD, "SD не найдена — трек только в памяти");
+      else if (!storage::readFreeMb(freeMb)) LOGW(M_SD, "SD: объём недоступен");
+      else LOGI(M_SD, "SD %lu МБ, свободно %lu МБ", (unsigned long)storage::totalMb(), (unsigned long)freeMb);
       LOGI(M_SENS, "I2C: BME280 %s%s, INA219 %s, MPU6050 %s, компас %s, экран %s", pr.bme ? "да" : "НЕТ",
            pr.bme && !pr.bmeIdOk ? " (не BME!)" : "", pr.ina ? "да" : "НЕТ", sensors::accel72().ready() ? "ускорение 0x72" : (pr.mpu ? "да" : "НЕТ"),
            pr.compass ? "да" : "НЕТ", sensors::softDisplay() ? "программный без ACK" : (pr.display ? "да" : "НЕТ"));

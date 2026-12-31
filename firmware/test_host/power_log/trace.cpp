@@ -24,6 +24,9 @@ struct {
 namespace storage {
 bool sdOk(){ return true; }
 uint32_t freeMb(){ return 100; }
+bool canRead=true;
+uint32_t capacity=100, calls=0;
+bool readFreeMb(uint32_t& result){ ++calls; result=capacity; return canRead; }
 }
 namespace radio {
 State state(){ return State::OFF; }
@@ -93,6 +96,21 @@ void transition(sensors::Power power){
   watchState();
 }
 int main(){
+  g_storageReady=false;
+  heartbeat();
+  assert(has(dlog::logText," sd=? ") && !storage::calls);
+  g_storageReady=true;
+  storage::canRead=false;
+  dlog::logText.clear();
+  heartbeat();
+  assert(has(dlog::logText," sd=? ") && storage::calls==1);
+  storage::canRead=true;
+  storage::capacity=0;
+  dlog::logText.clear();
+  heartbeat();
+  assert(has(dlog::logText," sd=0M ") && storage::calls==2);
+  storage::capacity=100;
+  dlog::logText.clear();
   H.phase=hike::ACTIVE;
   P.recording=true;
   const sensors::Power good{true,3.8f,10,57,false};
