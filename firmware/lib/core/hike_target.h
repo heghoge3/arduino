@@ -30,8 +30,7 @@ static_assert(sizeof(TargetRecord) == 20, "Keep the original navigation NVS reco
 
 template<class Prefs>
 bool readTarget(Prefs& prefs, const char* key, TargetRecord& record) {
-  return prefs.getBytesLength(key) == sizeof(record) &&
-      prefs.getBytes(key, &record, sizeof(record)) == sizeof(record) && record.valid();
+  return prefs.getBytes(key, &record, sizeof(record)) == sizeof(record) && record.valid();
 }
 
 template<class Prefs>

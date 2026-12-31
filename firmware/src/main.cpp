@@ -6,7 +6,7 @@
 
 #include <Arduino.h>
 #include <Wire.h>
-#include <Preferences.h>
+#include "boot_preferences.h"
 #include <nvs.h>
 #include <driver/rtc_io.h>
 #include <soc/esp32s3/rtc.h>
@@ -66,7 +66,7 @@ RTC_SLOW_ATTR uint8_t g_parkedWalk=0; // 1 only across a validated short radio r
 RTC_SLOW_ATTR uint64_t g_achievementUntilUs=0;
 RTC_SLOW_ATTR uint32_t g_rtcStateCrc=0;
 
-Preferences g_prefs;
+BootPreferences g_prefs;
 
 using hike::TargetRecord;
 TargetRecord g_pendingTarget;
@@ -138,8 +138,9 @@ bool targetPrepared() {
 
 void loadSettings() {
   g_prefs.begin("vabu", false);
-  if (!hike::readTarget(g_prefs, "navNext", g_pendingTarget)) g_pendingTarget = {};
-  if (!hike::readTarget(g_prefs, "navActive", g_activeTarget)) g_activeTarget = {};
+  auto&& optional=g_prefs.optionalBlobs();
+  if (!hike::readTarget(optional, "navNext", g_pendingTarget)) g_pendingTarget = {};
+  if (!hike::readTarget(optional, "navActive", g_activeTarget)) g_activeTarget = {};
   options::loadLocal(g_prefs,S);
   S.gpsMode = g_prefs.getUChar("gm", logic::GPS_ALWAYS);
   S.gpsPulseS = g_prefs.getUShort("gp", DEF_GPS_PULSE_S);
@@ -155,7 +156,7 @@ void loadSettings() {
   if (!S.logMovingS || S.logMovingS>3600) S.logMovingS=DEF_LOG_MOVING_S;
   if (!S.logCampS || S.logCampS>3600) S.logCampS=DEF_LOG_CAMP_S;
   if (S.tzMin < -840 || S.tzMin > 840) S.tzMin=180;
-  S.seaLevelHpa = settingstore::readFloat(g_prefs,"sl",NAN);
+  S.seaLevelHpa = settingstore::readFloat(optional,"sl",NAN);
   S.baroCalibrated = g_prefs.getBool("bc", false);
   if (!isfinite(S.seaLevelHpa) || S.seaLevelHpa <= 0) {
     S.seaLevelHpa = DEF_SEA_LEVEL_HPA;
@@ -165,8 +166,8 @@ void loadSettings() {
   S.tempOffset100=g_prefs.getShort("tempOff",0);
   if (S.tempOffset100 < -2000 || S.tempOffset100 > 2000) S.tempOffset100=0;
   sensors::setTemperatureOffset(S.tempOffset100);
-  S.strideM = settingstore::readFloat(g_prefs,"stride",0.75f);
-  S.headingOffset = settingstore::readFloat(g_prefs,"heading",0);
+  S.strideM = settingstore::readFloat(optional,"stride",0.75f);
+  S.headingOffset = settingstore::readFloat(optional,"heading",0);
   S.compassInverted = g_prefs.getBool("cmpflip", false);
   if (!isfinite(S.strideM) || S.strideM < 0.3f || S.strideM > 1.5f) S.strideM = 0.75f;
   if (!isfinite(S.headingOffset) || fabsf(S.headingOffset) > 180) S.headingOffset = 0;
@@ -3195,13 +3196,13 @@ void setup() {
       storage::openHike(H.id);
       P.altitudeEnabled = storage::altitudeTrack();
       AltitudeCheckpoint altitudeState{};
-      if (P.altitudeEnabled && g_prefs.getBytesLength("altitude") == sizeof(altitudeState) &&
-          g_prefs.getBytes("altitude", &altitudeState, sizeof(altitudeState)) == sizeof(altitudeState) &&
+      if (P.altitudeEnabled &&
+          g_prefs.optionalBlobs().getBytes("altitude", &altitudeState, sizeof(altitudeState)) == sizeof(altitudeState) &&
           altitudeState.hike == H.id) P.altitudeFilter.restore(altitudeState.filter);
       g_incompleteRestore = !restoreSavedTrack(false) && H.phase!=hike::ENDED;
       EnergyCheckpoint energy{};
       // A failed read can leave a valid hike id and only part of the float.
-      if (g_prefs.getBytes("energy",&energy,sizeof(energy))==sizeof(energy) &&
+      if (g_prefs.optionalBlobs().getBytes("energy",&energy,sizeof(energy))==sizeof(energy) &&
           energy.hike==H.id && isfinite(energy.used) && energy.used>=0) P.usedMah=energy.used;
     }
     guardedboot::enter(startguard::Phase::Resume);

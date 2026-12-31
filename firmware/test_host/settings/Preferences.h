@@ -57,6 +57,7 @@ struct Preferences {
     memcpy(out,entry.bytes.data(),entry.bytes.size());
     return entry.bytes.size();
   }
+  auto& optionalBlobs() { return *this; }
   size_t getBytesLength(const char* key) {
     return isKey(key) && data.at(key).type==Blob ? data.at(key).bytes.size():0;
   }

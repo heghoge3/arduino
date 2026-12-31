@@ -13,6 +13,7 @@ struct {
   EnergyCheckpoint disk;
   size_t bytes;
   bool ioError;
+  auto& optionalBlobs() { return *this; }
   size_t getBytesLength(const char*) { return sizeof(disk); }
   size_t getBytes(const char* key,void* dst,size_t cap) {
     assert(!strcmp("energy",key) && cap==sizeof(disk));
