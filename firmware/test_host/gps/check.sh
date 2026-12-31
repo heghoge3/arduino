@@ -23,6 +23,7 @@ sed -n '
   /^uint8_t commitMeasurementRecording(.* {/,/^}/p
   /^void applyGpsPower(.* {/,/^}/p
   /^void readEnvAndPower(/,/^}/p
+  /^looptiming::Window g_loopTiming;/,/^}/p
   /^void secondTick(.* {/,/^}/p
 ' src/main.cpp > "$d/tick.inc"
 "${CXX:-g++}" -std=gnu++17 -Wall -Wextra -Wno-format -Wno-sign-compare \

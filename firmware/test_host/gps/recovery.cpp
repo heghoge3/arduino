@@ -6,6 +6,7 @@
 #include "setting_store.h"
 #include "config.h"
 #include "camp_sleep.h"
+#include "loop_timing.h"
 #include "clock.h"
 #include "gps.h"
 #include "gps_override.h"
@@ -883,6 +884,14 @@ int main() {
   if(std::getenv("GPS_HOURS")) { hourProfiles(); return 0; }
   if(std::getenv("GPS_LOW_ONLY")) { economy(); return 0; }
   if(std::getenv("GPS_PAUSE_ONLY")) { pauseDuringJump(); return 0; }
+  start();
+  simulatedStallMs=2050;
+  g_loopTiming.begin(millis(),true);
+  secondTick(1000);
+  const auto slow=g_loopTiming.begin(millis(),false);
+  assert(slow.total==2050 && slow.longest==2050 && !strcmp(slow.stage,"TICK"));
+  g_loopTiming.suspend();
+  simulatedStallMs=0;
   kilometerBell();
   diagnosticGps();
   profile();

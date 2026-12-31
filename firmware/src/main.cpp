@@ -29,6 +29,7 @@
 #include "current_sync.h"
 #include "setting_store.h"
 #include "dlog.h"
+#include "loop_timing.h"
 #include "boot_report.h"
 #include "gps.h"
 #include "gps_override.h"
@@ -2036,6 +2037,11 @@ void applyGpsPower(bool wantGps) {
   }
 }
 
+looptiming::Window g_loopTiming;
+inline void timedThrough(const char* stage) {
+  if (g_loopTiming.detailed()) g_loopTiming.finish(millis(),stage);
+}
+
 void secondTick(uint32_t elapsedMs) {
   g_tick++;
   uint32_t ms = millis();
@@ -2137,7 +2143,9 @@ void secondTick(uint32_t elapsedMs) {
   // Advance the next regular sample to the first accepted pulse fix.
   // Rebase the interval here so coincident deadlines never write twice.
   if ((logDue && !waitingForFix) || pulseLog) {
+    timedThrough("TICK");
     logPoint();
+    timedThrough("POINT");
     const uint32_t scheduledAt = (scheduledGpsLog || P.power.critical()) && logDelay <= logic::LOG_FIX_WINDOW_S
         ? P.nextLogAt : N.now;
     P.nextLogAt = scheduledAt + P.power.logIntervalS();
@@ -2179,11 +2187,14 @@ void secondTick(uint32_t elapsedMs) {
     }
   }
 
+  timedThrough("TICK");
   watchState();
   // Журнал на SD: сразу при ошибке или полбуфера; в пути — ещё и раз в 30 с (SD и так работает)
   if (dlog::urgent() || (P.power.state() == logic::MOVING && g_tick % 30 == 0)) flushLog();
 
+  timedThrough("LOG");
   ui::draw(true);
+  timedThrough("LCD");
 }
 
 // ---------------------------------------------------------------------------
@@ -3196,16 +3207,18 @@ void setup() {
 void loop() {
   uint32_t ms = millis();
   if (sensors::trial().active() && !powergate::switchOn()) sensors::trialStop(motionprobe::Result::Cancel);
-  if(serviceSliderOff(ms))return;
+  // With USB power the chip can keep running in OFF for hours. Do not
+  // count that interval as a stuck loop on return to ON.
+  if (serviceSliderOff(ms)) { g_loopTiming.suspend(); return; }
   discardStaleTransfers();
-  // Долгие итерации цикла: SD, BLE или датчик подвисли
-  static uint32_t prevLoop = 0;
-  if (prevLoop) {
-    uint32_t dt = ms - prevLoop;
-    if (dt > dlog::counters().maxLoopMs) dlog::counters().maxLoopMs = dt;
-    if (dt > 2000) LOGW(M_SYS, "цикл стоял %lu мс", (unsigned long)dt);
+  const auto previous=g_loopTiming.begin(ms,dlog::debug());
+  if (previous.total>dlog::counters().maxLoopMs) dlog::counters().maxLoopMs=previous.total;
+  if (previous.total>2000) {
+    if (previous.stage)
+      LOGW(M_SYS,"цикл стоял %lu мс | %s %lu", (unsigned long)previous.total,
+           previous.stage,(unsigned long)previous.longest);
+    else LOGW(M_SYS,"цикл стоял %lu мс",(unsigned long)previous.total);
   }
-  prevLoop = ms;
 
   if(ota::exclusive() && ms-g_lastEnvMs>=1000){
     g_lastEnvMs=ms;N.now=clockx::now();readEnvAndPower();
@@ -3215,7 +3228,7 @@ void loop() {
   const bool actionsBlocked=ota::exclusive() || keyTest;
   if (sensors::trial().active()) {
     serviceMotionTest(ms);
-    prevLoop=millis();
+    g_loopTiming.suspend();
     return;
   }
   const auto button=ui::poll(actionsBlocked);
@@ -3258,6 +3271,7 @@ void loop() {
     g_parkSampleUs=0;
   }
   ms=millis();
+  g_loopTiming.finish(ms,"FRONT");
   if (!calibrating && !measurementsPaused() && ms - g_lastAccelMs >= g_cadence.period) {
     if (ms-g_lastAccelMs>5000) N.rest.reset(P.stepDet.count());
     g_lastAccelMs = ms;
@@ -3313,7 +3327,9 @@ void loop() {
     g_lastSecondMs = ms;
     if (!ota::exclusive()) {
       const uint32_t started=millis();
+      g_loopTiming.finish(started,"SENSE");
       secondTick(elapsedMs);
+      timedThrough("TICK");
       if (H.phase==hike::ACTIVE && P.recording && P.power.state()==logic::CAMP &&
           !sdFault() && sensors::accel72().ready())
         g_campMotion.serviced(millis()-started);
@@ -3322,10 +3338,13 @@ void loop() {
 
   uint8_t cmd[247];
   size_t len;
+  timedThrough("SENSE");
   while (radio::popCommand(cmd, len)) handleCommand(cmd, len);
+  timedThrough("CMD");
   discardStaleTransfers();
   if(!ota::exclusive()) {
     pumpSync();
+    timedThrough("SYNC");
     if (elapsedMs >= 1000 && H.phase == hike::ACTIVE && g_storageReady && !g_sync.active &&
         !g_archive.active() && clockx::uptimeS() - g_reserveCheckS >= 60) {
       g_reserveCheckS = clockx::uptimeS();
@@ -3334,8 +3353,11 @@ void loop() {
     }
   }
   serviceLogRotation();
+  timedThrough("CARD");
   radio::poll();
+  timedThrough("BLE");
   console();
+  timedThrough("USB");
 
   const auto sleep = sleepAction(millis());
   // A transient shunt configuration failure is not a permanent failure
