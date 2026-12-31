@@ -6,7 +6,10 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.AddLocationAlt
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -26,6 +29,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.ClockProblem
+import com.vabugeode.app.data.GOAL_NAME_LIMIT
+import com.vabugeode.app.data.replayFix
+import com.vabugeode.app.model.Mark
+import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.data.replayTimes
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.quietClick
@@ -51,9 +58,16 @@ internal fun ReplayClockButton(label: String, width: Dp?, open: () -> Unit) {
 private val dateFormat = DateTimeFormatter.ofPattern("d MMM yyyy", Locale("ru"))
 private val editClock = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.ROOT)
 
+internal class ReplayPins(
+    val track: List<TrackPoint>,
+    val saved: List<Mark>,
+    val save: (TrackPoint, String) -> Boolean,
+)
+
 @Composable
 internal fun ReplayClockSheet(
-    start: Long, end: Long, selected: Long, zone: ZoneId, close: () -> Unit, jump: (Long) -> Unit,
+    start: Long, end: Long, selected: Long, zone: ZoneId, close: () -> Unit,
+    pins: ReplayPins? = null, jump: (Long) -> Unit,
 ) {
     val first = Instant.ofEpochMilli(start).atZone(zone).toLocalDate()
     val last = Instant.ofEpochMilli(end).atZone(zone).toLocalDate()
@@ -97,7 +111,17 @@ internal fun ReplayClockSheet(
     }
     val dayStart = maxOf(start, chosen.atStartOfDay(zone).toInstant().toEpochMilli())
     val dayEnd = minOf(end, chosen.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli() - 1)
+    val chosenTime = result.choices.singleOrNull()?.takeIf { !reading && error == null }
+    val fix = chosenTime?.let { pins?.track?.replayFix(it, start, end) }
+    val duplicate = fix != null && pins?.saved?.any { it.tsUtcMs == fix.tsUtcMs } == true
+    var adding by rememberSaveable(start, chosenTime, fix, duplicate) { mutableStateOf(false) }
     HikeConfirmationSheet(onDismiss = close) {
+        if (adding && pins != null && fix != null && !duplicate) {
+            ReplayPinEditor(fix, zone, back = { adding = false }) { name ->
+                pins.save(fix, name).also { if (it) jump(fix.tsUtcMs) }
+            }
+            return@HikeConfirmationSheet
+        }
         @OptIn(ExperimentalLayoutApi::class)
         FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Момент на треке", Modifier.padding(vertical = 8.dp), style = MaterialTheme.typography.titleLarge, color = Palette.Text)
@@ -160,8 +184,21 @@ internal fun ReplayClockSheet(
         Text(help, color = if (result.problem == null && error == null) Palette.TextDim else Palette.Warn,
             style = MaterialTheme.typography.labelLarge)
         if (result.choices.size <= 1) {
-            CompactHikeButton("Показать", Icons.Filled.LocationOn, Palette.Good, !reading && error == null && result.choices.isNotEmpty(),
+            CompactHikeButton("Показать", Icons.Filled.Map, Palette.Good, !reading && error == null && result.choices.isNotEmpty(),
                 true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { result.choices.singleOrNull()?.let(jump) }
+            if (pins != null && chosenTime != null) {
+                when {
+                    fix == null -> Text("Рядом нет надёжной точки GPS", color = Palette.TextDim,
+                        style = MaterialTheme.typography.labelMedium)
+                    duplicate -> Text("Здесь уже есть метка", color = Palette.Good,
+                        style = MaterialTheme.typography.labelMedium)
+                    else -> CompactHikeButton("Поставить метку", Icons.Filled.AddLocationAlt, Palette.Geo,
+                        true, true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        focusManager.clearFocus()
+                        adding = true
+                    }
+                }
+            }
         } else for (match in result.choices) {
             val offset = Instant.ofEpochMilli(match).atZone(zone).offset.id
             CompactHikeButton("${Fmt.time(match, zone)} · UTC${if (offset == "Z") "" else offset}",
@@ -170,6 +207,30 @@ internal fun ReplayClockSheet(
             }
         }
     }
+}
+
+@Composable
+private fun ReplayPinEditor(fix: TrackPoint, zone: ZoneId, back: () -> Unit, save: (String) -> Boolean) {
+    var name by rememberSaveable(fix.tsUtcMs) { mutableStateOf("") }
+    var failed by remember(fix) { mutableStateOf(false) }
+    val time = Instant.ofEpochMilli(fix.tsUtcMs).atZone(zone)
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        IconButton(onClick = back) {
+            Icon(Icons.AutoMirrored.Filled.ArrowBack, "Вернуться ко времени", tint = Palette.Geo)
+        }
+        Text("Метка", style = MaterialTheme.typography.titleLarge)
+    }
+    @OptIn(ExperimentalLayoutApi::class)
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Text("GPS · ${time.format(editClock)}", color = Palette.Geo, style = MaterialTheme.typography.labelLarge)
+        Text(time.format(dateFormat), color = Palette.TextDim, style = MaterialTheme.typography.labelLarge)
+    }
+    OutlinedTextField(name, onValueChange = { name = it.take(GOAL_NAME_LIMIT).dropLastWhile(Char::isHighSurrogate) },
+        label = { Text("Название") }, singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("replay-pin-name"))
+    if (failed) Text("Метка не сохранена. Проверьте список меток.", color = Palette.Warn)
+    CompactHikeButton("Сохранить", Icons.Filled.Check, Palette.Good,
+        true, true, Modifier.fillMaxWidth().heightIn(min = 48.dp)) { failed = !save(name) }
 }
 
 // Preserve the original text for paste, selection and editing. The number pad needs no colon key.

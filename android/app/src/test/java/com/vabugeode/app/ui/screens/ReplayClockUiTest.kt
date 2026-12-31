@@ -53,11 +53,15 @@ class ReplayClockUiTest {
                 tempRaw = 18.5, tempCorr = 18.5, speedKmh = 4.2, relativeAltitudeM = 30.0)
         }
         val hike = summarize("sample", start / 1000, null, track, emptyList())
+        val pins = HikeGoals(compose.activity.getSharedPreferences("clock", 0))
+        val key = HikeGoalKey(hike.device, hike.hike)
+        var exported = emptyList<com.vabugeode.app.model.Mark>()
         compose.setContent {
             VabuTheme {
                 Surface(Modifier.fillMaxSize(), color = Palette.Bg) {
                     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                        HikeDetailsReview(hike, track to emptyList(), .75, true, {}, {}, {}, {})
+                        HikeDetailsReview(hike, track to emptyList(), .75, true, {}, {}, {}, {}, pins,
+                            export = { _, visible, _ -> androidx.compose.runtime.SideEffect { exported = visible } })
                     }
                 }
             }
@@ -77,6 +81,8 @@ class ReplayClockUiTest {
         input.performTextReplacement("0815")
         compose.onNodeWithText("Показать").assertIsNotEnabled()
         input.performTextReplacement("0015")
+        compose.onNodeWithText("Поставить метку").assertDoesNotExist()
+        compose.onNodeWithText("Рядом нет надёжной точки GPS").assertExists()
         capture("clock-day-$name")
         compose.onNodeWithText("Показать").performScrollTo().performClick()
         time.assertTextContains("29 дек · 00:15")
@@ -91,6 +97,29 @@ class ReplayClockUiTest {
         compose.onNodeWithContentDescription("Закрыть карту").performClick()
         compose.onNodeWithTag("replay-time").performScrollTo().assertTextContains("28 дек · 23:19").performClick()
         compose.onNodeWithText("Момент на треке").assertIsDisplayed()
+        compose.onNodeWithTag("replay-clock-input").performTextReplacement("234133")
+        compose.onNodeWithText("Поставить метку").performScrollTo()
+        capture("pin-choice-$name")
+        compose.onNodeWithText("Поставить метку").performClick()
+        compose.onNodeWithContentDescription("Вернуться ко времени").performClick()
+        assertTrue(pins.savedMarks(key).isEmpty())
+        compose.onNodeWithText("Поставить метку").performScrollTo().performClick()
+        compose.onNodeWithTag("replay-pin-name").performScrollTo().performTextReplacement("Тихая бухта")
+        compose.onNodeWithText("Сохранить").performScrollTo()
+        capture("pin-edit-$name")
+        compose.onNodeWithText("Сохранить").performClick()
+        compose.waitForIdle()
+        val pin = pins.savedMarks(key).single()
+        assertEquals("Тихая бухта", pin.text)
+        assertEquals(track[22].tsUtcMs, pin.tsUtcMs)
+        assertEquals(track[22].lat, pin.lat!!, .0000001)
+        assertTrue(exported.contains(pin))
+        compose.onNodeWithTag("replay-time").performScrollTo().assertTextContains("28 дек · 23:41").performClick()
+        compose.onNodeWithText("Здесь уже есть метка").assertExists()
+        compose.onNodeWithText("Поставить метку").assertDoesNotExist()
+        compose.runOnIdle { pins.deleteMark(key, pin, archive = true) }
+        compose.onNodeWithText("Поставить метку").assertExists()
+        assertFalse(exported.contains(pin))
     }
 
     @OptIn(androidx.compose.ui.test.ExperimentalTestApi::class)

@@ -64,13 +64,13 @@ class PhotoMomentTest {
         }
     }
 
-    private fun open() {
+    private fun open(pins: ReplayPins? = null) {
         val owner = object : ActivityResultRegistryOwner { override val activityResultRegistry = registry }
         compose.setContent {
             CompositionLocalProvider(LocalActivityResultRegistryOwner provides owner) {
                 VabuTheme {
                     val start = Instant.parse("2026-10-24T11:00:00Z").toEpochMilli()
-                    ReplayClockSheet(start, start + 24*3600_000L, start, ZoneId.of("Europe/Berlin"), {}) { chosen = it }
+                    ReplayClockSheet(start, start + 24*3600_000L, start, ZoneId.of("Europe/Berlin"), {}, pins) { chosen = it }
                 }
             }
         }
@@ -101,6 +101,24 @@ class PhotoMomentTest {
             bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it)
         }
         bmp.recycle()
+    }
+
+    @Test fun photoIdentifiesOneOfTwoRealFixesWithTheSameLocalTimeAndDoesNotSaveUntilConfirmed() {
+        val sample = com.vabugeode.app.data.HikeImprintTest().walk(0).first()
+        val first = sample.copy(tsUtcMs = Instant.parse("2026-10-25T00:15:00Z").toEpochMilli())
+        val second = sample.copy(tsUtcMs = first.tsUtcMs + 3_600_000, lon = 14.0)
+        val saved = mutableListOf<Long>()
+        open(ReplayPins(listOf(first, second), emptyList()) { position, _ -> saved.add(position.tsUtcMs) })
+        pick(testPhoto("unclear", "2026:10:25 02:15:00"), "В этот день часы перевели назад")
+        compose.onNodeWithText("Поставить метку").assertDoesNotExist()
+        pick(testPhoto("late", "2026:10:25 02:15:00", "+01:00"), "Учтён часовой пояс снимка")
+        compose.onNodeWithText("Поставить метку").performScrollTo().performClick()
+        compose.onNodeWithText("GPS · 02:15:00").assertExists()
+        assertTrue(saved.isEmpty())
+        compose.onNodeWithText("Сохранить").performScrollTo().performClick()
+        assertEquals(listOf(second.tsUtcMs), saved)
+        assertEquals(second.tsUtcMs, chosen)
+        assertTrue(app.contentResolver.persistedUriPermissions.isEmpty())
     }
 
     @Test fun onlyOriginalTimestampSelectsTheRightRepeatedHourAndAlwaysNeedsConfirmation() {

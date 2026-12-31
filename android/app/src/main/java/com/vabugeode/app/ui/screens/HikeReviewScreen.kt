@@ -212,7 +212,10 @@ internal fun HikeDetailsReview(
     if (stage < FinishStage.ROUTE) return
     // Export exactly the visible map pins, after hidden and edited marks are resolved.
     if (completed) export?.invoke(data.first, mapMarks, edits)
-    ReviewMap(mapMarks, review, route, completed, playback, content)
+    val pins = if (completed && markStore != null) ReplayPins(data.first, saved) { fix, name ->
+        markStore.saveReplayMark(markKey, fix, name) != null
+    } else null
+    ReviewMap(mapMarks, review, route, completed, playback, content, pins)
     if (stage == FinishStage.ROUTE) return
     if (completed) ArchivedMarks(allMarks, review.startMs, review.endMs,
         remove = markStore?.let { store -> { pin -> store.deleteMark(markKey, pin, archive = true) } },
@@ -515,7 +518,7 @@ private fun HikeMeasurement.near(time: Long): Double? = chartPointAt(points, tim
 @Composable
 private fun ReviewMap(
     marks: List<Mark>, review: HikeReview, route: HikeReplay, completed: Boolean,
-    player: Playback, content: HikeReviewContent,
+    player: Playback, content: HikeReviewContent, pins: ReplayPins?,
 ) {
     val hasMarks = marks.any { it.lat != null && it.lon != null }
     if (route.lines.isEmpty() && route.stops.isEmpty() && !hasMarks) {
@@ -578,7 +581,7 @@ private fun ReviewMap(
     }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
-            ReviewTimeline(review, progress, selectedMs, player.playing, onTime = player::seek, onToggle = {
+            ReviewTimeline(review, progress, selectedMs, player.playing, pins, onTime = player::seek, onToggle = {
                 player.interrupted = true
                 if (selectedMs >= review.endMs) player.time = review.startMs
                 player.playing = !player.playing
@@ -711,7 +714,7 @@ private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forL
 @Composable
 private fun ReviewTimeline(
     review: HikeReview, progress: Float, selectedMs: Long,
-    playing: Boolean, onTime: (Long) -> Unit, onToggle: () -> Unit, onChange: (Float) -> Unit,
+    playing: Boolean, pins: ReplayPins?, onTime: (Long) -> Unit, onToggle: () -> Unit, onChange: (Float) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     val crossesMidnight = remember(review, zone) {
@@ -731,7 +734,7 @@ private fun ReviewTimeline(
         clock = true
     }
     if (clock) {
-        ReplayClockSheet(review.startMs, review.endMs, selectedMs, zone, close = { clock = false }) {
+        ReplayClockSheet(review.startMs, review.endMs, selectedMs, zone, close = { clock = false }, pins = pins) {
             onTime(it)
             clock = false
         }
