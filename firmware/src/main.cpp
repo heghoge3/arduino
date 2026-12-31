@@ -45,6 +45,7 @@
 #include "proto.h"
 #include "radio.h"
 #include "sensors.h"
+#include "bus_report.h"
 #include "spoof.h"
 #include "gps_diagnostic.h"
 #include "storage.h"
@@ -3182,9 +3183,17 @@ void setup() {
       if (!storage::sdOk()) LOGE(M_SD, "SD не найдена — трек только в памяти");
       else if (!storage::readCapacityMb(totalMb,freeMb)) LOGW(M_SD, "SD: объём недоступен");
       else LOGI(M_SD, "SD %lu МБ, свободно %lu МБ", (unsigned long)totalMb, (unsigned long)freeMb);
-      LOGI(M_SENS, "I2C: BME280 %s%s, INA219 %s, MPU6050 %s, компас %s, экран %s", pr.bme ? "да" : "НЕТ",
-           pr.bme && !pr.bmeIdOk ? " (не BME!)" : "", pr.ina ? "да" : "НЕТ", sensors::accel72().ready() ? "ускорение 0x72" : (pr.mpu ? "да" : "НЕТ"),
-           pr.compass ? "да" : "НЕТ", sensors::softDisplay() ? "программный без ACK" : (pr.display ? "да" : "НЕТ"));
+      // The former 80-byte log record lost the LCD and the end of the
+      // compass status. Use cached observations only, never probe again.
+      busreport::Line bus;
+#ifdef FAKE_SENSORS
+      constexpr bool simulated=true;
+#else
+      constexpr bool simulated=false;
+#endif
+      bus.format(busreport::lcd(pr.display,sensors::softDisplay(),sensors::displayAddress()),
+                 bootPaused,simulated,pr.bme,pr.bmeIdOk,pr.ina,sensors::accel72().ready(),pr.mpu,pr.compass);
+      LOGI(M_SENS, "%s", bus.text);
       LOGI(M_SYS, "настройки: GPS %s/%u с, маячок %u с, запись %u/%u с, отладка %s", S.gpsMode ? "импульсы" : "всегда",
            S.gpsPulseS, S.beaconS, S.logMovingS, S.logCampS, S.debug ? "вкл" : "выкл");
     }
