@@ -12,6 +12,7 @@
 #include <soc/esp32s3/rtc.h>
 #include <driver/gpio.h>
 #include <esp_timer.h>
+#include <esp_rom_sys.h>
 #include <esp_bt.h>
 #include "camp_sleep.h"
 #include <esp_sleep.h>
@@ -2918,6 +2919,9 @@ uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb) {
 // Причина включения: счётчики в NVS (раз за включение — флеш не изнашиваем) и строка в журнал
 void logBoot() {
   const esp_reset_reason_t rr = esp_reset_reason();
+  // This SDK folds USB UART, USB JTAG and power glitches into UNKNOWN.
+  // Read CPU0, matching esp_reset_reason_init. Do not clear any RTC flags.
+  const uint8_t raw=uint8_t(esp_rom_get_reset_reason(0));
   static_assert(ESP_RST_POWERON==1 && ESP_RST_PANIC==4 && ESP_RST_INT_WDT==5 &&
                 ESP_RST_TASK_WDT==6 && ESP_RST_WDT==7 && ESP_RST_BROWNOUT==9,"reset cause mapping");
   const bool fault=rr==ESP_RST_PANIC || rr==ESP_RST_INT_WDT || rr==ESP_RST_TASK_WDT ||
@@ -2931,12 +2935,12 @@ void logBoot() {
   if (!opened || previous==UINT32_MAX || reasonCount==UINT32_MAX ||
       d.putULong(key,reasonCount+1)!=4 || d.putULong("boots",previous+1)!=4) {
     if (opened) d.end();
-    LOGE(M_SYS,"сброс [%u] %u.%u.%u, счётчики NVS недоступны",unsigned(rr),
-         unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
+    LOGE(M_SYS,"сброс [%u] %u.%u.%u, ошибка NVS ROM=%02X",unsigned(rr),
+         unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH),unsigned(raw));
     return;
   }
   bootreport::Lines lines;
-  lines.format(previous+1,rr,FW_MAJOR,FW_MINOR,FW_PATCH);
+  lines.format(previous+1,rr,FW_MAJOR,FW_MINOR,FW_PATCH,raw);
   lines.summary(d.getULong("r1",0),d.getULong("r4",0),
                 uint64_t(d.getULong("r5",0))+d.getULong("r6",0)+d.getULong("r7",0),
                 d.getULong("r9",0));

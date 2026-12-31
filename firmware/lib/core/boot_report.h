@@ -6,7 +6,7 @@
 namespace bootreport {
 inline const char* reason(uint8_t code) {
   switch (code) {
-    case 1: return "питание";
+    case 1: return "пуск чипа";
     case 2: return "внешний сброс";
     case 3: return "сброс ПО";
     case 4: return "сбой ПО (panic)";
@@ -20,9 +20,9 @@ inline const char* reason(uint8_t code) {
 struct Lines {
   char boot[96]{};
   char totals[96]{};
-  void format(uint32_t count,uint8_t code,uint8_t major,uint8_t minor,uint8_t patch) {
-    snprintf(boot,sizeof(boot),"включение #%lu: %s [%u] %u.%u.%u",
-             (unsigned long)count,reason(code),unsigned(code),unsigned(major),unsigned(minor),unsigned(patch));
+  void format(uint32_t count,uint8_t code,uint8_t major,uint8_t minor,uint8_t patch,uint8_t rom) {
+    snprintf(boot,sizeof(boot),"включение #%lu: %s [%u] %u.%u.%u ROM=%02X",
+             (unsigned long)count,reason(code),unsigned(code),unsigned(major),unsigned(minor),unsigned(patch),unsigned(rom));
   }
   void summary(uint32_t power,uint32_t panic,uint64_t watchdog,uint32_t brown) {
     snprintf(totals,sizeof(totals),"пит %lu сбой %lu WDT %llu спад U %lu",
