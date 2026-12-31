@@ -2655,8 +2655,13 @@ void printHardware() {
 void console() {
   static char line[96];
   static size_t n = 0;
-  while (Serial.available()) {
-    char ch = Serial.read();
+  // HWCDC returns -1 when its RX queue is missing. Only consume the
+  // current batch so a continuously writing host cannot starve the loop.
+  const int queued = Serial.available();
+  for (int i = 0; i < queued; ++i) {
+    const int value = Serial.read();
+    if (value < 0) break;
+    const char ch = static_cast<char>(value);
     if (ch != '\n' && ch != '\r') {
       if (n < sizeof(line) - 1) line[n++] = ch;
       continue;
