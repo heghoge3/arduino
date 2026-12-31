@@ -160,11 +160,17 @@ bool rest() {
     while (powergate::switchOn() && millis()-start<15000) {
       const bool a=!digitalRead(PIN_BTN_A);
       const bool b=!digitalRead(PIN_BTN_B);
-      if (visible && phase!=Phase::Fault && infoKey.update(millis(),a,b)) {
-        showingInfo=!showingInfo;
-        if (showingInfo) report();
-        const startguard::Info info{reason,raw,uint32_t(esp_timer_get_time()/1000000),swdFlag};
-        visible=ui::guardNotice(phase,showingInfo ? &info : nullptr);
+      if (infoKey.update(millis(),a,b)) {
+        // The monitor can attach after the first line. Even if the LCD
+        // transaction failed, A can still repeat it. Never retry blind.
+        if (!visible || phase==Phase::Fault) {
+          report();
+        } else {
+          showingInfo=!showingInfo;
+          if (showingInfo) report();
+          const startguard::Info info{reason,raw,uint32_t(esp_timer_get_time()/1000000),swdFlag};
+          visible=ui::guardNotice(phase,showingInfo ? &info : nullptr);
+        }
         retry=startguard::Retry(millis());
       } else if (visible && !showingInfo && phase!=Phase::Fault &&
                  retry.update(millis(),true,a,b) && powergate::switchOn()) {

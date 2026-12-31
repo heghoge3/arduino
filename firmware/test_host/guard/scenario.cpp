@@ -12,13 +12,13 @@
 using startguard::Phase;
 namespace {
 enum class Event { Deadline, Reset, Cut, CommitFailed };
-enum class Input { None, Held, Short, Retry, Off, Chord, OffInCommit, BackOn, Wake, Info, Back, RetryAfter, TooShort, HoldA, Late, LostInfo, LostDisplay };
+enum class Input { None, Held, Short, Retry, Off, Chord, OffInCommit, BackOn, Wake, Info, Back, RetryAfter, TooShort, HoldA, Late, LostInfo, LostDisplay, RetryFailed };
 struct State {
   Input input=Input::None;
   int phase=-1, pending=-1;
   int cut=0, failed=0, opens=0, writes=0, releases=0, sleeps=0, frames=0, details=0;
   uint32_t ms=0,limit=38000;
-  bool on=true, lit=false, radioStopped=false, disconnected=false;
+  bool failWire=false, failLcd=false, on=true, lit=false, radioStopped=false, disconnected=false;
   unsigned reads=0, attachCalls=0;
   int interruptAt=-1;
   uint32_t swd=0;
@@ -62,6 +62,7 @@ void digitalWrite(int pin,int n){
 }
 int digitalRead(int pin){
   assert(pin==PIN_BTN_A || pin==PIN_BTN_B);
+  if(b.input==Input::RetryFailed && pin==PIN_BTN_A) return b.ms>=4000 && b.ms<4300 ? LOW : HIGH;
   if(b.input==Input::HoldA) return pin==PIN_BTN_A ? LOW : HIGH;
   if(b.input==Input::Late) return pin==PIN_BTN_A && b.ms>=318000 && b.ms<318600 ? LOW : HIGH;
   if(b.input==Input::TooShort) return pin==PIN_BTN_A && b.ms>=900 && b.ms<950 ? LOW : HIGH;
@@ -120,7 +121,7 @@ int esp_light_sleep_start(){
   else delay(b.input==Input::Wake && b.sleeps==1 ? 600:30000);
   return ESP_OK;
 }
-struct { bool begin(int,int,int){return true;} void setTimeOut(int){} } Wire;
+struct { bool begin(int,int,int){return !b.failWire;} void setTimeOut(int){} } Wire;
 struct {
   void printf(const char* fmt,...) {
     char text[128];
@@ -130,7 +131,10 @@ struct {
     va_end(ap);
     assert(n>0 && n<=64 && text[n-1]=='\n');
     assert(strstr(text,"reset=") && strstr(text,"ROM=") && strstr(text,"SWD="));
-    if(b.reports) assert(!strcmp(text,b.line));
+    if(b.reports && b.input==Input::RetryFailed) {
+      assert(strstr(b.line,"GUARD S1 ") && strstr(text,"GUARD NVS "));
+      assert(!strcmp(strstr(b.line,"reset="),strstr(text,"reset=")));
+    } else if(b.reports) assert(!strcmp(text,b.line));
     strcpy(b.line,text);
     ++b.reports;
   }
@@ -177,7 +181,7 @@ bool guardNotice(Phase p,const startguard::Info* info){
     if(b.input==Input::Late) assert(info->seconds>=318);
     if(b.input==Input::LostInfo) return false;
   }
-  return b.input!=Input::LostDisplay;
+  return !b.failLcd && b.input!=Input::LostDisplay;
 }
 void guardOff(){b.lit=false;}
 }
@@ -306,6 +310,33 @@ int main(){
              unsigned(fault),unsigned(FW_MAJOR),unsigned(FW_MINOR),unsigned(FW_PATCH));
     assert(b.reports==1 && !strcmp(expected,b.line));
   }
+  // Neither a dead display, a dead bus nor a locked NVS screen may
+  // authorize a retry. The upper key can still repeat the USB record.
+  for (int fault=0;fault<3;++fault) {
+    for (auto key:{Input::Info,Input::RetryAfter,Input::TooShort,Input::HoldA,Input::Held,Input::Chord,Input::Retry,Input::None}) {
+      b={}; resetLogic();
+      b.input=key;
+      b.phase=int(Phase::Clock);
+      b.failWire=fault==0;
+      b.failLcd=fault==1;
+      firstNvsInit=fault==2 ? ESP_FAIL : ESP_OK;
+      assert(attempt()==Event::Deadline);
+      assert(b.reports==(key==Input::Info?2u:key==Input::RetryAfter?3u:1u));
+      assert(!b.details && !b.writes && !b.attachCalls && b.reads==1 && !b.lit);
+      assert(b.frames==(b.failWire?0:1));
+      assert(strstr(b.line,fault==2?"GUARD NVS ":"GUARD S1 "));
+      assert(b.phase==int(Phase::Clock));
+    }
+  }
+  puts("PASS: 24 guarded USB cases without LCD, without I2C or with failed NVS, no blind retry");
+  b={}; resetLogic();
+  firstNvsInit=ESP_OK;
+  b.phase=int(Phase::Clock);
+  b.input=Input::RetryFailed;
+  b.failed=1;
+  assert(attempt()==Event::Deadline);
+  assert(b.reports==2 && b.reads==1 && b.writes==1 && b.shown==Phase::Fault && b.phase==int(Phase::Clock));
+  puts("PASS: failed manual release reports NVS on request, retaining reset codes");
   b={};
   firstNvsInit=NotStarted; nvsResult=0;
   assert(__wrap_nvs_flash_init()==ESP_OK);
@@ -368,7 +399,7 @@ int main(){
       if(input==Input::Info || input==Input::Back || input==Input::RetryAfter ||
          input==Input::Late || input==Input::LostInfo) assert(b.details==1);
       else assert(!b.details);
-      assert(b.reports==1u+unsigned(b.details));
+      assert(b.reports==1u+unsigned(b.details)+unsigned(input==Input::LostInfo));
       if(input==Input::Info || input==Input::LostInfo) assert(b.frames==2);
       if(input==Input::Back || input==Input::RetryAfter || input==Input::Late) assert(b.frames==3);
       if(input==Input::Retry || input==Input::RetryAfter) {
