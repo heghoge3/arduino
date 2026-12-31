@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <initializer_list>
 #include "app.h"
+#include "battery_time.h"
 #include "clock.h"
 #include "coordinate_dms.h"
 #include "config.h"
@@ -519,7 +520,7 @@ inline void batteryPage(U8G2& d) {
   const auto runtime=P.dischargeAverage.runtime(N.pwr.pct,BATT_CAPACITY_MAH);
   switch (runtime.state) {
     case battery::Forecast::Ready:
-      snprintf(b,sizeof(b),"~%.0f ч",runtime.hours);
+      battery::timeLabel(b,sizeof(b),runtime.hours);
       break;
     case battery::Forecast::Learning: snprintf(b,sizeof(b),"Оценка"); break;
     case battery::Forecast::Rising: snprintf(b,sizeof(b),"Рост В"); break;
