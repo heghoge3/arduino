@@ -105,6 +105,27 @@ bool rest() {
   return press;
 }
 
+// P0 includes the panel supply, bus init and the first frame. Repeating
+// any of them just to show the warning could cause another cold reset.
+// A wake signal alone is insufficient: require a fresh, stable single key.
+bool requestPanel() {
+  const uint32_t start=millis();
+  while (millis()-start<100) {
+    if (!released()) { delay(20); return false; }
+    delay(10);
+  }
+  if (released()) rest();
+  const bool a=!digitalRead(PIN_BTN_A), b=!digitalRead(PIN_BTN_B);
+  if (!powergate::switchOn() || a==b) return false;
+  const uint32_t pressed=millis();
+  do {
+    delay(10);
+    if (!powergate::switchOn() || (!digitalRead(PIN_BTN_A))!=a ||
+        (!digitalRead(PIN_BTN_B))!=b) return false;
+  } while (millis()-pressed<60);
+  return true;
+}
+
 [[noreturn]] void stop(Phase phase, bool wireReady) {
   // Sample once before the LCD loop. Never acknowledge or configure the
   // watchdog. A clear flag does not exclude a reset before this code ran.
@@ -126,6 +147,7 @@ bool rest() {
   pinMode(PIN_GPS_EN,OUTPUT);
   digitalWrite(PIN_BUZZER,LOW);
   pinMode(PIN_BUZZER,OUTPUT);
+  bool awaitPanel=phase==Phase::Prepare;
   bool show=true;
   bool cleared=false;
   for (;;) {
@@ -139,6 +161,10 @@ bool rest() {
       }
       show=true;
       continue;
+    }
+    if (awaitPanel) {
+      if (!requestPanel()) continue;
+      awaitPanel=false;
     }
     if (!show) {
       show=rest();

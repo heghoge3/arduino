@@ -24,6 +24,13 @@ struct State {
   uint32_t swd=0;
   uint8_t reason=1,rom=1;
   unsigned reports=0;
+  // P0 can be provoked by the LCD gate itself. Simulate full losses of
+  // power (no surviving RTC marker) and a separate first key gesture.
+  unsigned panelCalls=0,wireCalls=0;
+  int cutAtPanel=0;
+  uint32_t firstPress=0,pressWidth=0;
+  int pressMask=0;
+  bool offDuringWait=false;
   char line[65]={};
   Phase shown=Phase::Clear;
 } b;
@@ -52,6 +59,7 @@ void delay(unsigned ms){
   b.ms+=ms;
   if (b.input==Input::Off && b.ms>2500) b.on=false;
   if (b.input==Input::BackOn && b.ms>=4200) b.on=true;
+  if (b.offDuringWait && b.ms>=160) b.on=false;
   if (b.ms>=b.limit) throw Event::Deadline;
 }
 void pinMode(int pin,int){
@@ -62,6 +70,10 @@ void digitalWrite(int pin,int n){
 }
 int digitalRead(int pin){
   assert(pin==PIN_BTN_A || pin==PIN_BTN_B);
+  if (b.pressMask && !b.panelCalls) {
+    const bool pressed=b.ms>=b.firstPress && b.ms-b.firstPress<b.pressWidth;
+    return pressed && (b.pressMask & (pin==PIN_BTN_A ? 1:2)) ? LOW:HIGH;
+  }
   if(b.input==Input::RetryFailed && pin==PIN_BTN_A) return b.ms>=4000 && b.ms<4300 ? LOW : HIGH;
   if(b.input==Input::HoldA) return pin==PIN_BTN_A ? LOW : HIGH;
   if(b.input==Input::Late) return pin==PIN_BTN_A && b.ms>=318000 && b.ms<318600 ? LOW : HIGH;
@@ -116,12 +128,23 @@ int esp_sleep_disable_wakeup_source(int){return ESP_OK;}
 int gpio_wakeup_disable(int){return ESP_OK;}
 int esp_light_sleep_start(){
   assert(!b.lit);
+  if(b.pressMask && !b.panelCalls && b.firstPress>b.ms){
+    delay(b.firstPress-b.ms);
+    return ESP_OK;
+  }
   ++b.sleeps;
   if (b.input==Input::Late && b.sleeps==1) delay(301000);
   else delay(b.input==Input::Wake && b.sleeps==1 ? 600:30000);
   return ESP_OK;
 }
-struct { bool begin(int,int,int){return !b.failWire;} void setTimeOut(int){} } Wire;
+struct {
+  bool begin(int,int,int){
+    ++b.wireCalls;
+    if(b.cutAtPanel==2) throw Event::Cut;
+    return !b.failWire;
+  }
+  void setTimeOut(int){}
+} Wire;
 struct {
   void printf(const char* fmt,...) {
     char text[128];
@@ -164,7 +187,13 @@ bool releaseSliderHold(){assert(!b.on && !b.lit); ++b.releases; return true;}
 void restoreSliderHold(){assert(b.on);}
 }
 namespace backlight {
-bool set(bool on){b.lit=on; return true;}
+bool set(bool on){
+  if(on) {
+    ++b.panelCalls;
+    if(b.cutAtPanel==1) throw Event::Cut;
+  }
+  b.lit=on; return true;
+}
 uint32_t settleRemainingMs(){return 500;}
 bool begin(){return true;}
 bool sleep(){b.lit=false; return true;}
@@ -173,6 +202,7 @@ namespace ui {
 bool guardNotice(Phase p,const startguard::Info* info){
   assert(b.lit && b.on);
   ++b.frames;
+  if (b.cutAtPanel==3) throw Event::Cut;
   b.shown=p;
   if (info) {
     ++b.details;
@@ -362,6 +392,38 @@ int main(){
   guardedboot::inspect(false);
   throughPins();
   assert(!b.opens && !b.writes && !b.reads && b.attachCalls==3);
+  // In P0 the first guard frame itself would reproduce these failures.
+  // Model four more boots after every cut with RTC and RAM cleared.
+  for(int at:{1,2,3}) for(int key:{1,2}){
+    for (int cycle=0;cycle<5;++cycle) {
+      b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
+      b.phase=int(Phase::Prepare);
+      b.cutAtPanel=at;
+      if(!cycle) {
+        b.pressMask=key;b.firstPress=250;b.pressWidth=400;
+      }
+      const auto event=attempt();
+      assert(!b.writes && !b.attachCalls && b.phase==int(Phase::Prepare));
+      assert(strstr(b.line,"GUARD P0 "));
+      if(!cycle) assert(event==Event::Cut && b.panelCalls==1 && b.ms>=310);
+      else assert(event==Event::Deadline && !b.panelCalls && !b.wireCalls && !b.frames && b.sleeps);
+    }
+  }
+  // Stuck keys across reset, two keys, rejected sleep wakeups, and
+  // short pulses must not energize the panel. OFF must still release HOLD.
+  for(int key:{1,2,3}) for(unsigned width:{10u,40u,60u,200u,4000u}) for(unsigned start:{0u,250u}) {
+    b={};resetLogic();
+    b.phase=int(Phase::Prepare);
+    b.pressMask=key;b.firstPress=start;b.pressWidth=width;
+    assert(attempt()==Event::Deadline);
+    const bool expected=start==250 && width>=200 && key!=3;
+    assert((b.panelCalls!=0)==expected && (b.frames!=0)==expected);
+    assert(!b.writes && !b.attachCalls && b.reports==1 && b.phase==int(Phase::Prepare));
+  }
+  b={};resetLogic();b.phase=int(Phase::Prepare);
+  b.firstPress=150;b.pressMask=2;b.pressWidth=400;b.offDuringWait=true;
+  assert(attempt()==Event::Deadline && b.releases==1 && !b.writes && !b.panelCalls);
+  puts("PASS: P0 safe startup, 30 power loss attempts, 30 key histories and OFF");
   unsigned calls=0;
   for(int pin:{PIN_SD_SCK,PIN_SD_MISO,PIN_SD_MOSI}){
     b={};
@@ -390,6 +452,9 @@ int main(){
       b={};
       resetLogic();
       b.phase=persistent;
+      if (persistent==int(Phase::Prepare)) {
+        b.pressMask=1;b.firstPress=150;b.pressWidth=150;
+      }
       b.input=input;
       // Other bits including SWD auto-feed must not affect the flag.
       b.swd=n==1 ? 0u : n==2 ? 1u : n==3 ? 0xfffffffeu : 0xffffffffu;
