@@ -54,6 +54,7 @@ bool archiveInfo(uint32_t id, const hike::State& current, ArchiveEntry& out);
 size_t archiveRead(const ArchiveEntry& entry, uint32_t index, uint8_t* out, size_t cap);
 bool verifyArchive(uint32_t id, uint32_t revision, const hike::State& current);
 bool deleteArchive(uint32_t id, uint32_t revision);
+inline uint8_t spacePressure(uint32_t mb) { return mb<100 ? 2 : mb<=200 ? 1 : 0; }
 uint8_t archivePressure();
 bool ensureArchiveReserve();
 // Удаление только неоткрытого похода; отсутствие файлов считается успешным повтором удаления.

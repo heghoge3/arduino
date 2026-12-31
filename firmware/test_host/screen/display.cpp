@@ -88,7 +88,7 @@ namespace backlight {
 bool on(){return board.on;}
 bool sleep(){return !board.on;}
 }
-uint8_t buildChecks(proto::Check*){return 0;}
+uint8_t buildChecks(proto::Check*,bool,uint32_t*){return 0;}
 bool saveDeviceOption(options::Item,uint16_t){return false;}
 const navigation::Track& navigationTrack(){static navigation::Track t;return t;}
 const navigation::Coordinate* navigationTarget(){return board.hasTarget?&board.target:nullptr;}

@@ -123,7 +123,7 @@ bool saveDeviceOption(options::Item item,uint16_t value);
 inline bool measurementsPaused() { return H.phase==hike::ACTIVE && !P.recording; }
 
 // Самопроверка (ТЗ, раздел 13): заполнить проверки для INFO и экрана
-uint8_t buildChecks(proto::Check* out);
+uint8_t buildChecks(proto::Check* out, bool includeSd, uint32_t* sdFreeMb = nullptr);
 
 // LCD navigation is read-only with respect to the recorded track.
 const navigation::Track& navigationTrack();

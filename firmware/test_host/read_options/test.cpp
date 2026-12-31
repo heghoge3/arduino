@@ -42,7 +42,11 @@ namespace gps {
 struct Parser { uint8_t systemsSeen() { return 11; } };
 Parser parser() { return {}; }
 }
-uint8_t buildChecks(proto::Check*) { return proto::MAX_CHECKS; }
+uint8_t buildChecks(proto::Check*,bool includeSd,uint32_t* mb) {
+  assert(includeSd && mb);
+  *mb=storage::freeMb();
+  return proto::MAX_CHECKS;
+}
 std::vector<uint8_t> packet;
 void sendPacketEvent(const uint8_t* b,size_t n) { packet.assign(b,b+n); }
 void sendLifecycle() {}

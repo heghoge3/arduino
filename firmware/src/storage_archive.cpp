@@ -271,8 +271,7 @@ bool verifyArchive(uint32_t id,uint32_t revision,const hike::State& current) {
 }
 
 uint8_t archivePressure() {
-  const uint32_t mb=freeMb();
-  return mb<100 ? 2 : mb<=200 ? 1 : 0;
+  return spacePressure(freeMb());
 }
 bool ensureArchiveReserve() {
   if (!sdOk()) return false;

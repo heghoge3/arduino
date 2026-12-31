@@ -44,6 +44,7 @@
 #include "spoof.h"
 #include "gps_diagnostic.h"
 #include "storage.h"
+#include "sd_health.h"
 #include "guard_boot.h"
 #include "ui.h"
 #include "sound_events.h"
@@ -70,6 +71,7 @@ uint32_t g_navigationHike = 0;
 
 bool g_storageReady = false;
 bool g_sdError = false;
+storage::SdHealth g_sdHealth;
 GpsOverride g_consoleGps;
 uint32_t g_bootMs = 0;
 campsleep::AwakeTimer g_awake;
@@ -562,7 +564,7 @@ proto::Status makeStatus() {
   m.time = N.now;
   m.mode = P.power.state();
   m.flags = (P.recording ? proto::F_RECORDING : 0) | (N.gpsOn ? proto::F_GPS_ON : 0) | (N.spoof ? proto::F_SPOOF : 0) |
-            (clockx::trusted() ? proto::F_TIME_OK : 0) | (storage::sdOk() && !g_sdError && !g_incompleteRestore ? proto::F_SD_OK : 0) |
+            (clockx::trusted() ? proto::F_TIME_OK : 0) | (g_sdHealth.ok(g_sdError || g_incompleteRestore) ? proto::F_SD_OK : 0) |
             (P.power.low() ? proto::F_LOW_BATT : 0) | (P.alerts.unacked() ? proto::F_ALERT : 0);
   m.fix = !N.gpsOn ? 0 : (!N.fix ? 1 : (N.fixType >= 3 ? 3 : 2));
   m.satsUsed = N.satsUsed;
@@ -610,7 +612,7 @@ proto::Beacon makeBeacon() {
   b.mode = P.power.state();
   b.flags = (P.recording ? proto::B_RECORDING : 0) | (N.fix && !N.spoof && !N.recovering ? proto::B_FIX : 0) |
             (N.spoof ? proto::B_SPOOF : 0) | (clockx::trusted() ? proto::B_TIME_OK : 0) |
-            (storage::sdOk() && !g_sdError && !g_incompleteRestore ? proto::B_SD_OK : 0);
+            (g_sdHealth.ok(g_sdError || g_incompleteRestore) ? proto::B_SD_OK : 0);
   b.alerts = P.alerts.unacked();
   b.tempCorr100 = s16(N.env.tempCorr, 100);
   b.battPct = N.pwr.batteryKnown() ? N.pwr.pct : 255;
@@ -640,9 +642,8 @@ void sendInfo(bool requestOptions = false) {
   String chip = ESP.getChipModel();
   info.chip = chip.indexOf("S3") >= 0 ? 1 : (chip.indexOf("C3") >= 0 ? 2 : 0);
   info.uptime = clockx::uptimeS();
-  ensureStorage();
+  info.nChecks = buildChecks(info.checks, true, &info.sdFreeMb);
   info.sdTotalMb = storage::totalMb();
-  info.sdFreeMb = storage::freeMb();
   info.gnssMask = gps::parser().systemsSeen();
   if (radio::canSendOptions()) {
     info.gnssMask |= proto::INFO_DEVICE_OPTIONS;
@@ -662,7 +663,6 @@ void sendInfo(bool requestOptions = false) {
   info.gpsMode = S.gpsMode;
   info.gpsPulseS = S.gpsPulseS;
   info.beaconS = S.beaconS;
-  info.nChecks = buildChecks(info.checks);
   info.hasSettings=g_clientSettings; info.tempOffset100=S.tempOffset100; info.strideCm=lroundf(S.strideM*100);
   uint8_t b[128];
   sendPacketEvent(b, proto::encodeInfo(info, b, sizeof(b)));
@@ -2880,7 +2880,7 @@ bool serviceSliderOff(uint32_t ms){
 // Самопроверка (ТЗ, раздел 13) — общая для INFO и экрана
 // ---------------------------------------------------------------------------
 
-uint8_t buildChecks(proto::Check* c) {
+uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb) {
   const sensors::Presence& pr = sensors::presence();
   uint8_t n = 0;
   c[n++] = {1, (uint8_t)(pr.display ? 0 : 2), (uint8_t)(pr.display ? 0 : 1), sensors::displayAddress()};
@@ -2890,11 +2890,8 @@ uint8_t buildChecks(proto::Check* c) {
   if (!pr.bme) c[n++] = {5, 2, 1, 0x76};
   else if (!pr.bmeIdOk) c[n++] = {5, 2, 2, pr.bmeAddr};
   else c[n++] = {5, 0, 0, pr.bmeAddr};
-  if (!storage::sdOk() || g_sdError) c[n++] = {6, 2, 9, 0};
-  else {
-    uint8_t pressure = storage::archivePressure();
-    c[n++] = {6, pressure, (uint8_t)(pressure ? 10 : 0), 0};
-  }
+  if (includeSd) ensureStorage();
+  c[n++] = g_sdHealth.check(includeSd, g_sdError || g_incompleteRestore, sdFreeMb);
   if (!gps::isOn()) c[n++] = {7, 0, 7, 0};
   else if (gps::onSeconds() > 5 && !gps::alive()) c[n++] = {7, 2, 4, 0};
   else if (N.spoof) c[n++] = {7, 1, 5, 0};
