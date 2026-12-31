@@ -47,6 +47,17 @@ RTC_DATA_ATTR uint32_t g_partialDay = 0;
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool g_debug = true;
 bool g_attached = false;
+// Main task only. The previous attempt can delay a periodic retry only if
+// neither end of the pending queue moved. No persistent state or timer.
+struct Retry {
+  uint32_t head, flushed, at;
+  uint8_t attempts;
+  bool unchanged() const { return attempts && head == g_ring.head && flushed == g_ring.flushed; }
+  bool wait(uint32_t now) const {
+    return unchanged() && attempts >= 2 && now - at < (2000u << (attempts - 2));
+  }
+};
+Retry g_retry{};
 uint32_t g_nOld = 0, g_nAll = 0;
 
 // Only a row that actually reported a short write can be completed in place.
@@ -255,6 +266,7 @@ void cleanup() {
 }  // namespace
 
 void begin(uint64_t sleptUs) {
+  g_retry = {};
   if (!g_ring.valid()) {
     g_ring.init();
     g_tornSeq = logbuf::NO_SEQ;
@@ -351,6 +363,7 @@ bool flushForShutdown() {
 }
 
 bool urgent() {
+  const uint32_t now = millis();
   // A producer can append an error during SD writes. Inspect only the rows
   // still queued instead of clearing a shared flag after an older batch.
   portENTER_CRITICAL(&g_mux);
@@ -359,11 +372,26 @@ bool urgent() {
   for (uint32_t i = 0; !due && i < n; ++i) {
     due = (g_ring.pendingAt(i).level & logbuf::LEVEL_MASK) == logbuf::ERR;
   }
+  if (due && g_retry.wait(now)) due = false;
   portEXIT_CRITICAL(&g_mux);
   return due;
 }
 
+static void flushRows();
+
 void flush() {
+  // Explicit flushes (sleep, shutdown, sync) always proceed. Snapshot before
+  // IO, so an error arriving during the write gets its own fresh attempt.
+  portENTER_CRITICAL(&g_mux);
+  const uint8_t attempts = !g_retry.unchanged() ? 1 :
+      (g_retry.attempts < 4 ? g_retry.attempts + 1 : 4);
+  g_retry = {g_ring.head, g_ring.flushed, 0, attempts};
+  portEXIT_CRITICAL(&g_mux);
+  flushRows();
+  g_retry.at = millis();
+}
+
+static void flushRows() {
   if (!g_attached) attachStorage();  // Retry metadata after an interrupted attach.
   if (!g_attached || !storage::sdOk()) return;
   portENTER_CRITICAL(&g_mux);

@@ -27,7 +27,8 @@ bool rotationPending();
 void serviceRotation(bool (*inputsReady)()=nullptr);
 bool flushForShutdown(); // Closed binary log readback, plus no pending records.
 uint32_t pending();
-// Пора сбрасывать: есть ошибка или буфер заполнился наполовину
+// Из главного цикла. Ошибка или полбуфера, с паузой 2/4/8 с только при
+// повторных отказах для той же очереди. Явный flush() не ждёт.
 bool urgent();
 
 // Перед сном учитываем только прошедшее время. Фактический сон добавит begin.
