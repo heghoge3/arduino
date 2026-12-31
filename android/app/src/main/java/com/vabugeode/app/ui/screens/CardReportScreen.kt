@@ -2,6 +2,8 @@ package com.vabugeode.app.ui.screens
 
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -17,6 +19,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.components.recessedDisplay
+import com.vabugeode.app.log.BootChange
+import com.vabugeode.app.log.BootCounters
 import com.vabugeode.app.log.CardLog
 import com.vabugeode.app.log.CardProbe
 import com.vabugeode.app.log.CardReport
@@ -154,7 +158,8 @@ internal fun CardSummary(summary: CardReport) {
                     5, 6, 7 -> "Сторожевой таймер"
                     8 -> "Выход из сна"
                     9 -> "Просадка питания"
-                    else -> "Включение"
+                    10 -> "Сброс SDIO"
+                    else -> "Причина неизвестна"
                 }
                 Fact(label, summary.boot?.let { "№$it" } ?: "Без номера")
                 summary.romCode?.let { Fact("Код чипа", String.format(Locale.ROOT,"0x%02X", it)) }
@@ -168,6 +173,7 @@ internal fun CardSummary(summary: CardReport) {
                 Fact("Сбои прошивки", summary.panics?.toString() ?: "—")
                 Fact("Сторожевой таймер", summary.watchdogs?.toString() ?: "—")
                 Fact("Просадки", summary.brownouts?.toString() ?: "Нет данных")
+                summary.pairedCounters?.let { CompareBoots(it) }
             }
         }
     }
@@ -184,6 +190,79 @@ internal fun CardSummary(summary: CardReport) {
     DelayReport(summary)
     Text("Время местное. Показаны данные из файла на момент записи.",
         color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun CompareBoots(first: BootCounters) {
+    val resolver = LocalContext.current.contentResolver
+    val scope = rememberCoroutineScope()
+    var reading by remember(first) { mutableStateOf(false) }
+    var error by remember(first) { mutableStateOf<String?>(null) }
+    var change by remember(first) { mutableStateOf<BootChange?>(null) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        reading = true
+        change = null
+        error = null
+        scope.launch {
+            try {
+                val newer = withContext(Dispatchers.IO) {
+                    val job = currentCoroutineContext()
+                    require(uri.scheme == "content")
+                    checkNotNull(resolver.openInputStream(uri)).use { BootCounters.read(it) { job.ensureActive() } }
+                }
+                if (newer == null) error = "Нет полных счётчиков запуска."
+                else {
+                    change = first.until(newer)
+                    if (change == null) error = "Проверьте порядок файлов и прибор."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: CardLog.TooLarge) {
+                error = "Выберите файл до 8 МБ."
+            } catch (_: Exception) {
+                error = "Нужен журнал с карты или POLIMER-reset.txt."
+            } finally {
+                reading = false
+            }
+        }
+    }
+    HorizontalDivider(color = Palette.Outline)
+    val delta = change
+    if (delta == null) {
+        Text(error ?: "Нужен более свежий журнал или счётчики с того же прибора.",
+            color = if (error == null) Palette.TextDim else Palette.Warn, style = MaterialTheme.typography.bodySmall)
+    } else {
+        Text("№${delta.before} → №${delta.after}", color = Palette.Geo, style = MaterialTheme.typography.titleMedium)
+        fun increase(n: Long) = if (n == 0L) "0" else "+$n"
+        Fact("Новых запусков", increase(delta.total))
+        if (delta.total > 0 && delta.power == delta.total) {
+            Text("Столько же прибавилось в «Пусках чипа». Учтены и ручные включения.",
+                color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+        } else if (delta.total > 0) {
+            Fact("Пуски чипа", increase(delta.power))
+            delta.crashes?.let { Fact("Сбои прошивки", increase(it), it > 0) }
+            delta.watchdogs?.let { Fact("Сторожевой таймер", increase(it), it > 0) }
+            delta.brownouts?.let { Fact("Просадки", increase(it), it > 0) }
+            Text("Показаны счётчики, которые есть в обоих файлах.",
+                color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+        }
+    }
+    if (reading) {
+        CircularProgressIndicator(Modifier.size(24.dp),color = Palette.Geo)
+    } else {
+        ConsoleKey(Palette.Geo, {
+            try {
+                picker.launch(arrayOf("*/*"))
+            } catch (_: android.content.ActivityNotFoundException) {
+                change = null
+                error = "Не удалось открыть выбор файлов."
+            }
+        }, Modifier.fillMaxWidth().readingPanelSurface()) {
+            Text(if (delta == null) "Сравнить запуски" else "Сравнить ещё",
+                color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
+        }
+    }
 }
 
 @Composable

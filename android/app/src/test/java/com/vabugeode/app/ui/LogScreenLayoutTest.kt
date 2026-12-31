@@ -179,6 +179,42 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Нет данных").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Другой файл").performScrollTo().assertIsDisplayed()
         capture("card-end-$label")
+        val compare = "Сравнить запуски"
+        val again = "Сравнить ещё"
+        val newer = withDelays.replace("#42", "#4243").replace("питание 11,", "питание 4212,")
+        compose.onNodeWithText(compare).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Нужен более свежий", substring = true).performScrollTo().assertIsDisplayed()
+        capture("compare-choose-$label")
+        select(compare, "same", null)
+        compose.onNodeWithText(compare).assertExists()
+        select(compare, "same", withDelays.replace("#42", "#41"))
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Проверьте порядок файлов и прибор.").fetchSemanticsNodes().isNotEmpty()
+        }
+        select(compare, "same", newer)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText(again).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("№42 → №4243").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("+4201").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(again).performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Столько же", substring = true).assertExists()
+        compose.onNodeWithText("№42 → №4243").performScrollTo().assertIsDisplayed()
+        capture("compare-ok-$label")
+        select(again, "same", null)
+        compose.onNodeWithText("+4201").assertExists()
+        select(again, "same", newer.replace("питание 4212, сбой 0", "питание 4210, сбой 2"))
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("+2").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Столько же", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("+4199").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText(again).performScrollTo()
+        capture("compare-types-$label")
+        select(again, "same", "bad")
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Нужен журнал", substring = true).fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("+4201").assertDoesNotExist()
+        select(compare, "same", withDelays)
+        compose.waitUntil(10_000) { compose.onAllNodesWithText("Новых запусков").fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("№42 → №42").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Задержки > 2\u00a0с · 2").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("2,05 с").assertIsDisplayed()
         val stage = if (scale > 1.15f) "Запись точки\n2,042 с" else "Запись точки · 2,042 с"
@@ -196,6 +232,8 @@ class LogScreenLayoutTest {
         }
         compose.onNodeWithText("4").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("№23–24").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("Новых запусков").assertDoesNotExist()
+        compose.onNodeWithText(compare).assertDoesNotExist()
         capture("gaps-$label")
         select("Другой файл","usb","2026-12-30 02:40:00 +0 I SYS включение #43: другое [0] 0.1.62 ROM=15")
         compose.waitUntil(10_000) {
@@ -207,6 +245,14 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Выходы из сна").assertDoesNotExist()
         compose.onNodeWithText("Нумерация запусков").assertDoesNotExist()
         capture("card-usb-$label")
+        for ((code, labelText) in listOf(10 to "Сброс SDIO", 127 to "Причина неизвестна")) {
+            select("Другой файл","other","2026-12-30 02:40:00 +0 I SYS включение #44: другое [$code] 0.1.62")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(labelText).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(labelText).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("0x15").assertDoesNotExist()
+        }
         for ((code, expected) in listOf("idle" to "Без опроса", "mount" to "Нет доступа", "io" to "Объём не прочитан")) {
             select("Другой файл", "card-$code", text.replace("sd=?", "sd=$code"))
             compose.waitUntil(10_000) {
