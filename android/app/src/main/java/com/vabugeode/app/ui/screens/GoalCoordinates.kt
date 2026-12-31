@@ -13,8 +13,10 @@ internal fun coordinate(input: String, limit: Int): Double? {
 /** A comma without spaces is also the decimal separator in Russian.
  * Do not interpret a single number like 59,93 as two integer coordinates. */
 internal fun coordinatePair(input: String): Pair<Double, Double>? {
-    if (input.length > 128) return null
+    if (input.length > 2048) return null
     val text = input.trim()
+    if (text.startsWith("https://", ignoreCase = true)) return mapPointLink(text)
+    if (input.length > 128) return null
     if ('°' in text) return degreePair(text) ?: minutePair(text)
     if (text.startsWith("geo:", ignoreCase = true)) {
         val match = geoUri.matchEntire(text) ?: return null
