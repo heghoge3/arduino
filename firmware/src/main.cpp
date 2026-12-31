@@ -2841,6 +2841,22 @@ struct SliderSaveActions {
   bool flushLogs(){return dlog::flushForShutdown();}
 };
 
+void startSlider(){
+  if(!powergate::sliderProfile())return;
+  // HOLD is already asserted. Confirm the first OFF before latching it:
+  // one transient low during pin setup must not pause a recorded hike.
+  // Timer wakes with the slider ON must stay on the fast path.
+  bool on=powergate::switchOn();
+  if(!on){
+    const uint32_t first=millis();
+    do {
+      delay(1);
+      on=powergate::switchOn();
+    } while(!on && uint32_t(millis()-first)<poweroff::Slider::DEBOUNCE_MS);
+  }
+  g_sliderOff.begin(on,millis());
+}
+
 bool serviceSliderOff(uint32_t ms){
   if(!powergate::sliderProfile())return false;
   static bool sensorsPaused=false;
@@ -3059,7 +3075,7 @@ void setup() {
   const bool backlightOk=backlight::begin(); // Before OTA rollback and peripheral init.
   ota::earlyBoot();
   powergate::begin();
-  if(powergate::sliderProfile())g_sliderOff.begin(powergate::switchOn(),millis());
+  startSlider();
   setCpuFrequencyMhz(80);  // BLE и датчикам хватает, ток меньше
   Serial.begin(115200);
   g_bootMs = millis();

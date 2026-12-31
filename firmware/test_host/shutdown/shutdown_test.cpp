@@ -11,6 +11,8 @@ struct State {
   unsigned restarts=0, reads=0, resets=0;
   uint32_t ms=0, saveMs=0;
   bool flip=false;
+  bool probing=false;
+  uint32_t powerAt=0, lowFor=0;
   bool on=false, sensors=true, screen=true;
 } state;
 struct {
@@ -33,7 +35,13 @@ struct { bool active; } g_sync,g_syncWait[2];
 struct { void flush() {} void println(const char*) {} } Serial;
 GpsOverride g_consoleGps;
 void console() { assert(!g_consoleGps.wanted(false,false,1)); }
-void delay(uint32_t) {}
+void delay(uint32_t ms) {
+  if(state.probing) {
+    state.ms+=ms;
+    state.on=uint32_t(state.ms-state.powerAt)>=state.lowFor;
+    assert(uint32_t(state.ms-state.powerAt)<=poweroff::Slider::DEBOUNCE_MS);
+  }
+}
 int makeBeacon() { return 0; }
 namespace compassusb { void stop() {} }
 namespace powergate {
@@ -84,6 +92,33 @@ struct SliderSaveActions {
   }
 };
 #include "slider.inc"
+
+void firstSample(uint32_t base, uint32_t low, bool staysOff) {
+  state={};
+  state.ms=state.powerAt=base;
+  state.probing=true;
+  state.lowFor=low;
+  state.on=!low;
+  P.recording=N.gpsOn=true;
+  g_sliderQuiesced=g_sliderHoldReleased=false;
+  g_sliderOff=poweroff::Slider{};
+  startSlider();
+  state.probing=false;
+  // ON must add no delay on normal timer wakes. The final sample must
+  // still be low after a complete debounce window to latch an OFF.
+  const bool confirmed=low>poweroff::Slider::DEBOUNCE_MS;
+  const uint32_t elapsed=state.ms-base;
+  state.on=!staysOff;
+  for (unsigned t=0;t<90;++t) {
+    state.ms=base+1000+t;
+    serviceSliderOff(state.ms);
+  }
+  assert(P.recording==!confirmed);
+  assert(elapsed==(confirmed?poweroff::Slider::DEBOUNCE_MS:low));
+  assert(state.saves==unsigned(confirmed));
+  assert(state.cuts==unsigned(staysOff));
+  assert(state.reconnects==unsigned(confirmed&&!staysOff));
+}
 
 void run(unsigned fault,bool wrap) {
   const uint32_t start=wrap?UINT32_MAX-40:10;
@@ -189,6 +224,11 @@ void backfeed(bool paused,bool flip,bool bounce) {
 }
 }
 int main() {
+  for(uint32_t base:{0u,UINT32_MAX-23}) {
+    for(uint32_t low=0;low<=300;++low) firstSample(base,low,false);
+    firstSample(base,UINT32_MAX,true);
+  }
+  puts("PASS: 604 boot samples, ON without delay, transient OFF ignored, confirmed OFF latched");
   for(unsigned i=0;i<8;i++) backfeed(i&1,i&2,i&4);
   for(unsigned f=0;f<=4;++f) {
     for (bool paused : {false,true}) for (bool wrap : {false,true}) failedReturn(paused,f,wrap);
