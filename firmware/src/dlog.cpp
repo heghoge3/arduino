@@ -40,6 +40,9 @@ void accrueUs(uint64_t us) {
   g_upRemainderUs=uint32_t(us%1000000);
 }
 RTC_DATA_ATTR long g_cleanedDay = 0;
+// If a partial daily line survived, put the next entry on its own line.
+// Zero means clean, one means nodate. Retain across normal deep sleep only.
+RTC_DATA_ATTR uint32_t g_partialDay = 0;
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool g_debug = true;
@@ -360,6 +363,7 @@ void flush() {
   }
   bool checkEnd = true;
   File txt;
+  bool dailyError = false;
   char curDay[12] = "";
   uint32_t done = 0;
   for (uint32_t i = 0; i < n; i++) {
@@ -417,11 +421,18 @@ void flush() {
         strcpy(curDay, day);
       }
       if (txt) {
+        const uint32_t id = 1u + l.time / 86400u;
         char line[200];
-        size_t k = logbuf::formatLine(l, line, sizeof(line) - 1);
+        const size_t prefix = id == g_partialDay ? 1 : 0;
+        if (prefix) line[0] = '\n';
+        size_t k = prefix + logbuf::formatLine(l, line + prefix, sizeof(line) - 1 - prefix);
         line[k++] = '\n';
-        txt.write((const uint8_t*)line, k);
-      }
+        const size_t written = txt.write((const uint8_t*)line, k);
+        if (written != k) {
+          dailyError = true;
+          if (written) g_partialDay = id;
+        } else if (prefix) g_partialDay = 0;
+      } else dailyError = true;
     }
     done++;
   }
@@ -430,8 +441,10 @@ void flush() {
   portENTER_CRITICAL(&g_mux);
   if (start + done > g_ring.flushed) g_ring.markFlushed(start + done - g_ring.flushed);
   portEXIT_CRITICAL(&g_mux);
-  if (done < n) g_cnt.sdFail++;
-  else g_errPending = false;
+  // Binary rows are authoritative for sync. Retrying them after a failure
+  // of the human-readable copy would duplicate the same sequence numbers.
+  if (dailyError || done < n) g_cnt.sdFail++;
+  if (done == n) g_errPending = false;
   g_rotation.step = Step::Idle;
   if (done == n && uint64_t(g_nAll) * REC > ROTATE_BYTES) {
     portENTER_CRITICAL(&g_mux);

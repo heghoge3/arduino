@@ -13,6 +13,8 @@ using Bytes=std::vector<uint8_t>;
 inline unsigned ioCalls=0, ioUs=0;
 inline void operation() { ++ioCalls; awakeUs+=ioUs; }
 inline size_t partial=0;
+inline Bytes* shortFile=nullptr;
+inline size_t shortLimit=0;
 inline unsigned writes=0;
 inline std::string refuseOpen;
 enum class Effect { Normal, Refuse, LostAck, NoChange };
@@ -41,6 +43,10 @@ struct File {
     if (!data) return 0;
     ++writes;
     if (refuseWrite) return 0;
+    if (shortFile==data) {
+      n=std::min(n,shortLimit);
+      shortFile=nullptr;
+    }
     if (partial) { n=std::min(n,partial); partial=0; }
     data->insert(data->end(),bytes,bytes+n);
     if (underreport && n) { underreport=false; return n-1; }
