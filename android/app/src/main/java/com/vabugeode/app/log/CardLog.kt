@@ -49,13 +49,28 @@ internal object CardLog {
 
     fun read(input: InputStream, checkActive: () -> Unit = {}): CardReport {
         val stream = input.buffered()
-        stream.mark(4)
-        val first = stream.read()
-        val second = stream.read()
+        // A length byte can be an ASCII digit. If the first slot has a
+        // damaged version, look for a complete log record before falling
+        // back to lines. Keep alignment and never search inside a payload.
+        val sniff = ByteArray(100)
+        stream.mark(401)
+        var binary = false
+        for (index in 0 until 4) {
+            var filled = 0
+            while (filled < sniff.size) {
+                val n = stream.read(sniff, filled, sniff.size - filled)
+                if (n <= 0) break
+                filled += n
+            }
+            if (filled < sniff.size) break
+            if (unpack(sniff, filled) != null) {
+                binary = true
+                break
+            }
+            if (sniff[1].toInt() == Proto.VERSION && sniff[2].toInt() == Proto.MSG_LOG) binary = true
+        }
         stream.reset()
-        if (first < 0 || second < 0) throw Unknown()
-        val binary = second == Proto.VERSION || (first != 45 && first !in 48..57)
-        val slot = ByteArray(if (binary) 100 else 256)
+        val slot = if (binary) sniff else ByteArray(256)
         var used = 0
         var tooLong = false
         var bytes = 0
@@ -95,7 +110,7 @@ internal object CardLog {
     }
 
     private fun parse(buf: ByteArray, size: Int): LogMsg? {
-        val line = String(buf, 0, size, Charsets.UTF_8).removeSuffix("\r")
+        val line = String(buf, 0, size, Charsets.UTF_8).removePrefix("\uFEFF").removeSuffix("\r")
         if ('\uFFFD' in line) return null
         val (stamp, doubt, tag, body) = daily.matchEntire(line)?.destructured ?: return null
         val module = LogText.MODULES.indexOf(tag)
@@ -124,9 +139,19 @@ internal object CardLog {
                 boot = fields?.get(1)?.toLongOrNull(), reset = cause,
                 romCode = if (cause == null) null else rawCode.find(line)?.groupValues?.get(1)?.toIntOrNull(16))
         }
-        val fields = (totals.find(line) ?: old.find(line))?.groupValues
-        if (fields != null) return next.copy(powerStarts = fields[1].toLongOrNull(), panics = fields[2].toLongOrNull(),
-            watchdogs = fields[3].toLongOrNull(), brownouts = fields[4].toLongOrNull())
+        val short = totals.matchEntire(line)
+        val fields = short ?: old.find(line)
+        if (fields != null) {
+            // Legacy totals often exceed the device's 80-byte limit. Keep
+            // earlier complete fields, never infer a number from its prefix.
+            val capped = short == null && line.toByteArray().size >= Proto.MAX_LOG_TEXT
+            fun count(index: Int): Long? {
+                val field = fields.groups[index] ?: return null
+                if (capped && field.range.last == line.lastIndex) return null
+                return field.value.toLongOrNull()
+            }
+            return next.copy(powerStarts = count(1), panics = count(2), watchdogs = count(3), brownouts = count(4))
+        }
         if (line.startsWith("ST ")) return next.copy(recording = state.find(line)?.let { it.groupValues[1] == "1" },
             voltageMv = null, battery = null, sdErrors = null)
         if (line.startsWith("ERR ")) return next.copy(sdErrors = sd.find(line)?.groupValues?.get(1)?.toLongOrNull())

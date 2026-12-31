@@ -59,6 +59,37 @@ class CardLogTest {
         assertEquals(2,report.damaged)
         assertNull(report.lastUtc)
     }
+    @Test fun leadingDamageKeepsBinaryAlignmentEvenForPrintableLengths() {
+        for (prefix in listOf(45) + (48..57)) {
+            val damaged = block("первая строка").apply { this[0]=prefix.toByte(); this[1]=0 }
+            val valid = block("ERR env=0 pwr=0 acc=0 sd=3")
+            val result = parse(damaged + damaged + valid)
+            assertEquals(2,result.damaged)
+            assertEquals(1,result.rows)
+            assertEquals(3L,result.sdErrors)
+        }
+    }
+
+    @Test fun copiedTextCanStartWithBomOrAnIncompleteRow() {
+        val daily = "2026-12-30 02:39:07 +1 I SYS ST mode=0 rec=1"
+        val copy = parse(("\uFEFF" + daily + "\r\n").toByteArray())
+        assertEquals(0, copy.damaged)
+        assertEquals(true, copy.recording)
+        val damaged = parse(("broken row\n" + daily).toByteArray())
+        assertEquals(1, damaged.damaged)
+        assertEquals(true, damaged.recording)
+    }
+
+    @Test fun truncatedLegacyFieldIsNeverReadAsACompleteWatchdogCount() {
+        val line = "перезагрузки: питание 12345678, сбой 0, сторож 12"
+        val size = line.toByteArray().size
+        assertTrue(size <= 80)
+        val incomplete = line + "3".repeat(80-size)
+        val result = parse(block(incomplete))
+        assertNull(result.watchdogs)
+        assertEquals(12345678L, result.powerStarts)
+    }
+
     @Test(expected = CardLog.Unknown::class) fun rejectArbitraryBinary() { parse(ByteArray(4100)) }
     @Test(expected = CardLog.Unknown::class) fun rejectBrokenLength() {
         parse(block("hello").apply { this[17]=80 })
