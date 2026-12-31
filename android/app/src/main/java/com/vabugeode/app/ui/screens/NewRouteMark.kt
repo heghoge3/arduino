@@ -129,6 +129,8 @@ internal fun NewRouteMark(
                     HorizontalDivider(color = Palette.Outline)
                     GoalLink("Ввести координаты", Icons.Filled.EditLocationAlt, coordinates)
                     HorizontalDivider(color = Palette.Outline)
+                    PhotoPinLink { lat, lon -> preview(lat, lon, "") }
+                    HorizontalDivider(color = Palette.Outline)
                     GoalLink("Азимут и расстояние", Icons.Filled.Explore) { requested = NewMarkStep.BASE }
                     // From the preset editor, keep a local GPS draft without reopening the editor.
                     if (here == null && fix != null) {

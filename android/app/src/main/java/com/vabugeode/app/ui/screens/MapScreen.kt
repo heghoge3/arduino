@@ -539,7 +539,14 @@ internal fun MapScreen(
                     }
                 }
             },
-            preview = { lat, lon, name -> localDraft(lat, lon, name) })
+            preview = { lat, lon, name ->
+                // The system picker may have been open while the active hike changed.
+                if (creationName != null && vm.hikeGoals.plan.value.key == creatingFor &&
+                    vm.repo.currentTransport.key == creatingFor.device &&
+                    vm.repo.hikeStartMs.value?.div(1000L) == creatingFor.hike) {
+                    localDraft(lat, lon, name)
+                }
+            })
     }
 
     if (showMarks && !creating && draft == null && goals.key != null) {
