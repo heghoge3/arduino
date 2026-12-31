@@ -154,4 +154,32 @@ class CardLogTest {
         assertNull(at(42).wakes)
         assertNull(at(39).wakes)
     }
+
+    private fun start(number: Long) = block("включение #$number: питание [1] 0.1.64")
+
+    @Test fun onlyMissingBootNumbersInsideFileAreReported() {
+        assertNull(parse(start(5000)).gaps)
+        assertNull(parse(start(5000) + start(5001)).gaps)
+        val data = start(17) + start(20) + start(39) + start(41)
+        assertEquals(BootGaps(21,40,40),parse(data).gaps)
+        val rows = (1L..101L).filterNot { it in setOf(18L,19L,40L,72L,73L) }
+            .fold(ByteArray(0)) { all, n -> all + start(n) }
+        assertEquals(BootGaps(5,72,73),parse(rows).gaps)
+        assertEquals(101L,parse(rows).boot)
+    }
+
+    @Test fun brokenOrAmbiguousSequenceHidesAllGapClaims() {
+        for (invalid in listOf(start(0),start(4294967296),start(3),start(4),
+            block("включение #5: оборвано"), block("сброс [1] 0.1.62, ошибка NVS"), ByteArray(100))) {
+            assertNull(parse(start(1) + start(4) + invalid + start(8)).gaps)
+        }
+        assertEquals(BootGaps(4294967293L,2,4294967294L),parse(start(1) + start(4294967295)).gaps)
+    }
+
+    @Test fun dailySkipsDoNotUseWallClockOrCountersFromOtherModules() {
+        val daily = listOf("SYS включение #71: питание (код 1), прошивка 0.1.51",
+            "BLE включение #72: питание [1] 0.1.51", "SYS включение #75: питание [1] 0.1.51")
+            .joinToString("\n") { "---- +0 I $it" }
+        assertEquals(BootGaps(3,72,74),parse(daily.toByteArray()).gaps)
+    }
 }

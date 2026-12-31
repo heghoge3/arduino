@@ -31,7 +31,11 @@ internal data class CardReport(
     val lastDelay: LoopDelay? = null,
     val longestDelay: LoopDelay? = null,
     val wakes: CardWakes? = null,
+    val gaps: BootGaps? = null,
 )
+
+/** Only gaps between two observed numbers in this file. No timing or cause inferred. */
+internal data class BootGaps(val missing: Long, val lastStart: Long, val lastEnd: Long)
 
 /** all.bin/old.bin contain 100-byte slots. Daily logs are UTF-8 UTC, not phone local time. */
 internal object CardLog {
@@ -80,11 +84,26 @@ internal object CardLog {
         var bytes = 0
         var report = CardReport()
         val wakes = WakeBlock()
+        var gaps: BootGaps? = null
+        var inOrder = true
 
         fun accept() {
             val row = if (tooLong) null else if (binary) unpack(slot, used) else parse(slot, used)
             wakes.accept(row)
+            val previous = report.boot
             report = if (row == null) report.copy(damaged = report.damaged + 1) else report.append(row)
+            // With a corrupt slot, an unnumbered boot, a reset counter or a
+            // shuffled file, a missing number could have been seen already.
+            if (inOrder && (row == null || row.module == 0 && bootHeader(row.text))) {
+                val current = report.boot
+                if (row == null || current == null || current !in 1..0xffff_ffffL ||
+                    (previous != null && previous >= current)) {
+                    gaps = null
+                    inOrder = false
+                } else if (previous != null && current - previous > 1) {
+                    gaps = BootGaps((gaps?.missing ?: 0L) + (current - previous - 1), previous + 1, current - 1)
+                }
+            }
             used = 0
             tooLong = false
         }
@@ -101,7 +120,7 @@ internal object CardLog {
         }
         if (used > 0) accept()
         if (report.rows == 0) throw Unknown()
-        return report.copy(wakes = wakes.result)
+        return report.copy(wakes = wakes.result, gaps = gaps)
     }
 
     private fun unpack(buf: ByteArray, size: Int): LogMsg? {
@@ -127,6 +146,8 @@ internal object CardLog {
         return LogMsg(0, utc, 0, 0, doubt.isEmpty() && utc > 0, module, body)
     }
 
+    private fun bootHeader(text: String) = text.startsWith("включение #") || text.startsWith("сброс [")
+
     private fun CardReport.append(row: LogMsg): CardReport {
         val line = row.text
         val next = copy(rows = rows + 1, lastUtc = row.timeUtc.takeIf { it > 0 }, clockTrusted = row.timeOk)
@@ -137,7 +158,7 @@ internal object CardLog {
         }
         if (row.module != 0) return next
         // Never combine a current boot with readings left over from an older one.
-        if (line.startsWith("включение #") || line.startsWith("сброс [")) {
+        if (bootHeader(line)) {
             val fields = bootPattern.find(line)?.groupValues
             val cause = fields?.let { it[2].ifEmpty { it[3] }.toIntOrNull() }
                 ?: noCounters.find(line)?.groupValues?.get(1)?.toIntOrNull()
