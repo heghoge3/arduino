@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
@@ -21,29 +22,40 @@ internal fun PhotoPinLink(draft: (Double, Double) -> Unit) {
     val current by rememberUpdatedState(draft)
     val scope = rememberCoroutineScope()
     var waiting by rememberSaveable { mutableStateOf(false) }
-    var reading by remember { mutableStateOf(false) }
+    var reading by remember { mutableStateOf<Job?>(null) }
     var issue by remember { mutableStateOf<String?>(null) }
     val picker = rememberLauncherForActivityResult(OpenDocument()) { uri ->
         if (!waiting) return@rememberLauncherForActivityResult
         waiting = false
         if (uri == null) return@rememberLauncherForActivityResult
-        reading = true
-        scope.launch {
+        val task = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 val point = withContext(Dispatchers.IO) { context.contentResolver.photoPin(uri) }
+                if (reading !== coroutineContext.job) return@launch
                 if (point == null) issue = "В снимке нет координат"
                 else current(point.first, point.second)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                issue = "Не удалось прочитать снимок"
+                if (reading === coroutineContext.job) issue = "Не удалось прочитать снимок"
             } finally {
-                reading = false
+                if (reading === coroutineContext.job) reading = null
             }
         }
+        reading = task
+        task.start()
     }
-    GoalLink(if (reading) "Читаю координаты…" else "Место съёмки", Icons.Filled.PhotoCamera) {
-        if (!waiting && !reading) {
+    val pending = reading
+    if (pending != null) {
+        GoalLink("Прервать чтение", Icons.Filled.Close) {
+            // An old accessibility action must not cancel a replacement.
+            if (reading === pending) {
+                reading = null
+                pending.cancel()
+            }
+        }
+    } else GoalLink("Место съёмки", Icons.Filled.PhotoCamera) {
+        if (scope.isActive && !waiting && reading == null) {
             issue = null
             waiting = true
             try {

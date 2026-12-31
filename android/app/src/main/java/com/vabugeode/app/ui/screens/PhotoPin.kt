@@ -3,6 +3,7 @@ package com.vabugeode.app.ui.screens
 import android.content.ContentResolver
 import android.media.ExifInterface
 import android.net.Uri
+import com.vabugeode.app.log.readCardInput
 import java.util.Locale
 
 // ExifInterface.getLatLong returns floats and can treat unknown directions
@@ -45,9 +46,9 @@ internal fun photoCoordinates(
 
 // Used only after selecting "Место съёмки". No gallery scan, retained URI,
 // thumbnail, fallback to live position or request for unredacted media.
-internal fun ContentResolver.photoPin(uri: Uri): Pair<Double, Double>? {
+internal suspend fun ContentResolver.photoPin(uri: Uri): Pair<Double, Double>? {
     require(uri.scheme == ContentResolver.SCHEME_CONTENT)
-    return openInputStream(uri)?.use { stream ->
+    return readCardInput(this, uri) { stream ->
         val exif = ExifInterface(stream)
         photoCoordinates(
             exif.getAttribute(ExifInterface.TAG_GPS_LATITUDE),

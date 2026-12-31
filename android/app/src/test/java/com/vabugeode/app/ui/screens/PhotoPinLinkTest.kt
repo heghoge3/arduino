@@ -16,6 +16,10 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.core.app.ActivityOptionsCompat
 import com.vabugeode.app.ui.theme.VabuTheme
 import java.io.File
+import java.io.InputStream
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -158,5 +162,65 @@ class PhotoPinLinkTest {
         compose.waitForIdle()
         assertTrue(drafts.isEmpty())
         compose.onNodeWithText("Место съёмки").assertExists()
+    }
+
+    private class SlowPhoto : InputStream() {
+        val started = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        val closed = AtomicInteger()
+        override fun read(): Int {
+            started.countDown()
+            // Even after close(), a slow provider may return a late error.
+            finish.await(20, TimeUnit.SECONDS)
+            return -1
+        }
+        override fun close() { closed.incrementAndGet() }
+    }
+
+    private fun openSlow(photo: SlowPhoto) {
+        val uri = Uri.parse("content://test-photos/slow")
+        shadowOf(app.contentResolver).registerInputStreamSupplier(uri) { photo }
+        start()
+        deliver(uri)
+        assertTrue(photo.started.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test @Config(qualifiers = "w320dp-h640dp-xhdpi")
+    fun interruptedPhotoCanBeReplacedEvenBeforeTheOldProviderReturns() {
+        val slow = SlowPhoto()
+        open(2f)
+        try {
+            openSlow(slow)
+            val stop = compose.onNodeWithText("Прервать чтение").performScrollTo().assertIsDisplayed()
+            capture("photo-pin-stop")
+            stop.performClick()
+            compose.waitUntil(4_000) { slow.closed.get() == 1 }
+            start()
+            deliver(testPhoto("replacement", true))
+            compose.waitUntil(6_000) { drafts.size == 1 }
+            assertEquals(-59.93, drafts.single().first, 1e-8)
+        } finally { slow.finish.countDown() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Место съёмки").assertExists()
+        compose.onNodeWithText("Не удалось прочитать снимок").assertDoesNotExist()
+        assertEquals(1, slow.closed.get())
+        assertEquals(1, drafts.size)
+    }
+
+    @Test fun leavingSourceClosesTheOpenPhotoStream() {
+        open()
+        val slow = SlowPhoto()
+        try {
+            openSlow(slow)
+            compose.runOnIdle { visible.value = false }
+            compose.waitForIdle()
+            compose.onNodeWithText("Прервать чтение").assertDoesNotExist()
+            compose.waitUntil(4_000) { slow.closed.get() == 1 }
+            compose.runOnIdle { visible.value = true }
+        } finally { slow.finish.countDown() }
+        compose.waitForIdle()
+        compose.onNodeWithText("Место съёмки").assertExists()
+        assertTrue(drafts.isEmpty())
+        assertEquals(1, slow.closed.get())
     }
 }
