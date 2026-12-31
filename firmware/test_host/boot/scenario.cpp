@@ -17,20 +17,32 @@ struct Scenario {
   int reason=1,rom=1;
   bool open=false,refuseOpen=false,refuseCommit=false;
   unsigned sets=0,failAt=0,commits=0;
+  unsigned opens=0, stats=0, badPageAt=0;
+  bool masked=false;
   std::string badKey;
   std::map<std::string,uint32_t> counters;
   std::vector<std::string> log;
 } state;
+struct nvs_stats_t{};
+int nvs_get_stats(const char* part,nvs_stats_t* out) {
+  assert(!part && out);
+  return state.masked || ++state.stats==state.badPageAt ? 2 : ESP_OK;
+}
 int esp_reset_reason(){return state.reason;}
 int esp_rom_get_reset_reason(int cpu){assert(cpu==0);return state.rom;}
 int nvs_open(const char* key,int mode,nvs_handle_t *handle){
   assert(std::string(key)=="diag" && mode==NVS_READWRITE && !state.open);
+  ++state.opens;
   if (state.refuseOpen) return 2;
   state.open=true; *handle=7; return ESP_OK;
 }
 void nvs_close(nvs_handle_t handle){assert(state.open && handle==7);state.open=false;}
 int nvs_get_u32(nvs_handle_t handle,const char* key,uint32_t *value){
   assert(state.open && handle==7);
+  if (key==std::string("boots") && state.badKey=="masked") {
+    state.masked=true;
+    return ESP_ERR_NVS_NOT_FOUND;
+  }
   if (key==state.badKey) return 2;
   auto it=state.counters.find(key);
   if (it==state.counters.end()) return ESP_ERR_NVS_NOT_FOUND;
@@ -65,6 +77,18 @@ static void error(){
   assert(state.log.front().find("NVS ROM=")!=std::string::npos);
 }
 int main(){
+  state={};state.counters={{"boots",101},{"r1",53}};
+  state.badKey="masked";
+  logBoot();error();
+  assert(state.masked && !state.sets && !state.commits);
+  assert(state.counters.at("boots")==101 && state.counters.at("r1")==53);
+  for(unsigned at=1;at<=4;++at) {
+    state={};state.badPageAt=at;
+    logBoot();error();
+    assert(state.stats==at && state.opens==(at>1 ? 1u:0u));
+    assert(state.sets==(at>2 ? at-2:0) && state.commits==0);
+  }
+  puts("PASS: masked missing counter, 4 invalid page checkpoints");
   for(auto key:{"boots","r1","r4","r5","r6","r7","r9","r0"}) {
     state={};state.badKey=key;
     if (state.badKey=="r0") { state.reason=0; state.rom=0x15; }

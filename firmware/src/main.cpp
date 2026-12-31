@@ -2984,9 +2984,16 @@ void logBoot() {
   const bool fault=rr==ESP_RST_PANIC || rr==ESP_RST_INT_WDT || rr==ESP_RST_TASK_WDT ||
                    rr==ESP_RST_WDT || rr==ESP_RST_BROWNOUT;
   // Preferences::getULong returns the default for an I/O failure too.
-  // Read every input first. Only a genuinely absent key starts at zero.
+  // IDF 4.4 may also report NOT_FOUND after a page read failed.
+  // nvs_get_stats checks cached page states, without reading flash.
+  // Stop before creating the namespace, updating a counter or claiming
+  // success if the driver marked a page INVALID. This is not atomic.
+  auto pagesOk=[] {
+    nvs_stats_t stats{};
+    return nvs_get_stats(nullptr,&stats)==ESP_OK;
+  };
   nvs_handle_t handle{};
-  const bool opened=nvs_open("diag",NVS_READWRITE,&handle)==ESP_OK;
+  const bool opened=pagesOk() && nvs_open("diag",NVS_READWRITE,&handle)==ESP_OK;
   auto read=[&](const char* name,uint32_t& value) {
     const auto err=nvs_get_u32(handle,name,&value);
     if (err==ESP_ERR_NVS_NOT_FOUND) value=0;
@@ -3008,12 +3015,14 @@ void logBoot() {
       ok=read(name,counts[code]);
     }
   }
+  if (ok && !pagesOk()) ok=false;
   if (ok) {
     ++boots;
     ++reason;
     // One commit, not a transaction. Report failures without retrying
     // either key, even if a physical write may already have completed.
-    ok=nvs_set_u32(handle,key,reason)==ESP_OK && nvs_set_u32(handle,"boots",boots)==ESP_OK &&
+    ok=nvs_set_u32(handle,key,reason)==ESP_OK && pagesOk() &&
+       nvs_set_u32(handle,"boots",boots)==ESP_OK && pagesOk() &&
        nvs_commit(handle)==ESP_OK;
   }
   if (opened) nvs_close(handle);
