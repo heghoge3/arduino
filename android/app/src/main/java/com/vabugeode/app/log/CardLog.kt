@@ -26,6 +26,7 @@ internal data class CardReport(
     val powerStarts: Long? = null,
     val panics: Long? = null,
     val watchdogs: Long? = null,
+    val romCode: Int? = null,
 )
 
 /** all.bin/old.bin contain 100-byte slots. Daily logs are UTF-8 UTC, not phone local time. */
@@ -38,6 +39,8 @@ internal object CardLog {
         .withResolverStyle(java.time.format.ResolverStyle.STRICT)
     private val daily = Regex("""(----|[0-9-]{10} [0-9:]{8})(\??) \+\d{1,10} [EWID] ([A-Z]{2,6}) (.*)""")
     private val bootPattern = Regex("""^включение #(\d{1,10}): .*?(?:\(код (\d{1,3})\)|\[(\d{1,3})])""")
+    private val rawCode = Regex(""" ROM=([0-9A-Fa-f]{2})$""")
+    private val noCounters = Regex("""^сброс \[(\d{1,3})] """)
     private val old = Regex("""^перезагрузки: питание (\d+), сбой (\d+), сторож (\d+)(?:, просадка (\d+))?""")
     private val totals = Regex("""^пит (\d+) сбой (\d+) WDT (\d+) спад U (\d+)$""")
     private val state = Regex("""^ST mode=\d+ rec=([01])(?: |$)""")
@@ -115,9 +118,11 @@ internal object CardLog {
         // Never combine a current boot with readings left over from an older one.
         if (line.startsWith("включение #") || line.startsWith("сброс [")) {
             val fields = bootPattern.find(line)?.groupValues
+            val cause = fields?.let { it[2].ifEmpty { it[3] }.toIntOrNull() }
+                ?: noCounters.find(line)?.groupValues?.get(1)?.toIntOrNull()
             return CardReport(next.rows, next.damaged, next.lastUtc, next.clockTrusted,
-                boot = fields?.get(1)?.toLongOrNull(),
-                reset = fields?.let { it[2].ifEmpty { it[3] }.toIntOrNull() })
+                boot = fields?.get(1)?.toLongOrNull(), reset = cause,
+                romCode = if (cause == null) null else rawCode.find(line)?.groupValues?.get(1)?.toIntOrNull(16))
         }
         val fields = (totals.find(line) ?: old.find(line))?.groupValues
         if (fields != null) return next.copy(powerStarts = fields[1].toLongOrNull(), panics = fields[2].toLongOrNull(),

@@ -22,6 +22,17 @@ class CardLogTest {
         val report = parse(rows)
         assertEquals(CardReport(5,2,1_798_598_347,true,4602,1,true,4058,90,0,2,4547,0,0), report)
     }
+    @Test fun rawResetIsHexAndScopedToOneBootEvenIfTheCounterIsUnavailable() {
+        val usb = block("включение #4602: другое [0] 0.1.48 ROM=15")
+        assertEquals(0x15, parse(usb).romCode)
+        assertNull(parse(usb + block("включение #4603: другое [0] 0.1.48")).romCode)
+        assertNull(parse(usb + block("включение #4604: другое [0] 0.1.48 ROM=1")).romCode)
+        assertNull(parse(usb + block("включение #4605: другое [0] 0.1.48 ROM=15A")).romCode)
+        val missing = parse(usb + block("сброс [9] 0.1.62, ошибка NVS ROM=0F"))
+        assertNull(missing.boot)
+        assertEquals(9, missing.reset)
+        assertEquals(0x0f, missing.romCode)
+    }
     @Test fun dailyLegacyDoesNotInventMissingBrownouts() {
         val src = listOf("включение #101: питание (код 1), прошивка 0.1.64, ESP",
             "перезагрузки: питание 53, сбой 0, сторож 0, про").joinToString("\r\n") {

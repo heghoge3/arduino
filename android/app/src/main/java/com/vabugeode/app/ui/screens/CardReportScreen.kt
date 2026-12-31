@@ -113,13 +113,19 @@ internal fun CardSummary(summary: CardReport) {
         Fact("Строк в файле", summary.rows.toString())
         if (summary.damaged > 0) Fact("Пропущено", summary.damaged.toString(), true)
     }
-    if (summary.boot != null || summary.powerStarts != null) {
+    if (summary.boot != null || summary.reset != null || summary.powerStarts != null) {
         Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.Outline).padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("Последний запуск в файле", color = Palette.Geo, style = MaterialTheme.typography.labelMedium)
-            summary.boot?.let {
+            if (summary.boot != null || summary.reset != null) {
                 val label = when (summary.reset) {
-                    1 -> "Подача питания"
+                    0 -> when (summary.romCode) {
+                        0x15, 0x16 -> "Сброс через USB"
+                        0x17 -> "Сбой питания"
+                        0x13 -> "Сбой тактового сигнала"
+                        else -> "Причина неизвестна"
+                    }
+                    1 -> "Пуск чипа"
                     2 -> "Внешний сброс"
                     3 -> "Сброс программой"
                     4 -> "Сбой прошивки"
@@ -128,12 +134,15 @@ internal fun CardSummary(summary: CardReport) {
                     9 -> "Просадка питания"
                     else -> "Включение"
                 }
-                Fact(label, "№$it")
+                Fact(label, summary.boot?.let { "№$it" } ?: "Без номера")
+                summary.romCode?.let { Fact("Код чипа", String.format(Locale.ROOT,"0x%02X", it)) }
+                if (summary.reset == 1) Text("Этот код не различает включение и резкую потерю питания.",
+                    color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
             }
             if (summary.powerStarts != null) {
                 HorizontalDivider(color = Palette.Outline)
                 Text("Счётчики за всё время", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                Fact("По питанию", summary.powerStarts.toString())
+                Fact("Пуски чипа", summary.powerStarts.toString())
                 Fact("Сбои прошивки", summary.panics?.toString() ?: "—")
                 Fact("Сторожевой таймер", summary.watchdogs?.toString() ?: "—")
                 Fact("Просадки", summary.brownouts?.toString() ?: "Нет данных")

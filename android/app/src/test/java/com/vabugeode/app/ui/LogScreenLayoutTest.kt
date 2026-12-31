@@ -166,6 +166,14 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Нет данных").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Другой файл").performScrollTo().assertIsDisplayed()
         capture("card-end-$label")
+        compose.onNodeWithText("Пуск чипа").performScrollTo().assertIsDisplayed()
+        select("Другой файл","usb","2026-12-30 02:40:00 +0 I SYS включение #43: другое [0] 0.1.62 ROM=15")
+        compose.waitUntil(10_000) {
+            compose.onAllNodesWithText("Сброс через USB").fetchSemanticsNodes().isNotEmpty()
+        }
+        compose.onNodeWithText("0x15").performScrollTo().assertIsDisplayed()
+        compose.onNodeWithText("90% · 4,058 В").assertDoesNotExist()
+        capture("card-usb-$label")
         compose.onNodeWithContentDescription("Назад в журнал").performClick()
         compose.onNodeWithText(pick).assertIsDisplayed()
     }
