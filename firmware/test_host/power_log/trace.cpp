@@ -22,7 +22,8 @@ struct {
   uint32_t getFreePsram(){return 0;}
 } ESP;
 namespace storage {
-bool sdOk(){ return true; }
+bool mounted=true;
+bool sdOk(){ return mounted; }
 uint32_t freeMb(){ return 100; }
 bool canRead=true;
 uint32_t capacity=100, calls=0;
@@ -98,18 +99,26 @@ void transition(sensors::Power power){
 int main(){
   g_storageReady=false;
   heartbeat();
-  assert(has(dlog::logText," sd=? ") && !storage::calls);
+  assert(has(dlog::logText," sd=idle ") && !storage::calls);
   g_storageReady=true;
+  storage::mounted=false;
+  dlog::logText.clear();
+  heartbeat();
+  assert(has(dlog::logText," sd=mount ") && !storage::calls);
+  storage::mounted=true;
   storage::canRead=false;
   dlog::logText.clear();
   heartbeat();
-  assert(has(dlog::logText," sd=? ") && storage::calls==1);
+  assert(has(dlog::logText," sd=io ") && storage::calls==1);
   storage::canRead=true;
   storage::capacity=0;
   dlog::logText.clear();
   heartbeat();
   assert(has(dlog::logText," sd=0M ") && storage::calls==2);
   storage::capacity=100;
+  dlog::logText.clear();
+  heartbeat();
+  assert(has(dlog::logText," sd=100M ") && storage::calls==3);
   dlog::logText.clear();
   H.phase=hike::ACTIVE;
   P.recording=true;

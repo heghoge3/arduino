@@ -1861,10 +1861,15 @@ void heartbeat() {
        N.spoofMask, (unsigned long)P.stepDet.count(), (unsigned long)P.distM);
   LOGI(M_SENS, "ENV T=%.2f/%.2f P=%.1f H=%.0f U=%.3f I=%.1f %s mAh=%.0f avg=%.1f", N.env.tempRaw, N.env.tempCorr,
        N.env.pressHpa, N.env.hum, N.pwr.voltage, N.pwr.currentMa, chargeForLog(charge), P.usedMah, P.dischargeAverage.averageMa());
-  // Zero free bytes is a valid measurement. Do not mount the card for a snapshot.
-  char sdSpace[16]="?";
-  uint32_t mb=0;
-  if (g_storageReady && storage::readFreeMb(mb)) snprintf(sdSpace,sizeof(sdSpace),"%luM",(unsigned long)mb);
+  // The card may only be mounted later to flush this heartbeat. Distinguish
+  // a skipped sample from mount and capacity errors without waking storage.
+  char sdSpace[16]="idle";
+  if (g_storageReady) {
+    uint32_t mb=0;
+    if (!storage::sdOk()) strcpy(sdSpace,"mount");
+    else if (!storage::readFreeMb(mb)) strcpy(sdSpace,"io");
+    else snprintf(sdSpace,sizeof(sdSpace),"%luM",(unsigned long)mb);
+  }
   LOGI(M_SYS, "SYS heap=%luK min=%luK psram=%luK sd=%s up=%lus boots=%lu", (unsigned long)(ESP.getFreeHeap() / 1024),
        (unsigned long)(ESP.getMinFreeHeap() / 1024), (unsigned long)(ESP.getFreePsram() / 1024),
        sdSpace, (unsigned long)dlog::uptimeS(), (unsigned long)P.bootCount);
