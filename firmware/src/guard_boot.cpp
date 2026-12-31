@@ -5,6 +5,8 @@
 #include <Wire.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+#include <esp_partition.h>
+#include <cstring>
 #include <esp32-hal-spi.h>
 #include <soc/soc.h>
 #include <soc/rtc_cntl_reg.h>
@@ -39,6 +41,30 @@ extern "C" esp_err_t __wrap_nvs_flash_init() {
 }
 // End of NVS init boundary
 
+// In IDF 4.4 a failed page read may surface as NVS_NOT_FOUND, even
+// on the next lookup. Remember the original I/O fault before NVS
+// interprets it. Do not retry, write, log or change the returned status.
+namespace {
+uint32_t nvsReadFault = 0;
+bool nvsReadFailed() {
+  return __atomic_load_n(&nvsReadFault,__ATOMIC_RELAXED)!=0;
+}
+esp_err_t observeRead(const esp_partition_t* part, esp_err_t status) {
+  if (status!=ESP_OK && part && part->type==ESP_PARTITION_TYPE_DATA &&
+      part->subtype==ESP_PARTITION_SUBTYPE_DATA_NVS && !strcmp(part->label,"nvs"))
+    __atomic_store_n(&nvsReadFault,1u,__ATOMIC_RELAXED);
+  return status;
+}
+}
+extern "C" esp_err_t __real_esp_partition_read(const esp_partition_t*,size_t,void*,size_t);
+extern "C" esp_err_t __real_esp_partition_read_raw(const esp_partition_t*,size_t,void*,size_t);
+extern "C" esp_err_t __wrap_esp_partition_read(const esp_partition_t* part,size_t off,void* dst,size_t len){
+  return observeRead(part,__real_esp_partition_read(part,off,dst,len));
+}
+extern "C" esp_err_t __wrap_esp_partition_read_raw(const esp_partition_t* part,size_t off,void* dst,size_t len){
+  return observeRead(part,__real_esp_partition_read_raw(part,off,dst,len));
+}
+
 static_assert(POWER_SLIDER && !POWER_SLIDER_BENCH, "guard requires the real V2 slider");
 namespace guardedboot {
 using startguard::Phase;
@@ -47,22 +73,27 @@ namespace {
 // repair or erase the NVS partition here. A missing key means first use.
 struct Store {
   uint8_t load() {
+    if (nvsReadFailed()) return 0xff;
     nvs_handle_t h;
     esp_err_t err=nvs_open("diag",NVS_READONLY,&h);
+    if (err!=ESP_OK && nvsReadFailed()) return 0xff;
     if (err==ESP_ERR_NVS_NOT_FOUND) return 0;
     if (err!=ESP_OK) return 0xff;
     uint8_t raw=0;
     err=nvs_get_u8(h,"startV1",&raw);
     nvs_close(h);
+    if (nvsReadFailed()) return 0xff;
     if (err==ESP_ERR_NVS_NOT_FOUND) return 0;
     return err==ESP_OK ? raw : 0xff;
   }
   bool save(uint8_t value) {
+    if (nvsReadFailed()) return false;
     nvs_handle_t h;
     if (nvs_open("diag",NVS_READWRITE,&h)!=ESP_OK) return false;
-    bool ok=nvs_set_u8(h,"startV1",value)==ESP_OK && nvs_commit(h)==ESP_OK;
+    bool ok=!nvsReadFailed() && nvs_set_u8(h,"startV1",value)==ESP_OK &&
+            !nvsReadFailed() && nvs_commit(h)==ESP_OK;
     nvs_close(h);
-    return ok;
+    return ok && !nvsReadFailed();
   }
 };
 Store store;
@@ -244,7 +275,7 @@ void inspect(bool cold) {
   // Runs on warm boots as well, before settings, logBoot or BLE. Fail
   // closed if a framework update silently bypasses the linker wrapper.
   const int status=__atomic_load_n(&firstNvsInit,__ATOMIC_RELAXED);
-  if (status!=ESP_OK) {
+  if (status!=ESP_OK || nvsReadFailed()) {
     stop(Phase::Fault,false);
   }
   const Phase phase=guard.inspect(cold);

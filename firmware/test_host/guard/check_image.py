@@ -15,6 +15,7 @@ import subprocess
 def verify(text, normal=False):
     target = 'nvs_flash_init' if normal else '__wrap_nvs_flash_init'
     callers = Counter()
+    partition_reads = Counter()
     spi_calls = []
     forwarded = Counter()
     owner = ''
@@ -23,6 +24,9 @@ def verify(text, normal=False):
         if symbol:
             owner = symbol.group(1).split('(')[0]
             continue
+        read = re.search(r'\bcall\d+\s+[0-9a-f]+ <((?:__wrap_)?esp_partition_read(?:_raw)?)>', line)
+        if read and (owner.startswith('nvs::NVSPartition::') or owner.startswith('__wrap_esp_partition_read')):
+            partition_reads[owner, read.group(1)] += 1
         spi = re.search(r'\bcall\d+\s+[0-9a-f]+ <((?:__wrap_)?spiAttach(?:SCK|MISO|MOSI))>', line)
         if spi:
             if owner == 'SPIClass::begin':
@@ -39,6 +43,18 @@ def verify(text, normal=False):
         expected[('__wrap_nvs_flash_init', 'nvs_flash_init')] = 1
     if callers != expected:
         raise SystemExit(f'NVS call sites changed: {callers}. Expected {expected}')
+    # Both raw metadata reads and regular page reads must pass the
+    # observer in s3_guard. Each wrapper must still call the driver once.
+    expected_reads = Counter()
+    for method in ('read', 'read_raw'):
+        driver = 'esp_partition_' + method
+        observer = '__wrap_' + driver
+        expected_reads['nvs::NVSPartition::' + method, driver if normal else observer] = 1
+        if not normal:
+            expected_reads[observer, driver] = 1
+    if partition_reads != expected_reads:
+        raise SystemExit(f'NVS partition read sites changed: {partition_reads}. Expected {expected_reads}')
+    print(f'PASS: {sum(partition_reads.values())} partition read calls')
     pins = ['spiAttachSCK','spiAttachMISO','spiAttachMOSI']
     wrappers = ['__wrap_' + pin for pin in pins]
     if spi_calls != (pins if normal else wrappers):

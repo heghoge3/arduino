@@ -45,6 +45,29 @@ using esp_err_t=int;
 constexpr int ESP_FAIL=-1, ESP_ERR_NVS_NO_FREE_PAGES=0x110d, ESP_ERR_NVS_NEW_VERSION_FOUND=0x1110;
 static int nvsResult;
 extern "C" esp_err_t __real_nvs_flash_init(){return nvsResult;}
+
+constexpr int ESP_PARTITION_TYPE_DATA=1,ESP_PARTITION_SUBTYPE_DATA_NVS=2;
+struct esp_partition_t {int type,subtype; const char* label;};
+static constexpr esp_partition_t diagPart{1,2,"nvs"};
+static int readResult=0, hiddenError=0, forwarded=0;
+static unsigned char scratch;
+extern "C" esp_err_t __real_esp_partition_read(const esp_partition_t*,size_t off,void* dst,size_t len){
+  assert(off==64 && len==1 && dst==&scratch);
+  ++forwarded;
+  return readResult;
+}
+extern "C" esp_err_t __real_esp_partition_read_raw(const esp_partition_t*,size_t off,void* dst,size_t len){
+  assert(off==32 && len==1 && dst==&scratch);
+  ++forwarded;
+  return readResult;
+}
+extern "C" esp_err_t __wrap_esp_partition_read(const esp_partition_t*,size_t,void*,size_t);
+extern "C" esp_err_t __wrap_esp_partition_read_raw(const esp_partition_t*,size_t,void*,size_t);
+void failOnce(){
+  readResult=-1;
+  assert(__wrap_esp_partition_read(&diagPart,64,&scratch,1)==readResult);
+  readResult=0;
+}
 using gpio_num_t=int;
 constexpr int ESP_OK=0, ESP_ERR_NVS_NOT_FOUND=1, NVS_READONLY=0,NVS_READWRITE=1;
 constexpr int ESP_PD_DOMAIN_RTC_PERIPH=0, ESP_PD_OPTION_ON=1;
@@ -112,6 +135,8 @@ int digitalRead(int pin){
 int nvs_open(const char* name,int mode,unsigned* h){
   assert(!strcmp(name,"diag"));
   ++b.opens;
+  if(hiddenError==3){failOnce();return ESP_ERR_NVS_NOT_FOUND;}
+  if(hiddenError==5 && mode==NVS_READWRITE)failOnce();
   if(b.failOpen) return ESP_FAIL;
   *h=7;
   if(b.phase<0 && mode==NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
@@ -121,6 +146,7 @@ void nvs_close(unsigned h){ assert(h==7); }
 int nvs_get_u8(unsigned h,const char* key,uint8_t* result){
   assert(h==7 && !strcmp(key,"startV1"));
   if(b.phase<0) return ESP_ERR_NVS_NOT_FOUND;
+  if(hiddenError==4){failOnce();return ESP_ERR_NVS_NOT_FOUND;}
   if(b.failRead) return ESP_FAIL;
   *result=uint8_t(b.phase);
   return ESP_OK;
@@ -325,6 +351,7 @@ void run(Phase interruption){
 }
 }
 static void resetLogic(){
+  nvsReadFault=0;
   new (&guardedboot::guard) startguard::Guard<guardedboot::Store>(guardedboot::store);
 }
 static void throughPins(){
@@ -346,6 +373,41 @@ static Event attempt(){
   return Event::CommitFailed;
 }
 int main(){
+  // The storage layer can return NOT_FOUND after one physical read error.
+  for (int stage=1;stage<=5;++stage) for(int phase=-1;phase<=0x38;++phase) {
+    if (phase>0 && phase<0x30) continue;
+    b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
+    firstNvsInit=ESP_OK;
+    b.phase=phase;
+    if(stage==1)failOnce();
+    if(stage==2){
+      readResult=0x107;
+      assert(__wrap_esp_partition_read_raw(&diagPart,32,&scratch,1)==readResult);
+      readResult=0;
+    }
+    if(stage==4 && phase<0)continue; // no key lookup without namespace
+    if(stage==5 && phase>0)continue; // only a fresh boot opens for writing
+    hiddenError=stage;
+    if(stage<=2)assert(__wrap_esp_partition_read(&diagPart,64,&scratch,1)==ESP_OK);
+    assert(attempt()==Event::Deadline);
+    assert(strstr(b.line,"GUARD NVS ") && !b.panelCalls && !b.attachCalls);
+    assert(!b.writes && b.pending==-1 && b.phase==phase);
+    hiddenError=0;
+  }
+  // A genuine first use or an unrelated partition error is not a fault.
+  for(auto part:{esp_partition_t{0,2,"nvs"},esp_partition_t{1,3,"nvs"},esp_partition_t{1,2,"other"}}) {
+    b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
+    firstNvsInit=ESP_OK; readResult=ESP_FAIL;
+    int before=forwarded;
+    assert(__wrap_esp_partition_read(&part,64,&scratch,1)==readResult);
+    assert(__wrap_esp_partition_read_raw(&part,32,&scratch,1)==readResult);
+    assert(forwarded==before+2);
+    readResult=0;
+    boot();
+    assert(b.phase==0 && b.writes==10 && b.attachCalls==3);
+  }
+  printf("PASS: hidden NVS read faults, sticky failures, ordinary and raw forwarding, unrelated partitions\n");
+
   // An unreadable P0, an unknown marker and a failed first marker commit
   // must not re-energize a potentially faulty panel on the next boot.
   for(int failure=0;failure<6;++failure) for(int cut=1;cut<=3;++cut) {
