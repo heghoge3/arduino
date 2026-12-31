@@ -1,4 +1,5 @@
 #include "logic.h"
+#include "kilometer_bell.h"
 #include "sensors.h"
 #include "sound_events.h"
 #include <cassert>
@@ -7,7 +8,7 @@
 
 constexpr uint8_t SD=proto::AL_SD_ERROR, low=proto::AL_LOW_BATT, crit=proto::AL_CRIT_BATT;
 struct { logic::Alerts alerts; uint8_t spoofMaskLast=0; } P;
-struct { uint32_t now; sensors::Power pwr; } N;
+struct { uint32_t now; sensors::Power pwr; walking::KilometerBell kilometerBell; } N;
 bool g_incompleteRestore=false,g_sdError=false,g_storageReady=false;
 uint32_t g_tick=0;
 struct {
