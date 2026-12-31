@@ -66,6 +66,10 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import com.vabugeode.app.ui.lab.LabFeature
+import com.vabugeode.app.ui.lab.labOn
+import com.vabugeode.app.ui.lab.LocalLabRequest
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +167,16 @@ internal fun HikesScreen(
     val showDemo = searching || (demoExpanded ?: recorded.isEmpty())
     val scope = rememberCoroutineScope()
     val thumbnails = remember { ImprintThumbnails() }
+    val modes = memoryModes()
+    var selectedMode by rememberSaveable { mutableStateOf(MemoryMode.LIST) }
+    val archiveState = rememberSaveableStateHolder()
+    MemoryShortcut(modes, scroll) { mode ->
+        filter = ArchiveFilter.ALL
+        query = ""
+        searchOpen = false
+        focusSearch = false
+        selectedMode = mode
+    }
     val open = openId?.let { id -> list.firstOrNull { it.id() == id } }
     LaunchedEffect(openId, open) {
         if (openId != null && open == null) onOpenHike(null)
@@ -185,10 +199,33 @@ internal fun HikesScreen(
         focusSearch = false
     }
     BackHandler(enabled = searchOpen) { closeSearch() }
+    // Search, arrival batches and cancellation of pending deletions retain the original list UX.
+    val showModes = modes.size > 1 && !searchOpen && !localArchive && list.isNotEmpty()
+    val mode = selectedMode.takeIf { showModes && it in modes } ?: MemoryMode.LIST
+    val currentStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
+    val currentKey = currentStart?.let { "${vm.repo.currentTransport.key}|${it / 1000}" }
+    val showSeed = labOn(LabFeature.MEMORY_SEED) && !localArchive &&
+        (mode == MemoryMode.LIST || mode == MemoryMode.ALBUM)
+    val seed = if (showSeed) currentMemorySeed(list, vm.repo.currentTransport.key, currentStart)
+        ?.takeUnless { it.id() in deletions }
+        ?.takeIf { !searchOpen || it in recorded || it in demo && showDemo } else null
+    val demoRows = remember(seed, demo) { if (seed != null) demo.filterNot { it.id() == seed.id() } else demo }
+    val archiveEntries = remember(list, deletions, currentKey, zone, mode) {
+        if (mode == MemoryMode.LIST) emptyList() else memoryEntries(list, deletions.keys, currentKey, zone)
+    }
+    val columns = when {
+        LocalDensity.current.fontScale > 1.65f -> 1
+        LocalConfiguration.current.screenWidthDp >= 520 -> 3
+        else -> 2
+    }
+    BackHandler(enabled = mode != MemoryMode.LIST) {
+        selectedMode = MemoryMode.LIST
+        scope.launch { scroll.scrollToItem(0) }
+    }
     val newHikes = remember(list, batch) { if (batch.isEmpty()) emptyList() else list.filter { it.id() in batch } }
-    val months = remember(recorded, zone) {
+    val months = remember(recorded, zone, seed) {
         val month = DateTimeFormatter.ofPattern("LLLL yyyy", Locale("ru"))
-        recorded.groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
+        recorded.filterNot { seed != null && it.id() == seed.id() }.groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
     }
     Column(Modifier.fillMaxSize().padding(contentPadding)) {
         if (newHikes.isNotEmpty() && (scroll.canScrollBackward || searching)) {
@@ -280,8 +317,39 @@ internal fun HikesScreen(
                     }
                 }
             }
+            if (showModes) item("memory-tabs") {
+                MemoryTabs(modes, mode) {
+                    selectedMode = it
+                    scope.launch { scroll.scrollToItem(0) }
+                }
+            }
+            if (seed != null) item("memory-seed-" + seed.id()) {
+                MemorySeedCard(seed, vm, scroll, thumbnails, onOpenHike, match = matches?.source(seed))
+            }
+            if (mode != MemoryMode.LIST) {
+                if (archiveEntries.isEmpty()) {
+                    item("memory-none") {
+                        Text("Здесь появятся завершённые походы с замерами.", Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                    }
+                } else if (mode == MemoryMode.ALBUM) {
+                    memoryAlbum(archiveEntries, thumbnails, onOpenHike, columns)
+                } else {
+                    item("memory-" + mode.name) {
+                        archiveState.SaveableStateProvider(mode.name) {
+                            when (mode) {
+                                MemoryMode.CALENDAR -> MemoryCalendar(archiveEntries, thumbnails, onOpenHike)
+                                MemoryMode.COMPARE -> MemoryCompare(archiveEntries, thumbnails, onOpenHike)
+                                MemoryMode.SEASON -> MemorySeason(archiveEntries, thumbnails, onOpenHike)
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
             if (localArchive) item("local-backups") { BackupPanel(localArchive = true) }
-            if (!searching && recorded.isEmpty()) item("empty") {
+            if (!searching && recorded.isEmpty() && seed == null) item("empty") {
                 Text(when {
                     localArchive -> "На телефоне пока нет походов. Выберите файл .polymer, чтобы восстановить их."
                     else -> "Сохранённых походов с прибора пока нет."
@@ -294,8 +362,8 @@ internal fun HikesScreen(
                     HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, searching, matches?.source(hike), onOpenHike)
                 }
             }
-            if (demo.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
-            if (demo.isNotEmpty() && !searching) item("demo") {
+            if (demoRows.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
+            if (demoRows.isNotEmpty() && !searching) item("demo") {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .quietClick { demoExpanded = !showDemo }
@@ -312,7 +380,7 @@ internal fun HikesScreen(
                     )
                 }
             }
-            if (showDemo) items(demo, key = { it.id() }) { hike ->
+            if (showDemo) items(demoRows, key = { it.id() }) { hike ->
                 HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, searching, matches?.source(hike), onOpenHike)
             }
         }
@@ -435,7 +503,7 @@ private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean, matc
 }
 
 @Composable
-private fun RouteThumbnail(h: HikeSummary, modifier: Modifier) {
+internal fun RouteThumbnail(h: HikeSummary, modifier: Modifier) {
     val points = remember(h.preview) { h.preview.flatten() }
     val background = if (h.demo) Palette.Surface else Palette.SurfaceHigh
     Box(modifier.background(background).border(1.dp, Palette.Outline).drawWithCache {
@@ -565,6 +633,10 @@ private fun HikeDetail(
     var inspect by rememberSaveable { mutableStateOf(false) }
     var target by remember { mutableStateOf(Offset.Unspecified) }
     val scroll = key(completed) { rememberScrollState() }
+    val labRequest = LocalLabRequest.current
+    LaunchedEffect(labRequest) {
+        if (labRequest?.feature == LabFeature.MEMORY_CARD) scroll.scrollTo(0)
+    }
     clock.Tick(scroll, covered = inspect || menu || rename || delete || export || stage < FinishStage.TOTALS)
     if (inspect && art != null) ImprintSheet(art) { inspect = false }
     val headerButtonSize = 48.dp
@@ -663,6 +735,9 @@ private fun HikeDetail(
                     Text("Отменить удаление")
                 }
             }
+        }
+        if (completed && labOn(LabFeature.MEMORY_CARD)) {
+            HikePostcardButton(h, data?.first)
         }
         HikeDetailsReview(h, data, pdr.strideCm / 100.0, completed, markStore = vm.hikeGoals,
             // Keep the sheet (including the privacy choices and the active picker)

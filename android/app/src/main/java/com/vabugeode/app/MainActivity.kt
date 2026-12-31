@@ -1,6 +1,14 @@
 package com.vabugeode.app
 
 import android.os.Bundle
+import com.vabugeode.app.ui.lab.*
+import androidx.compose.material.icons.filled.Science
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -123,7 +131,13 @@ class MainActivity : ComponentActivity() {
         )
         // A recreated activity restores the screen chosen after the notification was opened.
         if (savedInstanceState == null && intent.getBooleanExtra("achievements", false)) achievementRequest++
-        setContent { VabuTheme { App(openAchievements = achievementRequest) } }
+        if (BuildConfig.INTERFACE_LAB) prepareLab(application)
+        setContent {
+            VabuTheme {
+                if (BuildConfig.INTERFACE_LAB) LabHost { App(openAchievements = achievementRequest) }
+                else App(openAchievements = achievementRequest)
+            }
+        }
     }
     override fun onNewIntent(intent:android.content.Intent){
         super.onNewIntent(intent)
@@ -141,6 +155,7 @@ private enum class Tab(val title: String, val icon: ImageVector) {
 
 @Composable
 internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
+    val lab = LocalLab.current
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var openHikeId by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
@@ -206,7 +221,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     androidx.compose.runtime.SideEffect { vm.link.setLocalArchive(localArchive) }
     // Keep the first view of the switch clear of the system permission dialog.
     var pairingStarted by rememberSaveable { mutableStateOf(false) }
-    val permissions = rememberAppPermissions(requestInitial = selectedId != null || source != Source.GADGET || pairingStarted) {
+    val permissions = rememberAppPermissions(requestInitial = lab == null && (selectedId != null || source != Source.GADGET || pairingStarted)) {
         vm.link.restartScan()
         vm.refreshWatch()
     }
@@ -375,10 +390,39 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         stage = FinishStage.DONE
         celebration = null
     }
+    val request = LocalLabRequest.current
+    LaunchedEffect(request) {
+        val feature = request?.feature ?: return@LaunchedEffect
+        settings = false
+        achievements = false
+        mapTool = null
+        openHikeId = null
+        celebration = null
+        stage = FinishStage.DONE
+        batch = emptySet()
+        tab = when (feature.area) {
+            LabArea.CHARTS -> { chartRequest++; Tab.CHARTS }
+            LabArea.DEVICE -> { gadgetRequest++; Tab.DEVICE }
+            LabArea.MAP -> Tab.MAP
+            LabArea.REVIEW, LabArea.HISTORY -> Tab.HIKES
+            else -> Tab.HOME
+        }
+        if (feature.area == LabArea.HISTORY) history.scrollToItem(0)
+        if (feature.area == LabArea.REVIEW) {
+            val hikes = kotlinx.coroutines.withTimeoutOrNull(7000) {
+                vm.hikes.first { list -> list?.any { it.phase == HikeStateMsg.ENDED } == true }
+            }
+            val h = hikes?.firstOrNull { it.phase == HikeStateMsg.ENDED }
+            if (h != null && tab == Tab.HIKES) openHikeId = "${h.device}|${h.hike}"
+            else if (h == null) toast("Для просмотра нужен завершённый поход")
+        }
+    }
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = Palette.Bg,
         snackbarHost = { DeviceNotices(snackbar) },
         topBar = {
+            Column {
             Row(
                 Modifier
                     .fillMaxWidth()
@@ -450,22 +494,32 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                     sourceLabel, lamp, Modifier.weight(1f).then(indicator),
                     status = phase ?: connection, transferring = phase != null,
                 )
-                if (!settings) {
+                if (!settings && lab != null) {
+                    IconButton(onClick = { lab.closePreview(); lab.catalog = true }, Modifier.testTag("lab-enter")) {
+                        Icon(Icons.Filled.Science, "Лаборатория", tint = Palette.Temp)
+                    }
+                } else if (!settings) {
                     IconButton(onClick = { settings = true }) {
                         Icon(Icons.Filled.Settings, "Настройки", tint = Palette.TextDim)
                     }
                 } else Spacer(Modifier.width(12.dp))
             }
+            if (labOn(LabFeature.SKY) && tab == Tab.HOME && !settings && !achievements) SkySelector(vm)
+            }
         },
         bottomBar = {
-            if (!settings) {
-                TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) {
+            if (!settings) Column {
+                val guide = lab != null && lab.showGuide
+                val nav = !guide || request?.feature in setOf(LabFeature.PIXELS, LabFeature.TACTILE)
+                if (lab != null && guide) GuideBar(lab, nav)
+                if (nav) TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) {
                     achievements = false
                     tab = it
                 }
             }
         },
-        modifier = Modifier.fillMaxSize().scanlines(),
+        modifier = Modifier.fillMaxSize().scanlines()
+            .then(if (lab?.catalog == true || lab?.overlay != null) Modifier.clearAndSetSemantics { } else Modifier),
     ) { padding ->
         CompositionLocalProvider(
             LocalAppPermissions provides permissions, LocalFinished provides finish,
@@ -527,6 +581,20 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
             }
         }
     }
+    if (lab != null) {
+        BackHandler(enabled = lab.showGuide) { lab.closePreview(); lab.catalog = true }
+        if (lab.overlay == LabFeature.CAMP_CLOCK) CampClock(vm) { lab.overlay = null }
+        if (lab.catalog) {
+            Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
+                LabCatalog(lab) {
+                    lab.dismissCatalog()
+                    lab.closePreview()
+                    settings = true
+                }
+            }
+        }
+    }
+    }
 }
 
 /** Сканлайны поверх всего экрана: тонкие полосы через 3 dp, едва заметные. */
@@ -542,6 +610,9 @@ private fun Modifier.scanlines() = drawWithContent {
 
 @Composable
 private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIssue?, onSelect: (Tab) -> Unit) {
+    val tactile = labOn(LabFeature.TACTILE)
+    val pixels = labOn(LabFeature.PIXELS)
+    val feedback = LocalHapticFeedback.current
     Column(
         Modifier
             .background(Palette.Surface)
@@ -559,9 +630,13 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
                 Tab.entries.forEach { t ->
                     val on = t == selected
                     val tint = if (on) Palette.Geo else Palette.TextDim
-                    ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
+                    ConsoleKey(tint, onClick = {
+                        if (tactile && t != selected) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSelect(t)
+                    }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
                         Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(
+                            if (pixels && (t != Tab.DEVICE || gadgetIssue == null)) PixelTab(t.ordinal, tint, on)
+                            else Icon(
                                 t.icon,
                                 contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
                                     if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"

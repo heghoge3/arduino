@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
@@ -57,6 +58,10 @@ import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.components.*
+import com.vabugeode.app.ui.lab.LabArea
+import com.vabugeode.app.ui.lab.LabFeature
+import com.vabugeode.app.ui.lab.LocalLabRequest
+import com.vabugeode.app.ui.lab.labOn
 import com.vabugeode.app.ui.theme.Palette
 
 @Composable
@@ -163,18 +168,52 @@ internal fun HomeScreen(
                 Text("Демо погоды · $name   ×   Выйти", color = Palette.Warn)
             }
         }
+        val pinsEnabled = labOn(LabFeature.HOME_PINS)
+        val focusEnabled = labOn(LabFeature.HOME_FOCUS)
+        val canFocus = focusEnabled && live && !critical && climate == null && hike?.phase == HikeStateMsg.ACTIVE
+        var focus by rememberSaveable(focusEnabled, start) { mutableStateOf(false) }
+        var editing by rememberSaveable(pinsEnabled) { mutableStateOf(false) }
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        var handled by rememberSaveable { mutableStateOf<Int?>(null) }
+        val request = LocalLabRequest.current
+        LaunchedEffect(request, canFocus) {
+            if (request == null || request.serial == handled) return@LaunchedEffect
+            if (request.feature.area != LabArea.HOME && request.feature != LabFeature.SKY) return@LaunchedEffect
+            if (climate != null && request.feature.area == LabArea.HOME) vm.climate.value = null
+            if (request.feature == LabFeature.HOME_FOCUS && focusEnabled && !canFocus) return@LaunchedEffect
+            handled = request.serial
+            focus = request.feature == LabFeature.HOME_FOCUS && canFocus
+            editing = request.feature == LabFeature.HOME_PINS && pinsEnabled
+            if (editing) expanded = false
+            scroll.scrollTo(0)
+        }
+        val walking = focus && canFocus
+        val inlineExit = walking && LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale < 760f
+        val closeFocus: () -> Unit = { focus = false }
+        val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
+            cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
             stopped = stopped, quiet = critical || !live, onOpenChart = charts,
-            device = vm.repo.currentTransport.key, allowGlance = !busy && !pending)
+            device = vm.repo.currentTransport.key, allowGlance = !busy && !pending,
+            startPressure = startPressure, walking = walking, cadence = cadence,
+            inlineExit = if (inlineExit) closeFocus else null)
         DeviceReadings(st, live, paused, lifecycle?.phase)
+        if (walking) {
+            BackHandler(onBack = closeFocus)
+            LaunchedEffect(Unit) { scroll.scrollTo(0) }
+            if (!inlineExit) LabHomeFocusExit(closeFocus)
+            Spacer(Modifier.height(6.dp))
+            return@Column
+        }
         val totals = remember(track, from, end) {
             from?.let { reviewAltitude(track, it, end, includeSamples = false) }
         }
-        val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
-            cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
         val average = activity?.takeIf { it.movingMs > 0 }?.speedKmh
-        var expanded by rememberSaveable { mutableStateOf(false) }
-        SensorReadouts(st, startPressure, live, totals, average, cadence, charts, expanded) { expanded = !expanded }
+        SensorReadouts(st, startPressure, live, totals, average, cadence, charts, expanded,
+            editing = editing,
+            editPins = if (pinsEnabled) { { open -> editing = open; if (open) expanded = false } } else null,
+            onFocus = if (canFocus) { { focus = true } } else null,
+        ) { expanded = !expanded }
         WeatherPanel(vm, expanded)
         if (activity != null && elapsed > 0) MotionSummary(activity, elapsed, live)
         Spacer(Modifier.height(4.dp))
@@ -233,6 +272,10 @@ private fun HikeDisplay(
     device: String?,
     allowGlance: Boolean,
     onOpenChart: ((Metric) -> Unit)?,
+    startPressure: Double?,
+    walking: Boolean,
+    cadence: Int?,
+    inlineExit: (() -> Unit)?,
 ) {
     val now = st.timeUtcMs
     val temp = climate?.temperature?.toDouble() ?: st.env.tempRaw
@@ -243,9 +286,21 @@ private fun HikeDisplay(
     val phase = lifecycle?.phase
     val idle = phase == HikeStateMsg.IDLE
     val hikeStart = startMs?.takeIf { it > 0 && phase != HikeStateMsg.IDLE && phase != HikeStateMsg.ERROR }
-    val latestSample = track.lastOrNull { it.tempRaw.isFinite() }?.tsUtcMs
+    val showLight = labOn(LabFeature.HOME_LIGHT) && !quiet && climate == null
+    val showSun = labOn(LabFeature.HOME_SUN) && !quiet && st.timeSynced != false && climate == null
+    val sky = if (showLight || showSun) homeSkyInterval(sun, now) else null
+    val arc = sky?.takeIf { showSun }
+    val switchable = labOn(LabFeature.HOME_DIAL) && climate == null
+    val useLens = labOn(LabFeature.HOME_LENS) && climate == null
+    var selected by rememberSaveable { mutableStateOf(Metric.TEMP) }
+    val metric = if (switchable) selected else Metric.TEMP
+    val accent = if (metric == Metric.TEMP) tempColor else metric.color
+    val latestSample = remember(track, metric, startPressure) {
+        track.lastOrNull { metric.value(it, startPressure).isFinite() }?.tsUtcMs
+    }
     val elapsedEnd = when (phase) {
-        HikeStateMsg.ENDED -> lifecycle.endedAt.takeIf { it > 0 }?.times(1_000) ?: latestSample
+        HikeStateMsg.ENDED -> lifecycle.endedAt.takeIf { it > 0 }?.times(1_000)
+            ?: track.lastOrNull { it.tempRaw.isFinite() }?.tsUtcMs
         HikeStateMsg.RECOVERY -> track.lastOrNull()?.tsUtcMs
         else -> now
     }
@@ -264,27 +319,40 @@ private fun HikeDisplay(
     val pace = remember(track, strideMeters) { movingPace(track, strideMeters) }
     val showingLiveChart = live && !paused && st.recording
     val windowEnd = if (showingLiveChart) maxOf(now, latestSample ?: now) else latestSample ?: now
-    val earliest = hikeStart?.takeIf { it <= windowEnd } ?: track.firstOrNull { it.tempRaw.isFinite() }?.tsUtcMs ?: windowEnd
+    val earliest = hikeStart?.takeIf { it <= windowEnd }
+        ?: track.firstOrNull { metric.value(it, startPressure).isFinite() }?.tsUtcMs ?: windowEnd
     val windowStart = maxOf(earliest, windowEnd - 6 * 3_600_000L)
     val recentTrack = remember(track, windowStart, windowEnd) { track.filter { it.tsUtcMs in windowStart..windowEnd } }
-    val recent = remember(recentTrack) { recentTrack.filter { it.tempRaw.isFinite() }.map { it.tsUtcMs to it.tempRaw } }
-
+    val recent = remember(recentTrack, metric, startPressure) {
+        recentTrack.mapNotNull { p -> metric.value(p, startPressure).takeIf { it.isFinite() }?.let { p.tsUtcMs to it } }
+    }
+    val restarts = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } }
+    val restartTimes = remember(restarts) { restarts.map { it.endMs } }
+    val lens = remember(useLens, metric, walking) { if (useLens && !walking) HomeLens() else null }
+    val inspectTime = lens?.time(windowStart, windowEnd)
+    val sample = inspectTime?.let { chartPointAt(recent, it, restartTimes) }
     val glance = Modifier.glanceAction(
         device, hikeStart,
         allowGlance && !quiet && live && !paused && phase == HikeStateMsg.ACTIVE && st.recording,
         distance, elapsed, stopped, pace,
     )
     val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
+    val motion = (showLight || switchable) && finishMotion()
+    val reflection = if (showLight) labHomeLight(sky, motion) else Modifier
     val chartAction = if (onOpenChart != null && recent.isNotEmpty()) {
-        Modifier.frameAction(tempColor, "График температуры") { onOpenChart(Metric.TEMP) }
+        val label = if (metric == Metric.TEMP) "График температуры" else "Открыть график · " + metric.title
+        Modifier.frameAction(accent, label) { onOpenChart(metric) }
     } else Modifier
     @Composable
     fun Chart(height: Dp) {
         LineChart(
-            series = listOf(ChartSeries(recent, tempColor, "t")),
-            modifier = Modifier.fillMaxWidth().height(height).then(chartAction).alpha(if (live) 1f else .62f),
+            series = listOf(ChartSeries(recent, accent, metric.title)),
+            modifier = Modifier.fillMaxWidth().height(height).then(chartAction).alpha(if (live) 1f else .62f)
+                .then(lens?.input() ?: Modifier).homeChartDescription(metric, useLens),
             sun = sun, showAxes = false, interactive = false, showBackground = false,
-            bands = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } },
+            bands = restarts, unit = metric.unit, digits = metric.digits,
+            readingTimeMs = if (useLens) latestSample else null,
+            cursorTime = if (useLens) { { inspectTime } } else null,
             recentScale = RecentChartScale(
                 windowStart, maxOf(windowEnd, windowStart + 1),
                 if (showingLiveChart) "сейчас" else latestSample?.let(Fmt::time) ?: "—",
@@ -308,6 +376,7 @@ private fun HikeDisplay(
 
     @Composable
     fun Sun() {
+        if (arc != null) return
         if (climate != null) {
             Text("График датчика", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
         } else if (nextEvent != null) {
@@ -325,9 +394,21 @@ private fun HikeDisplay(
 
     val tall = LocalConfiguration.current.screenHeightDp >= 850
     BoxWithConstraints(
-        Modifier.fillMaxWidth().testTag("climate-glass").recessedDisplay().then(glass)
+        Modifier.fillMaxWidth().testTag("climate-glass").recessedDisplay().then(glass).then(reflection)
             .padding(horizontal = 15.dp, vertical = if (tall) 14.dp else 11.dp),
     ) {
+        if (walking) {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                val history = remember(track, hikeStart, now, cadence) {
+                    homeCadenceTrace(track, hikeStart, now, cadence)
+                }
+                LabHomeFocus(distance, elapsedLabel, temp, history, glance, inlineExit) {
+                    HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
+                }
+                if (arc != null) LabHomeSolarArc(arc) { showDaylight = true } else Sun()
+            }
+            return@BoxWithConstraints
+        }
         // At large font sizes the chart and secondary readings need the full width.
         val wideReadings = maxWidth / LocalDensity.current.fontScale < 255.dp
         val showChart = recent.isNotEmpty()
@@ -359,16 +440,26 @@ private fun HikeDisplay(
                     }
                 }
                 Column(Modifier.weight(1f)) {
-                    val label = when {
-                        climate != null -> "Демо"
-                        wideReadings -> "Датчик"
-                        else -> "На приборе"
+                    if (switchable || inspectTime != null) {
+                        val amount = if (inspectTime == null) metric.homeValue(st, startPressure) else sample?.second ?: Double.NaN
+                        LabHomeDial(metric, amount, accent, live, motion && live && !paused && !quiet,
+                            inspecting = sample?.first ?: inspectTime,
+                            onRotate = if (switchable) { {
+                                selected = homeDialSensors[(homeDialSensors.indexOf(metric) + 1) % homeDialSensors.size]
+                            } } else null,
+                        )
+                    } else {
+                        val label = when {
+                            climate != null -> "Демо"
+                            wideReadings -> "Датчик"
+                            else -> "На приборе"
+                        }
+                        HikeDisplayLabel(Icons.Filled.Thermostat, label, description = "Температура")
+                        HikeDisplayValue(
+                            temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
+                            reserve = "−00,0°", stale = !live, animate = live && !paused && !quiet,
+                        )
                     }
-                    HikeDisplayLabel(Icons.Filled.Thermostat, label, description = "Температура")
-                    HikeDisplayValue(
-                        temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
-                        reserve = "−00,0°", stale = !live, animate = live && !paused && !quiet,
-                    )
                     if (!wideReadings && !idle) {
                         Sun()
                         if (showChart) {
@@ -386,6 +477,7 @@ private fun HikeDisplay(
                 Sun()
                 if (showChart) Chart(96.dp)
             }
+            if (arc != null) LabHomeSolarArc(arc) { showDaylight = true }
         }
     }
 }
@@ -666,7 +758,7 @@ private data class Reading(
 private fun SensorReadouts(
     status: DeviceStatus, startPressure: Double?, live: Boolean, totals: AltitudeReview?,
     average: Double?, cadence: Int?, onOpenChart: ((Metric) -> Unit)?,
-    expanded: Boolean, onToggle: () -> Unit,
+    expanded: Boolean, editing: Boolean, editPins: ((Boolean) -> Unit)?, onFocus: (() -> Unit)?, onToggle: () -> Unit,
 ) {
     val env = status.env
     val gps = status.gps
@@ -689,6 +781,8 @@ private fun SensorReadouts(
         Reading("Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
             average?.let { "Средняя ${Fmt.num(it)} км/ч" } ?: "Средняя —"),
     )
+    val pins = if (editPins == null) null else labHomePins(readings.map { it.title }, editing) { editPins(false) }
+    val visible = if (expanded || pins == null) readings else pins.mapNotNull { pin -> readings.find { it.title == pin } }
     BoxWithConstraints(Modifier.fillMaxWidth().alpha(if (live) 1f else .78f)) {
         val width = maxWidth / LocalDensity.current.fontScale
         val roomy = LocalConfiguration.current.screenHeightDp >= 850 && width >= 326.dp
@@ -703,9 +797,25 @@ private fun SensorReadouts(
         val digitStyle = MaterialTheme.typography.displayLarge.copy(fontSize = 36.sp)
         val unitStyle = MaterialTheme.typography.labelMedium
         Column {
-            ReadingsHeader(expanded, width >= 200.dp, onToggle)
+            if (editPins == null && onFocus == null) {
+                ReadingsHeader(expanded, width >= 200.dp, onToggle)
+            } else {
+                val onPins: (() -> Unit)? = editPins?.let { edit -> { edit(true) } }
+                val occupied = (if (onPins != null) 48.dp else 0.dp) + (if (onFocus != null) 48.dp else 0.dp)
+                if (width - occupied < 150.dp) {
+                    ReadingsHeader(expanded, width >= 200.dp, onToggle)
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        LabHomeHeaderButtons(onPins, onFocus)
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.weight(1f)) { ReadingsHeader(expanded, width - occupied >= 215.dp, onToggle) }
+                        LabHomeHeaderButtons(onPins, onFocus)
+                    }
+                }
+            }
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (line in readings.chunked(columns)) {
+                for (line in visible.chunked(columns)) {
                     Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         for (item in line) {
                             val action = if (onOpenChart != null && item.metric != null) {

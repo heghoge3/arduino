@@ -115,6 +115,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
         Spacer(Modifier.height(4.dp))
         if (issues.isNotEmpty()) GadgetIssuesPanel(issues)
         val source by vm.link.source.collectAsStateWithLifecycle()
+        com.vabugeode.app.ui.lab.LabDevice(st, vm)
         LinkPanel(vm, showIndicators = true)
         if (link == LinkState.CONNECTED) TransferPanel(vm)
         if (source == Source.GADGET) PermissionWarning()

@@ -54,6 +54,9 @@ import com.vabugeode.app.data.chartInsight
 import com.vabugeode.app.data.hikeStartPressure
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.lab.LabFeature
+import com.vabugeode.app.ui.lab.LocalLabRequest
+import com.vabugeode.app.ui.lab.labOn
 import com.vabugeode.app.ui.components.ChartSeries
 import com.vabugeode.app.ui.components.ChartBand
 import com.vabugeode.app.ui.components.chartBands
@@ -203,11 +206,21 @@ internal fun ChartsBody(
             openMainChart = false
         }
     }
+    val requested = LocalLabRequest.current?.feature
+    val showStory = labOn(LabFeature.CHART_STORY) || labOn(LabFeature.CHART_COMPARE) || labOn(LabFeature.CHART_REST) ||
+        labOn(LabFeature.CHART_POSITION) || labOn(LabFeature.CHART_THRESHOLD)
+    val storyFirst = requested in setOf(LabFeature.CHART_STORY, LabFeature.CHART_COMPARE, LabFeature.CHART_REST,
+        LabFeature.CHART_POSITION, LabFeature.CHART_THRESHOLD)
+    // Keep a requested experiment above the fold, including on short screens.
+    if (showStory && storyFirst) com.vabugeode.app.ui.lab.LabChartStory(track, selected, startPressure, onSelect)
     Box(Modifier.fillMaxWidth().bringIntoViewRequester(mainChart)) {
-        charts.SaveableStateProvider(selected.name) {
-            BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
+        TerrainChart(track, sun, bands, series, selected, startPressure, onSelect) {
+            charts.SaveableStateProvider(selected.name) {
+                BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
+            }
         }
     }
+    if (showStory && !storyFirst) com.vabugeode.app.ui.lab.LabChartStory(track, selected, startPressure, onSelect)
 
     SectionLabel("Показатели", Modifier.padding(top = 4.dp))
     Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.TextFaint)) {

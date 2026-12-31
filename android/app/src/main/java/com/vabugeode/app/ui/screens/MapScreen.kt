@@ -264,6 +264,18 @@ private fun Mark.selectionKey() = "$recordKey/${type.name}/$lat/$lon/$text"
 internal fun MapScreen(
     vm: AppViewModel, contentPadding: PaddingValues, initialTool: MapTool? = null, onAdded: (String) -> Unit,
 ) {
+    if (initialTool != null) {
+        StandardMapScreen(vm, contentPadding, initialTool, onAdded)
+    } else {
+        TerrainMap(vm, contentPadding) { padding -> StandardMapScreen(vm, padding, null, onAdded) }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+private fun StandardMapScreen(
+    vm: AppViewModel, contentPadding: PaddingValues, initialTool: MapTool?, onAdded: (String) -> Unit,
+) {
     val track by vm.repo.track.collectAsStateWithLifecycle()
     val recordedMarks by vm.repo.marks.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()

@@ -231,7 +231,7 @@ internal fun SettingsDirectory(
             if (query.isNotBlank() && tools.isEmpty() && tips.isEmpty()) pages.singleOrNull()?.let(open)
         }),
     )
-    if (query.isBlank()) {
+    if (query.isBlank() && !BuildConfig.INTERFACE_LAB) {
         val canSwitch = !ota.busy && !ota.awaitingBoot
         if (LocalDensity.current.fontScale > 1.3f) {
             Column(Modifier.fillMaxWidth().selectableGroup()) {
@@ -303,7 +303,7 @@ internal fun SettingsDirectory(
     if (pages.isEmpty() && tools.isEmpty() && tips.isEmpty()) {
         Text("Нет подходящих настроек", color = Palette.Text)
         val other = if (source == Source.EMULATOR) Source.GADGET else Source.EMULATOR
-        val otherMode = matchingSettings(other, query).isNotEmpty()
+        val otherMode = !BuildConfig.INTERFACE_LAB && matchingSettings(other, query).isNotEmpty()
         val correction = remember(source, query, otherMode) {
             if (otherMode) null else settingsCorrection(source, query)
         }

@@ -1,6 +1,10 @@
 package com.vabugeode.app.ui
 
 import android.app.Application
+import com.vabugeode.app.BuildConfig
+import com.vabugeode.app.ui.lab.LabHike
+import com.vabugeode.app.ui.lab.labHikes
+import com.vabugeode.app.store.HikeStateRow
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.vabugeode.app.astro.SunSchedule
@@ -83,6 +87,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * устройство → байты протокола → транспорт → репозиторий → экраны.
      */
     private val emulatorPrefs=app.getSharedPreferences("emulator-v2",0)
+    private val labFirstStart = BuildConfig.INTERFACE_LAB && !emulatorPrefs.contains("checkpoint")
     val demo = DemoDevice(
         viewModelScope,
         storage = object : EmulatorStorage {
@@ -108,6 +113,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             EmulatorRestMode.entries.firstOrNull { it.name == saved } ?: EmulatorRestMode.SCENARIO
         },
     )
+
+    init {
+        if (labFirstStart) {
+            demo.restart(historyMin = 101)
+            demo.checkpoint()
+        }
+        if (BuildConfig.INTERFACE_LAB) demo.speed.value = 5
+    }
 
     fun saveEmulatorMovementSettings() {
         emulatorPrefs.edit()
@@ -514,16 +527,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun seedDemoHikes() {
         val today = LocalDate.now(ZoneId.of("Europe/Moscow"))
         val have = dao.hikeKeys().first().filter { it.device == VIRTUAL_ID }.map { it.hike }
-        listOf(3L to 300, 8L to 180).forEach { (daysAgo, minutes) ->
+        val seeds = if (BuildConfig.INTERFACE_LAB) labHikes
+            else listOf(LabHike(3, 300, ""), LabHike(8, 180, ""))
+        seeds.forEach { (daysAgo, minutes, title) ->
             // Уже есть поход эмулятора в этот день — не дублируем
             val dayStart = today.minusDays(daysAgo).atStartOfDay(ZoneId.of("Europe/Moscow")).toEpochSecond()
             if (have.any { it in dayStart until dayStart + 86_400 }) return@forEach
-            val d = DemoDevice(viewModelScope, autoStart = false)
+            val d = DemoDevice(viewModelScope, autoStart = false,
+                initialWalkingSpeedKmh = if (BuildConfig.INTERFACE_LAB) 3.2 + daysAgo % 8 * .35 else DemoDevice.DEFAULT_WALKING_KMH)
             d.restart(historyMin = minutes, day = today.minusDays(daysAgo), live = false)
             val hike = d.hikeStartUtcSec
             val (pts, mks) = d.recorded()
             dao.putPoints(pts.map { PointRow(VIRTUAL_ID, hike, it.timeUtc, Codec.encode(it)) })
             dao.putMarks(mks.map { MarkRow(VIRTUAL_ID, hike, it.id, Codec.encode(it)) })
+            if (BuildConfig.INTERFACE_LAB) {
+                val end = pts.lastOrNull()?.timeUtc ?: hike
+                val state = HikeStateMsg(HikeStateMsg.ENDED, HikeStateMsg.ARCHIVE, 1, hike, end, 0)
+                dao.putHike(HikeRow(VIRTUAL_ID, hike, title))
+                dao.putHikeState(HikeStateRow(VIRTUAL_ID, hike, state.revision, Codec.encode(state)))
+            }
         }
     }
 

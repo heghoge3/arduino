@@ -9,6 +9,11 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import com.vabugeode.app.ui.components.chartPointAt
+import com.vabugeode.app.ui.lab.LabFeature
+import com.vabugeode.app.ui.lab.LocalLabRequest
+import com.vabugeode.app.ui.lab.labOn
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -518,7 +523,7 @@ private fun rememberPlayback(start: Long): Playback {
 
 private fun HikeMeasurement.near(time: Long): Double? = chartPointAt(points, time, breaks)?.second
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 private fun ReviewMap(
     marks: List<Mark>, review: HikeReview, route: HikeReplay, completed: Boolean,
@@ -538,7 +543,29 @@ private fun ReviewMap(
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val selectedMs = player.time?.coerceIn(review.startMs, review.endMs) ?: if (intro) review.startMs else review.endMs
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(lifecycle, intro, player.playing, review.startMs, review.endMs) {
+    val speedEnabled = completed && labOn(LabFeature.MEMORY_PLAYBACK)
+    val ribbonEnabled = completed && labOn(LabFeature.MEMORY_RIBBON)
+    val chaptersEnabled = completed && labOn(LabFeature.MEMORY_CHAPTERS)
+    var speed by rememberSaveable(review.startMs) { mutableStateOf(REPLAY_SPEED) }
+    val rate = if (speedEnabled && !intro) speed else REPLAY_SPEED
+    val labRequest = LocalLabRequest.current
+    val focus = remember { BringIntoViewRequester() }
+    var visited by rememberSaveable { mutableStateOf(-1) }
+    LaunchedEffect(labRequest, intro) {
+        if (labRequest == null || visited == labRequest.serial || intro || !completed || expanded) return@LaunchedEffect
+        val show = when (labRequest.feature) {
+            LabFeature.MEMORY_PLAYBACK -> speedEnabled
+            LabFeature.MEMORY_RIBBON -> ribbonEnabled
+            LabFeature.MEMORY_CHAPTERS -> chaptersEnabled
+            else -> false
+        }
+        if (show) {
+            withFrameNanos { }
+            focus.bringIntoView()
+            visited = labRequest.serial
+        }
+    }
+    LaunchedEffect(lifecycle, intro, player.playing, review.startMs, review.endMs, rate) {
         if (!intro && !player.playing) {
             if (!player.interrupted) player.time = null
             return@LaunchedEffect
@@ -562,7 +589,7 @@ private fun ReviewMap(
                     kotlinx.coroutines.delay(64)
                     val now = withFrameNanos { it }
                     if (!player.playing) break
-                    val next = (player.time ?: review.startMs) + (now - last) * REPLAY_SPEED / 1_000_000
+                    val next = (player.time ?: review.startMs) + (now - last) * rate / 1_000_000
                     last = now
                     if (next >= review.endMs) { player.seek(null); break }
                     player.time = next
@@ -583,14 +610,23 @@ private fun ReviewMap(
                 it.kind == HikeMeasurementKind.ALTITUDE
         }.map { it.copy(breaks = content.measurements.replayBreaks(it)) }
     }
+    val bands = remember(ribbonEnabled, readings, review.startMs, review.endMs) {
+        if (!ribbonEnabled) emptyList() else readings.mapNotNull { memoryBand(it, review.startMs, review.endMs) }
+    }
+    var metric by rememberSaveable(review.startMs) { mutableStateOf(HikeMeasurementKind.TEMPERATURE) }
+    val band = bands.find { it.kind == metric } ?: bands.firstOrNull()
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
-            ReviewTimeline(review, progress, selectedMs, player.playing, pins, onTime = player::seek, onToggle = {
+            ReviewTimeline(review, progress, selectedMs, player.playing, pins, band, onTime = player::seek, onToggle = {
                 player.interrupted = true
                 if (selectedMs >= review.endMs) player.time = review.startMs
                 player.playing = !player.playing
             }) {
                 player.seek(review.replaySeekTime(it))
+            }
+            if (!intro) {
+                MemoryTools(bands, band, { metric = it }, rate, speedEnabled) { speed = it }
+                if (chaptersEnabled) MemoryChapters(content.moments, selectedMs, player::seek)
             }
         }
     }
@@ -639,7 +675,7 @@ private fun ReviewMap(
             cursor = inlineCursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
             sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
         )
-        Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+        Column(Modifier.fillMaxWidth().bringIntoViewRequester(focus).padding(horizontal = 12.dp)) {
             if (review.durationMs > 0) {
                 HorizontalDivider(color = Palette.Outline)
                 controls()
@@ -718,7 +754,7 @@ private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forL
 @Composable
 private fun ReviewTimeline(
     review: HikeReview, progress: Float, selectedMs: Long,
-    playing: Boolean, pins: ReplayPins?, onTime: (Long) -> Unit, onToggle: () -> Unit, onChange: (Float) -> Unit,
+    playing: Boolean, pins: ReplayPins?, band: MemoryBand?, onTime: (Long) -> Unit, onToggle: () -> Unit, onChange: (Float) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     val crossesMidnight = remember(review, zone) {
@@ -766,7 +802,7 @@ private fun ReviewTimeline(
         Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 ReviewPlayButton(playing, onToggle)
-                ReviewScrubber(progress, selectedLabel, stops, onChange, Modifier.weight(1f))
+                ReviewScrubber(progress, selectedLabel, stops, onChange, Modifier.weight(1f), band)
                 if (!separateTime) ReplayClockButton(selectedLabel, labelWidth, ::openTime)
             }
             if (separateTime) ReplayClockButton(selectedLabel, null, ::openTime)
@@ -812,7 +848,7 @@ private fun ReviewPlayButton(playing: Boolean, onToggle: () -> Unit) {
 @Composable
 internal fun ReviewScrubber(
     progress: Float, label: String, stops: List<Pair<Float, Float>>,
-    onChange: (Float) -> Unit, modifier: Modifier,
+    onChange: (Float) -> Unit, modifier: Modifier, band: MemoryBand? = null,
 ) {
     val interaction = remember { MutableInteractionSource() }
     val dragging by interaction.collectIsDraggedAsState()
@@ -833,8 +869,12 @@ internal fun ReviewScrubber(
             }
         },
         track = { state ->
-            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+            Canvas(Modifier.fillMaxWidth().height(if (band == null) 5.dp else 16.dp)) {
                 if (size.width <= 0f) return@Canvas
+                if (band != null) {
+                    drawMemoryBand(band, stops, state.value)
+                    return@Canvas
+                }
                 val start = Offset(0f, center.y)
                 val end = Offset(size.width, center.y)
                 val thickness = 3.dp.toPx()

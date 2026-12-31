@@ -15,6 +15,11 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Photo
+import androidx.compose.material3.Icon
+import androidx.compose.ui.Alignment
+import com.vabugeode.app.ui.components.readingPanelSurface
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,7 +47,15 @@ import kotlinx.coroutines.withContext
 @Composable
 internal fun HikePostcardButton(hike: HikeSummary, track: List<TrackPoint>?) {
     var open by rememberSaveable { mutableStateOf(false) }
-    TextButton(enabled = track != null, onClick = { open = true }) { Text("Открытка") }
+    TextButton(enabled = track != null, onClick = { open = true },
+        modifier = Modifier.fillMaxWidth().readingPanelSurface(Palette.Geo)) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Photo, null, tint = Palette.Geo)
+            Text("Открытка", Modifier.weight(1f), color = Palette.Text)
+            Text(if (track != null) "PNG  ↗" else "Загрузка…", color = Palette.Geo)
+        }
+    }
     if (!open || track == null) return
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()

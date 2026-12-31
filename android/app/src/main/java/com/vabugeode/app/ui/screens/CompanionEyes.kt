@@ -151,7 +151,7 @@ internal fun FinishEyes(modifier: Modifier) {
     }
 }
 
-private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS, SQUINT, STARTLED }
+private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK, STARS, HEART, DIAMOND, SQUINT, STARTLED }
 
 @Composable
 private fun EyeWindow(
@@ -192,7 +192,8 @@ private fun EyeWindow(
     var waking by remember(wake) { mutableStateOf(wake) }
     var awaitingReturn by remember { mutableStateOf(!connected) }
     // Reconnect only once, after a new reading. A stale sample alone is not a disconnect.
-    LaunchedEffect(connected, fresh, animate, greeting, cold, resting) {
+    val playful = com.vabugeode.app.ui.lab.labOn(com.vabugeode.app.ui.lab.LabFeature.EYES)
+    LaunchedEffect(connected, fresh, animate, greeting, cold, resting, playful) {
         if (!connected) awaitingReturn = true
         val reconnected = awaitingReturn && connected && fresh
         if (reconnected) awaitingReturn = false
@@ -214,10 +215,11 @@ private fun EyeWindow(
             if (resting == Look.OPEN) pose(Look.SMILE, 370)
         } else if (greeting != 0 && SystemClock.elapsedRealtime() - lastTouch < 300) {
             pose(Look.CLOSED, 95)
+            if (playful && taps == 2) pose(Look.STARS, 145)
             pose(when (taps) {
-                1 -> Look.SMILE
-                2 -> Look.WINK
-                else -> Look.STARS
+                1 -> if (playful) Look.WINK else Look.SMILE
+                2 -> if (playful) Look.DIAMOND else Look.WINK
+                else -> if (playful) Look.HEART else Look.STARS
             }, 900)
         }
         while (connected) {
@@ -285,6 +287,8 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEyes(
                 Look.WORRIED -> if (side < 0) WORRIED_LEFT else WORRIED_RIGHT
                 Look.SMILE -> HAPPY
                 Look.WINK -> if (side < 0) HAPPY else BLINK
+                Look.HEART -> HEART
+                Look.DIAMOND -> DIAMOND
                 Look.STARS -> STAR
                 else -> ALERT
             }
@@ -302,6 +306,8 @@ private val ALERT = intArrayOf(14, 14, 14, 14, 14)
 private val BLINK = intArrayOf(0, 0, 31, 0, 0)
 private val SLEEPY = intArrayOf(0, 0, 14, 14, 0)
 private val HAPPY = intArrayOf(0, 14, 17, 17, 0)
+private val HEART = intArrayOf(10, 31, 31, 14, 4)
+private val DIAMOND = intArrayOf(4, 10, 17, 10, 4)
 private val STAR = intArrayOf(4, 4, 31, 4, 4)
 private val WORRIED_LEFT = intArrayOf(0, 2, 12, 14, 0)
 private val WORRIED_RIGHT = intArrayOf(0, 8, 6, 14, 0)

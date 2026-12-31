@@ -10,12 +10,19 @@ val releaseStorePassword = providers.environmentVariable("VABUGEODE_STORE_PASSWO
 val releaseKeyPassword = providers.environmentVariable("VABUGEODE_KEY_PASSWORD").orNull
 val releaseKeyAlias = providers.environmentVariable("VABUGEODE_KEY_ALIAS").orElse("vabugeode").get()
 
+// Do not ship firmware or an update path in the separate UI evaluation build.
+val labAssets = tasks.register<Sync>("prepareLabAssets") {
+    from("src/main/assets") { exclude("firmware/**") }
+    into(layout.buildDirectory.dir("generated/labAssets"))
+}
+
 android {
     namespace = "com.vabugeode.app"
     compileSdk = 35
 
     defaultConfig {
         applicationId = "com.vabugeode.app"
+        buildConfigField("boolean", "INTERFACE_LAB", "false")
         minSdk = 26
         targetSdk = 35
         versionCode = 98
@@ -35,9 +42,24 @@ android {
     }
 
     buildTypes {
+        create("lab") {
+            initWith(getByName("debug"))
+            matchingFallbacks += "debug"
+            applicationIdSuffix = ".lab"
+            versionNameSuffix = "-lab.1"
+            buildConfigField("boolean", "INTERFACE_LAB", "true")
+            signingConfig = signingConfigs.getByName("debug")
+            isDebuggable = false
+        }
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
         }
+    }
+
+    sourceSets {
+        getByName("main").assets.setSrcDirs(emptyList<String>())
+        for (type in listOf("release", "debug")) getByName(type).assets.srcDir("src/main/assets")
+        getByName("lab").assets.srcDir(labAssets)
     }
 
     compileOptions {
@@ -92,4 +114,12 @@ dependencies {
     testImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
     debugImplementation("androidx.compose.ui:ui-tooling")
+}
+
+// The source revision used for the approved APK encodes its nightly number at packaging time.
+androidComponents.onVariants(androidComponents.selector().withBuildType("lab")) { variant ->
+    variant.outputs.forEach {
+        it.versionCode.set(106)
+        it.versionName.set("0.10.75-night.11-lab.1")
+    }
 }
