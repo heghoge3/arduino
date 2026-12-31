@@ -12,7 +12,7 @@ static bool card,spaceKnown,simulateReclaim;
 namespace storage {
 bool sdOk() { return card; }
 uint32_t hikeStart() { return opened; }
-uint32_t freeMb() { return spaceMb; }
+uint32_t freeMb() { return card && spaceKnown ? spaceMb : 0; }
 bool readFreeMb(uint32_t& mb) {
   mb=simulateReclaim && fs::exists("tracks/100.evc") ? 110 : spaceMb;
   return card && spaceKnown;
@@ -238,8 +238,34 @@ void conflicting_deletion_record_does_not_erase_a_different_revision() {
   TEST_ASSERT_TRUE(fs::exists(static_cast<const char*>(Path(Files(100).alt))));
 }
 
+void archive_advertises_only_measured_space_warnings() {
+  const auto current=seed(opened);
+  const auto old=seed(100);
+  TEST_ASSERT_TRUE(verifyArchive(old.id,old.revision,current));
+  for (uint32_t free : {0u,1u,99u,100u,200u,201u}) {
+    spaceMb=free;
+    spaceKnown=false;
+    const auto unknown=nextArchive(0,current);
+    TEST_ASSERT_EQUAL(1,unknown.state); // readable hike, unknown capacity
+    TEST_ASSERT_EQUAL(100,unknown.id);
+    TEST_ASSERT_EQUAL(0,unknown.lowSpace);
+    TEST_ASSERT_FALSE(ensureArchiveReserve());
+    TEST_ASSERT_TRUE(fs::exists("tracks/100.end"));
+    spaceKnown=true;
+    const uint8_t expected=free<100?2:free<=200?1:0;
+    TEST_ASSERT_EQUAL(expected,nextArchive(0,current).lowSpace);
+    TEST_ASSERT_EQUAL(expected,nextArchive(opened,current).lowSpace);
+  }
+  card=false;
+  const auto missing=nextArchive(0,current);
+  TEST_ASSERT_EQUAL(4,missing.state);
+  TEST_ASSERT_EQUAL(0,missing.lowSpace);
+  TEST_ASSERT_TRUE(fs::exists("tracks/100.end"));
+}
+
 int main() {
   UNITY_BEGIN();
+  RUN_TEST(archive_advertises_only_measured_space_warnings);
   RUN_TEST(reserve_never_replays_an_eviction_over_changed_data);
   RUN_TEST(completed_cleanup_or_pending_valid_prefix_remains_idempotent);
   RUN_TEST(conflicting_deletion_record_does_not_erase_a_different_revision);

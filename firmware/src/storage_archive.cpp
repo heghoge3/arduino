@@ -271,7 +271,11 @@ bool verifyArchive(uint32_t id,uint32_t revision,const hike::State& current) {
 }
 
 uint8_t archivePressure() {
-  return spacePressure(freeMb());
+  // LIST carries a low-space warning, not a measure of card health.
+  // freeMb() conflates a failed read with a verified full volume. Neither
+  // a critical-space banner nor a reserve cleanup is justified by IO failure.
+  uint32_t mb=0;
+  return sdOk() && readFreeMb(mb) ? spacePressure(mb) : 0;
 }
 bool ensureArchiveReserve() {
   if (!sdOk()) return false;
