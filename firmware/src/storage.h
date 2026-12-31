@@ -21,7 +21,7 @@ struct CsvExtra {
 
 bool begin();
 bool sdOk();
-uint32_t totalMb();
+bool readCapacityMb(uint32_t& totalMb, uint32_t& freeMb);
 uint32_t freeMb();
 bool readFreeMb(uint32_t& mb);
 

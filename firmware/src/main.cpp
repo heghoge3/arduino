@@ -647,8 +647,7 @@ void sendInfo(bool requestOptions = false) {
   String chip = ESP.getChipModel();
   info.chip = chip.indexOf("S3") >= 0 ? 1 : (chip.indexOf("C3") >= 0 ? 2 : 0);
   info.uptime = clockx::uptimeS();
-  info.nChecks = buildChecks(info.checks, true, &info.sdFreeMb);
-  info.sdTotalMb = storage::totalMb();
+  info.nChecks = buildChecks(info.checks, true, &info.sdFreeMb, &info.sdTotalMb);
   info.gnssMask = gps::parser().systemsSeen();
   if (radio::canSendOptions()) {
     info.gnssMask |= proto::INFO_DEVICE_OPTIONS;
@@ -2773,9 +2772,12 @@ void console() {
     } else if (!strcmp(line, "win")) {
       radio::openWindow(makeBeacon(), true);
     } else if (!strcmp(line, "info")) {
-      Serial.printf("Чип: %s, ядер %d, PSRAM %u, SD %d (%lu/%lu МБ)\n", ESP.getChipModel(), ESP.getChipCores(),
-                    ESP.getPsramSize(), storage::sdOk(), (unsigned long)storage::freeMb(),
-                    (unsigned long)storage::totalMb());
+      uint32_t totalMb=0, freeMb=0;
+      Serial.printf("Чип: %s, ядер %d, PSRAM %u, SD %d", ESP.getChipModel(), ESP.getChipCores(),
+                    ESP.getPsramSize(), storage::sdOk());
+      if (storage::readCapacityMb(totalMb,freeMb))
+        Serial.printf(" (%lu/%lu МБ)\n",(unsigned long)freeMb,(unsigned long)totalMb);
+      else Serial.println(" (объём неизвестен)");
     } else {
       Serial.println("? help");
     }
@@ -2894,7 +2896,7 @@ bool serviceSliderOff(uint32_t ms){
 // Самопроверка (ТЗ, раздел 13) — общая для INFO и экрана
 // ---------------------------------------------------------------------------
 
-uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb) {
+uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb, uint32_t* sdTotalMb) {
   const sensors::Presence& pr = sensors::presence();
   uint8_t n = 0;
   c[n++] = {1, (uint8_t)(pr.display ? 0 : 2), (uint8_t)(pr.display ? 0 : 1), sensors::displayAddress()};
@@ -2905,7 +2907,7 @@ uint8_t buildChecks(proto::Check* c, bool includeSd, uint32_t* sdFreeMb) {
   else if (!pr.bmeIdOk) c[n++] = {5, 2, 2, pr.bmeAddr};
   else c[n++] = {5, 0, 0, pr.bmeAddr};
   if (includeSd) ensureStorage();
-  c[n++] = g_sdHealth.check(includeSd, g_sdError || g_incompleteRestore, sdFreeMb);
+  c[n++] = g_sdHealth.check(includeSd, g_sdError || g_incompleteRestore, sdFreeMb, sdTotalMb);
   if (!gps::isOn()) c[n++] = {7, 0, 7, 0};
   else if (gps::onSeconds() > 5 && !gps::alive()) c[n++] = {7, 2, 4, 0};
   else if (N.spoof) c[n++] = {7, 1, 5, 0};
@@ -3150,10 +3152,10 @@ void setup() {
     ensureStorage();
     {
       const sensors::Presence& pr = sensors::presence();
-      uint32_t freeMb=0;
+      uint32_t freeMb=0, totalMb=0;
       if (!storage::sdOk()) LOGE(M_SD, "SD не найдена — трек только в памяти");
-      else if (!storage::readFreeMb(freeMb)) LOGW(M_SD, "SD: объём недоступен");
-      else LOGI(M_SD, "SD %lu МБ, свободно %lu МБ", (unsigned long)storage::totalMb(), (unsigned long)freeMb);
+      else if (!storage::readCapacityMb(totalMb,freeMb)) LOGW(M_SD, "SD: объём недоступен");
+      else LOGI(M_SD, "SD %lu МБ, свободно %lu МБ", (unsigned long)totalMb, (unsigned long)freeMb);
       LOGI(M_SENS, "I2C: BME280 %s%s, INA219 %s, MPU6050 %s, компас %s, экран %s", pr.bme ? "да" : "НЕТ",
            pr.bme && !pr.bmeIdOk ? " (не BME!)" : "", pr.ina ? "да" : "НЕТ", sensors::accel72().ready() ? "ускорение 0x72" : (pr.mpu ? "да" : "НЕТ"),
            pr.compass ? "да" : "НЕТ", sensors::softDisplay() ? "программный без ACK" : (pr.display ? "да" : "НЕТ"));

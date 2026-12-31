@@ -166,17 +166,25 @@ bool begin() {
 }
 
 bool sdOk() { return g_sd; }
-uint32_t totalMb() { return g_sd ? SD.totalBytes() / (1024 * 1024) : 0; }
 uint32_t freeMb() {
   uint32_t mb=0;
   return readFreeMb(mb) ? mb : 0;
 }
 bool readFreeMb(uint32_t& mb) {
+  uint32_t total;
+  return readCapacityMb(total,mb);
+}
+bool readCapacityMb(uint32_t& totalMb, uint32_t& freeMb) {
+  // Both SD calls query FatFS. Do not fetch total again for the same report.
+  totalMb=freeMb=0;
   if (!g_sd) return false;
-  const uint64_t total=SD.totalBytes(), used=SD.usedBytes();
+  const uint64_t total=SD.totalBytes();
+  if (!total) return false;
+  const uint64_t used=SD.usedBytes();
   // usedBytes() returns zero on failure. A mounted card has at least /tracks and /marks.
   if (!used || used>total) return false;
-  mb=(total-used)/(1024*1024);
+  totalMb=total/(1024*1024);
+  freeMb=(total-used)/(1024*1024);
   return true;
 }
 

@@ -42,8 +42,9 @@ namespace gps {
 struct Parser { uint8_t systemsSeen() { return 11; } };
 Parser parser() { return {}; }
 }
-uint8_t buildChecks(proto::Check*,bool includeSd,uint32_t* mb) {
-  assert(includeSd && mb);
+uint8_t buildChecks(proto::Check*,bool includeSd,uint32_t* mb,uint32_t* total) {
+  assert(includeSd && mb && total);
+  *total=storage::totalMb();
   *mb=storage::freeMb();
   return proto::MAX_CHECKS;
 }
@@ -65,6 +66,8 @@ int main() {
     const bool full=ready && request;
     sendInfo(request);
     assert(packet.size()==size_t(full?88:g_clientSettings?81:77));
+    const uint8_t space[]={0x58,0x1b,0,0,0xc8,0x19,0,0};
+    assert(!memcmp(packet.data()+10,space,sizeof(space)));
     assert(packet[18]==(0x8b|(ready?0x40:0)));
     if (full) {
       const uint8_t detail[]={0xa2,0xfe,109,0,17,0,129,0,0x85,0xff,2};

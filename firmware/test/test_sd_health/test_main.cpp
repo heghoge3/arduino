@@ -7,7 +7,8 @@ uint32_t space;
 }
 namespace storage {
 bool sdOk() { return mounted; }
-bool readFreeMb(uint32_t& result) {
+bool readCapacityMb(uint32_t& total,uint32_t& result) {
+  total=15116;
   ++reads;
   if (!available) return false;
   result=space;
@@ -26,12 +27,14 @@ void no_hidden_reads() {
 }
 void missing_or_failed_is_not_zero_capacity() {
   storage::SdHealth h;
-  uint32_t out=123;
+  uint32_t out=123, total=999;
   mounted=false;
   TEST_ASSERT_EQUAL_UINT(9,h.check(true,false,&out).code);
   TEST_ASSERT_EQUAL_UINT(0,reads);
   mounted=true; available=false;
-  TEST_ASSERT_EQUAL_UINT(9,h.check(true,false,&out).code);
+  TEST_ASSERT_EQUAL_UINT(9,h.check(true,false,&out,&total).code);
+  TEST_ASSERT_EQUAL_UINT(0,total);
+  TEST_ASSERT_EQUAL_UINT(0,out);
   TEST_ASSERT_EQUAL_UINT(1,reads);
   TEST_ASSERT_FALSE(h.ok(false));
   h.check(false,false,nullptr);
@@ -48,7 +51,9 @@ void checked_once_and_consistent() {
   for (unsigned i=0;i<6;++i) {
     space=values[i];
     uint32_t out=123;
-    auto check=h.check(true,false,&out);
+    uint32_t total=0;
+    auto check=h.check(true,false,&out,&total);
+    TEST_ASSERT_EQUAL_UINT(15116,total);
     TEST_ASSERT_EQUAL_UINT(6,check.id);
     TEST_ASSERT_EQUAL_UINT(i+1,reads);
     TEST_ASSERT_EQUAL_UINT(space,out);

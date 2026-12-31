@@ -37,8 +37,10 @@ struct FakeSD {
   bool refuseFurtherWrites=false, underreport=false;
   bool begin(int,int,int) { return true; }
   int cardType() { return 1; }
-  uint64_t totalBytes() { return 1024u*1024*1024; }
-  uint64_t usedBytes() { return 1024u*1024; }
+  uint64_t volume=1024u*1024*1024,occupied=1024u*1024;
+  unsigned totalCalls=0,usedCalls=0,failAt=0;
+  uint64_t totalBytes() { ++totalCalls; return totalCalls+usedCalls==failAt ? 0 : volume; }
+  uint64_t usedBytes() { ++usedCalls; return totalCalls+usedCalls==failAt ? 0 : occupied; }
   bool exists(const char* path) {
     if (missOnce==path) { missOnce.clear(); return false; }
     return data.count(path)||dirs.count(path);
