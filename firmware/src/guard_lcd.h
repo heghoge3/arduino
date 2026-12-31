@@ -13,7 +13,10 @@ inline void guardedStart(U8G2& d, startguard::Phase phase) {
   d.drawHLine(0,12,128);
   lcd::normal(d);
   lcd::text(d,0,27,phase == Phase::Prepare ? "До запуска SPI" :
-                  phase == Phase::Bus ? "Шина SPI" :
+                  phase == Phase::Bus ? "CS и блок SPI" :
+                  phase == Phase::Clock ? "Такт GPIO12" :
+                  phase == Phase::Input ? "Вход GPIO13" :
+                  phase == Phase::Output ? "Выход GPIO11" :
                   phase == Phase::Mount ? "Запуск microSD" :
                   phase == Phase::Files ? "Файлы на microSD" :
                   phase == Phase::Track ? "Чтение похода" :

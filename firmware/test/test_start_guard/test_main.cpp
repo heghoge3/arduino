@@ -16,7 +16,7 @@ struct Store {
   }
 };
 using Boot = Guard<Store>;
-const Phase steps[] = {Phase::Prepare, Phase::Bus, Phase::Mount, Phase::Files, Phase::Track, Phase::Resume, Phase::Clear};
+const Phase steps[] = {Phase::Prepare, Phase::Bus, Phase::Clock, Phase::Input, Phase::Output, Phase::Mount, Phase::Files, Phase::Track, Phase::Resume, Phase::Clear};
 void rtc_trace_rejects_bad_words_and_invalid_stages() {
   Trace ram{};
   TEST_ASSERT_TRUE(ram.get()==Phase::Clear);
@@ -42,7 +42,7 @@ void rtc_trace_rejects_bad_words_and_invalid_stages() {
   }
 }
 void cuts_after_each_step() {
-  for (int cut=1; cut<=6; ++cut) {
+  for (int cut=1; cut<=9; ++cut) {
     Store s;
     Boot boot(s);
     TEST_ASSERT_TRUE(boot.inspect(true)==Phase::Clear);
@@ -66,7 +66,7 @@ void good_start_and_wakes() {
   Boot boot(s);
   boot.inspect(true);
   for (auto next:steps) TEST_ASSERT_TRUE(boot.enter(next));
-  TEST_ASSERT_EQUAL_UINT(7,s.writes);
+  TEST_ASSERT_EQUAL_UINT(10,s.writes);
   TEST_ASSERT_EQUAL_UINT(0,s.raw);
   unsigned reads=s.reads;
   for (unsigned i=0;i<2000;++i) {
@@ -75,18 +75,36 @@ void good_start_and_wakes() {
     for (auto next:steps) TEST_ASSERT_TRUE(wake.enter(next));
   }
   TEST_ASSERT_EQUAL_UINT(reads,s.reads);
-  TEST_ASSERT_EQUAL_UINT(7,s.writes);
+  TEST_ASSERT_EQUAL_UINT(10,s.writes);
 }
 void optional_track_and_unambiguous_labels() {
   Store s;
   Boot boot(s);
   boot.inspect(true);
   for (auto next:steps) if (next!=Phase::Track) TEST_ASSERT_TRUE(boot.enter(next));
-  TEST_ASSERT_EQUAL_UINT(6,s.writes);
+  TEST_ASSERT_EQUAL_UINT(9,s.writes);
   TEST_ASSERT_EQUAL_UINT(0,s.raw);
-  const char* names[]={"P0","01","02","03","04","05","00"};
-  for(int i=0;i<7;++i) TEST_ASSERT_EQUAL_STRING(names[i],label(steps[i]));
+  const char* names[]={"P0","01","S1","S2","S3","02","03","04","05","00"};
+  for(int i=0;i<10;++i) TEST_ASSERT_EQUAL_STRING(names[i],label(steps[i]));
   TEST_ASSERT_EQUAL_STRING("NVS",label(Phase::Fault));
+}
+void aborted_or_out_of_order_spi_route() {
+  Store s;
+  Boot boot(s);
+  boot.inspect(true);
+  for (auto next:steps) if (next!=Phase::Clock && next!=Phase::Input && next!=Phase::Output)
+      TEST_ASSERT_TRUE(boot.enter(next));
+  TEST_ASSERT_EQUAL_UINT(7,s.writes);
+  TEST_ASSERT_EQUAL_UINT(0,s.raw);
+  for(int n=2;n<=4;++n) {
+    Store st;
+    Boot missing(st);
+    missing.inspect(true);
+    for(int i=0;i<n;++i) TEST_ASSERT_TRUE(missing.enter(steps[i]));
+    TEST_ASSERT_TRUE(missing.routing());
+    TEST_ASSERT_FALSE(missing.enter(steps[n==4 ? 2 : n+1]));
+    TEST_ASSERT_FALSE(missing.routing());
+  }
 }
 void rejects_invalid_and_changed_record() {
   for (int i=1;i<256;++i) {
@@ -100,7 +118,7 @@ void rejects_invalid_and_changed_record() {
   }
 }
 void fails_closed_on_io_and_order() {
-  for (int cut=0;cut<7;++cut) for(int lost=0;lost<=1;++lost) {
+  for (int cut=0;cut<10;++cut) for(int lost=0;lost<=1;++lost) {
     Store s;
     Boot boot(s);
     boot.inspect(true);
@@ -169,6 +187,7 @@ int main(int, char**) {
   RUN_TEST(cuts_after_each_step);
   RUN_TEST(optional_track_and_unambiguous_labels);
   RUN_TEST(good_start_and_wakes);
+  RUN_TEST(aborted_or_out_of_order_spi_route);
   RUN_TEST(rejects_invalid_and_changed_record);
   RUN_TEST(fails_closed_on_io_and_order);
   RUN_TEST(retry_needs_fresh_hold_and_release);

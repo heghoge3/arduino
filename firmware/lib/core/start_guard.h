@@ -6,6 +6,7 @@
 namespace startguard {
 enum class Phase : uint8_t {
   Clear = 0, Prepare = 0x30, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34, Resume = 0x35,
+  Clock = 0x36, Input = 0x37, Output = 0x38,
   // R1-R7 are volatile evidence only. decode() must reject them in NVS.
   Recover = 0xa1, Window = 0xa2, Beacon = 0xa3, Reopen = 0xa4, Log = 0xa5,
   Reserve = 0xa6, Camp = 0xa7,
@@ -14,7 +15,8 @@ enum class Phase : uint8_t {
 inline Phase decode(uint8_t raw) {
   switch (Phase(raw)) {
     case Phase::Clear: case Phase::Prepare: case Phase::Bus: case Phase::Mount: case Phase::Files:
-    case Phase::Track: case Phase::Resume: return Phase(raw);
+    case Phase::Track: case Phase::Resume:
+    case Phase::Clock: case Phase::Input: case Phase::Output: return Phase(raw);
     default: return Phase::Fault;
   }
 }
@@ -46,6 +48,9 @@ inline const char* label(Phase phase) {
   switch(phase) {
     case Phase::Prepare: return "P0";
     case Phase::Bus: return "01";
+    case Phase::Clock: return "S1";
+    case Phase::Input: return "S2";
+    case Phase::Output: return "S3";
     case Phase::Mount: return "02";
     case Phase::Files: return "03";
     case Phase::Track: return "04";
@@ -89,12 +94,19 @@ class Guard {
     }
     return phase;
   }
+  bool routing() const {
+    return active && !stopped && (phase==Phase::Bus || phase==Phase::Clock || phase==Phase::Input);
+  }
   bool enter(Phase next) {
     if (!active) return true;
     if (stopped) return false;
     if (!((phase == Phase::Clear && next == Phase::Prepare) ||
           (phase == Phase::Prepare && next == Phase::Bus) ||
-          (phase == Phase::Bus && next == Phase::Mount) ||
+          // A refused CS check or failed bus allocation skips all three pins.
+          (phase == Phase::Bus && (next == Phase::Clock || next == Phase::Mount)) ||
+          (phase == Phase::Clock && next == Phase::Input) ||
+          (phase == Phase::Input && next == Phase::Output) ||
+          (phase == Phase::Output && next == Phase::Mount) ||
           (phase == Phase::Mount && next == Phase::Files) ||
           (phase == Phase::Files && (next == Phase::Resume || next == Phase::Track)) ||
           (phase == Phase::Track && next == Phase::Resume) ||

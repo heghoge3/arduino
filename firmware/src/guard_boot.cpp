@@ -5,6 +5,7 @@
 #include <Wire.h>
 #include <nvs.h>
 #include <nvs_flash.h>
+#include <esp32-hal-spi.h>
 #include <soc/soc.h>
 #include <soc/rtc_cntl_reg.h>
 #include <driver/gpio.h>
@@ -211,5 +212,25 @@ void enter(Phase phase) {
     stop(Phase::Fault,true);
   }
 }
+}
+
+// SPIClass::begin routes the three pads in order in Arduino-ESP32 2.0.17.
+// Keep stock pin routing. Persist a boundary only while cold-starting the
+// SD bus. The same calls on timer wakes or unrelated buses are transparent.
+extern "C" void __real_spiAttachSCK(spi_t*,int8_t);
+extern "C" void __real_spiAttachMISO(spi_t*,int8_t);
+extern "C" void __real_spiAttachMOSI(spi_t*,int8_t);
+
+extern "C" void __wrap_spiAttachSCK(spi_t* spi,int8_t pin) {
+  if (pin==PIN_SD_SCK && guardedboot::guard.routing()) guardedboot::enter(startguard::Phase::Clock);
+  __real_spiAttachSCK(spi,pin);
+}
+extern "C" void __wrap_spiAttachMISO(spi_t* spi,int8_t pin) {
+  if (pin==PIN_SD_MISO && guardedboot::guard.routing()) guardedboot::enter(startguard::Phase::Input);
+  __real_spiAttachMISO(spi,pin);
+}
+extern "C" void __wrap_spiAttachMOSI(spi_t* spi,int8_t pin) {
+  if (pin==PIN_SD_MOSI && guardedboot::guard.routing()) guardedboot::enter(startguard::Phase::Output);
+  __real_spiAttachMOSI(spi,pin);
 }
 #endif

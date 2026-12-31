@@ -15,12 +15,20 @@ import subprocess
 def verify(text, normal=False):
     target = 'nvs_flash_init' if normal else '__wrap_nvs_flash_init'
     callers = Counter()
+    spi_calls = []
+    forwarded = Counter()
     owner = ''
     for line in text.splitlines():
         symbol = re.match(r'^[0-9a-f]+ <(.*)>:$', line)
         if symbol:
             owner = symbol.group(1).split('(')[0]
             continue
+        spi = re.search(r'\bcall\d+\s+[0-9a-f]+ <((?:__wrap_)?spiAttach(?:SCK|MISO|MOSI))>', line)
+        if spi:
+            if owner == 'SPIClass::begin':
+                spi_calls.append(spi.group(1))
+            elif owner.startswith('__wrap_spiAttach'):
+                forwarded[owner, spi.group(1)] += 1
         call = re.search(r'\bcall\d+\s+[0-9a-f]+ <((?:__wrap_)?nvs_flash_init)>', line)
         if call:
             callers[(owner, call.group(1))] += 1
@@ -31,6 +39,13 @@ def verify(text, normal=False):
         expected[('__wrap_nvs_flash_init', 'nvs_flash_init')] = 1
     if callers != expected:
         raise SystemExit(f'NVS call sites changed: {callers}. Expected {expected}')
+    pins = ['spiAttachSCK','spiAttachMISO','spiAttachMOSI']
+    wrappers = ['__wrap_' + pin for pin in pins]
+    if spi_calls != (pins if normal else wrappers):
+        raise SystemExit(f'SPI routing order changed: {spi_calls}')
+    if forwarded != (Counter() if normal else Counter(zip(wrappers, pins))):
+        raise SystemExit(f'SPI callbacks changed: {forwarded}')
+    print(f'PASS: ordered SPI calls {spi_calls}')
     print(f'PASS: {target}, {sum(callers.values())} direct calls')
 
 

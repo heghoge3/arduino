@@ -16,7 +16,8 @@ struct State {
   int cut=0, failed=0, opens=0, writes=0, releases=0, sleeps=0, frames=0, details=0;
   uint32_t ms=0,limit=38000;
   bool on=true, lit=false, radioStopped=false, disconnected=false;
-  unsigned reads=0;
+  unsigned reads=0, attachCalls=0;
+  int interruptAt=-1;
   uint32_t swd=0;
   Phase shown=Phase::Clear;
 } b;
@@ -116,6 +117,18 @@ int esp_light_sleep_start(){
 struct { bool begin(int,int,int){return true;} void setTimeOut(int){} } Wire;
 struct { void printf(const char*,...){} } Serial;
 struct { [[noreturn]] void restart(){ throw Event::Reset; } } ESP;
+struct spi_t { unsigned routed=0; };
+static void route(spi_t* spi, int8_t pin, int expected, Phase phase) {
+  assert(pin==expected);
+  // A cut after commit and before the pin changes leaves the matching code.
+  if(b.writes) assert(b.phase==int(phase));
+  ++b.attachCalls;
+  if (b.interruptAt==pin) throw Event::Cut;
+  ++spi->routed;
+}
+extern "C" void __real_spiAttachSCK(spi_t* spi,int8_t pin){route(spi,pin,PIN_SD_SCK,Phase::Clock);}
+extern "C" void __real_spiAttachMISO(spi_t* spi,int8_t pin){route(spi,pin,PIN_SD_MISO,Phase::Input);}
+extern "C" void __real_spiAttachMOSI(spi_t* spi,int8_t pin){route(spi,pin,PIN_SD_MOSI,Phase::Output);}
 #include "guard.inc"
 namespace radio {
 void shutdown(){ b.radioStopped=true; }
@@ -235,9 +248,18 @@ void run(Phase interruption){
 static void resetLogic(){
   new (&guardedboot::guard) startguard::Guard<guardedboot::Store>(guardedboot::store);
 }
+static void throughPins(){
+  guardedboot::enter(Phase::Bus);
+  spi_t spi;
+  __wrap_spiAttachSCK(&spi,PIN_SD_SCK);
+  __wrap_spiAttachMISO(&spi,PIN_SD_MISO);
+  __wrap_spiAttachMOSI(&spi,PIN_SD_MOSI);
+  assert(spi.routed==3);
+  for(auto p:{Phase::Mount,Phase::Files,Phase::Track,Phase::Resume,Phase::Clear}) guardedboot::enter(p);
+}
 static void boot(){
   guardedboot::inspect(true);
-  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Track,Phase::Resume,Phase::Clear}) guardedboot::enter(p);
+  throughPins();
 }
 static Event attempt(){
   try {boot();} catch (Event e) {return e;}
@@ -264,13 +286,29 @@ int main(){
   assert(__wrap_nvs_flash_init()==ESP_OK);
   resetLogic();
   boot();
-  assert(b.phase==0 && b.writes==7 && !b.radioStopped && !b.reads);
+  assert(b.phase==0 && b.writes==10 && !b.radioStopped && !b.reads);
   resetLogic();
   b={};
   guardedboot::inspect(false);
-  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Track,Phase::Resume,Phase::Clear}) guardedboot::enter(p);
-  assert(!b.opens && !b.writes && !b.reads);
-  for(int n=1;n<=6;++n){
+  throughPins();
+  assert(!b.opens && !b.writes && !b.reads && b.attachCalls==3);
+  unsigned calls=0;
+  for(int pin:{PIN_SD_SCK,PIN_SD_MISO,PIN_SD_MOSI}){
+    b={};
+    resetLogic();
+    b.interruptAt=pin;
+    ++calls;
+    assert(attempt()==Event::Cut && b.attachCalls==calls);
+    const auto phase=pin==PIN_SD_SCK ? Phase::Clock : pin==PIN_SD_MISO ? Phase::Input : Phase::Output;
+    assert(b.phase==int(phase));
+    const auto persisted=b.phase;
+    b={};
+    b.phase=persisted;
+    resetLogic();
+    guardedboot::trace.mark(Phase::Clear);
+    assert(attempt()==Event::Deadline && b.shown==phase && !b.attachCalls && !b.writes);
+  }
+  for(int n=1;n<=9;++n){
     b={};
     resetLogic();
     b.cut=n;
@@ -307,13 +345,13 @@ int main(){
       }
     }
   }
-  for(int n=1;n<=7;++n) {
+  for(int n=1;n<=10;++n) {
     b={};
     resetLogic();
     b.failed=n;
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
-    assert(b.disconnected==(n==7) && b.radioStopped==(n==7));
+    assert(b.disconnected==(n==10) && b.radioStopped==(n==10));
   }
   for(auto phase:{Phase::Recover,Phase::Window,Phase::Camp,Phase::Log,Phase::Clear}){
     for(auto input:{Input::None,Input::Retry,Input::RetryAfter}) {
@@ -373,5 +411,5 @@ int main(){
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && !b.writes);
   }
-  puts("PASS cold/warm startup, 6 cuts, 102 input and power cases, 7 failed commits, 77 RTC cases and 15 nested records, 10 NVS startup faults");
+  puts("PASS cold/warm startup, 9 cuts, 3 SPI pin interruptions, 153 input and power cases, 10 failed commits, 77 RTC cases and 15 nested records, 10 NVS startup faults");
 }
