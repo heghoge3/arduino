@@ -73,6 +73,7 @@ bool rest() {
   digitalWrite(PIN_BUZZER,LOW);
   pinMode(PIN_BUZZER,OUTPUT);
   bool show=true;
+  bool cleared=false;
   for (;;) {
     if (!powergate::switchOn()) {
       ui::guardOff();
@@ -104,12 +105,17 @@ bool rest() {
       if (visible && phase!=Phase::Fault &&
           retry.update(millis(),true,!digitalRead(PIN_BTN_A),!digitalRead(PIN_BTN_B)) &&
           powergate::switchOn()) {
-        if (guard.release()) {
+        if (cleared || guard.release()) {
+          cleared=true;
           ui::guardOff();
-          ESP.restart();
+          // The slider may have changed during the flash commit. Let OFF
+          // release HOLD instead of starting another boot. If USB keeps the
+          // CPU alive, require a fresh gesture after ON without rewriting NVS.
+          if (powergate::switchOn()) ESP.restart();
+          break;
         }
         phase=Phase::Fault;
-        ui::guardNotice(phase);
+        if (powergate::switchOn()) ui::guardNotice(phase);
       }
       delay(10);
     }

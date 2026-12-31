@@ -1,0 +1,172 @@
+#include <cassert>
+#include <cstdio>
+#include <cstring>
+#include <new>
+#include <initializer_list>
+#include "pins.h"
+#include "start_guard.h"
+using startguard::Phase;
+namespace {
+enum class Event { Deadline, Reset, Cut, CommitFailed };
+enum class Input { None, Held, Short, Retry, Off, Chord, OffInCommit, BackOn, Wake, LostDisplay };
+struct State {
+  Input input=Input::None;
+  int phase=-1, pending=-1;
+  int cut=0, failed=0, opens=0, writes=0, releases=0, sleeps=0, frames=0;
+  uint32_t ms=0,limit=38000;
+  bool on=true, lit=false;
+  Phase shown=Phase::Clear;
+} b;
+}
+using nvs_handle_t=unsigned;
+using esp_err_t=int;
+using gpio_num_t=int;
+constexpr int ESP_OK=0, ESP_ERR_NVS_NOT_FOUND=1, NVS_READONLY=0,NVS_READWRITE=1;
+constexpr int ESP_PD_DOMAIN_RTC_PERIPH=0, ESP_PD_OPTION_ON=1;
+constexpr int GPIO_INTR_LOW_LEVEL=0, ESP_SLEEP_WAKEUP_GPIO=1;
+constexpr int LOW=0,HIGH=1,INPUT_PULLUP=2,OUTPUT=3;
+int esp_reset_reason(){return 1;}
+uint32_t millis(){return b.ms;}
+void delay(unsigned ms){
+  b.ms+=ms;
+  if (b.input==Input::Off && b.ms>2500) b.on=false;
+  if (b.input==Input::BackOn && b.ms>=4200) b.on=true;
+  if (b.ms>=b.limit) throw Event::Deadline;
+}
+void pinMode(int pin,int){
+  assert(pin==PIN_GPS_EN || pin==PIN_BUZZER || pin==PIN_BTN_A || pin==PIN_BTN_B);
+}
+void digitalWrite(int pin,int n){
+  assert((pin==PIN_GPS_EN && n==HIGH) || (pin==PIN_BUZZER && n==LOW));
+}
+int digitalRead(int pin){
+  assert(pin==PIN_BTN_A || pin==PIN_BTN_B);
+  if (pin==PIN_BTN_A) return b.input==Input::Chord && b.ms>=1800 && b.ms<2200 ? LOW:HIGH;
+  if (b.input==Input::Held) return LOW;
+  if (b.input==Input::None) return HIGH;
+  if (b.input==Input::Short) return b.ms>=900 && b.ms<1100 ? LOW:HIGH;
+  if (b.input==Input::Wake) return b.ms>=16000 && b.ms<19500 ? LOW:HIGH;
+  return b.ms>=900 && b.ms<3100 ? LOW:HIGH;
+}
+int nvs_open(const char* name,int mode,unsigned* h){
+  assert(!strcmp(name,"diag"));
+  ++b.opens;
+  *h=7;
+  if(b.phase<0 && mode==NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
+  return ESP_OK;
+}
+void nvs_close(unsigned h){ assert(h==7); }
+int nvs_get_u8(unsigned h,const char* key,uint8_t* result){
+  assert(h==7 && !strcmp(key,"startV1"));
+  if(b.phase<0) return ESP_ERR_NVS_NOT_FOUND;
+  *result=uint8_t(b.phase);
+  return ESP_OK;
+}
+int nvs_set_u8(unsigned h,const char* key,uint8_t value){
+  assert(h==7 && !strcmp(key,"startV1"));
+  b.pending=value;
+  return ESP_OK;
+}
+int nvs_commit(unsigned h){
+  assert(h==7 && b.pending>=0);
+  ++b.writes;
+  if (b.failed==b.writes) return 2;
+  b.phase=b.pending;
+  b.pending=-1;
+  if (b.input==Input::OffInCommit || b.input==Input::BackOn) b.on=false;
+  if (b.cut==b.writes) throw Event::Cut;
+  return ESP_OK;
+}
+int esp_sleep_pd_config(int,int){return ESP_OK;}
+int gpio_wakeup_enable(int,int){return ESP_OK;}
+int esp_sleep_enable_gpio_wakeup(){return ESP_OK;}
+int esp_sleep_disable_wakeup_source(int){return ESP_OK;}
+int gpio_wakeup_disable(int){return ESP_OK;}
+int esp_light_sleep_start(){
+  assert(!b.lit);
+  ++b.sleeps;
+  delay(b.input==Input::Wake && b.sleeps==1 ? 600:30000);
+  return ESP_OK;
+}
+struct { bool begin(int,int,int){return true;} void setTimeOut(int){} } Wire;
+struct { void printf(const char*,...){} } Serial;
+struct { [[noreturn]] void restart(){ throw Event::Reset; } } ESP;
+#include "guard.inc"
+namespace powergate {
+bool switchOn(){return b.on;}
+bool retainForSleep(){return true;}
+bool releaseSliderHold(){assert(!b.on && !b.lit); ++b.releases; return true;}
+void restoreSliderHold(){assert(b.on);}
+}
+namespace backlight {
+bool set(bool on){b.lit=on; return true;}
+uint32_t settleRemainingMs(){return 500;}
+bool begin(){return true;}
+bool sleep(){b.lit=false; return true;}
+}
+namespace ui {
+bool guardNotice(Phase p){
+  assert(b.lit && b.on);
+  ++b.frames;
+  b.shown=p;
+  return b.input!=Input::LostDisplay;
+}
+void guardOff(){b.lit=false;}
+}
+static void resetLogic(){
+  new (&guardedboot::guard) startguard::Guard<guardedboot::Store>(guardedboot::store);
+}
+static void boot(){
+  guardedboot::inspect(true);
+  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Clear}) guardedboot::enter(p);
+}
+static Event attempt(){
+  try {boot();} catch (Event e) {return e;}
+  assert(false && "unexpected normal startup");
+  return Event::CommitFailed;
+}
+int main(){
+  resetLogic();
+  boot();
+  assert(b.phase==0 && b.writes==4);
+  resetLogic();
+  b={};
+  guardedboot::inspect(false);
+  for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Clear}) guardedboot::enter(p);
+  assert(!b.opens && !b.writes);
+  for(int n=1;n<=3;++n){
+    b={};
+    resetLogic();
+    b.cut=n;
+    assert(attempt()==Event::Cut);
+    int persistent=b.phase;
+    for(auto input:{Input::None,Input::Held,Input::Short,Input::Off,Input::Chord,
+                    Input::Wake,Input::LostDisplay,Input::Retry,Input::OffInCommit,Input::BackOn}){
+      b={};
+      resetLogic();
+      b.phase=persistent;
+      b.input=input;
+      const auto outcome=attempt();
+      if(input==Input::Retry) {
+        assert(outcome==Event::Reset && b.writes==1 && b.phase==0 && !b.lit);
+      } else if(input==Input::OffInCommit || input==Input::BackOn) {
+        assert(b.writes==1 && b.phase==0);
+        if(input==Input::BackOn) assert(b.frames==2);
+        assert(outcome==Event::Deadline && b.releases==1 && !b.lit);
+      } else {
+        assert(outcome==Event::Deadline && b.writes==0 && b.phase==persistent);
+        assert(b.shown==Phase(persistent) && !b.lit);
+        if (input==Input::Off) assert(b.releases==1);
+        if (input==Input::Wake) assert(b.frames==2);
+      }
+    }
+  }
+  for(int n=1;n<=4;++n) {
+    b={};
+    resetLogic();
+    b.failed=n;
+    b.input=Input::Retry;
+    assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
+  }
+  puts("PASS cold/warm startup, 3 cuts, 30 input and power cases, 4 failed commits");
+}
