@@ -33,6 +33,7 @@ struct State {
   bool offDuringWait=false;
   bool gateFault=false,cycleSlider=false;
   int darkKeys=0;
+  bool earlyPanel=false,failOpen=false,failRead=false;
   uint32_t firstPanelAt=0,monitorAt=0;
   unsigned received=0;
   char line[65]={};
@@ -75,6 +76,8 @@ void digitalWrite(int pin,int n){
 }
 int digitalRead(int pin){
   assert(pin==PIN_BTN_A || pin==PIN_BTN_B);
+  // Explicit early B request, then play the original test's key history.
+  if (b.earlyPanel && b.ms<400) return pin==PIN_BTN_B && b.ms>=200 ? LOW:HIGH;
   if (b.darkKeys) {
     const bool upper=(b.ms>=300 && b.ms<550) || (b.ms>=2000 && b.ms<2420);
     const bool lower=b.darkKeys==2 && b.ms>=4200 && b.ms<7700;
@@ -109,6 +112,7 @@ int digitalRead(int pin){
 int nvs_open(const char* name,int mode,unsigned* h){
   assert(!strcmp(name,"diag"));
   ++b.opens;
+  if(b.failOpen) return ESP_FAIL;
   *h=7;
   if(b.phase<0 && mode==NVS_READONLY) return ESP_ERR_NVS_NOT_FOUND;
   return ESP_OK;
@@ -117,6 +121,7 @@ void nvs_close(unsigned h){ assert(h==7); }
 int nvs_get_u8(unsigned h,const char* key,uint8_t* result){
   assert(h==7 && !strcmp(key,"startV1"));
   if(b.phase<0) return ESP_ERR_NVS_NOT_FOUND;
+  if(b.failRead) return ESP_FAIL;
   *result=uint8_t(b.phase);
   return ESP_OK;
 }
@@ -142,6 +147,7 @@ int esp_sleep_disable_wakeup_source(int){return ESP_OK;}
 int gpio_wakeup_disable(int){return ESP_OK;}
 int esp_light_sleep_start(){
   assert(!b.lit);
+  if(b.earlyPanel && b.ms<200) { delay(200-b.ms);return ESP_OK; }
   if(b.darkKeys && b.ms<300) { delay(300-b.ms);return ESP_OK; }
   if(b.pressMask && !b.panelCalls && b.firstPress>b.ms){
     delay(b.firstPress-b.ms);
@@ -340,6 +346,47 @@ static Event attempt(){
   return Event::CommitFailed;
 }
 int main(){
+  // An unreadable P0, an unknown marker and a failed first marker commit
+  // must not re-energize a potentially faulty panel on the next boot.
+  for(int failure=0;failure<6;++failure) for(int cut=1;cut<=3;++cut) {
+    for(int keys=0;keys<=2;++keys) {
+      b={};resetLogic();guardedboot::trace.mark(Phase::Clear);
+      firstNvsInit=failure==0 ? ESP_ERR_NVS_NO_FREE_PAGES : ESP_OK;
+      b.phase=failure==3 ? 0xfe : failure==4 ? 0 : int(Phase::Prepare);
+      b.failOpen=failure==1;
+      b.failRead=failure==2;
+      b.failed=failure==4 ? 1 : 0;
+      if(failure==5) firstNvsInit=NotStarted;
+      b.monitorAt=1500;
+      b.cutAtPanel=cut;
+      b.darkKeys=keys;
+      const auto outcome=attempt();
+      assert(outcome==(keys==2 ? Event::Cut : Event::Deadline));
+      assert(b.panelCalls==(keys==2 ? 1u:0u));
+      assert(!b.attachCalls && b.writes==(failure==4 ? 1:0));
+      assert(strstr(b.line,"GUARD NVS ") && b.received==(keys ? 1u:0u));
+      if(keys==2) assert(b.firstPanelAt>=4200);
+      else assert(!b.wireCalls && !b.frames);
+    }
+  }
+  puts("PASS: 54 early NVS fault and panel cuts, no automatic retry");
+  unsigned invalid=0;
+  for (unsigned value=0;value<=255;++value) {
+    if (startguard::decode(uint8_t(value))!=Phase::Fault) continue;
+    ++invalid;
+    for (auto input:{Input::Held,Input::HoldA,Input::None,Input::Off}) {
+      b={};resetLogic();firstNvsInit=ESP_OK;
+      b.input=input;
+      b.phase=int(value);
+      assert(attempt()==Event::Deadline);
+      assert(!b.writes && !b.attachCalls && !b.panelCalls && !b.wireCalls);
+      assert(b.phase==int(value) && b.reports==1 && strstr(b.line,"GUARD NVS "));
+      if (input==Input::Off) assert(b.releases==1);
+    }
+  }
+  assert(invalid==246);
+  puts("PASS: 246 unknown persistent values x 4 startup states, no automatic LCD or NVS change");
+
   for (bool cold:{false,true}) for(int fault:{NotStarted,ESP_ERR_NVS_NO_FREE_PAGES,
                                              ESP_ERR_NVS_NEW_VERSION_FOUND,0x1101,ESP_FAIL}) {
     b={};resetLogic();
@@ -351,6 +398,7 @@ int main(){
       assert(__wrap_nvs_flash_init()==ESP_OK && firstNvsInit==fault);
     }
     b.input=Input::Retry;
+    b.earlyPanel=true;
     try{guardedboot::inspect(cold);assert(false);}
     catch(Event e){assert(e==Event::Deadline && b.shown==Phase::Fault && !b.opens && !b.writes);}
     char expected[65];
@@ -367,6 +415,7 @@ int main(){
       b.phase=int(Phase::Clock);
       b.failWire=fault==0;
       b.failLcd=fault==1;
+      b.earlyPanel=fault==2;
       firstNvsInit=fault==2 ? ESP_FAIL : ESP_OK;
       assert(attempt()==Event::Deadline);
       assert(b.reports==(key==Input::Info?2u:key==Input::RetryAfter?3u:1u));
@@ -529,6 +578,7 @@ int main(){
     b={};
     resetLogic();
     b.failed=n;
+    b.earlyPanel=n==1;
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
     assert(b.disconnected==(n==10) && b.radioStopped==(n==10));
@@ -588,6 +638,7 @@ int main(){
     resetLogic();
     b={};
     b.phase=int(phase);
+    b.earlyPanel=true;
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && !b.writes);
   }

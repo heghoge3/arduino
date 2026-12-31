@@ -151,7 +151,9 @@ Request darkRequest(bool usbWindow, uint32_t since) {
   pinMode(PIN_GPS_EN,OUTPUT);
   digitalWrite(PIN_BUZZER,LOW);
   pinMode(PIN_BUZZER,OUTPUT);
-  const bool protectPanel=phase==Phase::Prepare;
+  // A failure before the first Wire setup can hide a previous P0.
+  // Requesting USB evidence must still work without powering the LCD.
+  const bool protectPanel=phase==Phase::Prepare || (phase==Phase::Fault && !wireReady);
   bool dark=protectPanel, usbWindow=false;
   uint32_t lastCode=0;
   bool show=true;
