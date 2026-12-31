@@ -13,6 +13,25 @@ class CardLogTest {
     }
     private fun parse(bytes: ByteArray) = CardLog.read(ByteArrayInputStream(bytes))
 
+    @Test fun onlyExplicitProbeCodesFromASystemSnapshotCanDescribeSdAccess() {
+        fun sample(code: String, module: Int = 0) =
+            block("SYS heap=300K min=220K psram=2045K sd=$code up=900s boots=35", module)
+        val failed = sample("io")
+        assertEquals(CardProbe.READ_FAILED, parse(failed).probe)
+        assertEquals(CardProbe.MOUNT_FAILED, parse(failed + sample("mount")).probe)
+        assertEquals(CardProbe.SKIPPED, parse(failed + sample("idle")).probe)
+        for (code in listOf("?", "0M", "100M", "i", "idle!", "io sd=idle")) {
+            assertNull(parse(failed + sample(code)).probe)
+        }
+        assertNull(parse(sample("io", 4)).probe)
+        assertNull(parse(failed + block("включение #7: питание [1] 0.1.64")).probe)
+        assertNull(parse(failed + block("ST mode=0 rec=1")).probe)
+        assertNull(parse(failed + block("SYS heap=300K min=220K psram=2045K sd=mount")).probe)
+        val withCount = parse(failed + block("ERR env=0 pwr=0 acc=0 sd=0"))
+        assertEquals(0L, withCount.sdErrors)
+        assertEquals(CardProbe.READ_FAILED, withCount.probe)
+    }
+
     @Test fun binarySnapshotAndTornTail() {
         val rows = block("включение #4602: питание [1] 0.1.64") +
             block("пит 4547 сбой 0 WDT 0 спад U 2") +

@@ -32,7 +32,11 @@ internal data class CardReport(
     val longestDelay: LoopDelay? = null,
     val wakes: CardWakes? = null,
     val gaps: BootGaps? = null,
+    val probe: CardProbe? = null,
 )
+
+/** Only explicit outcomes. Older '?' and numeric fields cannot identify a failed probe. */
+internal enum class CardProbe { SKIPPED, MOUNT_FAILED, READ_FAILED }
 
 /** Only gaps between two observed numbers in this file. No timing or cause inferred. */
 internal data class BootGaps(val missing: Long, val lastStart: Long, val lastEnd: Long)
@@ -53,6 +57,7 @@ internal object CardLog {
     private val totals = Regex("""^пит (\d+) сбой (\d+) WDT (\d+) спад U (\d+)$""")
     private val state = Regex("""^ST mode=\d+ rec=([01])(?: |$)""")
     private val batteryPattern = Regex(""" U=(\d)\.(\d{3}) I=\S+ (\d{1,3})%""")
+    private val probePattern = Regex("""SYS heap=\d{1,10}K min=\d{1,10}K psram=\d{1,10}K sd=(idle|mount|io) up=\d{1,10}s boots=\d{1,10}""")
     private val sd = Regex(""" sd=(\d{1,10})(?: |$)""")
 
     fun read(input: InputStream, checkActive: () -> Unit = {}): CardReport {
@@ -184,7 +189,15 @@ internal object CardLog {
             return next.copy(powerStarts = count(1), panics = count(2), watchdogs = count(3), brownouts = count(4))
         }
         if (line.startsWith("ST ")) return next.copy(recording = state.find(line)?.let { it.groupValues[1] == "1" },
-            voltageMv = null, battery = null, sdErrors = null)
+            voltageMv = null, battery = null, sdErrors = null, probe = null)
+        if (line.startsWith("SYS heap=")) {
+            return next.copy(probe = when (probePattern.matchEntire(line)?.groupValues?.get(1)) {
+                "idle" -> CardProbe.SKIPPED
+                "mount" -> CardProbe.MOUNT_FAILED
+                "io" -> CardProbe.READ_FAILED
+                else -> null
+            })
+        }
         if (line.startsWith("ERR ")) return next.copy(sdErrors = sd.find(line)?.groupValues?.get(1)?.toLongOrNull())
         return next
     }
