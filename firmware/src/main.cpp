@@ -13,6 +13,8 @@
 #include <driver/gpio.h>
 #include <esp_timer.h>
 #include <esp_rom_sys.h>
+#include <esp_rom_crc.h>
+#include "rtc_snapshot.h"
 #include <esp_bt.h>
 #include "camp_sleep.h"
 #include <esp_sleep.h>
@@ -62,6 +64,7 @@ RTC_DATA_ATTR uint8_t g_rtcBlob[sizeof(Persist)];
 // Appended after RTC_NOINIT on S3. Keep the saved hike and journal layout.
 RTC_SLOW_ATTR uint8_t g_parkedWalk=0; // 1 only across a validated short radio restart
 RTC_SLOW_ATTR uint64_t g_achievementUntilUs=0;
+RTC_SLOW_ATTR uint32_t g_rtcStateCrc=0;
 
 Preferences g_prefs;
 
@@ -2516,7 +2519,7 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   if (metering.awakeMs)
     g_charge.add(P.usedMah,P.dischargeAverage.observe(N.pwr.currentMa, metering.awakeMs,
         P.power.moving(), g_sampleWithRadio, N.pwr.voltage, N.pwr.pct));
-  memcpy(g_rtcBlob, &P, sizeof(P));
+  rtcsnapshot::save(P, g_rtcBlob, g_rtcStateCrc, esp_rom_crc32_le);
   g_parkingRadio=parkRadio;
   if (parkRadio) ++g_campStats.parks;
   dlog::beforeSleep();
@@ -3065,9 +3068,11 @@ void setup() {
   esp_sleep_wakeup_cause_t wake = esp_sleep_get_wakeup_cause();
   bool cold = wake == ESP_SLEEP_WAKEUP_UNDEFINED;
 
-  memcpy(&P, g_rtcBlob, sizeof(P));
-  if (P.magic != PERSIST_MAGIC) { initPersist(); cold=true; }
+  const bool badSnapshot = !cold &&
+      !rtcsnapshot::load(P, g_rtcBlob, g_rtcStateCrc, esp_rom_crc32_le, PERSIST_MAGIC);
+  if (cold || badSnapshot) { initPersist(); cold=true; }
   guardedboot::inspect(cold);
+  if (badSnapshot) LOGW(M_PWR, "RTC: ошибка памяти сна, холодный старт");
   if(cold){g_fixAnnounced=false;g_gpsDiagnostic=false;g_gpsDiagnosticCount=0;}
   if (cold || !g_parkingRadio || wake!=ESP_SLEEP_WAKEUP_TIMER) g_parkSampleUs=0;
   if (!cold && g_parkingRadio) P.stepDet.afterQuietCamp();

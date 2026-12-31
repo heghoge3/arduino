@@ -1,5 +1,6 @@
 #pragma once
 #include "camp_sleep.h"
+#include "rtc_snapshot.h"
 #include "logic.h"
 #include "proto.h"
 #include "sleep_power.h"
@@ -109,6 +110,11 @@ struct Persist {
   float usedMah=0;
 } P;
 uint8_t g_rtcBlob[sizeof(P)];
+uint32_t g_rtcStateCrc=0;
+// The dedicated snapshot suite checks the CRC. Here we verify sleep ordering.
+inline uint32_t esp_rom_crc32_le(uint32_t, const uint8_t*, uint32_t size) {
+  assert(size==sizeof(P)); return 1;
+}
 battery::ChargeCounter g_charge{};
 struct { uint32_t now; struct {
   bool batteryKnown() const { return true; }
