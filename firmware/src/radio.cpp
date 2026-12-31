@@ -211,6 +211,15 @@ bool stopAdv() {
   return !adv->isAdvertising() || adv->stop();
 }
 
+// stop() can yield to the BLE task. Close only the advertising state we
+// saw on entry, never a CONNECTED published between the check and store.
+bool finishAdv(State expected, uint32_t now) {
+  if ((expected!=State::BEACON && expected!=State::WINDOW) ||
+      !stopAdv() || !g_state.compare_exchange_strong(expected,State::OFF)) return false;
+  g_idleSince=now;
+  return true;
+}
+
 }  // namespace
 
 State state() { return g_state; }
@@ -300,18 +309,13 @@ void poll() {
   switch (g_state) {
     case State::BEACON:
       if ((int32_t)(now - g_advUntilMs) >= 0) {
-        if (!stopAdv() || g_state != State::BEACON) break;
-        g_idleSince = now;
-        g_state = State::OFF;
+        finishAdv(State::BEACON,now);
       } else if (g_advFailures && int32_t(now-g_advRetryAt)>=0) startAdv(State::BEACON);
       break;
     case State::WINDOW:
       if (g_pairing && int32_t(now-g_pairUntilMs)>=0) g_pairing=false;
       if ((int32_t)(now - g_windowUntilMs) >= 0) {
-        if (!stopAdv() || g_state != State::WINDOW) break;
-        g_idleSince = now;
-        g_state = State::OFF;
-        g_pairing = false;
+        if (finishAdv(State::WINDOW,now)) g_pairing=false;
       } else if (g_advFailures && int32_t(now-g_advRetryAt)>=0) startAdv(State::WINDOW);
       break;
     case State::CONNECTED: {
@@ -393,11 +397,10 @@ void disconnect() {
 
 bool pauseAdvertising() {
   if (connected() || g_pairing || g_disconnected || g_conn!=0xffff) return false;
-  if (!g_init || g_state==State::OFF) return true;
-  if (!stopAdv() || connected() || g_conn!=0xffff) return false;
-  g_state=State::OFF;
-  g_idleSince=millis();
-  return true;
+  if (!g_init) return true;
+  const auto current=g_state.load();
+  if (current!=State::OFF && (linkAccepted() || !finishAdv(current,millis()))) return false;
+  return idleForSleep();
 }
 
 void shutdown() {

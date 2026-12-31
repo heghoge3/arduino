@@ -22,6 +22,7 @@ struct Host {
   unsigned skipClocks=0;
   unsigned failStarts=0;
   void (*duringStart)()=nullptr;
+  void (*duringStop)()=nullptr;
 } host;
 uint32_t millis(){
   const auto now=host.now;
@@ -126,7 +127,16 @@ struct NimBLEAdvertising {
   bool isAdvertising(){return host.active;}
   void setMinInterval(int i){host.minInterval=i;}
   void setMaxInterval(int i){host.maxInterval=i;}
-  bool stop(){++host.stops;host.active=false;return true;}
+  bool stop(){
+    ++host.stops;
+    host.active=false;
+    if (host.duringStop) {
+      auto callback=host.duringStop;
+      host.duringStop=nullptr;
+      callback();
+    }
+    return true;
+  }
   bool start(unsigned duration){
     ++host.starts;
     assert(!duration);
