@@ -234,8 +234,11 @@ class DischargeAverage {
     migrated.bluetooth = p.bluetooth;
     return restore(migrated);
   }
+  // Part of the RTC state, never part of either persistent data format.
+  // Leave the original intact across timer wakes, even at explicit OFF.
+  void keepStoredProfile() { protectStored_ = true; }
   bool needsSave(bool shutdown) const {
-    return dirtyMs_ && profile_.all.durationMs() >= 60000 && (shutdown || !saved_ || dirtyMs_ >= 900000);
+    return !protectStored_ && dirtyMs_ && profile_.all.durationMs() >= 60000 && (shutdown || !saved_ || dirtyMs_ >= 900000);
   }
   void checkpointAttempted() { dirtyMs_ = 0; saved_ = true; }
 
@@ -255,7 +258,7 @@ class DischargeAverage {
   LoadProfile profile_;
   float previousV_ = 0;
   uint32_t freshMs_ = 0, settleMs_ = 0, dirtyMs_ = 0;
-  bool measured_ = false, saved_ = false;
+  bool measured_ = false, saved_ = false, protectStored_ = false;
 };
 
 }  // namespace battery

@@ -2,6 +2,7 @@
 #include "power_off.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
 #include <map>
 #include <string>
 #include <vector>
@@ -39,6 +40,27 @@ struct Preferences {
   bool getBool(const char* key,bool value){getBytes(key,&value,1);return value;}
   uint32_t getULong(const char* key,uint32_t value){getBytes(key,&value,sizeof(value));return value;}
 } g_prefs;
+using nvs_handle_t=unsigned;
+constexpr int NVS_READONLY=0,ESP_OK=0,ESP_ERR_NVS_NOT_FOUND=1;
+bool openFault=false;
+unsigned handles=0;
+int nvs_open(const char* ns,int mode,nvs_handle_t* h) {
+  assert(!strcmp(ns,"vabu") && mode==NVS_READONLY);
+  if(openFault) return 2;
+  *h=1;
+  ++handles;
+  return ESP_OK;
+}
+void nvs_close(nvs_handle_t h){ assert(h==1 && handles==1); --handles; }
+int nvs_get_blob(nvs_handle_t h,const char* key,void* dest,size_t* n) {
+  assert(h==1 && handles==1);
+  if(g_prefs.unreadable==key)return 3;
+  if(!g_prefs.data.count(key))return ESP_ERR_NVS_NOT_FOUND;
+  auto size=g_prefs.getBytes(key,dest,*n);
+  if(!size)return 4;
+  *n=size;
+  return ESP_OK;
+}
 #include "session.inc"
 
 void setup() {
@@ -75,6 +97,47 @@ void mandatoryFirst() {
   }
 }
 
+void readProfile() {
+  for(int mode=0;mode<=9;++mode) {
+    setup();
+    auto current=P.dischargeAverage.profile();
+    battery::LegacyLoadProfile legacy{};
+    legacy.all.add(85,120000);
+    if(mode==3) current.version=3;
+    if(mode==5) current.all.next=24;
+    if(mode==8) legacy.version=99;
+    if(mode<6) g_prefs.putBytes("load-v2",&current,sizeof(current)-(mode==4));
+    if(mode!=9) g_prefs.putBytes("load-v1",&legacy,sizeof(legacy));
+    auto original=g_prefs.data;
+    const bool allowed=mode==0 || mode==6 || mode==9;
+    g_prefs.writes.clear();
+    openFault=mode==1;
+    if(mode==2) g_prefs.unreadable="load-v2";
+    if(mode==7) g_prefs.unreadable="load-v1";
+    P.dischargeAverage={};
+    restoreLoadProfile();
+    assert(!handles && g_prefs.writes.empty());
+    assert(P.dischargeAverage.averageMa()==(mode==0?40.f:mode==6?85.f:0.f));
+    for(unsigned t=0;t<3700;++t){
+      P.dischargeAverage.observe(20,1000,false,false,4.0f,90);
+      if(t%60==59){
+        battery::DischargeAverage wake{};
+        std::memcpy(&wake,&P.dischargeAverage,sizeof(wake));
+        P.dischargeAverage=wake;
+      }
+      saveLoadProfile();
+    }
+    saveLoadProfile(true);
+    assert(P.dischargeAverage.state()==battery::Forecast::Ready);
+    if(!allowed)assert(g_prefs.data==original && g_prefs.writes.empty());
+    else {
+      assert(!g_prefs.writes.empty() && g_prefs.data.count("load-v2"));
+      if(mode!=9)assert(g_prefs.data["load-v1"]==original["load-v1"]);
+    }
+    openFault=false;
+  }
+}
+
 void day(bool fail) {
   setup();
   if (fail)g_prefs.deny="load-v2";
@@ -93,5 +156,7 @@ int main(){
   mandatoryFirst();
   day(false);
   day(true);
+  readProfile();
+  puts("PASS: 10 power history scenarios, including 61 warm resumes and final OFF each");
   puts("PASS: OFF write priority, failed readbacks, 96 daily attempts + one final profile");
 }

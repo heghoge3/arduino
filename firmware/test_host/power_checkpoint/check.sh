@@ -6,6 +6,7 @@ d="$(mktemp -d)"
 trap 'rm -f "$d/session.inc" "$d/test"; rmdir "$d"' EXIT
 sed -n '
   /^void saveLoadProfile(/,/^}/p
+  /^void restoreLoadProfile(/,/^}/p
   /^struct EnergyCheckpoint /p
   /^bool saveLifecycle(/,/^}/p
   /^  bool saveSession(/,/^  }$/p

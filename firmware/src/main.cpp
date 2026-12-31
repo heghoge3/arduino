@@ -220,18 +220,28 @@ void saveLoadProfile(bool shutdown = false) {
 }
 
 void restoreLoadProfile() {
-  if (g_prefs.isKey("load-v2")) {
+  // A missing key is the only permission to start a new history. Preferences
+  // isKey() also returns false for a read error. The IDF distinguishes both.
+  auto& avg=P.dischargeAverage;
+  nvs_handle_t handle;
+  bool ready=false;
+  if (nvs_open("vabu",NVS_READONLY,&handle)==ESP_OK) {
     battery::LoadProfile state{};
-    if (g_prefs.getBytesLength("load-v2") == sizeof(state) &&
-        g_prefs.getBytes("load-v2", &state, sizeof(state)) == sizeof(state) &&
-        P.dischargeAverage.restore(state)) return;
-  } else if (g_prefs.isKey("load-v1")) {
-    battery::LegacyLoadProfile state{};
-    if (g_prefs.getBytesLength("load-v1") == sizeof(state) &&
-        g_prefs.getBytes("load-v1", &state, sizeof(state)) == sizeof(state) &&
-        P.dischargeAverage.restoreLegacy(state)) return;
-  } else return;
-  LOGW(M_PWR, "история тока недоступна, собираю заново");
+    size_t size=sizeof(state);
+    const auto rc=nvs_get_blob(handle,"load-v2",&state,&size);
+    if (rc==ESP_ERR_NVS_NOT_FOUND) {
+      battery::LegacyLoadProfile old{};
+      size=sizeof(old);
+      const auto legacy=nvs_get_blob(handle,"load-v1",&old,&size);
+      ready=legacy==ESP_ERR_NVS_NOT_FOUND ||
+            (legacy==ESP_OK && size==sizeof(old) && avg.restoreLegacy(old));
+    } else ready=rc==ESP_OK && size==sizeof(state) && avg.restore(state);
+    nvs_close(handle);
+  }
+  if (!ready) {
+    avg.keepStoredProfile();
+    LOGW(M_PWR,"история тока не прочитана, расчёт в ОЗУ");
+  }
 }
 
 struct EnergyCheckpoint { uint32_t hike; float used; };
