@@ -5,7 +5,10 @@
 // of VDD. RTC memory alone cannot protect a series of POWERON resets.
 namespace startguard {
 enum class Phase : uint8_t {
-  Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34, Fault = 0xff
+  Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34,
+  // R1-R5 are volatile evidence only. decode() must reject them in NVS.
+  Recover = 0xa1, Window = 0xa2, Beacon = 0xa3, Reopen = 0xa4, Log = 0xa5,
+  Fault = 0xff
 };
 inline Phase decode(uint8_t raw) {
   switch (Phase(raw)) {
@@ -15,6 +18,27 @@ inline Phase decode(uint8_t raw) {
   }
 }
 
+inline bool rtcPhase(Phase p) {
+  return uint8_t(p)>=uint8_t(Phase::Recover) && uint8_t(p)<=uint8_t(Phase::Log);
+}
+
+// Two aligned words in RTC NOINIT. Reject an interrupted update or arbitrary
+// RAM contents. Never substitute this hint for the durable SPI guard.
+struct Trace {
+  volatile uint32_t tag, inverse;
+  void mark(Phase p) {
+    const uint32_t value=rtcPhase(p) ? 0x56525400u|uint8_t(p) : 0;
+    tag=value;
+    inverse=~value;
+  }
+  Phase get() const {
+    const uint32_t value=tag;
+    const auto p=Phase(uint8_t(value));
+    return (value&0xffffff00u)==0x56525400u && inverse==~value && rtcPhase(p)
+      ? p : Phase::Clear;
+  }
+};
+
 // Keep the panel and the USB log in agreement. Numeric values stored
 // in diag/startV1 are internal, not user-facing stage numbers.
 inline const char* label(Phase phase) {
@@ -23,6 +47,11 @@ inline const char* label(Phase phase) {
     case Phase::Mount: return "02";
     case Phase::Files: return "03";
     case Phase::Track: return "04";
+    case Phase::Recover: return "R1";
+    case Phase::Window: return "R2";
+    case Phase::Beacon: return "R3";
+    case Phase::Reopen: return "R4";
+    case Phase::Log: return "R5";
     case Phase::Clear: return "00";
     default: return "NVS";
   }

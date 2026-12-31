@@ -4,6 +4,7 @@
 #include <new>
 #include <initializer_list>
 #include "pins.h"
+#define RTC_NOINIT_ATTR
 #include "start_guard.h"
 using startguard::Phase;
 namespace {
@@ -141,6 +142,66 @@ bool guardNotice(Phase p,const startguard::Info* info){
 }
 void guardOff(){b.lit=false;}
 }
+namespace live {
+bool g_storageReady=false,bootPaused=false;
+unsigned g_tick=1;
+struct {
+  struct { unsigned beaconIntervalS(unsigned){return 60;} } power;
+  uint32_t nextBeaconAt=0;
+} P;
+struct { uint32_t now=10; bool gpsOn=false; } N;
+struct { uint16_t beaconS=30; } S;
+Phase cut=Phase::Clear;
+unsigned calls=0;
+void observe(Phase phase){
+  ++calls;
+  assert(guardedboot::trace.get()==phase);
+  if(cut==phase)throw Event::Cut;
+}
+void ensureStorage(){
+  if(!g_storageReady)observe(Phase::Reopen);
+  g_storageReady=true;
+}
+namespace dlog {
+unsigned pending(){return 12;}
+void flush(){observe(Phase::Log);}
+}
+void readEnvAndPower(){observe(Phase::Recover);}
+void recoverColdBoot(){observe(Phase::Recover);}
+int makeBeacon(){return 0;}
+namespace radio {
+enum class State {OFF,WINDOW};
+State state(){return State::OFF;}
+void openWindow(int,bool){observe(Phase::Window);}
+void beacon(int){observe(Phase::Beacon);}
+void updateBeacon(int){assert(false);}
+bool wantsStatus(){return false;}
+bool live(){return false;}
+}
+void sendCurrentStatus(){assert(false);}
+void sendSats(){assert(false);}
+#include "runtime.inc"
+void run(Phase interruption){
+  cut=interruption;
+  calls=0;
+  P.nextBeaconAt=0;
+  g_storageReady=false;
+  try {
+    recovery();
+    assert(guardedboot::trace.get()==Phase::Clear);
+    window();
+    assert(guardedboot::trace.get()==Phase::Clear);
+    publishReadings();
+    assert(guardedboot::trace.get()==Phase::Clear);
+    flushLog();
+    assert(guardedboot::trace.get()==Phase::Clear);
+    flushLog();
+    assert(guardedboot::trace.get()==Phase::Clear && calls==7 && cut==Phase::Clear);
+  } catch (Event e) {
+    assert(e==Event::Cut && cut!=Phase::Clear && guardedboot::trace.get()==cut);
+  }
+}
+}
 static void resetLogic(){
   new (&guardedboot::guard) startguard::Guard<guardedboot::Store>(guardedboot::store);
 }
@@ -206,5 +267,46 @@ int main(){
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && b.writes==n);
   }
-  puts("PASS cold/warm startup, 4 cuts, 68 input and power cases, 5 failed commits");
+  live::run(Phase::Clear);
+  for(auto phase:{Phase::Recover,Phase::Window,Phase::Beacon,Phase::Reopen,Phase::Log}){
+    for(auto input:{Input::None,Input::Held,Input::Off,Input::Wake,Input::Info,
+                    Input::LostDisplay,Input::Retry,Input::RetryAfter}) {
+      b={};
+      resetLogic();
+      guardedboot::inspect(false);
+      live::run(phase);
+      assert(!b.opens && !b.writes && !b.reads);
+      resetLogic();
+      b.input=input;
+      const auto outcome=attempt();
+      assert(b.reads==1 && !b.writes && b.opens==1 && b.shown==phase);
+      if(input==Input::Retry || input==Input::RetryAfter) {
+        assert(outcome==Event::Reset && guardedboot::trace.get()==Phase::Clear);
+      } else {
+        assert(outcome==Event::Deadline && guardedboot::trace.get()==phase);
+      }
+    }
+    // A real deep-sleep wake must not be mistaken for an interrupted operation.
+    guardedboot::mark(phase);
+    resetLogic();
+    b={};
+    guardedboot::inspect(false);
+    assert(!b.opens && !b.writes && guardedboot::trace.get()==Phase::Clear);
+    // Persistent evidence takes priority even when RTC is intact.
+    guardedboot::mark(phase);
+    resetLogic();
+    b={};
+    b.phase=int(Phase::Mount);
+    b.input=Input::Retry;
+    assert(attempt()==Event::Reset && b.shown==Phase::Mount);
+    assert(b.writes==1 && b.phase==0 && guardedboot::trace.get()==Phase::Clear);
+    // A record from a different namespace can never authorize an NVS write.
+    guardedboot::mark(phase);
+    resetLogic();
+    b={};
+    b.phase=int(phase);
+    b.input=Input::Retry;
+    assert(attempt()==Event::Deadline && b.shown==Phase::Fault && !b.writes);
+  }
+  puts("PASS cold/warm startup, 4 cuts, 68 input and power cases, 5 failed commits, 55 RTC cases");
 }

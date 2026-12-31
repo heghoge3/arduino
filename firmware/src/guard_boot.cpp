@@ -1,6 +1,7 @@
 #ifdef V2_START_GUARD
 #include "guard_boot.h"
 #include <Arduino.h>
+#include <esp_attr.h>
 #include <Wire.h>
 #include <nvs.h>
 #include <soc/soc.h>
@@ -43,6 +44,16 @@ struct Store {
 };
 Store store;
 startguard::Guard<Store> guard(store);
+
+RTC_NOINIT_ATTR startguard::Trace trace;
+
+bool release(Phase phase) {
+  if (startguard::rtcPhase(phase)) {
+    if (trace.get()!=phase) return false;
+  } else if (!guard.release()) return false;
+  trace.mark(Phase::Clear);
+  return true;
+}
 
 bool released() {
   return powergate::switchOn() && digitalRead(PIN_BTN_A) && digitalRead(PIN_BTN_B);
@@ -121,7 +132,7 @@ bool rest() {
         retry=startguard::Retry(millis());
       } else if (visible && !showingInfo && phase!=Phase::Fault &&
                  retry.update(millis(),true,a,b) && powergate::switchOn()) {
-        if (cleared || guard.release()) {
+        if (cleared || release(phase)) {
           cleared=true;
           ui::guardOff();
           // The slider may have changed during the flash commit. Let OFF
@@ -143,7 +154,12 @@ bool rest() {
 void inspect(bool cold) {
   const Phase phase=guard.inspect(cold);
   if (phase!=Phase::Clear) stop(phase,false);
+  // A normal timer or key wake isn't evidence of an interrupted call.
+  const Phase previous=cold ? trace.get() : Phase::Clear;
+  if (previous!=Phase::Clear) stop(previous,false);
+  trace.mark(Phase::Clear);
 }
+void mark(Phase phase) { trace.mark(phase); }
 void enter(Phase phase) {
   if (!guard.enter(phase)) stop(Phase::Fault,true);
 }

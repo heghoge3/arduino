@@ -313,8 +313,11 @@ void ensureStorage() {
 // Журнал на SD. SD будим только когда есть что писать
 void flushLog() {
   if (!dlog::pending()) return;
+  if (!g_storageReady) guardedboot::mark(startguard::Phase::Reopen);
   ensureStorage();
+  guardedboot::mark(startguard::Phase::Log);
   dlog::flush();
+  guardedboot::mark(startguard::Phase::Clear);
 }
 
 // Часы переставили на d секунд (телефон или GPS). Все «когда в следующий раз» и «когда было» сдвигаем
@@ -1997,7 +2000,9 @@ void sendCurrentStatus() {
 void publishReadings() {
   uint16_t beaconEvery = P.power.beaconIntervalS(S.beaconS);
   if (beaconEvery && radio::state() == radio::State::OFF && (int32_t)(N.now - P.nextBeaconAt) >= 0) {
+    guardedboot::mark(startguard::Phase::Beacon);
     radio::beacon(makeBeacon());
+    guardedboot::mark(startguard::Phase::Clear);
     P.nextBeaconAt = N.now + beaconEvery;
   } else if (radio::state() == radio::State::WINDOW && g_tick % 5 == 0) {
     radio::updateBeacon(makeBeacon());
@@ -3175,11 +3180,15 @@ void setup() {
     P.recording=false;
     g_shiftFromPoint=g_shiftFromMark=NO_SHIFT;
     P.nextLogAt=N.now; P.nextBeaconAt=N.now;
+    guardedboot::mark(startguard::Phase::Recover);
     if (!bootPaused) readEnvAndPower();
     recoverColdBoot();
+    guardedboot::mark(startguard::Phase::Clear);
     // После включения 2 мин окно подключения (без сопряжения новых) и не спим
     g_awake.extend(millis(), 120000);
+    guardedboot::mark(startguard::Phase::Window);
     radio::openWindow(makeBeacon(), false);
+    guardedboot::mark(startguard::Phase::Clear);
   } else if (wakePin>=0) {
     g_awake.extend(millis(), 3000);  // дать кнопке отработать
   }

@@ -7,7 +7,7 @@ namespace panel {
 inline void guardedStart(U8G2& d, startguard::Phase phase) {
   using startguard::Phase;
   lcd::normal(d);
-  lcd::text(d,0,9,"Запуск прерван");
+  lcd::text(d,0,9,startguard::rtcPhase(phase) ? "Обрыв работы" : "Запуск прерван");
   lcd::small(d);
   lcd::right(d,8,startguard::label(phase));
   d.drawHLine(0,12,128);
@@ -15,7 +15,12 @@ inline void guardedStart(U8G2& d, startguard::Phase phase) {
   lcd::text(d,0,27,phase == Phase::Bus ? "Шина SPI" :
                   phase == Phase::Mount ? "Запуск microSD" :
                   phase == Phase::Files ? "Файлы на microSD" :
-                  phase == Phase::Track ? "Чтение похода" : "Память настроек");
+                  phase == Phase::Track ? "Чтение похода" :
+                  phase == Phase::Recover ? "Возврат к замерам" :
+                  phase == Phase::Window ? "Старт Bluetooth" :
+                  phase == Phase::Beacon ? "Маячок Bluetooth" :
+                  phase == Phase::Reopen ? "Карта для журнала" :
+                  phase == Phase::Log ? "Запись журнала" : "Память настроек");
   lcd::small(d);
   lcd::text(d,0,41,"Запись не идёт");
   if (phase == Phase::Fault) {

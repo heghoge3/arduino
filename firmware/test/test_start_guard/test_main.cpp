@@ -17,6 +17,30 @@ struct Store {
 };
 using Boot = Guard<Store>;
 const Phase steps[] = {Phase::Bus, Phase::Mount, Phase::Files, Phase::Track, Phase::Clear};
+void rtc_trace_rejects_bad_words_and_invalid_stages() {
+  Trace ram{};
+  TEST_ASSERT_TRUE(ram.get()==Phase::Clear);
+  const char* labels[]={"R1","R2","R3","R4","R5"};
+  for(int n=0;n<256;n++) {
+    auto phase=Phase(n);
+    ram.mark(phase);
+    if(n<0xa1 || n>0xa5) {
+      TEST_ASSERT_TRUE(ram.get()==Phase::Clear);
+      continue;
+    }
+    TEST_ASSERT_TRUE(decode(n)==Phase::Fault);
+    TEST_ASSERT_EQUAL_STRING(labels[n-0xa1],label(phase));
+    TEST_ASSERT_TRUE(ram.get()==phase);
+    for(int i=0;i<32;i++) {
+      Trace one{ram.tag^(1u<<i),ram.inverse};
+      Trace two{ram.tag,ram.inverse^(1u<<i)};
+      TEST_ASSERT_TRUE(one.get()==Phase::Clear);
+      TEST_ASSERT_TRUE(two.get()==Phase::Clear);
+    }
+    ram.mark(Phase::Clear);
+    TEST_ASSERT_TRUE(ram.get()==Phase::Clear);
+  }
+}
 void cuts_after_each_step() {
   for (int cut=1; cut<=4; ++cut) {
     Store s;
@@ -141,6 +165,7 @@ void detail_press_needs_release_and_must_not_share_retry() {
 }
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(rtc_trace_rejects_bad_words_and_invalid_stages);
   RUN_TEST(cuts_after_each_step);
   RUN_TEST(optional_track_and_unambiguous_labels);
   RUN_TEST(good_start_and_wakes);
