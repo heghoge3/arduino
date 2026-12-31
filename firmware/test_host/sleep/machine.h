@@ -19,7 +19,7 @@ struct Machine {
   bool on=true, button=false, pressOnFlush=false, offOnFlush=false;
   bool paused=false, motion=true, pollOnly=false, cardBad=false;
   bool visible=false, connected=false, started=false, low=false;
-  bool cardFailsOnFlush=false;
+  bool cardFailsOnFlush=false, linkPending=false, linkOnFlush=false;
   bool timer=false, ext1=false, ext0=false;
   uint64_t timerUs=0, ext1Mask=0;
   unsigned lostPoints=0, lostMarks=0;
@@ -27,7 +27,7 @@ struct Machine {
 } board;
 struct Motion {
   enum Fault { None,Arm,Init,Direction,PullUp,PullDown,Stuck,Movement,Ext0 } fault=None;
-  bool press=false,off=false,connect=false;
+  bool press=false,off=false,connect=false,pending=false;
   unsigned attempts=0,stops=0,suspended=0;
   uint32_t setupMs=0;
 } motion;
@@ -149,6 +149,7 @@ bool armMotion(bool sensitive) {
   if (motion.press) board.button=true;
   if (motion.off) board.on=false;
   if (motion.connect) board.connected=true;
+  if (motion.pending) board.linkPending=true;
   return board.motion && motion.fault!=Motion::Arm;
 }
 bool clearMotion() { ++motion.stops; return motion.fault==Motion::Movement; }
@@ -160,7 +161,8 @@ namespace radio {
 enum class State { OFF, ACTIVE };
 State state() { return board.connected?State::ACTIVE:State::OFF; }
 bool started() { return board.started; }
-bool settledForSleep(uint32_t) { return true; }
+bool idleForSleep() { return state()==State::OFF && !board.linkPending; }
+bool settledForSleep(uint32_t) { return idleForSleep(); }
 void shutdown() { ++board.shutdowns; }
 }
 namespace ui {
@@ -200,7 +202,7 @@ void flushCamp() {
   board.button=board.pressOnFlush;
   board.on=!board.offOnFlush;
 }
-void flushLog() { board.cardBad|=board.cardFailsOnFlush; board.ms+=board.logMs; }
+void flushLog() { board.linkPending|=board.linkOnFlush; board.cardBad|=board.cardFailsOnFlush; board.ms+=board.logMs; }
 #include "handlers.inc"
 
 void reset() {

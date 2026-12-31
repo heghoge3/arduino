@@ -2264,9 +2264,11 @@ campsleep::Action sleepAction(uint32_t ms) {
   const bool safe = POWER_SLIDER && !POWER_SLIDER_BENCH && !g_lightFailed && !sdFault() &&
       !HWCDC::isPlugged() && !backlight::on() && N.pwr.batteryKnown() && N.pwr.voltage>=3.0f;
   const bool quiet = g_campMotion.quiet(ms,g_cadence.period) && !P.stepDet.recentPeak(ms);
-  return campsleep::choose({resting, true, recording, low, sensors::presence().mpu,
+  const auto choice=campsleep::choose({resting, true, recording, low, sensors::presence().mpu,
       sensors::accel72().needsPolling(recording,low), safe, quiet, radio::started(),
       quiet && radio::settledForSleep(ms)});
+  // An expired beacon can already have a phone in GAP before onConnect.
+  return choice==Action::Deep && !radio::idleForSleep() ? Action::Awake : choice;
 #endif
 }
 
@@ -2346,7 +2348,7 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
   // before trying again, keeping prior rest only if the axes still match.
   const uint32_t serviceMs=millis()-serviceStart;
   if (parkRadio && !sdFault()) g_campMotion.serviced(serviceMs);
-  if (!inputsReleased() || (forceS<=0 && radio::state()!=radio::State::OFF)) return;
+  if (!inputsReleased() || (forceS<=0 && !radio::idleForSleep())) return;
   // An SD flush after the alarm tick can fail with an empty queue
   // (verified binary, short CSV). Ordinary RAM is lost in deep sleep.
   // Let the next tick announce the fault once, then allow sleep as usual.
@@ -2402,7 +2404,7 @@ void goToSleep(int32_t forceS = 0, bool parkRadio = false) {
         rtc_gpio_pulldown_en(pin)==ESP_OK;
     const int level=routed ? int(rtc_gpio_get_level(pin)) : -1;
     const bool high=level>0;
-    const bool cancel=!inputsReleased() || (forceS<=0 && radio::state()!=radio::State::OFF);
+    const bool cancel=!inputsReleased() || (forceS<=0 && !radio::idleForSleep());
     const int wake=level==0 && !cancel ? int(esp_sleep_enable_ext0_wakeup(pin,1)) : -1;
     motionWake=wake==ESP_OK;
     if (motionWake) {

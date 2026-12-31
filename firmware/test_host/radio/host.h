@@ -12,7 +12,7 @@
 // Deterministic host clock and BLE/RTOS stand-ins. No connection or RF output.
 struct Host {
   uint32_t now=0;
-  bool active=false,linked=false,queueOk=true;
+  bool active=false,linked=false,pending=false,queueOk=true;
   unsigned starts=0,stops=0,packets=0,disconnects=0,updates=0;
   unsigned allocations=0,notifies=0,released=0,failBuffers=0,failNotify=0;
   void (*preparePacket)()=nullptr;
@@ -198,5 +198,9 @@ int getNumBonds(){return 1;}
 void deleteBond(NimBLEAddress){}
 NimBLEServer* createServer(){return &server;}
 NimBLEAdvertising* getAdvertising(){return &advertising;}
+}
+constexpr uint16_t BLE_HS_CONN_HANDLE_NONE=0xffff;
+uint16_t ble_hs_atomic_first_conn_handle(){
+  return host.linked || host.pending ? 7 : BLE_HS_CONN_HANDLE_NONE;
 }
 #include "radio.inc"

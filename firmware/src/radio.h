@@ -12,6 +12,8 @@ enum class State : uint8_t { OFF, BEACON, WINDOW, CONNECTED };
 
 State state();
 bool started();
+// No client, including one already accepted by GAP before onConnect.
+bool idleForSleep();
 bool settledForSleep(uint32_t now);
 uint32_t clientEpoch();
 bool connected();

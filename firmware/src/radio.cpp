@@ -5,6 +5,7 @@
 #include <atomic>
 #include <Arduino.h>
 #include <NimBLEDevice.h>
+#include <nimble/nimble/host/src/ble_hs_atomic_priv.h>
 #include <freertos/queue.h>
 
 #include "config.h"
@@ -162,11 +163,17 @@ bool ensureInit() {
   return true;
 }
 
+// NimBLE-Arduino 1.4.x inserts the connection before dispatching onConnect.
+// Read the host list under its lock, never the server callback's std::vector.
+bool linkAccepted() {
+  return ble_hs_atomic_first_conn_handle()!=BLE_HS_CONN_HANDLE_NONE;
+}
+
 bool reserveAdv(State target) {
   State current=g_state.load();
   if (current==State::CONNECTED || (target==State::BEACON && current==State::WINDOW)) return false;
   // A fast onConnect() must win even if it runs inside the stack's start().
-  if (!ensureInit() || (g_conn==0xffff && g_server->getConnectedCount())) return false;
+  if (!ensureInit() || (g_conn==0xffff && linkAccepted())) return false;
   if (!g_state.compare_exchange_strong(current,target)) return false;
   g_advFailures=0;
   return true;
@@ -208,12 +215,15 @@ bool stopAdv() {
 
 State state() { return g_state; }
 bool started() { return g_init; }
+bool idleForSleep() {
+  return !g_init || (g_state==State::OFF && !g_disconnected && g_conn==0xffff &&
+      !g_secured && (!g_queue || !uxQueueMessagesWaiting(g_queue)) &&
+      !NimBLEDevice::getAdvertising()->isAdvertising() && !linkAccepted() &&
+      g_state==State::OFF);
+}
 bool settledForSleep(uint32_t now) {
-  // Give late connection/disconnection events time to reach the host task.
-  return !g_init || (g_state == State::OFF && now-g_idleSince >= 350 &&
-      !g_disconnected && g_conn == 0xffff && !g_secured &&
-      g_server->getConnectedCount() == 0 && !NimBLEDevice::getAdvertising()->isAdvertising() &&
-      (!g_queue || !uxQueueMessagesWaiting(g_queue)));
+  // The extra quiet interval applies only to radio parking and manual tests.
+  return !g_init || (now-g_idleSince>=350 && idleForSleep());
 }
 uint32_t clientEpoch() { return g_clientEpoch; }
 bool connected() { return g_state == State::CONNECTED; }
@@ -260,7 +270,7 @@ void updateBeacon(const proto::Beacon& b) {
   if (NimBLEDevice::getAdvertising()->isAdvertising()) {
     buildAdv(g_lastBeacon);
   } else if (g_state==State::WINDOW && int32_t(millis()-g_windowUntilMs)<0 &&
-             g_conn==0xffff && !g_server->getConnectedCount()) {
+             g_conn==0xffff && !linkAccepted()) {
     // Resume only the remaining time. A new connection can already be
     // listed by the stack while its onConnect callback is still pending.
     startAdv(State::WINDOW);
