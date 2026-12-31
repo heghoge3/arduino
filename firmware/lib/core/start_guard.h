@@ -5,7 +5,7 @@
 // of VDD. RTC memory alone cannot protect a series of POWERON resets.
 namespace startguard {
 enum class Phase : uint8_t {
-  Clear = 0, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34,
+  Clear = 0, Prepare = 0x30, Bus = 0x31, Mount = 0x32, Files = 0x33, Track = 0x34,
   // R1-R7 are volatile evidence only. decode() must reject them in NVS.
   Recover = 0xa1, Window = 0xa2, Beacon = 0xa3, Reopen = 0xa4, Log = 0xa5,
   Reserve = 0xa6, Camp = 0xa7,
@@ -13,7 +13,7 @@ enum class Phase : uint8_t {
 };
 inline Phase decode(uint8_t raw) {
   switch (Phase(raw)) {
-    case Phase::Clear: case Phase::Bus: case Phase::Mount: case Phase::Files:
+    case Phase::Clear: case Phase::Prepare: case Phase::Bus: case Phase::Mount: case Phase::Files:
     case Phase::Track: return Phase(raw);
     default: return Phase::Fault;
   }
@@ -44,6 +44,7 @@ struct Trace {
 // in diag/startV1 are internal, not user-facing stage numbers.
 inline const char* label(Phase phase) {
   switch(phase) {
+    case Phase::Prepare: return "P0";
     case Phase::Bus: return "01";
     case Phase::Mount: return "02";
     case Phase::Files: return "03";
@@ -90,7 +91,8 @@ class Guard {
   bool enter(Phase next) {
     if (!active) return true;
     if (stopped) return false;
-    if (!((phase == Phase::Clear && next == Phase::Bus) ||
+    if (!((phase == Phase::Clear && next == Phase::Prepare) ||
+          (phase == Phase::Prepare && next == Phase::Bus) ||
           (phase == Phase::Bus && next == Phase::Mount) ||
           (phase == Phase::Mount && next == Phase::Files) ||
           (phase == Phase::Files && (next == Phase::Clear || next == Phase::Track)) ||

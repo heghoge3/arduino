@@ -158,6 +158,9 @@ void inspect(bool cold) {
   const Phase previous=cold ? trace.get() : Phase::Clear;
   if (previous!=Phase::Clear) stop(previous,false);
   trace.mark(Phase::Clear);
+  // A hard loss of power can also erase RTC evidence. Protect the sensor
+  // and display setup before either the I2C bus or logBoot() is started.
+  if (cold && !guard.enter(Phase::Prepare)) stop(Phase::Fault,false);
 }
 Phase mark(Phase phase) {
   const Phase previous=trace.get();

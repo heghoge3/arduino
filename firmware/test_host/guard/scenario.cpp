@@ -240,13 +240,13 @@ static Event attempt(){
 int main(){
   resetLogic();
   boot();
-  assert(b.phase==0 && b.writes==5 && !b.reads);
+  assert(b.phase==0 && b.writes==6 && !b.reads);
   resetLogic();
   b={};
   guardedboot::inspect(false);
   for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Track,Phase::Clear}) guardedboot::enter(p);
   assert(!b.opens && !b.writes && !b.reads);
-  for(int n=1;n<=4;++n){
+  for(int n=1;n<=5;++n){
     b={};
     resetLogic();
     b.cut=n;
@@ -283,7 +283,7 @@ int main(){
       }
     }
   }
-  for(int n=1;n<=5;++n) {
+  for(int n=1;n<=6;++n) {
     b={};
     resetLogic();
     b.failed=n;
@@ -331,5 +331,5 @@ int main(){
     b.input=Input::Retry;
     assert(attempt()==Event::Deadline && b.shown==Phase::Fault && !b.writes);
   }
-  puts("PASS cold/warm startup, 4 cuts, 68 input and power cases, 5 failed commits, 77 RTC cases");
+  puts("PASS cold/warm startup, 5 cuts, 85 input and power cases, 6 failed commits, 77 RTC cases");
 }
