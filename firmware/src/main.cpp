@@ -3097,7 +3097,7 @@ void setup() {
     g_awake.extend(millis(), 30000);  // считаем шаги 30 с: вдруг пошли
   }
   gps::begin();
-  ui::begin(cold, wakePin, probeWake && powergate::switchOn());
+  ui::begin(cold, wakePin, probeWake && powergate::switchOn(), cold ? ESP.getChipModel() : nullptr);
 
   if (cold) {
     delay(300);
@@ -3108,7 +3108,6 @@ void setup() {
                   ""
 #endif
     );
-    ui::splash(ESP.getChipModel());
     ensureStorage();
     {
       const sensors::Presence& pr = sensors::presence();

@@ -27,7 +27,11 @@ namespace powergate {
 bool switchOn() { return on; }
 [[maybe_unused]] uint64_t sliderWakeMask() { return 8; }
 }
-namespace ui { void begin(bool,int key,bool) { pin=key; } }
+struct Chip { const char* getChipModel() const { return "ESP32-S3"; } } ESP;
+namespace ui { void begin(bool cold,int key,bool,const char* text) {
+  pin=key;
+  assert(cold ? text && !strcmp(text,"ESP32-S3") : !text);
+} }
 namespace gps { void begin() {} }
 namespace backlight { void set(bool value) { lit=value; } }
 

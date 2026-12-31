@@ -140,7 +140,7 @@ void resetMenu() {
 
 }  // namespace
 
-void begin(bool coldBoot, int wakePin, bool motionResult) {
+void begin(bool coldBoot, int wakePin, bool motionResult, const char* bootTitle) {
   pinMode(PIN_BTN_A, INPUT_PULLUP);
   pinMode(PIN_BTN_B, INPUT_PULLUP);
   beginSound();
@@ -161,6 +161,9 @@ void begin(bool coldBoot, int wakePin, bool motionResult) {
     const uint64_t now=rtcMs(), bootMs=uint64_t(esp_timer_get_time())/1000;
     bookmark.take(now>=bootMs ? now-bootMs : 0,g_menu,H,P.recording,navigationTargetPreview()!=nullptr);
   }
+  // At this point the hike has not been recovered and the first readings
+  // have not been taken. Do not send an interim home frame with a false pause.
+  if (coldBoot && bootTitle) strlcpy(g_pendingSplash,bootTitle,sizeof(g_pendingSplash));
   if (g_screenOn) draw();
   else displayPower.off();
 }

@@ -15,7 +15,7 @@ using Button = screeninput::Button;
 using Sound = polimer_sounds::Id;
 
 // wakePin — кнопка, разбудившая из сна: при наличии экрана только включает его.
-void begin(bool coldBoot, int wakePin = -1, bool motionResult = false);
+void begin(bool coldBoot, int wakePin = -1, bool motionResult = false, const char* bootTitle = nullptr);
 // Опрос кнопок (с антидребезгом). Вызывать каждую итерацию
 Button poll(bool actionsBlocked = false);
 void recordingChanged();

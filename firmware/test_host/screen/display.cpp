@@ -173,6 +173,24 @@ void start(hike::Phase phase=hike::ACTIVE,bool soft=false,uint32_t base=1000) {
 }
 }
 namespace {
+void firstFrameBeforeHikeRecovery() {
+  for (bool soft : {false,true}) {
+    ui::sleep();
+    board={}; board.soft=soft; P=Persist(); S=Settings{}; N={}; H={};
+    H.phase=hike::ACTIVE;
+    P.recording=false;
+    S.screenS=15;
+    ui::begin(true,-1,false,"ESP32-S3");
+    assert(poll(500)==Key::NONE && board.sent==1 && ui::g_splashVisible);
+    const auto first=board.shown;
+    ui::oled.clearBuffer();
+    panel::splash(ui::oled,"ESP32-S3");
+    assert(!memcmp(first.data(),ui::oled.getBufferPtr(),first.size()));
+    P.recording=true;
+    ui::draw(true);
+    assert(board.sent==2 && !ui::g_splashVisible && first!=board.shown);
+  }
+}
 void durationOnThePathPage() {
   for (bool soft : {false,true}) for (bool target : {false,true}) {
     start(hike::ACTIVE,soft);
@@ -674,6 +692,7 @@ void recordDuringHold() {
 int main(){
   u8g2_Setup_st7567_jlx12864_f(ui::oled.getU8g2(),U8G2_R0,u8x8_dummy_cb,u8x8_dummy_cb);
   ui::oled.clearBuffer();
+  firstFrameBeforeHikeRecovery();
   recordDuringHold();
   confirmInterrupted();
   compassLock();
