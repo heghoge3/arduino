@@ -46,7 +46,6 @@ RTC_DATA_ATTR uint32_t g_partialDay = 0;
 
 portMUX_TYPE g_mux = portMUX_INITIALIZER_UNLOCKED;
 volatile bool g_debug = true;
-volatile bool g_errPending = false;
 bool g_attached = false;
 uint32_t g_nOld = 0, g_nAll = 0;
 
@@ -322,12 +321,16 @@ void log(uint8_t level, uint8_t module, const char* fmt, ...) {
   g_ring.push(t, up, lv, module, text, strlen(text));
   g_cnt.dropped = g_ring.dropped;
   portEXIT_CRITICAL(&g_mux);
-  if ((level & logbuf::LEVEL_MASK) == logbuf::ERR) g_errPending = true;
   // Только если монитор порта открыт: без хоста запись в USB ждёт таймаут и тормозит цикл на батарее
   if (Serial) Serial.printf("[%s %s] %s\n", logbuf::levelChar(level), logbuf::moduleName(module), text);
 }
 
-uint32_t pending() { return g_ring.pending(); }
+uint32_t pending() {
+  portENTER_CRITICAL(&g_mux);
+  const uint32_t n = g_ring.pending();
+  portEXIT_CRITICAL(&g_mux);
+  return n;
+}
 
 bool flushForShutdown() {
   flush();
@@ -343,11 +346,22 @@ bool flushForShutdown() {
     (!g_nAll && !SD.exists(LOG_BIN)); // flush() may have just rotated all.bin to old.bin.
   f.close();
   if(!sizeOk)return false;
-  if(expected==logbuf::NO_SEQ)return true;
+  if(expected==logbuf::NO_SEQ)return pending()==0;
   return g_nOld+g_nAll && seqAt(g_nOld+g_nAll-1)==expected && pending()==0;
 }
 
-bool urgent() { return g_errPending || g_ring.pending() >= logbuf::RING_N / 2; }
+bool urgent() {
+  // A producer can append an error during SD writes. Inspect only the rows
+  // still queued instead of clearing a shared flag after an older batch.
+  portENTER_CRITICAL(&g_mux);
+  const uint32_t n = g_ring.pending();
+  bool due = n >= logbuf::RING_N / 2;
+  for (uint32_t i = 0; !due && i < n; ++i) {
+    due = (g_ring.pendingAt(i).level & logbuf::LEVEL_MASK) == logbuf::ERR;
+  }
+  portEXIT_CRITICAL(&g_mux);
+  return due;
+}
 
 void flush() {
   if (!g_attached) attachStorage();  // Retry metadata after an interrupted attach.
@@ -444,7 +458,6 @@ void flush() {
   // Binary rows are authoritative for sync. Retrying them after a failure
   // of the human-readable copy would duplicate the same sequence numbers.
   if (dailyError || done < n) g_cnt.sdFail++;
-  if (done == n) g_errPending = false;
   g_rotation.step = Step::Idle;
   if (done == n && uint64_t(g_nAll) * REC > ROTATE_BYTES) {
     portENTER_CRITICAL(&g_mux);

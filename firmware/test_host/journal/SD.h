@@ -11,7 +11,12 @@ constexpr const char* FILE_READ="r";
 constexpr const char* FILE_APPEND="a";
 using Bytes=std::vector<uint8_t>;
 inline unsigned ioCalls=0, ioUs=0;
-inline void operation() { ++ioCalls; awakeUs+=ioUs; }
+inline void (*duringIO)()=nullptr;
+inline void operation() {
+  ++ioCalls;
+  awakeUs+=ioUs;
+  if (duringIO) duringIO();
+}
 inline size_t partial=0;
 inline Bytes* shortFile=nullptr;
 inline size_t shortLimit=0;
