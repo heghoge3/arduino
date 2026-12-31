@@ -12,6 +12,7 @@
 #include "hike_menu.h"
 #include "hike_marks.h"
 #include "lcd_widgets.h"
+#include "kilometer_hint.h"
 #include "local_sunset.h"
 #include "next_morning.h"
 #include "navigation_lcd.h"
@@ -284,7 +285,13 @@ inline void path(U8G2& d) {
   if (!H.id || H.phase==hike::ERROR) {
     normal(d); center(d,34,"Нет данных похода"); return;
   }
-  snprintf(b,sizeof(b),"%.2f",P.distM/1000.0);
+  const auto hint=walking::approaching(P.distM,
+      H.phase==hike::ACTIVE && P.recording && P.power.moving());
+  if (hint.km) {
+    // At 999.9 m the normal two-decimal label would already show 1.00 km.
+    const auto metres=uint32_t(P.distM);
+    snprintf(b,sizeof(b),"%u,%03u",unsigned(metres/1000),unsigned(metres%1000));
+  } else snprintf(b,sizeof(b),"%.2f",P.distM/1000.0);
   const int distanceEnd=big(d,decimalComma(b),"км");
   snprintf(b,sizeof(b),"%lu",static_cast<unsigned long>(P.stepDet.count()));
   line(d,46,"Шаги",b);
@@ -299,6 +306,17 @@ inline void path(U8G2& d) {
     else snprintf(b,sizeof(b),">99 дн");
     small(d); right(d,21,"Привал");
     normal(d); right(d,32,b);
+    return;
+  }
+  if (hint.km) {
+    // The top caption shares its baseline only with the large digits.
+    // The km unit is lower, next to the much narrower metre count.
+    small(d);
+    snprintf(b,sizeof(b),"До %u км",unsigned(hint.km));
+    right(d,21,b);
+    normal(d);
+    snprintf(b,sizeof(b),"%u м",unsigned(hint.left));
+    right(d,32,b);
     return;
   }
   // A small mountain profile. No implied measurement or fabricated graph.

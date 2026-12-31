@@ -191,6 +191,52 @@ void firstFrameBeforeHikeRecovery() {
     assert(board.sent==2 && !ui::g_splashVisible && first!=board.shown);
   }
 }
+void kilometerOnThePathPage() {
+  for (bool soft : {false,true}) for (bool target : {false,true}) {
+    start(hike::ACTIVE,soft);
+    board.hasTarget=target;
+    ui::g_menu.page=Page::Path;
+    P.power.update(N.now,65,12340);
+    P.stepDet.setCount(12350);
+    P.power.update(++N.now,65,12350);
+    assert(P.power.moving());
+    for (unsigned km : {1u,10u,100u,999u}) for (unsigned left : {300u,1u}) {
+      P.distM=1000*km-left+.9;
+      ui::draw(true);
+      const auto hint=board.shown;
+      const auto count=board.sent;
+      ui::draw(true);
+      assert(board.sent==count);
+      P.recording=false;
+      ui::draw(true);
+      const auto paused=board.shown;
+      P.recording=true;
+      H.phase=hike::ENDED;
+      ui::draw(true);
+      assert(board.shown==paused && paused!=hint);
+      H.phase=hike::ACTIVE;
+      // The large digits never reach the right caption, even at 998.999.
+      char label[32];
+      ui::oled.clearBuffer();
+      lcd::small(ui::oled);
+      snprintf(label,sizeof(label),"До %u км",km);
+      lcd::right(ui::oled,21,label);
+      lcd::normal(ui::oled);
+      snprintf(label,sizeof(label),"%u м",left);
+      lcd::right(ui::oled,32,label);
+      for (unsigned y=14;y<=34;++y) for (unsigned x=y<=22?80:92;x<128;++x) {
+        const unsigned slot=128*(y/8)+x;
+        assert(!((hint[slot]^ui::oled.getBufferPtr()[slot]) & (1u<<(y%8))));
+      }
+    }
+    assert(board.sounds.empty());
+    assert(poll(15100)==Key::NONE && !board.on);
+    const auto sent=board.sent;
+    P.distM=5901.;
+    ui::draw(true);
+    assert(board.sent==sent && !board.on);
+  }
+}
 void durationOnThePathPage() {
   for (bool soft : {false,true}) for (bool target : {false,true}) {
     start(hike::ACTIVE,soft);
@@ -701,6 +747,7 @@ int main(){
   targetRefresh();
   stableScreens();
   durationOnThePathPage();
+  kilometerOnThePathPage();
   changedPixels();
   pairingChanges();
   failedWake();
