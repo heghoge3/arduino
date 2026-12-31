@@ -3,6 +3,7 @@ package com.vabugeode.app.data
 import android.content.SharedPreferences
 import com.vabugeode.app.model.Mark
 import com.vabugeode.app.model.MarkType
+import com.vabugeode.app.model.TrackPoint
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONArray
@@ -106,6 +107,20 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
     fun saveMark(key: HikeGoalKey, lat: Double, lon: Double, name: String, timeMs: Long = 0): Mark? {
         val old = current.value
         if (old.key != key) return null
+        return appendPin(key, old, lat, lon, name, timeMs)
+    }
+
+    /** Do not select the archive as the active hike, even briefly. */
+    fun saveReplayMark(key: HikeGoalKey, fix: TrackPoint, name: String): Mark? {
+        if (!fix.validReplayFix()) return null
+        val old = current.value.takeIf { it.key == key } ?: read(key).copy(savedMarks = savedMarks(key))
+        if (old.recovered || old.savedMarks.any { it.tsUtcMs == fix.tsUtcMs }) return null
+        val pin = appendPin(key, old, fix.lat, fix.lon, name, fix.tsUtcMs) ?: return null
+        edits.value++
+        return pin
+    }
+
+    private fun appendPin(key: HikeGoalKey, old: HikeGoalPlan, lat: Double, lon: Double, name: String, timeMs: Long): Mark? {
         // Do not reuse the ID of a deleted mark that still has a route entry.
         val used = old.savedMarks.mapTo(mutableSetOf()) { it.id }
         old.goals.mapNotNullTo(used) { it.markId }
@@ -114,7 +129,7 @@ internal class HikeGoals(private val prefs: SharedPreferences) {
         if (!mark.canNavigate) return null
         val pins = old.savedMarks + mark
         prefs.writeRouteMarks(key, pins)
-        current.value = old.copy(savedMarks = pins)
+        if (current.value.key == key) current.value = old.copy(savedMarks = pins)
         return mark
     }
 

@@ -105,6 +105,30 @@ private fun continuous(a: TrackPoint, b: TrackPoint): Boolean {
     return true
 }
 
+internal fun TrackPoint.validReplayFix() = tsUtcMs > 0 && src == PositionSource.GPS &&
+    isRoutePoint() && !measurementGap && sats >= 4 && hdop in .1..5.0 && (lat != 0.0 || lon != 0.0)
+
+/** Archive pins use a recorded fix, never an interpolation or the phone's current position.
+ * The review receives the chronological track. Require unambiguous endpoints on both sides
+ * of a fractional seek. A gap, pause or a change of position source blocks the shortcut. */
+internal fun List<TrackPoint>.replayFix(at: Long, start: Long, end: Long): TrackPoint? {
+    if (at <= 0L || at !in start..end) return null
+    fun fix(i: Int): TrackPoint? {
+        val point = getOrNull(i) ?: return null
+        return point.takeIf {
+            it.validReplayFix() && it.tsUtcMs in start..end &&
+                it.tsUtcMs != getOrNull(i - 1)?.tsUtcMs && it.tsUtcMs != getOrNull(i + 1)?.tsUtcMs
+        }
+    }
+    val index = binarySearchBy(at) { it.tsUtcMs }
+    if (index >= 0) return fix(index)
+    val left = fix(-index - 2) ?: return null
+    val right = fix(-index - 1) ?: return null
+    if (right.tsUtcMs - left.tsUtcMs !in 1..30_000L || !continuous(left, right) ||
+        distanceM(left.lat, left.lon, right.lat, right.lon) > 50.0) return null
+    return if (at - left.tsUtcMs <= right.tsUtcMs - at) left else right
+}
+
 /** Только представление: SD и исходные POINT не меняются. Коррекция — лишь к чистому GPS. */
 fun correctedRoute(track: List<TrackPoint>): List<TrackPoint> {
     if (track.none { it.src == PositionSource.PDR }) return track
