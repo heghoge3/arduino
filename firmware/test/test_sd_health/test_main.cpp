@@ -1,21 +1,23 @@
 #include <unity.h>
 #include "../../src/sd_health.h"
 namespace {
-bool mounted,available;
+bool mounted,available,readFailed;
 unsigned reads;
 uint32_t space;
 }
 namespace storage {
 bool sdOk() { return mounted; }
+bool capacityReadFailed() { return readFailed; }
 bool readCapacityMb(uint32_t& total,uint32_t& result) {
   total=15116;
   ++reads;
+  readFailed=!available;
   if (!available) return false;
   result=space;
   return true;
 }
 }
-void setUp() { mounted=available=true; reads=0; space=300; }
+void setUp() { readFailed=false; mounted=available=true; reads=0; space=300; }
 void tearDown() {}
 namespace {
 void no_hidden_reads() {

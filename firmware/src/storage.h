@@ -21,6 +21,8 @@ struct CsvExtra {
 
 bool begin();
 bool sdOk();
+// Background volume reads also update this flag. No I/O, no effect on mount or writes.
+bool capacityReadFailed();
 bool readCapacityMb(uint32_t& totalMb, uint32_t& freeMb);
 uint32_t freeMb();
 bool readFreeMb(uint32_t& mb);

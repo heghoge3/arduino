@@ -38,5 +38,27 @@ int main() {
       assert(readFreeMb(only)==valid && only==free);
     }
   }
-  puts("PASS: 4 SD access faults/controls, 28 sizes, no duplicate total read");
+  // A background probe runs independently of the visible check page.
+  // Never unmount, report a full card, or force more reads on STATUS.
+  for (int fault=0;fault<3;++fault) {
+    SD.volume=15116*mb;
+    SD.occupied=5*mb;
+    uint32_t amount=0;
+    assert(health.check(true,false,&amount).code==0 && health.ok(false));
+    if(fault==0) SD.volume=0;
+    if(fault==1) SD.occupied=0;
+    if(fault==2) SD.occupied=SD.volume+1;
+    assert(!readFreeMb(amount));
+    unsigned reads=SD.totalCalls+SD.usedCalls;
+    for(int repeat=0;repeat<1000;++repeat) {
+      health.check(false,false,nullptr);
+      assert(sdOk() && !health.ok(false));
+    }
+    assert(reads==SD.totalCalls+SD.usedCalls);
+    SD.volume=15116*mb;
+    SD.occupied=5*mb;
+    assert(readFreeMb(amount) && health.ok(false) && !health.ok(true));
+    assert(amount==15111);
+  }
+  puts("PASS: 4 SD access faults/controls, 28 sizes, 3000 idle status checks, background recovery");
 }

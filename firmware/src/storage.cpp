@@ -24,6 +24,7 @@ constexpr uint32_t RAM_POINTS = 8000;     // ~400 КБ PSRAM: больше су�
 constexpr uint32_t RAM_MARKS = 200;
 
 bool g_sd = false;
+bool g_capacityReadFailed = false;
 bool g_altitudeTrack = false;
 bool g_trackReady = false;
 bool g_partialTrack = false;
@@ -156,6 +157,7 @@ bool begin() {
   } pins;
   const bool busReady=sdbus::start(pins,SPI,PIN_SD_SCK,PIN_SD_MISO,PIN_SD_MOSI,PIN_SD_CS);
   guardedboot::enter(startguard::Phase::Mount);
+  g_capacityReadFailed = false;
   g_sd = busReady && SD.begin(PIN_SD_CS, SPI, 4000000) && SD.cardType() != CARD_NONE;
   guardedboot::enter(startguard::Phase::Files);
   if (g_sd) {
@@ -174,15 +176,20 @@ bool readFreeMb(uint32_t& mb) {
   uint32_t total;
   return readCapacityMb(total,mb);
 }
+bool capacityReadFailed() { return g_capacityReadFailed; }
 bool readCapacityMb(uint32_t& totalMb, uint32_t& freeMb) {
   // Both SD calls query FatFS. Do not fetch total again for the same report.
   totalMb=freeMb=0;
   if (!g_sd) return false;
   const uint64_t total=SD.totalBytes();
-  if (!total) return false;
+  if (!total) {
+    g_capacityReadFailed=true;
+    return false;
+  }
   const uint64_t used=SD.usedBytes();
   // usedBytes() returns zero on failure. A mounted card has at least /tracks and /marks.
-  if (!used || used>total) return false;
+  g_capacityReadFailed=!used || used>total;
+  if (g_capacityReadFailed) return false;
   totalMb=total/(1024*1024);
   freeMb=(total-used)/(1024*1024);
   return true;
