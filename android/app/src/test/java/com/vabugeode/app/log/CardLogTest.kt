@@ -21,13 +21,31 @@ class CardLogTest {
             sdErrors = 3, brownouts = 1, powerStarts = 11, panics = 0, watchdogs = 0,
             romCode = 1, delayCount = 2, lastDelay = LoopDelay(2050, 17, true, "POINT", 2042),
             longestDelay = LoopDelay(9397624, 8, false), wakes = CardWakes(3, 1, 0),
-            gaps = BootGaps(2, 9, 10), probe = CardProbe.READ_FAILED, pairedCounters = first)
+            gaps = BootGaps(2, 9, 10), probe = CardProbe.READ_FAILED, pairedCounters = first,
+            panel = CardPanel.WRITE_ONLY)
         fun size(value: java.io.Serializable): Int {
             val bytes = java.io.ByteArrayOutputStream()
             java.io.ObjectOutputStream(bytes).use { it.writeObject(value) }
             return bytes.size()
         }
         assertTrue(size(report) + size(delta) < 4096)
+    }
+
+    @Test fun requireCompleteSensorSummaryFromThisBootToDescribeTheDisplay() {
+        val header = block("включение #42: пуск чипа [1] 0.1.64 ROM=01")
+        val line = "I2C: LCD=без ACK BME280=ID? INA219=нет MPU6050=0x72 QMC=да"
+        val sensor = block(line, 4)
+        assertEquals(CardPanel.WRITE_ONLY, parse(header + sensor).panel)
+        assertEquals(CardPanel.ACK_3E, parse(header + block("I2C: LCD=0x3E SENS=пауза", 4)).panel)
+        assertEquals(CardPanel.ACK_3F, parse(header + block("I2C: LCD=0x3F SENS=тест", 4)).panel)
+        assertNull(parse(sensor).panel)
+        assertNull(parse(header + block(line, 3)).panel)
+        assertNull(parse(header + block(line.dropLast(2), 4)).panel)
+        assertNull(parse(header + block(line.replace("без ACK", "?"), 4)).panel)
+        assertNull(parse(header + block("I2C: BME280 да, INA219 да, MPU6050 ускорение 0x72, компас д", 4)).panel)
+        assertNull(parse(header + sensor + block("включение #43: другое [0] 0.1.64 ROM=15")).panel)
+        assertNull(parse(header + sensor + ByteArray(100)).panel)
+        assertNull(parse(header + ByteArray(100) + sensor).panel)
     }
 
     @Test fun onlyExplicitProbeCodesFromASystemSnapshotCanDescribeSdAccess() {

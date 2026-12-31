@@ -257,6 +257,17 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("Выходы из сна").assertDoesNotExist()
         compose.onNodeWithText("Нумерация запусков").assertDoesNotExist()
         capture("card-usb-$label")
+        compose.onNodeWithText("Режим экрана").assertDoesNotExist()
+        for ((mode, description) in listOf("без ACK" to "Без подтверждения", "0x3E" to "Адрес 0x3E")) {
+            select("Другой файл","panel","2026-12-30 02:40:00 +0 I SYS включение #44: пуск чипа [1] 0.1.64 ROM=01\n" +
+                "2026-12-30 02:40:01 +1 I SENS I2C: LCD=$mode BME280=да INA219=да MPU6050=0x72 QMC=да")
+            compose.waitUntil(10_000) {
+                compose.onAllNodesWithText(description).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithText(description).performScrollTo().assertIsDisplayed()
+            compose.onNodeWithText("Режим экрана").assertIsDisplayed()
+            if (mode == "без ACK") capture("panel-$label")
+        }
         for ((code, labelText) in listOf(10 to "Сброс SDIO", 127 to "Причина неизвестна")) {
             select("Другой файл","other","2026-12-30 02:40:00 +0 I SYS включение #44: другое [$code] 0.1.62")
             compose.waitUntil(10_000) {
@@ -264,6 +275,7 @@ class LogScreenLayoutTest {
             }
             compose.onNodeWithText(labelText).performScrollTo().assertIsDisplayed()
             compose.onNodeWithText("0x15").assertDoesNotExist()
+            compose.onNodeWithText("Режим экрана").assertDoesNotExist()
         }
         for ((code, expected) in listOf("idle" to "Без опроса", "mount" to "Нет доступа", "io" to "Объём не прочитан")) {
             select("Другой файл", "card-$code", text.replace("sd=?", "sd=$code"))

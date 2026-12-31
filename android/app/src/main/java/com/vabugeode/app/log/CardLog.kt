@@ -34,10 +34,14 @@ internal data class CardReport(
     val gaps: BootGaps? = null,
     val probe: CardProbe? = null,
     val pairedCounters: BootCounters? = null,
+    val panel: CardPanel? = null,
 ) : java.io.Serializable
 
 /** Only explicit outcomes. Older '?' and numeric fields cannot identify a failed probe. */
 internal enum class CardProbe { SKIPPED, MOUNT_FAILED, READ_FAILED }
+
+/** Only the explicit startup mode, never a diagnosis of LCD health. */
+internal enum class CardPanel { ACK_3E, ACK_3F, WRITE_ONLY }
 
 /** Only gaps between two observed numbers in this file. No timing or cause inferred. */
 internal data class BootGaps(val missing: Long, val lastStart: Long, val lastEnd: Long) : java.io.Serializable
@@ -58,6 +62,10 @@ internal object CardLog {
     private val totals = Regex("""^пит (\d+) сбой (\d+) WDT (\d+) спад U (\d+)$""")
     private val state = Regex("""^ST mode=\d+ rec=([01])(?: |$)""")
     private val batteryPattern = Regex(""" U=(\d)\.(\d{3}) I=\S+ (\d{1,3})%""")
+    private val busPattern = Regex(
+        """I2C: LCD=(0x3E|0x3F|без ACK) (?:SENS=(?:пауза|тест)|""" +
+            """BME280=(?:да|нет|ID[?]) INA219=(?:да|нет) MPU6050=(?:да|нет|0x72) QMC=(?:да|нет))"""
+    )
     private val probePattern = Regex("""SYS heap=\d{1,10}K min=\d{1,10}K psram=\d{1,10}K sd=(idle|mount|io) up=\d{1,10}s boots=\d{1,10}""")
     private val sd = Regex(""" sd=(\d{1,10})(?: |$)""")
 
@@ -94,6 +102,7 @@ internal object CardLog {
         var paired: BootCounters? = null
         var gaps: BootGaps? = null
         var inOrder = true
+        var awaitBus = false
 
         fun accept() {
             val row = if (tooLong) null else if (binary) unpack(slot, used) else parse(slot, used)
@@ -103,7 +112,24 @@ internal object CardLog {
             // Never subtract numbers from different launches. Each supported
             // boot writes its cumulative totals immediately after its header.
             val header = row != null && row.module == 0 && bootHeader(row.text)
-            if (header) paired = null
+            if (header) {
+                paired = null
+                awaitBus = report.reset != null
+            }
+            // A missing row might have been another boot. Don't attach
+            // a later mode to an earlier header across a damaged slot.
+            if (row == null) {
+                awaitBus = false
+                if (report.panel != null) report = report.copy(panel = null)
+            } else if (awaitBus && row.module == 4 && row.text.startsWith("I2C:")) {
+                awaitBus = false
+                report = report.copy(panel = when (busPattern.matchEntire(row.text)?.groupValues?.get(1)) {
+                    "0x3E" -> CardPanel.ACK_3E
+                    "0x3F" -> CardPanel.ACK_3F
+                    "без ACK" -> CardPanel.WRITE_ONLY
+                    else -> null
+                })
+            }
             if (row != null && row.module == 0 &&
                 (row.text.startsWith("перезагрузки:") || row.text.startsWith("пит "))) {
                 paired = if (awaitingTotals) BootCounters.from(report) else null

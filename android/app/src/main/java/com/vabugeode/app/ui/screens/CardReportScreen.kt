@@ -24,6 +24,7 @@ import com.vabugeode.app.log.BootChange
 import com.vabugeode.app.log.BootCounters
 import com.vabugeode.app.log.CardLog
 import com.vabugeode.app.log.CardProbe
+import com.vabugeode.app.log.CardPanel
 import com.vabugeode.app.log.CardReport
 import com.vabugeode.app.log.LoopDelay
 import com.vabugeode.app.ui.components.ConsoleKey
@@ -169,6 +170,13 @@ internal fun CardSummary(summary: CardReport) {
                 }
                 Fact(label, summary.boot?.let { "№$it" } ?: "Без номера")
                 summary.romCode?.let { Fact("Код чипа", String.format(Locale.ROOT,"0x%02X", it)) }
+                summary.panel?.let {
+                    Fact("Режим экрана", when (it) {
+                        CardPanel.ACK_3E -> "Адрес 0x3E"
+                        CardPanel.ACK_3F -> "Адрес 0x3F"
+                        CardPanel.WRITE_ONLY -> "Без подтверждения"
+                    })
+                }
                 if (summary.reset == 1) Text("Этот код не различает включение и резкую потерю питания.",
                     color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
             }
