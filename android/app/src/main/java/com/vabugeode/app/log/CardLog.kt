@@ -27,6 +27,9 @@ internal data class CardReport(
     val panics: Long? = null,
     val watchdogs: Long? = null,
     val romCode: Int? = null,
+    val delayCount: Int = 0,
+    val lastDelay: LoopDelay? = null,
+    val longestDelay: LoopDelay? = null,
 )
 
 /** all.bin/old.bin contain 100-byte slots. Daily logs are UTF-8 UTC, not phone local time. */
@@ -138,6 +141,10 @@ internal object CardLog {
             return CardReport(next.rows, next.damaged, next.lastUtc, next.clockTrusted,
                 boot = fields?.get(1)?.toLongOrNull(), reset = cause,
                 romCode = if (cause == null) null else rawCode.find(line)?.groupValues?.get(1)?.toIntOrNull(16))
+        }
+        LoopDelay.parse(row)?.let { delay ->
+            return next.copy(delayCount = delayCount + 1, lastDelay = delay,
+                longestDelay = if (longestDelay == null || delay.totalMs >= longestDelay.totalMs) delay else longestDelay)
         }
         val short = totals.matchEntire(line)
         val fields = short ?: old.find(line)

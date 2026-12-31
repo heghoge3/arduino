@@ -95,4 +95,33 @@ class CardLogTest {
         parse(block("hello").apply { this[17]=80 })
     }
     @Test(expected = CardLog.TooLarge::class) fun enforceSizeLimit() { parse(ByteArray(8*1024*1024+1)) }
+
+    @Test fun previousPeakIsNotARepeatEventOrEvidenceOfCurrentStall() {
+        val rows = block("цикл стоял 9397624 мс") + block("цикл стоял 2050 мс | POINT 2042") +
+            block("ERR env=0 pwr=0 acc=0 sd=0 loop=9397624ms") + block("цикл стоял 5000 мс", 4)
+        val report = parse(rows)
+        assertEquals(2, report.delayCount)
+        assertEquals(9397624L, report.longestDelay?.totalMs)
+        assertNull(report.longestDelay?.stage)
+        assertEquals("POINT", report.lastDelay?.stage)
+        assertEquals(2042L, report.lastDelay?.stageMs)
+        val reboot = parse(rows + block("включение #102: питание [1] 0.1.62"))
+        assertEquals(0, reboot.delayCount)
+        assertNull(reboot.lastDelay)
+        assertNull(reboot.longestDelay)
+    }
+
+    @Test fun onlyTrustedFormatsContributeSpansAndUnknownLabelsAreNeverCopied() {
+        val values = listOf("2000 мс", "4294967296 мс", "2005 мс | BLE 120", "2112 мс | BLE 5555",
+            "3001 мс | WORD 1000", "9999 мс | USB")
+        val report = parse(values.joinToString("\n") { "---- +12 W SYS цикл стоял $it" }.toByteArray())
+        assertEquals(3, report.delayCount)
+        assertEquals(3001L, report.lastDelay?.totalMs)
+        assertNull(report.lastDelay?.stage)
+        assertNull(report.lastDelay?.utc)
+        assertNull(parse(block("цикл стоял 2112 мс | BLE 5555")).lastDelay?.stageMs)
+        val daily = parse("2026-12-30 02:35:49? +1 W SYS цикл стоял 2050 мс | SYNC 2043".toByteArray())
+        assertEquals(2043L, daily.lastDelay?.stageMs)
+        assertEquals(false, daily.lastDelay?.trusted)
+    }
 }
