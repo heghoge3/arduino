@@ -83,8 +83,8 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
     val confirmed by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val live = link == LinkState.CONNECTED && fresh
-    val i = info?.takeIf { live && confirmed }
     val st = status?.takeIf { live }
+    val i = info?.takeIf { live && confirmed }?.withCardStatus(st?.sdOk)
     val pages = rememberSaveableStateHolder()
     var page by rememberSaveable { mutableStateOf(DevicePage.OVERVIEW) }
     BackHandler(enabled = page != DevicePage.OVERVIEW) {
@@ -198,7 +198,7 @@ private fun DeviceSummary(st: DeviceStatus, info: DeviceInfo?) {
                 KeyValue("Свободно на SD", free)
             }
             KeyValue("Прошивка", info.firmware)
-            if (info.checks.isNotEmpty() && info.checks.all { it.level == CheckLevel.OK }) {
+            if (st.sdOk != false && info.checks.isNotEmpty() && info.checks.all { it.level == CheckLevel.OK }) {
                 KeyValue("Самопроверка", "Пройдена", Palette.Good)
             }
         }

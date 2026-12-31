@@ -4167,6 +4167,10 @@ class ScreenshotTest {
                 compose.onAllNodesWithText("SD недоступна").fetchSemanticsNodes().isNotEmpty() &&
                 compose.onAllNodesWithText("Сбой SD").fetchSemanticsNodes().isNotEmpty()
         }
+        // A node is visible before the crossfade has finished. Capture only
+        // the settled device panel while the same STATUS is still fresh.
+        settleHomeTransition()
+        org.junit.Assert.assertTrue(vm.repo.statusFresh.value && vm.repo.status.value?.sdOk == false)
         capture("device-sd-unavailable-$name")
         compose.onNodeWithText("Устройство").assertIsSelected()
         compose.onNodeWithText("SD недоступна").assertIsDisplayed()
