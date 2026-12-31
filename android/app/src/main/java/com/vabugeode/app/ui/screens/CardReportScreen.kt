@@ -111,6 +111,16 @@ internal fun CardSummary(summary: CardReport) {
             Fact("Батарея", listOfNotNull(summary.battery?.let { "$it%" }, "$volts В").joinToString(" · "))
         }
         summary.sdErrors?.let { Fact("Ошибки SD", "$it", it > 0) }
+        summary.wakes?.takeIf { it.total > 0 }?.let { wakes ->
+            Fact("Выходы из сна", wakes.total.toString())
+            val sources = listOfNotNull(
+                "Таймер ${wakes.timer}".takeIf { wakes.timer > 0 },
+                "Кнопки ${wakes.buttons}".takeIf { wakes.buttons > 0 },
+                "Движение ${wakes.motion}".takeIf { wakes.motion > 0 },
+            )
+            val sep = if (LocalDensity.current.fontScale > 1.15f) "\n" else " · "
+            Text(sources.joinToString(sep), color = Palette.TextDim, style = MaterialTheme.typography.bodySmall)
+        }
         Fact("Строк в файле", summary.rows.toString())
         if (summary.damaged > 0) Fact("Пропущено", summary.damaged.toString(), true)
     }

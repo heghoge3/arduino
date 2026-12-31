@@ -155,7 +155,12 @@ class LogScreenLayoutTest {
             "SYS перезагрузки: питание 11, сбой 0, сторож 0, про",
             "SYS ST mode=0 rec=1 gps=0/0",
             "SENS ENV T=21.1 U=4.058 I=15.3 90% mAh=365 avg=17.6",
-            "SYS ERR env=0 pwr=0 acc=0 sd=0").joinToString("\n") { "2026-12-30 02:39:07 +100 I $it" }
+            "SYS SYS heap=304K min=296K psram=2045K sd=? up=128901s boots=1983",
+            "SYS ERR env=0 pwr=0 acc=0 sd=0",
+            "PWR CAMP light=63483s naps=237746 park=1217 fail=0 gap=1525ms",
+            "PWR CAMP polls 100ms=35685 250ms=29319 500ms=108126",
+            "PWR DEEP ok=765 miss=0 last=51808ms mA=10.0",
+            "SYS WAKE timer=1980 btn=2 motion=0 ble=4 reject=0").joinToString("\n") { "2026-12-30 02:39:07 +100 I $it" }
         val withDelays = text.replace("2026-12-30 02:39:07 +100 I SYS ST",
             "2026-12-28 18:05:23 +4 W SYS цикл стоял 9397624 мс\n" +
             "2026-12-30 02:35:49 +5 W SYS цикл стоял 2050 мс | POINT 2042\n" +
@@ -167,6 +172,10 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("90% · 4,058 В").assertExists()
         compose.onNodeWithContentDescription("Поделиться журналом").assertDoesNotExist()
         capture("card-summary-$label")
+        compose.onNodeWithText("1982").performScrollTo().assertIsDisplayed()
+        val breakdown = if (scale > 1.15f) "Таймер 1980\nКнопки 2" else "Таймер 1980 · Кнопки 2"
+        compose.onNodeWithText(breakdown).performScrollTo().assertIsDisplayed()
+        capture("wakes-$label")
         compose.onNodeWithText("Нет данных").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("Другой файл").performScrollTo().assertIsDisplayed()
         capture("card-end-$label")
@@ -184,6 +193,7 @@ class LogScreenLayoutTest {
         compose.onNodeWithText("0x15").performScrollTo().assertIsDisplayed()
         compose.onNodeWithText("90% · 4,058 В").assertDoesNotExist()
         compose.onNodeWithText("Последняя").assertDoesNotExist()
+        compose.onNodeWithText("Выходы из сна").assertDoesNotExist()
         capture("card-usb-$label")
         compose.onNodeWithContentDescription("Назад в журнал").performClick()
         compose.onNodeWithText(pick).assertIsDisplayed()
