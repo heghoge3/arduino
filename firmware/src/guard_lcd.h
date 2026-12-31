@@ -44,9 +44,9 @@ inline const char* bootTitle(const startguard::Info& details) {
 inline void bootInfo(U8G2& d, const startguard::Info& details) {
   char line[48];
   lcd::normal(d);
-  lcd::text(d,0,9,"Этот запуск");
+  lcd::text(d,0,9,"Сейчас");
   lcd::small(d);
-  snprintf(line,sizeof(line),"ROM 0x%02X",unsigned(details.rom));
+  snprintf(line,sizeof(line),"ROM 0x%02X SWD %u",unsigned(details.rom),unsigned(details.swdFlag));
   lcd::right(d,9,line);
   d.drawHLine(0,12,128);
   lcd::normal(d);

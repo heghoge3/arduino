@@ -15,6 +15,8 @@ struct State {
   int cut=0, failed=0, opens=0, writes=0, releases=0, sleeps=0, frames=0, details=0;
   uint32_t ms=0,limit=38000;
   bool on=true, lit=false;
+  unsigned reads=0;
+  uint32_t swd=0;
   Phase shown=Phase::Clear;
 } b;
 }
@@ -25,6 +27,12 @@ constexpr int ESP_OK=0, ESP_ERR_NVS_NOT_FOUND=1, NVS_READONLY=0,NVS_READWRITE=1;
 constexpr int ESP_PD_DOMAIN_RTC_PERIPH=0, ESP_PD_OPTION_ON=1;
 constexpr int GPIO_INTR_LOW_LEVEL=0, ESP_SLEEP_WAKEUP_GPIO=1;
 constexpr int LOW=0,HIGH=1,INPUT_PULLUP=2,OUTPUT=3;
+constexpr uint32_t RTC_CNTL_SWD_CONF_REG=0x600080b4u, RTC_CNTL_SWD_RESET_FLAG=1u;
+uint32_t REG_READ(uint32_t addr) {
+  assert(addr==RTC_CNTL_SWD_CONF_REG && b.reads==0 && !b.lit);
+  ++b.reads;
+  return b.swd;
+}
 int esp_reset_reason(){return 1;}
 int esp_rom_get_reset_reason(int cpu){assert(cpu==0);return 1;}
 int64_t esp_timer_get_time(){return int64_t(b.ms)*1000;}
@@ -124,6 +132,7 @@ bool guardNotice(Phase p,const startguard::Info* info){
   b.shown=p;
   if (info) {
     ++b.details;
+    assert(b.reads==1 && info->swdFlag==bool(b.swd & 1u));
     assert(info->rom==1 && info->reason==1 && info->seconds==b.ms/1000);
     if(b.input==Input::Late) assert(info->seconds>=318);
     if(b.input==Input::LostInfo) return false;
@@ -147,12 +156,12 @@ static Event attempt(){
 int main(){
   resetLogic();
   boot();
-  assert(b.phase==0 && b.writes==5);
+  assert(b.phase==0 && b.writes==5 && !b.reads);
   resetLogic();
   b={};
   guardedboot::inspect(false);
   for(auto p:{Phase::Bus,Phase::Mount,Phase::Files,Phase::Track,Phase::Clear}) guardedboot::enter(p);
-  assert(!b.opens && !b.writes);
+  assert(!b.opens && !b.writes && !b.reads);
   for(int n=1;n<=4;++n){
     b={};
     resetLogic();
@@ -166,8 +175,11 @@ int main(){
       resetLogic();
       b.phase=persistent;
       b.input=input;
+      // Other bits including SWD auto-feed must not affect the flag.
+      b.swd=n==1 ? 0u : n==2 ? 1u : n==3 ? 0xfffffffeu : 0xffffffffu;
       if(input==Input::Late) b.limit=350000;
       const auto outcome=attempt();
+      assert(b.reads==1);
       if(input==Input::Info || input==Input::Back || input==Input::RetryAfter ||
          input==Input::Late || input==Input::LostInfo) assert(b.details==1);
       else assert(!b.details);

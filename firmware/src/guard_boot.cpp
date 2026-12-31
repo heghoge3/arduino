@@ -3,6 +3,8 @@
 #include <Arduino.h>
 #include <Wire.h>
 #include <nvs.h>
+#include <soc/soc.h>
+#include <soc/rtc_cntl_reg.h>
 #include <driver/gpio.h>
 #include <esp_sleep.h>
 #include <esp_rom_sys.h>
@@ -67,7 +69,10 @@ bool rest() {
 }
 
 [[noreturn]] void stop(Phase phase, bool wireReady) {
-  Serial.printf("START GUARD %s, reset=%d\n",startguard::label(phase),int(esp_reset_reason()));
+  // Sample once before the LCD loop. Never acknowledge or configure the
+  // watchdog. A clear flag does not exclude a reset before this code ran.
+  const bool swdFlag=(REG_READ(RTC_CNTL_SWD_CONF_REG) & RTC_CNTL_SWD_RESET_FLAG)!=0;
+  Serial.printf("START GUARD %s, reset=%d SWD=%d\n",startguard::label(phase),int(esp_reset_reason()),int(swdFlag));
   pinMode(PIN_BTN_A,INPUT_PULLUP);
   pinMode(PIN_BTN_B,INPUT_PULLUP);
   digitalWrite(PIN_GPS_EN,HIGH);
@@ -111,7 +116,7 @@ bool rest() {
       if (visible && phase!=Phase::Fault && infoKey.update(millis(),a,b)) {
         showingInfo=!showingInfo;
         const startguard::Info info{uint8_t(esp_reset_reason()),uint8_t(esp_rom_get_reset_reason(0)),
-                                    uint32_t(esp_timer_get_time()/1000000)};
+                                    uint32_t(esp_timer_get_time()/1000000),swdFlag};
         visible=ui::guardNotice(phase,showingInfo ? &info : nullptr);
         retry=startguard::Retry(millis());
       } else if (visible && !showingInfo && phase!=Phase::Fault &&

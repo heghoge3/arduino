@@ -118,6 +118,7 @@ struct Info {
   uint8_t reason;
   uint8_t rom;
   uint32_t seconds;
+  bool swdFlag; // Raw flag at entry to the guard, never a derived reset reason.
 };
 
 // A press that woke the display or coincided with B never changes pages.
