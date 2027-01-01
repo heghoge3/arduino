@@ -265,7 +265,8 @@ private fun HikeDisplay(
     val idle = phase == HikeStateMsg.IDLE
     val hikeStart = startMs?.takeIf { it > 0 && phase != HikeStateMsg.IDLE && phase != HikeStateMsg.ERROR }
     val showLight = !quiet && climate == null
-    val arc = if (showLight && st.timeSynced != false) homeSkyInterval(sun, now) else null
+    // В экономном режиме гасим подсветку, но оставляем шкалу дня и ночи.
+    val arc = if (live && climate == null && st.timeSynced != false) homeSkyInterval(sun, now) else null
     val prefs = homePanelPreferences()
     var selected by remember(prefs) { mutableStateOf(savedDial(prefs.all["dial"] as? String)) }
     val metric = if (climate == null) selected else Metric.TEMP
@@ -311,10 +312,10 @@ private fun HikeDisplay(
     )
     val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
     val motion = showLight && finishMotion()
-    val reflection = if (showLight) homeLight(arc, motion) else Modifier
+    val reflection = if (showLight) homeLight(arc) else Modifier
     val chartAction = if (onOpenChart != null && recent.isNotEmpty()) {
         val label = if (metric == Metric.TEMP) "График температуры" else "Открыть график · " + metric.title
-        Modifier.testTag("home-chart").frameAction(accent, label) { onOpenChart(metric) }
+        Modifier.testTag("home-chart").quietClick(label) { onOpenChart(metric) }
     } else Modifier
     @Composable
     fun Chart(height: Dp) {

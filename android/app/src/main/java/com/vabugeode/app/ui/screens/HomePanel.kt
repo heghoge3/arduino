@@ -28,7 +28,7 @@ import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.cadencePerMinute
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.frameAction
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 
@@ -112,7 +112,7 @@ internal fun HomeHeaderButtons(onPins: () -> Unit, onFocus: (() -> Unit)?) {
 internal fun HomeFocusExit(onExit: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp).readingPanelSurface()
-            .testTag("home-focus-close").frameAction(Palette.Geo, "Вернуться к показателям", onClick = onExit),
+            .testTag("home-focus-close").quietClick("Вернуться к показателям", onClick = onExit),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -178,7 +178,7 @@ internal fun HomeFocus(
         }
         Column(
             Modifier.fillMaxWidth().heightIn(min = 60.dp).testTag("home-cadence")
-                .frameAction(Palette.Altitude, "Изменить ориентир шагов в минуту") {
+                .quietClick("Изменить ориентир шагов в минуту") {
                     target = nextCadenceTarget(target)
                     prefs.edit().putInt("cadence", target).apply()
                 }.padding(vertical = 5.dp),

@@ -20,7 +20,7 @@ import com.vabugeode.app.data.altitudeFromStart
 import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.HeaderLabel
-import com.vabugeode.app.ui.components.frameAction
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.theme.Palette
 
 internal val homeDialSensors = listOf(Metric.TEMP, Metric.ALTITUDE, Metric.PRESSURE, Metric.HUMIDITY)
@@ -43,7 +43,7 @@ internal fun HomeDial(
     animate: Boolean, onRotate: () -> Unit,
 ) {
     val action = Modifier.testTag("home-dial")
-        .frameAction(accent, "Сменить показатель", onClick = onRotate)
+        .quietClick("Сменить показатель", onClick = onRotate)
     Column(Modifier.fillMaxWidth().then(action)) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth / LocalDensity.current.fontScale

@@ -2131,6 +2131,65 @@ class ScreenshotTest {
     }
 
     @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun solarArcSurvivesCriticalBatteryByDayAndNight() {
+        val vm = activeHome(freezeClock = true)
+        val status = checkNotNull(vm.repo.status.value)
+        // Keep the track and clock fixed. Opposite longitudes give local noon and midnight.
+        val noon = 180.0 - (status.timeUtcMs % 86_400_000L) / 240_000.0
+        val midnight = if (noon >= 0) noon - 180 else noon + 180
+        fun checkArc(percent: Int, longitude: Double, title: String) {
+            compose.runOnIdle {
+                vm.repo.status.value = status.copy(
+                    lat = 45.0, lon = longitude, timeSynced = true,
+                    power = status.power.copy(percent = percent, charging = false, hoursLeft = 0.0),
+                )
+            }
+            compose.waitUntil(10_000) {
+                settleHomeTransition()
+                compose.onAllNodesWithText(title).fetchSemanticsNodes().isNotEmpty()
+            }
+            compose.onNodeWithTag("home-sun").assertIsDisplayed()
+            if (percent < 5) compose.onNodeWithTag("home-device-issue").assertIsDisplayed()
+        }
+        checkArc(5, noon, "До заката")
+        checkArc(4, noon, "До заката")
+        checkArc(0, noon, "До заката")
+        capture("home-solar-zero-day")
+        checkArc(0, midnight, "До восхода")
+        capture("home-solar-zero-night")
+        compose.runOnIdle { vm.repo.status.value = status.copy(timeSynced = false) }
+        settleHomeTransition()
+        compose.onNodeWithTag("home-sun").assertDoesNotExist()
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun holdingHomeChartDoesNotPaintAnOverlayAndReleaseOpensCharts() {
+        activeHome(freezeClock = true)
+        settleHomeTransition()
+        val chart = compose.onNodeWithTag("home-chart").assertIsDisplayed()
+        fun chartPixels(): Bitmap {
+            val bounds = chart.fetchSemanticsNode().boundsInWindow
+            val bitmap = Bitmap.createBitmap(bounds.width.toInt(), bounds.height.toInt(), Bitmap.Config.ARGB_8888)
+            compose.runOnUiThread {
+                val canvas = Canvas(bitmap)
+                canvas.translate(-bounds.left, -bounds.top)
+                compose.activity.window.decorView.draw(canvas)
+            }
+            return bitmap
+        }
+        val before = chartPixels()
+        chart.performTouchInput { down(center) }
+        compose.mainClock.advanceTimeBy(250)
+        capture("home-chart-held")
+        org.junit.Assert.assertTrue("Touch must leave the graph unchanged", before.sameAs(chartPixels()))
+        chart.performTouchInput { up() }
+        settleHomeTransition()
+        compose.onNodeWithText("Графики").assertIsSelected()
+    }
+
+    @Test
     @Config(qualifiers = "w393dp-h850dp-xhdpi")
     fun opensDaylightFromTheInstrumentWithoutSwitchingTabs() {
         activeHome(freezeClock = true)

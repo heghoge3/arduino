@@ -63,7 +63,7 @@ class HomeUiTest {
         var light = false
         compose.setContent {
             VabuTheme {
-                val reflection = homeLight(null, motion = true)
+                val reflection = homeLight(null)
                 SideEffect { light = reflection != Modifier }
                 Box(Modifier.size(160.dp, 80.dp).testTag("glass").then(reflection)) {
                     Box(Modifier.size(160.dp, 80.dp).frameAction(Palette.Geo) { taps++ })

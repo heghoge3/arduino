@@ -6,7 +6,6 @@ import com.vabugeode.app.ui.components.Panel
 
 @Composable
 internal fun ExpeditionSettings(vm: AppViewModel) {
-    CampClockButton(vm)
     GlassSettings()
     PocketSettings(vm)
     CueSettings()

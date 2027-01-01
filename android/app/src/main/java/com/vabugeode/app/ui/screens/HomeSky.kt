@@ -2,8 +2,6 @@ package com.vabugeode.app.ui.screens
 
 import android.content.SharedPreferences
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -21,10 +19,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -33,7 +28,6 @@ import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.astro.SunSchedule.Kind
 import com.vabugeode.app.data.switchValue
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.theme.Palette
 import kotlin.math.PI
@@ -69,7 +63,7 @@ internal fun HomeSolarArc(interval: HomeSkyInterval, onOpen: () -> Unit) {
     val arc: @Composable (Modifier) -> Unit = { modifier ->
         Column(
             modifier.heightIn(min = 48.dp).testTag("home-sun")
-                .frameAction(color, if (whole) "Показать оставшееся время" else "Показать полную длительность") { whole = !whole },
+                .quietClick(if (whole) "Показать оставшееся время" else "Показать полную длительность") { whole = !whole },
             verticalArrangement = Arrangement.Center,
         ) {
             Canvas(Modifier.fillMaxWidth().height(29.dp)) {
@@ -137,37 +131,20 @@ internal fun HomeSolarArc(interval: HomeSkyInterval, onOpen: () -> Unit) {
     }
 }
 
-/** A bevel light drifts with the solar interval. Touch reflection observes gestures
- * without consuming them. It has no animation loop, accelerometer or separate timer. */
+/** Краевой блик меняется вместе с освещением, без отслеживания касаний. */
 @Composable
-internal fun homeLight(sky: HomeSkyInterval?, motion: Boolean): Modifier {
+internal fun homeLight(sky: HomeSkyInterval?): Modifier {
     // Respect the original GlassSettings, including a change made with Home still on screen.
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("home-glass", 0) }
-    fun options() = prefs.switchValue("LIGHT", true) to prefs.switchValue("STATIC", false)
-    var effects by remember(prefs) { mutableStateOf(options()) }
+    fun readLight() = prefs.switchValue("LIGHT", true)
+    var lightEnabled by remember(prefs) { mutableStateOf(readLight()) }
     DisposableEffect(prefs) {
-        val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> effects = options() }
+        val observer = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> lightEnabled = readLight() }
         prefs.registerOnSharedPreferenceChangeListener(observer)
         onDispose { prefs.unregisterOnSharedPreferenceChangeListener(observer) }
     }
-    val (lightEnabled, static) = effects
     if (!lightEnabled) return Modifier
-    val touch = remember { mutableStateOf<Offset?>(null) }
-    val input = if (!motion || static) Modifier else Modifier.pointerInput(Unit) {
-        try {
-            awaitEachGesture {
-                val start = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                touch.value = start.position
-                while (true) {
-                    val pointer = awaitPointerEvent(PointerEventPass.Initial).changes
-                        .firstOrNull { it.id == start.id && it.pressed } ?: break
-                    touch.value = pointer.position
-                }
-                touch.value = null
-            }
-        } finally { touch.value = null }
-    }
     // Light changes by the minute without a frame clock.
     val progress = sky?.let { ((it.now - it.start) / 60_000L * 60_000L).toFloat() / (it.end - it.start) } ?: .48f
     val elevation = sin(progress * PI).toFloat()
@@ -176,10 +153,10 @@ internal fun homeLight(sky: HomeSkyInterval?, motion: Boolean): Modifier {
         false -> lerp(if (progress < .5f) Palette.Sunset else Palette.Sunrise, Palette.Pressure, (elevation * 6f).coerceAtMost(1f))
         null -> Palette.Geo
     }
-    return input.then(remember(base, progress, touch) { reflectionPaint(base, progress, touch) })
+    return remember(base, progress) { reflectionPaint(base, progress) }
 }
 
-private fun reflectionPaint(base: Color, progress: Float, touch: State<Offset?>) =
+private fun reflectionPaint(base: Color, progress: Float) =
     Modifier.drawWithCache {
         val w = size.width
         val h = size.height
@@ -213,32 +190,11 @@ private fun reflectionPaint(base: Color, progress: Float, touch: State<Offset?>)
             .57f to base.copy(alpha = .76f), 1f to Color.Transparent,
             startX = apex - .31f * w, endX = apex + .31f * w,
         )
-        // The highlight extends beyond the fingertip. Cache both brushes, translate on touch.
-        val radius = 69.dp.toPx()
-        val prism = Brush.radialGradient(
-            0f to base.copy(alpha = .30f), .37f to base.copy(alpha = .10f),
-            .48f to Palette.Pressure.copy(alpha = .08f), .51f to Color.White.copy(alpha = .20f),
-            .54f to base.copy(alpha = .18f), .72f to base.copy(alpha = .06f), 1f to Color.Transparent,
-            center = Offset.Zero, radius = radius,
-        )
-        val mirrored = Brush.radialGradient(
-            0f to Color.White.copy(alpha = .44f), .25f to base.copy(alpha = .18f), 1f to Color.Transparent,
-            center = Offset.Zero, radius = radius * .43f,
-        )
         onDrawBehind {
             clipPath(rim) {
                 drawRect(glow)
                 drawRect(beam)
                 drawPath(rim, edge, style = Stroke(2.4.dp.toPx()))
-                touch.value?.let { point ->
-                    translate(point.x, point.y) {
-                        drawCircle(prism, radius, Offset.Zero)
-                    }
-                    val nearestEdge = if (point.y < h / 2f) inset else h - inset
-                    translate(point.x, nearestEdge) {
-                        drawCircle(mirrored, radius * .43f, Offset.Zero)
-                    }
-                }
             }
         }
     }

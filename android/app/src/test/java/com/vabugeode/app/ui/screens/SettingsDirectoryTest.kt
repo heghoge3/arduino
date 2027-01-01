@@ -20,6 +20,8 @@ class SettingsDirectoryTest {
         assertEquals(listOf(SettingsPage.MAPS), find("  ОФЛАЙН    карты "))
         assertEquals(listOf(SettingsPage.WATCH), find("xos уведом"))
         assertEquals(listOf(SettingsPage.LOOK), find("звук стекло"))
+        assertFalse(SettingsPage.LOOK in find("Ночлег"))
+        assertFalse(SettingsPage.LOOK in find("часы"))
         assertEquals(listOf(SettingsPage.FIRMWARE), find("OTA"))
         assertEquals(listOf(SettingsPage.CONNECTION), find("блюТуз"))
         assertEquals(listOf(SettingsPage.GPS), find("шаг длина"))

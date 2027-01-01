@@ -46,7 +46,7 @@ internal fun Modifier.glanceAction(
     var show by remember(device, start, step != null) { mutableStateOf(false) }
     if (step == null) return this
     if (show) KilometreGlance(step, elapsed, stopped, pace) { show = false }
-    return frameAction(Palette.Geo, "Крупно · до следующего километра") { show = true }
+    return quietClick("Крупно · до следующего километра") { show = true }
 }
 
 @Composable
