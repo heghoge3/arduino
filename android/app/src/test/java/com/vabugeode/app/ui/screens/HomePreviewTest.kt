@@ -51,7 +51,7 @@ class HomePreviewTest {
         val app = RuntimeEnvironment.getApplication()
         SharedLinkPrefs(app).source = Source.EMULATOR
         val panel = app.getSharedPreferences("home-panel", 0)
-        panel.edit().clear().commit()
+        panel.edit().clear().putString("tiles", "Высота").putInt("cadence", 120).commit()
         app.getSharedPreferences("demo", 0).edit().putBoolean("seeded", true).commit()
         val prefs = app.getSharedPreferences("emulator-v2", 0)
         val demo = DemoDevice(CoroutineScope(Dispatchers.Unconfined), autoStart = false, storage = object : EmulatorStorage {
@@ -75,29 +75,30 @@ class HomePreviewTest {
             compose.runOnIdle { vm.demo.speed.value = 0 }
             capture("dashboard-$size")
             compose.onNodeWithTag("home-sun").assertExists()
-            compose.onNodeWithTag("home-dial").assertIsDisplayed().performClick()
-            capture("altitude-$size")
-            compose.onNodeWithTag("home-dial").performClick()
-            capture("pressure-$size")
-            check(panel.getString("dial", null) == Metric.PRESSURE.name)
-            compose.onNodeWithTag("home-focus").assertIsDisplayed().performClick()
-            capture("walk-$size")
-            compose.onNodeWithTag("home-cadence").assertIsDisplayed().performClick()
-            capture("goal-$size")
-            check(panel.getInt("cadence", 0) == 120)
-            compose.onNodeWithTag("home-focus-close").assertIsDisplayed().performClick()
-            compose.mainClock.advanceTimeBy(300)
-            compose.onNodeWithTag("home-pins").assertExists()
+            for (name in listOf("ВЫСОТА", "НАБОР", "СКОРОСТЬ", "ШАГИ", "ВЛАЖНОСТЬ", "ДАВЛЕНИЕ")) {
+                compose.onNodeWithText(name).assertExists()
+            }
+            compose.onNodeWithTag("home-focus").assertDoesNotExist()
+            compose.onNodeWithTag("home-pins").assertDoesNotExist()
+            compose.onNodeWithText("Детали").assertDoesNotExist()
+            compose.onNodeWithText("шаг/мин", substring = true).assertDoesNotExist()
+            val dial = compose.onNodeWithTag("home-dial")
+            dial.assertIsDisplayed().performClick()
+            capture("pace-$size")
+            dial.assertTextContains("ТЕМП", substring = true)
+            check(panel.getString("dial", null) == Metric.PACE.name)
             compose.onNodeWithTag("home-chart").assertIsDisplayed().performClick()
-            compose.mainClock.advanceTimeBy(600)
+            compose.mainClock.advanceTimeBy(1300)
             compose.onNodeWithText("Графики").assertIsSelected()
-            compose.onNodeWithText("Давление").assertIsDisplayed()
+            compose.onNodeWithText("Темп").assertIsDisplayed()
+            compose.onAllNodesWithText("мин/км").assertCountEquals(2)
+            capture("pace-chart-$size")
         } finally {
             vm.viewModelScope.cancel()
         }
     }
 
-    @Test fun activeHikeAndWalk() = show("393")
+    @Test fun activeHikeAndPace() = show("393")
 
     @Test @Config(qualifiers = "w320dp-h568dp-xhdpi")
     fun narrowLayout() = show("320")

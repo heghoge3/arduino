@@ -90,6 +90,36 @@ class HikePaceTest {
         assertNull(dewPointC(Double.NaN, 50.0))
     }
 
+    @Test fun rollingPaceUsesDistanceAndProportionallyClipsTheOldestInterval() {
+        val track = listOf(point(0, 0), point(10, 20), point(60, 120), point(150, 210))
+        val trace = paceTrace(track, 1.0)
+        // Last 120 seconds contain 30 s at 2 m/s and 90 s at 1 m/s.
+        assertEquals(listOf(60_000L to 500.0, 150_000L to 800.0), trace.samples)
+        assertEquals(listOf(60_000L), trace.starts)
+        assertEquals(1000.0, paceTrace(track, .8).samples.last().second, .01)
+    }
+
+    @Test fun rollingPaceDoesNotConnectStopsRecordingGapsOrCounterResets() {
+        val track = listOf(point(0, 0), point(60, 90), point(120, 90), point(180, 150),
+            point(240, 170).copy(src = PositionSource.PAUSE), point(300, 180), point(360, 240),
+            point(420, 270).copy(measurementGap = true), point(480, 390), point(540, 0),
+            point(600, 60), point(1000, 300), point(1060, 360))
+        val trace = paceTrace(track, 1.0)
+        assertEquals(listOf(60, 180, 360, 480, 600, 1060).map { it * 1000L }, trace.starts)
+        assertEquals(listOf(667.0, 1000.0, 1000.0, 500.0, 1000.0, 1000.0), trace.samples.map { it.second })
+    }
+
+    @Test fun gpsPaceAndFallbackDoNotTurnDriftOrSpoofingIntoWalking() {
+        fun fix(t: Long, steps: Int, lat: Double) = point(t, steps).copy(
+            src = PositionSource.GPS, lat = lat, lon = 30.0, speedKmh = 6.0)
+        val a = fix(0, 0, 60.0)
+        val b = fix(60, 90, 60.0009)
+        assertEquals(600.0, paceTrace(listOf(a, b), .75).samples.single().second, 1.0)
+        assertEquals(889.0, paceTrace(listOf(a, b.copy(spoof = true)), .75).samples.single().second, .01)
+        assertEquals(0, paceTrace(listOf(a, b.copy(steps = 0, speedKmh = 0.0)), .75).samples.size)
+        assertEquals(0, paceTrace(listOf(a, b.copy(lat = 63.0)), .75).samples.size)
+    }
+
     private fun point(seconds: Long, steps: Int) = TrackPoint(
         tsUtcMs = seconds * 1000, lat = Double.NaN, lon = Double.NaN, altGps = null, sats = 0, hdop = 1.0,
         speedKmh = 0.0, spoof = false, spoofMask = 0, spoofLat = null, spoofLon = null,

@@ -77,6 +77,26 @@ class AccelerometerDiagnosticsTest {
         }
     }
 
+    @Test fun currentFirmwareDefersOnlyAPausedMissingSensorAndRechecksOnResume() = runTest {
+        for (patch in listOf(65, 66)) for (after in listOf(healthy, missing)) {
+            val g = Gadget(this)
+            val info = report.copy(fwPatch = patch)
+            g.receive(info.copy(checks = listOf(healthy)), active, recording)
+            g.receive(info, paused.copy(seq = 3))
+            assertEquals(CheckLevel.DEFERRED, g.accelerometer.level)
+            assertTrue(g.warnings.isEmpty())
+            val before = g.infoRequests
+            g.receive(recording.copy(seq = 4))
+            assertEquals(before + 1, g.infoRequests)
+            g.receive(info.copy(checks = listOf(after)))
+            assertEquals(if (after == healthy) CheckLevel.OK else CheckLevel.ERROR, g.accelerometer.level)
+            if (after == missing) {
+                g.receive(recording.copy(seq = 5), paused.copy(seq = 6))
+                assertEquals(listOf("module-3"), g.warnings)
+            }
+        }
+    }
+
     @Test fun noExceptionForDifferentFaultsDevicesOrPhases() = runTest {
         val g = Gadget(this)
         g.receive(report, paused)

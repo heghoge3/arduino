@@ -3,7 +3,6 @@ package com.vabugeode.app.ui.screens
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
-import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -40,23 +39,6 @@ class HomeUiTest {
         compose.runOnIdle { assertTrue(opened) }
     }
 
-    @Test fun cadenceGoalDoesNotReplaceTheMeasurement() {
-        var opened = false
-        compose.setContent {
-            VabuTheme {
-                HomeFocus(5.1, "1 ч 10 мин", 18.1, listOf(96),
-                    Modifier.frameAction(Palette.Geo) { opened = true }) { Text("В движении") }
-            }
-        }
-        compose.onNodeWithText("Цель 100").assertIsDisplayed()
-        compose.onNodeWithTag("home-cadence").performClick()
-        compose.onNodeWithText("Цель 120").assertIsDisplayed()
-        compose.onNodeWithText("96 шаг/мин").assertIsDisplayed()
-        compose.runOnIdle { assertFalse(opened) }
-        compose.onNodeWithText("ПРОЙДЕНО").performClick()
-        compose.runOnIdle { assertTrue(opened) }
-    }
-
     @Test fun reflectionFollowsTheLightSwitchAndPassesTapsToTheGlass() {
         val prefs = compose.activity.getSharedPreferences("home-glass", 0)
         var taps = 0
@@ -77,41 +59,5 @@ class HomeUiTest {
             prefs.edit().putBoolean("LIGHT", false).apply()
         }
         compose.runOnIdle { assertFalse(light) }
-    }
-
-    @Test fun unsavedPinsStayLocalAndConfirmedOrderSurvivesReopening() {
-        val prefs = compose.activity.getSharedPreferences("home-panel", 0)
-        val titles = listOf("Высота", "Набор", "Давление", "Влажность", "Шаги", "Скорость")
-        var mounted by mutableStateOf(true)
-        var editing by mutableStateOf(true)
-        compose.setContent {
-            VabuTheme {
-                if (mounted) {
-                    val chosen = homePins(titles, editing) { editing = false }
-                    Text(chosen.joinToString(" / "))
-                }
-            }
-        }
-        compose.onNodeWithText("Высота").performClick()
-        compose.onNodeWithText("Отмена").performClick()
-        compose.onNodeWithText("Высота / Набор / Скорость").assertExists()
-        compose.runOnIdle {
-            assertFalse(prefs.contains("tiles"))
-            editing = true
-        }
-        compose.onNodeWithText("Высота").performClick()
-        compose.onNodeWithText("Набор").performClick()
-        compose.onNodeWithText("Скорость").performScrollTo().performClick()
-        compose.onNodeWithText("Готово").assertIsNotEnabled()
-        compose.onNodeWithText("Шаги").performScrollTo().performClick()
-        compose.onNodeWithText("Высота").performScrollTo().performClick()
-        compose.onNodeWithText("Готово").performClick()
-        compose.runOnIdle {
-            assertEquals("Шаги|Высота", prefs.getString("tiles", null))
-            mounted = false
-        }
-        compose.onNodeWithText("Шаги / Высота").assertDoesNotExist()
-        compose.runOnIdle { mounted = true }
-        compose.onNodeWithText("Шаги / Высота").assertIsDisplayed()
     }
 }

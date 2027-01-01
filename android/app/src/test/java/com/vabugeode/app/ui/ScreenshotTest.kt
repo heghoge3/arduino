@@ -281,6 +281,18 @@ class ScreenshotTest {
     }
 
     @Test
+    fun weatherUsesLastUpdateWhenLocationIsUnavailable() {
+        val vm = AppViewModel(RuntimeEnvironment.getApplication())
+        vm.weatherUpdates.state.value = com.vabugeode.app.data.WeatherUpdates.State.NO_LOCATION
+        compose.setContent { VabuTheme { WeatherPanel(vm) } }
+        compose.onNodeWithText("Нет свежей позиции", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Санкт-Петербург · обн.", substring = true).assertIsDisplayed()
+        compose.onNodeWithContentDescription("Обновить прогноз").assertIsEnabled()
+        compose.runOnIdle { vm.weatherUpdates.state.value = com.vabugeode.app.data.WeatherUpdates.State.UPDATING }
+        compose.onNodeWithText("обновляем…", substring = true).assertIsDisplayed()
+    }
+
+    @Test
     fun expiredWeatherDoesNotLookCurrent() {
         val app = RuntimeEnvironment.getApplication()
         app.getSharedPreferences("weather", 0).edit().putString(
@@ -2132,6 +2144,28 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
+    fun homePaceOnTheGlassMatchesTheFullChartAndKeepsForecast() {
+        val vm = activeHome(freezeClock = true)
+        val track = vm.repo.track.value
+        val trace = com.vabugeode.app.data.paceTrace(track, vm.pdrSettings.value.strideCm / 100.0)
+        val value = Fmt.pace(trace.samples.last().second.toInt())
+        compose.onNodeWithTag("home-dial").performClick()
+        compose.runOnIdle { vm.weatherUpdates.state.value = com.vabugeode.app.data.WeatherUpdates.State.NO_LOCATION }
+        settleHomeTransition()
+        compose.onNodeWithTag("home-dial").assert(androidx.compose.ui.test.hasText(value, substring = true))
+        compose.onNodeWithText("Санкт-Петербург · обн.", substring = true).assertIsDisplayed()
+        assertMotionAboveNavigation()
+        capture("pace-home")
+        compose.onNodeWithTag("home-chart").performClick()
+        settleHomeTransition()
+        compose.onNodeWithText("Графики").assertIsSelected()
+        compose.onNodeWithTag("chart-primary").assert(androidx.compose.ui.test.hasText("Темп"))
+        compose.onAllNodesWithText(value).fetchSemanticsNodes().let { org.junit.Assert.assertTrue(it.isNotEmpty()) }
+        capture("pace-full")
+    }
+
+    @Test
+    @Config(qualifiers = "w360dp-h800dp-xhdpi")
     fun solarArcSurvivesCriticalBatteryByDayAndNight() {
         val vm = activeHome(freezeClock = true)
         val status = checkNotNull(vm.repo.status.value)
@@ -2307,10 +2341,10 @@ class ScreenshotTest {
         compose.onNodeWithText("Продолжить").assertIsDisplayed()
         compose.onNodeWithText("Санкт-Петербург").assertIsDisplayed()
         capture("home-paused-forecast")
-        compose.onNodeWithTag("home-sensors").performClick()
+        compose.onNodeWithTag("home-forecast").performClick()
         compose.mainClock.advanceTimeBy(350)
         compose.onNodeWithText("Осадки 0%").assertExists()
-        compose.onNodeWithTag("home-sensors").performClick()
+        compose.onNodeWithTag("home-forecast").performClick()
         compose.mainClock.advanceTimeBy(350)
         compose.onNodeWithText("Осадки 0%").assertDoesNotExist()
         val paused = checkNotNull(vm.repo.status.value)
@@ -2546,8 +2580,8 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(650)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Осадки 0%").assertIsDisplayed()
-        compose.onNodeWithTag("home-sensors").performClick()
-        compose.mainClock.advanceTimeBy(350)
+        compose.onRoot().performTouchInput { swipe(start = center, end = center.copy(y = height * .92f)) }
+        settleHomeTransition()
         compose.onNodeWithText("ДАВЛЕНИЕ").assertIsDisplayed()
         compose.onNodeWithText("ДАВЛЕНИЕ").performClick()
         settleHomeTransition()
@@ -2890,16 +2924,15 @@ class ScreenshotTest {
         compose.onNodeWithText("Подробнее").assertDoesNotExist()
         compose.onNodeWithText("НАБОР").assertExists()
         compose.onNodeWithText("Точка росы ", substring = true).assertDoesNotExist()
-        compose.onNodeWithTag("home-sensors").performClick()
-        compose.mainClock.advanceTimeBy(300)
-        compose.onNodeWithText("шаг/мин", substring = true).assertExists()
-        compose.onNodeWithText("Точка росы ", substring = true).assertExists()
-        compose.onNodeWithText("Осадки 0%").assertExists()
-        compose.onNodeWithText("Средняя ", substring = true).assertExists()
+        compose.onNodeWithTag("home-sensors").assertHasNoClickAction()
+        compose.onNodeWithText("шаг/мин", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Точка росы ", substring = true).assertDoesNotExist()
+        compose.onNodeWithText("Осадки 0%").assertDoesNotExist()
+        compose.onNodeWithText("Средняя ", substring = true).assertDoesNotExist()
         compose.mainClock.autoAdvance = true
         compose.onRoot().performTouchInput { swipeUp(startY = height * .78f, endY = height * .42f) }
         compose.mainClock.advanceTimeBy(600)
-        compose.onNodeWithText("Средняя ", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("ВЛАЖНОСТЬ").assertIsDisplayed()
         capture("home-six-sensors")
     }
 
@@ -2989,11 +3022,11 @@ class ScreenshotTest {
         compose.onNodeWithText("Готова").assertExists()
         compose.onNodeWithText("Главная").performClick()
         settleHomeTransition()
-        compose.onNodeWithTag("home-sensors").performClick()
+        compose.onNodeWithTag("home-sensors").assertHasNoClickAction()
         compose.mainClock.advanceTimeBy(350)
         compose.onRoot().performTouchInput { swipeUp(startY = height * .78f, endY = height * .42f) }
         compose.mainClock.advanceTimeBy(800)
-        compose.onNodeWithText("Средняя ", substring = true).assertIsDisplayed()
+        compose.onNodeWithText("ВЛАЖНОСТЬ").assertIsDisplayed()
         captureSdFailure(vm, "home-gadget-critical")
         compose.runOnIdle { vm.demo.losePower() }
         compose.waitUntil(5_000) {
@@ -3302,8 +3335,7 @@ class ScreenshotTest {
                 }
             }
         }
-        // The header only changes its chevron, the tile only its rounded border.
-        checkPress(compose.onNodeWithTag("home-sensors"), "sensors") { x, _, w, _ -> x > w * .85f }
+        compose.onNodeWithTag("home-sensors").assertHasNoClickAction()
         checkPress(compose.onNodeWithText("ДАВЛЕНИЕ"), "pressure") { x, y, w, h ->
             minOf(x, y, w - 1 - x, h - 1 - y) < 14
         }

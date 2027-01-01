@@ -72,6 +72,7 @@ import kotlin.math.max
 import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 /** Ряд данных для графика: (время UTC мс, значение). */
 data class ChartSeries(
@@ -124,6 +125,7 @@ internal fun LineChart(
     compactHeader: (@Composable (controls: @Composable () -> Unit) -> Unit)? = null,
     timeBounds: LongRange? = null,
     sampleBreaks: List<Long> = emptyList(),
+    paceScale: Boolean = false,
     holdLevel: Boolean = false,
     cursorTime: (() -> Long?)? = null,
     onTimeTap: ((Long) -> Unit)? = null,
@@ -199,11 +201,14 @@ internal fun LineChart(
 
     val axisStyle = TextStyle(color = Palette.TextDim, fontSize = 10.sp)
     val density = LocalDensity.current
+    fun formatValue(value: Double, precision: Int) =
+        if (paceScale) Fmt.pace(value.roundToInt()) else Fmt.num(value, precision)
+    if (paceScale) vMin = vMin.coerceAtLeast(0.0)
     val axisWidth = if (!showAxes) 0f else with(density) {
         val decimals = ceil(-log10(niceStep((vMax - vMin) / 4))).toInt().coerceIn(0, 6)
         val labelWidth = max(
-            measurer.measure(Fmt.num(vMin, decimals), axisStyle).size.width,
-            measurer.measure(Fmt.num(vMax, decimals), axisStyle).size.width,
+            measurer.measure(formatValue(vMin, decimals), axisStyle).size.width,
+            measurer.measure(formatValue(vMax, decimals), axisStyle).size.width,
         )
         max(40.dp.toPx(), labelWidth + 7.dp.toPx())
     }
@@ -310,7 +315,7 @@ internal fun LineChart(
             recentScale != null -> recentScale.endLabel
             readingTimeMs != null -> {
                 val sample = chartPointAt(series.first().points, readingTimeMs, restarts)
-                val value = sample?.let { Fmt.num(it.second, digits) }.orEmpty()
+                val value = sample?.let { formatValue(it.second, digits) }.orEmpty()
                 "${series.first().label}, $value $unit, ${Fmt.dateTime(readingTimeMs)}. " +
                     "Период с ${Fmt.dateTime(t0)} по ${Fmt.dateTime(t1)}. $zoomLabel"
             }
@@ -397,7 +402,7 @@ internal fun LineChart(
             }
         }
         if (showAxes) {
-            val step = niceStep((vMax - vMin) / 4)
+            val step = niceStep((vMax - vMin) / 4).coerceAtLeast(if (paceScale) 1.0 else 0.0)
             val grid = Color(0xFF9CBDB5)
             val minor = step / 5
             val first = ceil(vMin / minor).toInt()
@@ -415,7 +420,7 @@ internal fun LineChart(
                     grid.copy(alpha = 0.22f), Offset(left, yy), Offset(left + w, yy), strokeWidth = 1f,
                 )
                 val decimals = ceil(-log10(step)).toInt().coerceIn(0, 6)
-                val label = Fmt.num(v, decimals)
+                val label = formatValue(v, decimals)
                 val tl = measurer.measure(label, axisStyle)
                 val labelTop = yy - tl.size.height / 2f
                 if (labelTop + tl.size.height + 2.dp.toPx() <= previousLabelTop) {
@@ -546,7 +551,7 @@ internal fun LineChart(
                     drawCircle(Palette.Bg, 6.dp.toPx(), center)
                     drawCircle(s.color, 4.dp.toPx(), center)
                 }
-                lines += "${s.label}: ${Fmt.num(p.second, digits)} $unit"
+                lines += "${s.label}: ${formatValue(p.second, digits)} $unit"
             }
             if (lines.size == 1) lines += "Нет данных"
             val text = lines.joinToString("\n")

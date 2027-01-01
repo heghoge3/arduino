@@ -6,7 +6,7 @@ import androidx.compose.ui.test.getUnclippedBoundsInRoot
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithContentDescription
-import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.assertHasNoClickAction
 import com.vabugeode.app.model.*
 import com.vabugeode.app.transport.NoTransport
 import com.vabugeode.app.ui.screens.HomeScreen
@@ -86,8 +86,8 @@ class ReadingsNoticeTest {
         val reading = compose.onNodeWithText("−0,1°").getUnclippedBoundsInRoot()
         assertEquals(sunsetPosition, sunset.getUnclippedBoundsInRoot())
         assertTrue(sunsetPosition.top >= reading.bottom)
-        compose.onNodeWithTag("home-sensors").performClick()
-        for ((left, right) in listOf("ДАВЛЕНИЕ" to "ВЛАЖНОСТЬ", "ВЫСОТА" to "НАБОР", "ШАГИ" to "СКОРОСТЬ")) {
+        compose.onNodeWithTag("home-sensors").assertHasNoClickAction()
+        for ((left, right) in listOf("ДАВЛЕНИЕ" to "ВЛАЖНОСТЬ", "ВЫСОТА" to "НАБОР", "ШАГИ" to "ВЛАЖНОСТЬ", "НАБОР" to "СКОРОСТЬ")) {
             val leftCard = compose.onNodeWithText(left).getUnclippedBoundsInRoot()
             val rightCard = compose.onNodeWithText(right).getUnclippedBoundsInRoot()
             assertEquals(leftCard.bottom, rightCard.bottom)
@@ -100,7 +100,7 @@ class ReadingsNoticeTest {
         }
         compose.onNodeWithText("0°").assertExists()
         compose.onNodeWithText("0\u00a0км").assertExists()
-        compose.onNodeWithText("→ 0 за 3 ч").assertExists()
+        compose.onNodeWithText("→ 0 за 3 ч").assertDoesNotExist()
         val view = compose.activity.window.decorView
         val bitmap = Bitmap.createBitmap(view.width, view.height, Bitmap.Config.ARGB_8888)
         compose.runOnUiThread { view.draw(Canvas(bitmap)) }

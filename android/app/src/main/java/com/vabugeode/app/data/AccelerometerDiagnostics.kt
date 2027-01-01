@@ -5,7 +5,7 @@ import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.protocol.InfoMsg
 
 /**
- * A stopped 0x72 driver looks exactly like a missing MPU in INFO (firmware 0.1.44–53).
+ * A stopped 0x72 driver looks exactly like a missing MPU in INFO.
  * WHO_AM_I is not on the wire. Never infer a successful check or change the stored packet.
  */
 internal class AccelerometerDiagnostics {
@@ -41,7 +41,9 @@ internal class AccelerometerDiagnostics {
     ): String? {
         if (newReport) statusSinceInfo = false
         val hike = report.hikeStartUtc
-        if (report.fwMajor != 0 || report.fwMinor != 1 || report.fwPatch !in 44..53 ||
+        // pauseMeasurements() stops the 0x72 driver and clears g_pres.mpu in these builds.
+        val stopsAccelerometer = report.fwPatch in 44..53 || report.fwPatch in 65..66
+        if (report.fwMajor != 0 || report.fwMinor != 1 || !stopsAccelerometer ||
             hike == null || hike <= 0 || life?.phase != HikeStateMsg.ACTIVE || life.hike != hike
         ) {
             pausedHike = null

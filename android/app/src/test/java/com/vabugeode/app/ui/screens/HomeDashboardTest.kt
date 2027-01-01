@@ -3,8 +3,6 @@ package com.vabugeode.app.ui.screens
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.astro.SunSchedule.Event
 import com.vabugeode.app.astro.SunSchedule.Kind
-import com.vabugeode.app.model.PositionSource
-import com.vabugeode.app.model.TrackPoint
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -41,41 +39,20 @@ class HomeDashboardTest {
         )), 10 * hour))
     }
 
-    @Test fun pinOrderPreservesSelectionAndIgnoresRenamedOrDuplicateTiles() {
-        val tiles = listOf("Высота", "Набор", "Давление", "Влажность", "Шаги", "Скорость")
-        val initial = listOf("Высота", "Набор", "Скорость")
-        assertEquals(initial, homePinOrder(null, tiles))
-        assertEquals(initial, homePinOrder("удалено", tiles))
-        assertEquals(listOf("Шаги", "Высота"), homePinOrder("Шаги|Шаги|удалено|Высота", tiles))
-        assertEquals(listOf("Шаги"), homePinOrder(null, listOf("Шаги")))
+    @Test fun paceChangeUsesOnlyTheSameMovementAndShowsMinutes() {
+        val samples = listOf(0L to 600.0, 120_000L to 645.0, 240_000L to 603.0, 360_000L to 605.0)
+        assertEquals("10:45", Metric.PACE.reading(645.0))
+        assertEquals("—", Metric.PACE.reading(null))
+        assertEquals("Медленнее на 0:45", paceChange(samples, 120_000L, 0L))
+        assertEquals("Быстрее на 0:42", paceChange(samples, 240_000L, 0L))
+        assertEquals("Темп ровный", paceChange(samples, 360_000L, 0L))
+        assertNull(paceChange(samples, 240_000L, 240_000L))
+        assertNull(paceChange(samples, 1_000L, 0L))
     }
 
-    @Test fun cadenceHistoryIsSparseAcrossMissingRecordsPausesAndStart() {
-        val template = TrackPoint(
-            tsUtcMs = 0L, lat = Double.NaN, lon = Double.NaN, altGps = null, sats = 0, hdop = 1.0,
-            speedKmh = 0.0, spoof = false, spoofMask = 0, spoofLat = null, spoofLon = null,
-            tempRaw = 20.0, tempCorr = 20.0, humidity = 50.0, pressureHpa = 1000.0,
-            altBaro = 0.0, battV = 4.0, battMa = 0.0, battPercent = 80, steps = 0,
-            headingDeg = 0.0, src = PositionSource.NONE, markId = null,
-        )
-        fun point(seconds: Int, steps: Int) = template.copy(tsUtcMs = 1000L * seconds, steps = steps)
-        val track = listOf(
-            point(0, 0), point(30, 60), point(60, 120), point(90, 130).copy(src = PositionSource.PAUSE),
-            point(120, 130), point(150, 130), point(240, 260), point(270, 320),
-        )
-        val history = homeCadenceTrace(track, 30_000L, 300_000L, 110)
-        assertEquals(20, history.size)
-        assertEquals(listOf(null, 120, null, null, 0, null, null, null, 120, 110), history.takeLast(10))
-        assertTrue(homeCadenceTrace(track, 0L, 999_000L, null).all { it == null })
-    }
-
-    @Test fun cadenceReferenceCyclesLocally() {
-        assertEquals(listOf(100, 120, 140, 80, 100), generateSequence(100, ::nextCadenceTarget).take(5).toList())
-    }
-
-    @Test fun onlyEnvironmentalSensorsAreOnTheGlass() {
-        assertEquals(listOf(Metric.TEMP, Metric.ALTITUDE, Metric.PRESSURE, Metric.HUMIDITY), homeDialSensors)
-        assertEquals(homeDialSensors + Metric.TEMP, generateSequence(Metric.TEMP, ::nextDial).take(5).toList())
+    @Test fun paceFollowsTemperatureAndIsRemembered() {
+        assertEquals(listOf(Metric.TEMP, Metric.PACE, Metric.ALTITUDE, Metric.PRESSURE, Metric.HUMIDITY), homeDialSensors)
+        assertEquals(homeDialSensors + Metric.TEMP, generateSequence(Metric.TEMP, ::nextDial).take(6).toList())
         for (sensor in homeDialSensors) assertEquals(sensor, savedDial(sensor.name))
         for (name in listOf(null, "old", "BATTERY")) assertEquals(Metric.TEMP, savedDial(name))
     }

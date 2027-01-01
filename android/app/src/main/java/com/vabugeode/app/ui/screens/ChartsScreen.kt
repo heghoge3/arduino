@@ -44,6 +44,7 @@ import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.data.hikeAltitude
+import com.vabugeode.app.data.paceTrace
 import com.vabugeode.app.data.restartSeparator
 import com.vabugeode.app.data.hikeStartPressure
 import com.vabugeode.app.ui.AppViewModel
@@ -79,6 +80,8 @@ enum class Metric(
     ALTITUDE("Высота от старта", "м", 0, Palette.Altitude, { point, startPressure ->
         point.hikeAltitude(startPressure)
     }),
+    // Pace requires successive observations and is supplied by paceTrace.
+    PACE("Темп", "мин/км", 0, Palette.Cold, { _, _ -> Double.NaN }),
     BATTERY("Заряд", "%", 0, Palette.Battery, { point, _ ->
         if (point.battPercent in 0..100 && point.battV in 0.5..6.0) point.battPercent.toDouble() else Double.NaN
     }),
@@ -146,6 +149,7 @@ fun ChartsScreen(
         return
     }
 
+    val pdr by vm.pdrSettings.collectAsStateWithLifecycle()
     val page = rememberScrollState()
     var handled by rememberSaveable { mutableStateOf(openAtTop) }
     LaunchedEffect(openAtTop) {
@@ -164,6 +168,7 @@ fun ChartsScreen(
     ) {
         Spacer(Modifier.height(4.dp))
         ChartsBody(track, start, sun, "Сводка похода", selected,
+            strideMeters = pdr.strideCm / 100.0,
             countdown = { schedule, sampleMs -> LiveSunCountdown(vm, schedule, sampleMs) },
             onSelect = onSelect)
         Spacer(Modifier.height(8.dp))
@@ -176,14 +181,17 @@ fun ChartsScreen(
 internal fun ChartsBody(
     track: List<TrackPoint>, start: Long?, sun: SunSchedule?, summaryTitle: String,
     selected: Metric,
+    strideMeters: Double = .75,
     countdown: @Composable (SunSchedule, Long) -> Unit = { _, _ -> },
     onSelect: (Metric) -> Unit,
 ) {
     val startPressure = remember(track, start) { hikeStartPressure(track, start) }
     val bands = remember(track) { chartBands(track) }
-    val series = remember(track, startPressure, bands) {
+    val pace = remember(track, strideMeters) { paceTrace(track, strideMeters) }
+    val series = remember(track, startPressure, bands, pace) {
         val restarts = bands.filter { it.restart }.map { it.endMs }.sorted()
         Metric.entries.associateWith { metric ->
+            if (metric == Metric.PACE) return@associateWith pace.samples
             val samples = seriesOf(track) { metric.value(it, startPressure) }
             if (metric == Metric.BATTERY) dischargeSeries(samples, restarts) else samples
         }
@@ -205,13 +213,14 @@ internal fun ChartsBody(
         Metric.entries.forEachIndexed { index, metric ->
             if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 10.dp), color = Palette.Outline)
             val samples = series.getValue(metric)
-            val value = Fmt.num(samples.lastOrNull()?.second ?: Double.NaN, metric.digits)
+            val value = metric.reading(samples.lastOrNull()?.second)
             ChartThumbnail(metric.title, value, metric.unit, metric.color, metric == selected, onClick = {
                 openMainChart = true
                 onSelect(metric)
             }) {
                 LineChart(listOf(ChartSeries(samples, metric.color, metric.title)), it,
                     sun = sun, showAxes = false, interactive = false, bands = bands,
+                    sampleBreaks = if (metric == Metric.PACE) pace.starts else emptyList(),
                     timeBounds = track.first().tsUtcMs..track.last().tsUtcMs)
             }
         }

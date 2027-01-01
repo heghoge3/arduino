@@ -23,14 +23,14 @@ import com.vabugeode.app.ui.components.HeaderLabel
 import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.theme.Palette
 
-internal val homeDialSensors = listOf(Metric.TEMP, Metric.ALTITUDE, Metric.PRESSURE, Metric.HUMIDITY)
+internal val homeDialSensors = listOf(Metric.TEMP, Metric.PACE, Metric.ALTITUDE, Metric.PRESSURE, Metric.HUMIDITY)
 
 internal fun Metric.homeValue(st: DeviceStatus, startPressure: Double?): Double = when (this) {
     Metric.TEMP -> st.env.tempRaw
     Metric.ALTITUDE -> st.env.relativeAltitudeM ?: altitudeFromStart(st.env.pressureHpa, startPressure)
     Metric.PRESSURE -> st.env.pressureHpa
     Metric.HUMIDITY -> st.env.humidity
-    Metric.BATTERY -> Double.NaN
+    Metric.PACE, Metric.BATTERY -> Double.NaN
 }
 
 internal fun savedDial(name: String?) = homeDialSensors.find { it.name == name } ?: Metric.TEMP
@@ -48,6 +48,7 @@ internal fun HomeDial(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val width = maxWidth / LocalDensity.current.fontScale
             val icon = when (metric) {
+                Metric.PACE -> Icons.Filled.Timer
                 Metric.TEMP -> Icons.Filled.Thermostat
                 Metric.ALTITUDE -> Icons.Filled.Terrain
                 Metric.PRESSURE -> Icons.Filled.Speed
@@ -56,6 +57,7 @@ internal fun HomeDial(
             }
             val label = when {
                 metric == Metric.TEMP -> if (width < 117.dp) "Датчик" else "На приборе"
+                metric == Metric.PACE && width >= 115.dp -> "Темп · 2 мин"
                 metric == Metric.ALTITUDE -> "Высота"
                 else -> metric.title
             }
@@ -72,6 +74,7 @@ internal fun HomeDial(
         }
         val value = when {
             !amount.isFinite() -> "—"
+            metric == Metric.PACE -> metric.reading(amount)
             metric == Metric.TEMP -> Fmt.signed(amount).removePrefix("+") + "°"
             metric == Metric.ALTITUDE -> Fmt.signed(amount, 0)
             else -> Fmt.num(amount, metric.digits)
@@ -80,6 +83,7 @@ internal fun HomeDial(
         val reserve = when (metric) {
             Metric.TEMP -> "−00,0°"
             Metric.ALTITUDE -> "−000"
+            Metric.PACE -> "00:00"
             Metric.PRESSURE -> "0000,0"
             else -> "000"
         }

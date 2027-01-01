@@ -66,6 +66,7 @@ import com.vabugeode.app.data.PhoneLocation
 import com.vabugeode.app.data.Weather
 import com.vabugeode.app.data.WeatherUpdates
 import com.vabugeode.app.ui.AppViewModel
+import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.theme.Palette
 import java.time.format.DateTimeFormatter
@@ -77,7 +78,7 @@ import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
-internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
+internal fun WeatherPanel(vm: AppViewModel) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val forecast by vm.weather.collectAsStateWithLifecycle()
@@ -125,7 +126,7 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
         if (today == null) emptyList() else f.upcoming(today)
     }
     val day = days.firstOrNull()?.takeIf { it.first == today }?.second
-    var expanded by rememberSaveable(detailsExpanded) { mutableStateOf(detailsExpanded) }
+    var expanded by rememberSaveable { mutableStateOf(false) }
     val reveal = remember { BringIntoViewRequester() }
     var revealOnTap by remember { mutableStateOf(false) }
     LaunchedEffect(revealOnTap) {
@@ -138,7 +139,7 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
     val hint = when {
         busy -> null
         needsSettings -> "Геолокация отключена"
-        update == WeatherUpdates.State.NO_LOCATION -> "Нет свежей позиции"
+        update == WeatherUpdates.State.NO_LOCATION -> if (f == null) "Для прогноза нужна геопозиция" else null
         update == WeatherUpdates.State.FAILED -> "Не удалось обновить"
         else -> null
     }
@@ -163,10 +164,20 @@ internal fun WeatherPanel(vm: AppViewModel, detailsExpanded: Boolean = false) {
             val wideDetails = LocalDensity.current.fontScale > 1.3f
             val details: @Composable () -> Unit = {
                 if (f != null) {
-                    Text(f.place ?: "Место прогноза не определено", color = Palette.TextDim,
+                    val location = f.place ?: "Место прогноза не определено"
+                    val line = when {
+                        busy -> "$location · обновляем…"
+                        update == WeatherUpdates.State.NO_LOCATION && f.fetchedMs > 0 -> {
+                            val date = if (f.today(f.fetchedMs) == today) "" else Fmt.dayMonth(f.fetchedMs) + " "
+                            val prefix = if (expanded) "обновлено" else "обн."
+                            "$location · $prefix $date" + Fmt.time(f.fetchedMs)
+                        }
+                        else -> location
+                    }
+                    Text(line, color = Palette.TextDim,
                         style = MaterialTheme.typography.labelMedium)
                 }
-                if (hint != null) Text(hint, color = Palette.Warn, style = MaterialTheme.typography.labelMedium)
+                if (hint != null) Text(hint, color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
             }
             Column(action.padding(vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)) {

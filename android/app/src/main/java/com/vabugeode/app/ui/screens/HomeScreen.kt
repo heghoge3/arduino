@@ -1,15 +1,9 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -25,7 +19,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -34,11 +27,10 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -100,14 +92,14 @@ internal fun HomeScreen(
     val elapsed = if (from != null && measuredUntil != null) (measuredUntil - from).coerceAtLeast(0) else 0L
     val hasGap = activity != null && activity.knownMs < elapsed
     val spacing = when {
-        roomy && hasGap -> 8.dp
-        roomy -> 10.dp
+        roomy && hasGap -> 6.dp
+        roomy -> 8.dp
         hasGap -> 4.dp
         else -> 5.dp
     }
     val scroll = rememberScrollState()
     val critical = issues.any { it.critical }
-    // A new recording failure or lost link must be visible even when details were open.
+    // A new recording failure or lost link must be visible even after scrolling.
     LaunchedEffect(critical, live) {
         if (critical || !live) scroll.scrollTo(0)
     }
@@ -164,35 +156,18 @@ internal fun HomeScreen(
                 Text("Демо погоды · $name   ×   Выйти", color = Palette.Warn)
             }
         }
-        val canFocus = live && !critical && climate == null && hike?.phase == HikeStateMsg.ACTIVE && st.recording
-        var focus by rememberSaveable(start, canFocus) { mutableStateOf(false) }
-        var expanded by rememberSaveable { mutableStateOf(false) }
-        val walking = focus && canFocus
-        val inlineExit = walking && LocalConfiguration.current.screenHeightDp / LocalDensity.current.fontScale < 760f
-        val closeFocus: () -> Unit = { focus = false }
-        val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
-            cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
             stopped = stopped, quiet = critical || !live, onOpenChart = charts,
             device = vm.repo.currentTransport.key, allowGlance = !busy && !pending,
-            startPressure = startPressure, walking = walking, cadence = cadence,
-            inlineExit = if (inlineExit) closeFocus else null)
+            startPressure = startPressure)
         DeviceReadings(st, live, paused, lifecycle?.phase)
-        if (walking) {
-            BackHandler(onBack = closeFocus)
-            LaunchedEffect(Unit) { scroll.scrollTo(0) }
-            if (!inlineExit) HomeFocusExit(closeFocus)
-            Spacer(Modifier.height(6.dp))
-            return@Column
-        }
         val totals = remember(track, from, end) {
             from?.let { reviewAltitude(track, it, end, includeSamples = false) }
         }
-        val average = activity?.takeIf { it.movingMs > 0 }?.speedKmh
-        SensorReadouts(st, startPressure, live, totals, average, cadence, charts, expanded,
-            onFocus = if (canFocus) { { focus = true } } else null,
-        ) { expanded = !expanded }
-        WeatherPanel(vm, expanded)
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SensorReadouts(st, startPressure, live, totals, charts)
+            WeatherPanel(vm)
+        }
         if (activity != null && elapsed > 0) MotionSummary(activity, elapsed, live)
         Spacer(Modifier.height(4.dp))
     }
@@ -251,9 +226,6 @@ private fun HikeDisplay(
     allowGlance: Boolean,
     onOpenChart: ((Metric) -> Unit)?,
     startPressure: Double?,
-    walking: Boolean,
-    cadence: Int?,
-    inlineExit: (() -> Unit)?,
 ) {
     val now = st.timeUtcMs
     val temp = climate?.temperature?.toDouble() ?: st.env.tempRaw
@@ -267,12 +239,16 @@ private fun HikeDisplay(
     val showLight = !quiet && climate == null
     // В экономном режиме гасим подсветку, но оставляем шкалу дня и ночи.
     val arc = if (live && climate == null && st.timeSynced != false) homeSkyInterval(sun, now) else null
-    val prefs = homePanelPreferences()
+    val context = LocalContext.current
+    val prefs = remember(context) { context.getSharedPreferences("home-panel", 0) }
     var selected by remember(prefs) { mutableStateOf(savedDial(prefs.all["dial"] as? String)) }
     val metric = if (climate == null) selected else Metric.TEMP
     val accent = if (metric == Metric.TEMP) tempColor else metric.color
+    val paceSeries = remember(track, metric, strideMeters) {
+        if (metric == Metric.PACE) paceTrace(track, strideMeters) else null
+    }
     val latestSample = remember(track, metric, startPressure) {
-        track.lastOrNull { metric.value(it, startPressure).isFinite() }?.tsUtcMs
+        if (metric == Metric.PACE) track.lastOrNull()?.tsUtcMs else track.lastOrNull { metric.value(it, startPressure).isFinite() }?.tsUtcMs
     }
     val elapsedEnd = when (phase) {
         HikeStateMsg.ENDED -> lifecycle.endedAt.takeIf { it > 0 }?.times(1_000)
@@ -296,14 +272,20 @@ private fun HikeDisplay(
     val showingLiveChart = live && !paused && st.recording
     val windowEnd = if (showingLiveChart) maxOf(now, latestSample ?: now) else latestSample ?: now
     val earliest = hikeStart?.takeIf { it <= windowEnd }
-        ?: track.firstOrNull { metric.value(it, startPressure).isFinite() }?.tsUtcMs ?: windowEnd
-    val windowStart = maxOf(earliest, windowEnd - 6 * 3_600_000L)
-    val recentTrack = remember(track, windowStart, windowEnd, walking) {
-        if (walking) emptyList() else track.filter { it.tsUtcMs in windowStart..windowEnd }
+        ?: (if (paceSeries != null) track.firstOrNull() else track.firstOrNull { metric.value(it, startPressure).isFinite() })
+            ?.tsUtcMs ?: windowEnd
+    val windowStart = maxOf(earliest, windowEnd - (if (paceSeries != null) 1 else 6) * 3_600_000L)
+    val recentTrack = remember(track, windowStart, windowEnd) {
+        track.filter { it.tsUtcMs in windowStart..windowEnd }
     }
-    val recent = remember(recentTrack, metric, startPressure) {
-        recentTrack.mapNotNull { p -> metric.value(p, startPressure).takeIf { it.isFinite() }?.let { p.tsUtcMs to it } }
+    val recent = remember(recentTrack, metric, startPressure, paceSeries) {
+        paceSeries?.samples?.inWindow(windowStart, windowEnd) ?: recentTrack.mapNotNull { p -> metric.value(p, startPressure).takeIf { it.isFinite() }?.let { p.tsUtcMs to it } }
     }
+    val lastPace = if (paceSeries != null) recent.lastOrNull() else null
+    val currentPace = lastPace?.takeIf {
+        showingLiveChart && it.first == latestSample && stopped == null && windowEnd - it.first <= MAX_SAMPLE_GAP_MS
+    }
+    val dialValue = if (metric == Metric.PACE) currentPace?.second ?: Double.NaN else metric.homeValue(st, startPressure)
     val restarts = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } }
     val glance = Modifier.glanceAction(
         device, hikeStart,
@@ -313,15 +295,27 @@ private fun HikeDisplay(
     val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
     val motion = showLight && finishMotion()
     val reflection = if (showLight) homeLight(arc) else Modifier
-    val chartAction = if (onOpenChart != null && recent.isNotEmpty()) {
+    val chartAction = if (onOpenChart != null && (recent.isNotEmpty() || paceSeries != null)) {
         val label = if (metric == Metric.TEMP) "График температуры" else "Открыть график · " + metric.title
         Modifier.testTag("home-chart").quietClick(label) { onOpenChart(metric) }
     } else Modifier
     @Composable
     fun Chart(height: Dp) {
+        if (paceSeries != null) {
+            val change = currentPace?.let { paceChange(recent, it.first, paceSeries.starts.last()) }
+            val label = when {
+                currentPace != null -> change ?: "Темп движения"
+                lastPace != null -> "В " + Fmt.time(lastPace.first) + " · " + metric.reading(lastPace.second)
+                else -> "Пока нет темпа"
+            }
+            HeaderLabel(label, MaterialTheme.typography.labelMedium, Palette.TextDim,
+                Modifier.fillMaxWidth().then(if (recent.isEmpty()) chartAction else Modifier))
+            if (recent.isEmpty()) return
+        }
         LineChart(
             series = listOf(ChartSeries(recent, accent, metric.title)),
-            modifier = Modifier.fillMaxWidth().height(height).then(chartAction).alpha(if (live) 1f else .62f),
+            sampleBreaks = paceSeries?.starts.orEmpty(),
+            modifier = Modifier.fillMaxWidth().height(if (paceSeries != null) height - 18.dp else height).then(chartAction).alpha(if (live) 1f else .62f),
             sun = sun, showAxes = false, interactive = false, showBackground = false,
             bands = restarts, unit = metric.unit, digits = metric.digits,
             recentScale = RecentChartScale(
@@ -366,23 +360,11 @@ private fun HikeDisplay(
     val tall = LocalConfiguration.current.screenHeightDp >= 850
     BoxWithConstraints(
         Modifier.fillMaxWidth().testTag("climate-glass").recessedDisplay().then(glass).then(reflection)
-            .padding(horizontal = 15.dp, vertical = if (tall) 14.dp else 11.dp),
+            .padding(horizontal = 15.dp, vertical = if (tall) 11.dp else 8.dp),
     ) {
-        if (walking) {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                val history = remember(track, hikeStart, now, cadence) {
-                    homeCadenceTrace(track, hikeStart, now, cadence)
-                }
-                HomeFocus(distance, elapsedLabel, temp, history, glance, inlineExit) {
-                    HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
-                }
-                if (arc != null) HomeSolarArc(arc) { showDaylight = true } else Sun()
-            }
-            return@BoxWithConstraints
-        }
         // At large font sizes the chart and secondary readings need the full width.
         val wideReadings = maxWidth / LocalDensity.current.fontScale < 255.dp
-        val showChart = recent.isNotEmpty()
+        val showChart = recent.isNotEmpty() || paceSeries != null
         val roomy = tall && !wideReadings
         val rule = Palette.Geo.copy(alpha = 0.17f)
         Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
@@ -412,7 +394,7 @@ private fun HikeDisplay(
                 }
                 Column(Modifier.weight(1f)) {
                     if (climate == null) {
-                        HomeDial(metric, metric.homeValue(st, startPressure), accent, live, motion && !paused) {
+                        HomeDial(metric, dialValue, accent, live, motion && !paused) {
                             selected = nextDial(selected)
                             prefs.edit().putString("dial", selected.name).apply()
                         }
@@ -554,8 +536,8 @@ private fun DeviceRow(
     primary: @Composable RowScope.() -> Unit, secondary: String?,
 ) {
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(tag).semantics(mergeDescendants = true) {}
-            .padding(horizontal = 3.dp, vertical = 7.dp),
+        Modifier.fillMaxWidth().heightIn(min = 37.dp).testTag(tag).semantics(mergeDescendants = true) {}
+            .padding(horizontal = 3.dp, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
@@ -648,31 +630,6 @@ private fun DeviceReadings(st: DeviceStatus, live: Boolean, paused: Boolean, pha
     }
 }
 
-@Composable
-private fun ReadingsHeader(expanded: Boolean, showAction: Boolean, onToggle: () -> Unit) {
-    val interaction = remember { MutableInteractionSource() }
-    val focused by interaction.collectIsFocusedAsState()
-    val pressed by interaction.collectIsPressedAsState()
-    val rotation by animateFloatAsState(
-        if (expanded) 180f else 0f, tween(if (finishMotion()) 180 else 0), label = "readings arrow",
-    )
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("home-sensors")
-            .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
-            .clickable(interaction, null, role = Role.Button,
-                onClickLabel = if (expanded) "Свернуть" else "Раскрыть · Показатели", onClick = onToggle)
-            .padding(horizontal = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Text("Показатели", Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
-        if (showAction) Text(if (expanded) "Свернуть" else "Детали", style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
-        Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp).rotate(rotation).drawBehind {
-            if (focused) drawCircle(Palette.Geo, radius = 13.dp.toPx(), style = Stroke(1.dp.toPx()))
-        }, tint = if (pressed || focused) Palette.Text else Palette.Geo)
-    }
-}
-
 private fun satelliteWord(count: Int): String = when {
     count % 100 in 11..14 -> "спутников"
     count % 10 == 1 -> "спутник"
@@ -706,58 +663,32 @@ private fun GpsSignalBars(snr: Double) {
     }
 }
 
-private fun trendArrow(trend: Double): String = when {
-    trend <= -1.0 -> "↘"
-    trend >= 1.0 -> "↗"
-    else -> "→"
-}
-
 private data class Reading(
-    val title: String, val value: String, val unit: String, val tint: Color,
-    val detail: String, val extra: String? = null, val metric: Metric? = null,
+    val title: String, val value: String, val unit: String, val tint: Color, val metric: Metric? = null,
 )
 
 @Composable
 private fun SensorReadouts(
     status: DeviceStatus, startPressure: Double?, live: Boolean, totals: AltitudeReview?,
-    average: Double?, cadence: Int?, onOpenChart: ((Metric) -> Unit)?,
-    expanded: Boolean, onFocus: (() -> Unit)?, onToggle: () -> Unit,
+    onOpenChart: ((Metric) -> Unit)?,
 ) {
     val env = status.env
-    val gps = status.gps
-    val trend = env.pressureTrend3h
-    val dew = dewPointC(env.tempRaw, env.humidity)
     val altitude = env.relativeAltitudeM ?: altitudeFromStart(env.pressureHpa, startPressure)
-    val gpsAltitude = gps.altGps?.takeIf { it.isFinite() && !gps.spoof && !gps.recovering }
-    val moving = status.mode == PowerMode.MOVING
+    val speed = if (status.mode == PowerMode.MOVING) status.gps.speedKmh else 0.0
     val readings = listOf(
-        Reading("Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
-            if (altitude.isFinite()) "От старта" else "Нет данных", gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" } ?: "GPS —", Metric.ALTITUDE),
-        Reading("Набор", totals?.ascentM?.let { Fmt.num(it, 0) } ?: "—", "м", Palette.Sunrise,
-            totals?.descentM?.let { "Спуск ${Fmt.num(it, 0)} м" } ?: "Спуск —"),
-        Reading("Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure,
-            if (trend.isFinite()) "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч" else "Тренд неизвестен",
-            if (trend <= -3.0) "Быстро падает" else null, Metric.PRESSURE),
-        Reading("Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity,
-            dew?.let { "Точка росы ${Fmt.signed(it)}°" } ?: "Точка росы —", metric = Metric.HUMIDITY),
-        Reading("Шаги", status.steps.toString(), "", Palette.Geo, cadence?.let { "$it шаг/мин" } ?: "— шаг/мин"),
-        Reading("Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
-            average?.let { "Средняя ${Fmt.num(it)} км/ч" } ?: "Средняя —"),
+        Reading("Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude, Metric.ALTITUDE),
+        Reading("Набор", totals?.ascentM?.let { Fmt.num(it, 0) } ?: "—", "м", Palette.Sunrise),
+        Reading("Скорость", Fmt.num(speed), "км/ч", Palette.Cold),
+        Reading("Шаги", status.steps.toString(), "", Palette.Geo),
+        Reading("Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity, Metric.HUMIDITY),
+        Reading("Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure, Metric.PRESSURE),
     )
-    var editing by rememberSaveable { mutableStateOf(false) }
-    val pins = homePins(readings.map { it.title }, editing) { saved ->
-        editing = false
-        if (saved && expanded) onToggle()
-    }
-    val visible = if (expanded) readings else pins.mapNotNull { pin -> readings.find { it.title == pin } }
     BoxWithConstraints(Modifier.fillMaxWidth().alpha(if (live) 1f else .78f)) {
         val width = maxWidth / LocalDensity.current.fontScale
         val roomy = LocalConfiguration.current.screenHeightDp >= 850 && width >= 326.dp
         val columns = when {
-            visible.size == 1 -> 1
-            visible.size == 2 && width >= 255.dp -> 2
             width < 255.dp -> 1
-            expanded || width < 326.dp -> 2
+            width < 308.dp -> 2
             else -> 3
         }
         val density = LocalDensity.current
@@ -765,57 +696,39 @@ private fun SensorReadouts(
         val tileWidth = (maxWidth - 8.dp * (columns - 1)) / columns - 20.dp
         val digitStyle = MaterialTheme.typography.displayLarge.copy(fontSize = 36.sp)
         val unitStyle = MaterialTheme.typography.labelMedium
-        val occupied = if (onFocus != null) 96.dp else 48.dp
-        val headerWidth = (maxWidth - occupied) / density.fontScale
-        Column {
-            val onPins: () -> Unit = { editing = true }
-            if (headerWidth < 150.dp) {
-                ReadingsHeader(expanded, width >= 200.dp, onToggle)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                    HomeHeaderButtons(onPins, onFocus)
-                }
-            } else {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(Modifier.weight(1f)) { ReadingsHeader(expanded, headerWidth >= 215.dp, onToggle) }
-                    HomeHeaderButtons(onPins, onFocus)
-                }
-            }
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                for (line in visible.chunked(columns)) {
-                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        for (item in line) {
-                            val action = if (onOpenChart != null && item.metric != null) {
-                                Modifier.frameAction(item.tint, "Открыть график") {
-                                    onOpenChart(item.metric)
-                                }
-                            } else Modifier
-                            Column(Modifier.weight(1f).fillMaxHeight().readingPanelSurface().then(action)
-                                .semantics(mergeDescendants = true) {}.padding(horizontal = 10.dp, vertical = if (roomy) 11.dp else 8.dp)) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Text(item.title.uppercase(), Modifier.weight(1f), color = Palette.TextDim,
-                                        style = MaterialTheme.typography.labelMedium)
-                                    if (item.metric != null && onOpenChart != null) {
-                                        Icon(Icons.AutoMirrored.Filled.ShowChart, null, Modifier.size(15.dp), tint = item.tint)
-                                    }
-                                }
-                                Spacer(Modifier.height(4.dp))
-                                val unit = item.unit.takeUnless { item.value == "—" }.orEmpty()
-                                // Reserve the full suffix before fitting long counts and signed elevations.
-                                val size = remember(measurer, digitStyle, unitStyle, tileWidth, item.value, unit) {
-                                    val suffix = if (unit.isEmpty()) 0f else {
-                                        measurer.measure(unit, unitStyle, maxLines = 1).size.width + with(density) { 4.dp.toPx() }
-                                    }
-                                    val available = with(density) { tileWidth.toPx() } - suffix - 2f
-                                    val digits = measurer.measure(item.value, digitStyle, maxLines = 1).size.width
-                                    val scale = (available / digits.coerceAtLeast(1)).coerceIn(.1f, 1f)
-                                    with(density) { (digitStyle.fontSize.toPx() * scale).toSp() }
-                                }
-                                BigValue(item.value, unit, item.tint, size)
-                                if (expanded) {
-                                    Text(item.detail, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                                    item.extra?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
+        Column(Modifier.testTag("home-sensors"), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Показатели", Modifier.padding(start = 4.dp, top = 2.dp),
+                color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+            for (line in readings.chunked(columns)) {
+                Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (item in line) {
+                        val action = if (onOpenChart != null && item.metric != null) {
+                            Modifier.frameAction(item.tint, "Открыть график") {
+                                onOpenChart(item.metric)
+                            }
+                        } else Modifier
+                        Column(Modifier.weight(1f).fillMaxHeight().readingPanelSurface().then(action)
+                            .semantics(mergeDescendants = true) {}.padding(horizontal = 10.dp, vertical = if (roomy) 11.dp else 8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(item.title.uppercase(), Modifier.weight(1f), color = Palette.TextDim,
+                                    style = MaterialTheme.typography.labelMedium)
+                                if (item.metric != null && onOpenChart != null) {
+                                    Icon(Icons.AutoMirrored.Filled.ShowChart, null, Modifier.size(15.dp), tint = item.tint)
                                 }
                             }
+                            Spacer(Modifier.height(4.dp))
+                            val unit = item.unit.takeUnless { item.value == "—" }.orEmpty()
+                            // Reserve the full suffix before fitting long counts and signed elevations.
+                            val size = remember(measurer, digitStyle, unitStyle, tileWidth, item.value, unit) {
+                                val suffix = if (unit.isEmpty()) 0f else {
+                                    measurer.measure(unit, unitStyle, maxLines = 1).size.width + with(density) { 4.dp.toPx() }
+                                }
+                                val available = with(density) { tileWidth.toPx() } - suffix - 2f
+                                val digits = measurer.measure(item.value, digitStyle, maxLines = 1).size.width
+                                val scale = (available / digits.coerceAtLeast(1)).coerceIn(.1f, 1f)
+                                with(density) { (digitStyle.fontSize.toPx() * scale).toSp() }
+                            }
+                            BigValue(item.value, unit, item.tint, size)
                         }
                     }
                 }

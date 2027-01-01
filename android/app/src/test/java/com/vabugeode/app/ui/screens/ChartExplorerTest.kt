@@ -70,6 +70,27 @@ class ChartExplorerTest {
         image.recycle()
     }
 
+    @Test fun paceCanBeOverlayOrPrimaryWithClockFormatting() {
+        show(mutableStateOf(demo()))
+        node("primary").performClick()
+        compose.onNodeWithText("Высота от старта").performClick()
+        node("secondary").performClick()
+        compose.onNodeWithText("Темп").performClick()
+        node("cursor").assertIsDisplayed()
+        compose.onAllNodesWithText("мин/км").assertCountEquals(2)
+        node("swap").performClick()
+        compose.runOnIdle { assertEquals(Metric.PACE, metric.value) }
+        node("period-1").performClick()
+        // The last quarter hour is a stop. Inspect a moving section of this hike.
+        node("prev-window").assertIsEnabled().performClick()
+        node("cursor").performTouchInput { click(center) }
+        capture("pace-comparison")
+        node("period-0").performClick().assertIsSelected()
+        node("secondary").performClick()
+        compose.onNodeWithText("Без сравнения").performClick()
+        compose.onNodeWithContentDescription("Приблизить график").assertExists()
+    }
+
     @Test fun compareSensorsAndInspectInterval() {
         val track = demo()
         show(mutableStateOf(track))

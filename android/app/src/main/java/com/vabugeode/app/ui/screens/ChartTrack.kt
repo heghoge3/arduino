@@ -1,12 +1,16 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.PACE_WINDOW_MS
 import com.vabugeode.app.data.isRoutePoint
 import com.vabugeode.app.data.routeSegments
 import com.vabugeode.app.data.sameAltitudeSource
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
+import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.chartHasGap
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 
 /** The interval clips the existing trail. Corrections of steps still use the full recorded route. */
 internal data class ChartFix(
@@ -112,5 +116,26 @@ internal fun plotVertices(
             chartHasGap(prev.tsUtcMs, sample.tsUtcMs, breaks) || (altitude && !sample.sameAltitudeSource(prev))
         add(PlotVertex(sample.tsUtcMs, value.toFloat(), move))
         previous = sample
+    }
+}
+
+internal fun Metric.reading(value: Double?): String = when {
+    value == null || !value.isFinite() -> "—"
+    this == Metric.PACE -> Fmt.pace(value.roundToInt())
+    else -> Fmt.num(value, digits)
+}
+
+/** Compare with a recorded window two minutes earlier, never across a stop or gap. */
+internal fun paceChange(samples: ChartSamples, time: Long, start: Long): String? {
+    val target = time - PACE_WINDOW_MS
+    val current = samples.exactAt(time) ?: return null
+    val i = samples.binarySearchBy(target) { it.first }.let { if (it >= 0) it else -it - 2 }
+    val previous = samples.getOrNull(i) ?: return null
+    if (previous.first < start || target - previous.first > 30_000L) return null
+    val delta = (current - previous.second).roundToInt()
+    return when {
+        abs(delta) < 5 -> "Темп ровный"
+        delta > 0 -> "Медленнее на " + Fmt.pace(delta)
+        else -> "Быстрее на " + Fmt.pace(-delta)
     }
 }

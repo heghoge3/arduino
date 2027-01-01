@@ -60,8 +60,8 @@ private class PlotChannel(
         val start = starts.getOrNull(i) ?: return null
         return start to (points.exactAt(start) ?: return null)
     }
-    fun label(value: Double?): String = if (value == null) "—" else Fmt.num(value, metric.digits) + " " + metric.unit
-    fun scaleLabel(value: Double?) = value?.let { Fmt.num(it, metric.digits) } ?: "—"
+    fun label(value: Double?): String = if (value == null) "—" else metric.reading(value) + " " + metric.unit
+    fun scaleLabel(value: Double?) = metric.reading(value)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -164,7 +164,12 @@ internal fun ChartExplorer(
         }
 
         if (time == null || points.isEmpty() && pair?.points.isNullOrEmpty()) {
-            Text("Нет замеров за этот период", color = Palette.TextDim, modifier = Modifier.padding(vertical = 12.dp))
+            val message = when {
+                selected != Metric.PACE -> "Нет замеров за этот период"
+                span != 0 -> "За этот период нет замеров темпа"
+                else -> "Для расчёта темпа нужно пройти хотя бы 15 м и двигаться не меньше 30 с подряд."
+            }
+            Text(message, color = Palette.TextDim, modifier = Modifier.padding(vertical = 12.dp))
             if (span != 0) TextButton(onClick = { move(null); setInterval(0) }) { Text("Показать весь поход") }
             return@Column
         }
@@ -176,8 +181,8 @@ internal fun ChartExplorer(
             } else {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                     Text(if (span == 0) "За поход" else "За интервал", style = MaterialTheme.typography.labelSmall, color = Palette.Text)
-                    Text("Мин. " + primary.label(primary.low?.second), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    Text("Макс. " + primary.label(primary.high?.second), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    Text((if (selected == Metric.PACE) "Быстрее " else "Мин. ") + primary.label(primary.low?.second), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    Text((if (selected == Metric.PACE) "Медленнее " else "Макс. ") + primary.label(primary.high?.second), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
                 }
             }
         }
@@ -199,6 +204,7 @@ internal fun ChartExplorer(
                         chartPointAt(points, target, primary.starts)?.let { move(it.first.takeUnless { t -> t == pin }) }
                     },
                     unit = selected.unit, digits = selected.digits,
+                    paceScale = selected == Metric.PACE,
                     sun = sun, bands = visibleBands, timeBounds = from..until, sampleBreaks = primary.starts,
                 )
             }
@@ -225,6 +231,7 @@ internal fun ChartExplorer(
         PanelDisclosure("Где это было", showRoute, { showRoute = !showRoute })
         if (showRoute) ChartPosition(track, from, until, time, ::move)
         val notes = buildList {
+            if (selected == Metric.PACE || secondary == Metric.PACE) add("Темп за 2 мин · Выше на графике — медленнее")
             if (pair != null) add("Разные шкалы")
             if (secondary == Metric.ALTITUDE) add("Высота от старта")
             if (secondary == Metric.BATTERY) add("Заряд сглажен")
@@ -248,7 +255,8 @@ internal fun ChartExplorer(
             )
         }
         val insight = remember(selected, window, startPressure) {
-            if (selected == Metric.BATTERY) "Колебания оценки заряда сглажены."
+            if (selected == Metric.PACE) null
+            else if (selected == Metric.BATTERY) "Колебания оценки заряда сглажены."
             else chartInsight(selected.name, window) { Metric.ALTITUDE.value(it, startPressure) }
         }
         if (insight != null) {
@@ -295,6 +303,7 @@ private fun ChannelValue(channel: PlotChannel, time: Long, modifier: Modifier) {
         val origin = channel.baseline(time)
         val subtitle = when {
             value == null || origin == null -> "Нет замера"
+            m == Metric.PACE -> paceChange(channel.points, time, origin.first) ?: "Темп движения"
             time == origin.first -> "Начало серии"
             else -> {
                 val unit = if (m.unit == "%") "п.п." else m.unit
