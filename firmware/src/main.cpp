@@ -2870,7 +2870,8 @@ struct SliderSaveActions {
   bool abortInactive(){return ota::abortForOff();}
   bool saveData(){
     N.now=clockx::now();
-    if(H.phase==hike::ACTIVE)logPoint(); // Also retain steps added within the last logged second.
+    // A second OFF after an interrupted flush must not queue a second final point.
+    if(H.phase==hike::ACTIVE && P.recording)logPoint();
     P.recording=false;
     gps::power(false);N.gpsOn=false;N.fix=false;N.src=0;
     N.recovering=false;N.spoof=false;N.speedKmh=0;N.altValid=false;
@@ -2921,7 +2922,9 @@ bool serviceSliderOff(uint32_t ms){
   const bool on=powergate::switchOn();
   if(on && g_sliderHoldReleased){powergate::restoreSliderHold();g_sliderHoldReleased=false;}
   const bool wasOn=g_sliderOff.on();
-  g_sliderOff.observe(on,ms);
+  const bool retryPoint = g_sdError.pending() && P.campN && !g_incompleteRestore &&
+      !P.recording && H.phase==hike::ACTIVE && H.id && H.id==P.hikeStart;
+  g_sliderOff.observe(on,ms,retryPoint);
   if(!g_sliderOff.busy()){
     if(g_sliderQuiesced){
       // Saving already made an active hike RECOVERY; ON is not RESUME.
@@ -2965,6 +2968,7 @@ bool serviceSliderOff(uint32_t ms){
       gps::power(false);
       N.gpsOn=false;
       sensors::pauseMeasurements();
+      sensorsPaused=true;
       ui::splash("Ошибка сохранения");
       Serial.println("OFF failed: data not confirmed, HOLD remains HIGH; recording is stopped");
     }

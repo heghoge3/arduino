@@ -8,6 +8,7 @@ namespace {
 struct State {
   unsigned errorOn=0;
   unsigned fail=0, saves=0, pauses=0, cuts=0, polls=0, reconnects=0;
+  bool pending=false;
   unsigned restarts=0, reads=0, resets=0;
   uint32_t ms=0, saveMs=0;
   bool flip=false;
@@ -17,9 +18,13 @@ struct State {
 } state;
 struct {
   bool recording;
+  unsigned campN=1, hikeStart=100;
   struct { void interrupt() { ++state.resets; } } batteryLevel;
 } P;
 struct { bool gpsOn; uint32_t now; } N;
+struct { bool pending() const { return state.pending; } } g_sdError;
+bool g_incompleteRestore=false;
+struct { unsigned id=100; uint8_t phase=hike::ACTIVE; } H;
 [[maybe_unused]] uint32_t g_lastSecondMs, g_lastEnvMs;
 [[maybe_unused]] uint32_t millis() { return state.ms; }
 [[maybe_unused]] bool measurementsPaused() { return !P.recording; }
@@ -49,7 +54,7 @@ bool sliderProfile() { return true; }
 bool switchOn() { return state.on; }
 void restoreSliderHold() {}
 bool releaseSliderHold() { if(state.on) return false;
-  assert(state.pauses==0 || state.cuts); ++state.cuts; return true; }
+  assert(state.pauses==0 || state.cuts || state.saves>1); ++state.cuts; return true; }
 }
 namespace radio {
 void openWindow(int,bool) { ++state.reconnects; }
@@ -183,6 +188,44 @@ void failedReturn(bool paused,unsigned fault,bool wrap) {
   assert(state.reconnects==(fault?0u:1u));
 }
 
+void retryAfterFailedPoint(unsigned fault,unsigned reason,bool repeatFault,bool wrap) {
+  state=State{};
+  state.fail=fault;
+  state.pending=reason!=1;
+  P.recording=N.gpsOn=true;
+  P.campN=reason==2?0:1;
+  H.id=reason==3?123:100;
+  H.phase=reason==4?hike::RECOVERY:hike::ACTIVE;
+  g_incompleteRestore=reason==5;
+  g_sliderQuiesced=g_sliderHoldReleased=false;
+  g_sliderOff=poweroff::Slider{};
+  const uint32_t base=wrap?UINT32_MAX-249:30;
+  g_sliderOff.begin(false,base);
+  auto poll=[&](uint32_t t,bool on) {
+    state.on=on; state.ms=base+t; return serviceSliderOff(state.ms);
+  };
+  assert(poll(0,false) && !state.cuts && !state.sensors);
+  assert(poll(20,true) && poll(69,true) && poll(70,false)); // bounce
+  assert(poll(121,false) && state.saves==1);
+  assert(poll(160,true) && poll(210,true) && poll(211,true));
+  assert(state.saves==1 && !P.recording && !state.cuts && !state.reconnects);
+  state.fail=repeatFault?2u:0u;
+  assert(poll(220,false) && poll(269,false) && state.saves==1);
+  assert(poll(270,false));
+  const bool eligible = fault==2 && !reason;
+  assert(state.saves==(eligible?2u:1u));
+  assert(poll(10000,false) && !state.reconnects && !P.recording);
+  assert(state.saves==(eligible?2u:1u)); // no automatic loop
+  const bool saved=eligible&&!repeatFault;
+  assert(state.cuts==unsigned(saved));
+  assert(poll(10001,true) && poll(10051,true)==!saved);
+  assert(state.restarts==unsigned(saved) && state.reconnects==unsigned(saved));
+  assert(!P.recording && state.sensors==saved);
+  g_incompleteRestore=false;
+  H.id=P.hikeStart;
+  H.phase=hike::ACTIVE;
+  P.campN=1;
+}
 void backfeed(bool paused,bool flip,bool bounce) {
   state=State{};
   state.flip=flip;
@@ -229,6 +272,10 @@ int main() {
     firstSample(base,UINT32_MAX,true);
   }
   puts("PASS: 604 boot samples, ON without delay, transient OFF ignored, confirmed OFF latched");
+  for(unsigned fault=1;fault<=4;++fault) for(unsigned reason=0;reason<6;++reason)
+    for(bool repeat:{false,true}) for(bool wrap:{false,true})
+      retryAfterFailedPoint(fault,reason,repeat,wrap);
+  puts("PASS: 96 manual OFF retry cases, including no cut on persistent faults and no automatic retry");
   for(unsigned i=0;i<8;i++) backfeed(i&1,i&2,i&4);
   for(unsigned f=0;f<=4;++f) {
     for (bool paused : {false,true}) for (bool wrap : {false,true}) failedReturn(paused,f,wrap);
