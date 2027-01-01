@@ -2,6 +2,8 @@ package com.vabugeode.app.ui
 
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.model.*
+import com.vabugeode.app.protocol.HikeStateMsg
+import com.vabugeode.app.protocol.Proto
 import java.time.Instant
 import org.junit.Assert.*
 import org.junit.Test
@@ -49,5 +51,59 @@ class SolarWindowTest {
         assertTrue(first.covers(first.copy(lat = 65.750001, lon = -179.999)))
         assertFalse(first.covers(first.copy(lat = 65.764)))
         assertFalse(first.covers(first.copy(lon = -179.9)))
+    }
+
+    private val start = now - 60_000
+    private val hike = HikeStateMsg(HikeStateMsg.ACTIVE, 255, 1, start / 1000, 0, 0)
+    private val paused = status.copy(recording = false, lat = null, lon = null)
+
+    @Test fun pausedSunUsesTheClockAndReplacesThePositionOnResume() {
+        val sky = HikeSun()
+        val before = sky.window("a", start, hike, status, emptyList())!!
+        assertEquals(before, sky.window("a", start, hike, paused, emptyList()))
+        val later = now + 30 * 3_600_000L
+        val dayLater = sky.window("a", start, hike, paused.copy(timeUtcMs = later), emptyList())!!
+        assertEquals(before.nowHour + 30, dayLater.nowHour)
+        assertEquals(before.lat, dayLater.lat, 0.0)
+        val moved = status.copy(timeUtcMs = later + 1000, lat = 43.1, lon = 132.0)
+        assertEquals(solarWindow(start, moved), sky.window("a", start, hike, moved, emptyList()))
+        val nextPause = paused.copy(timeUtcMs = later + 2000)
+        assertEquals(132.0, sky.window("a", start, hike, nextPause, emptyList())!!.lon, 0.0)
+        assertNull(sky.window("a", start, hike, nextPause.copy(recording = true), emptyList()))
+    }
+
+    @Test fun pauseDoesNotShareCoordinatesAcrossDevicesHikesOrUntrustedStatuses() {
+        val sky = HikeSun()
+        fun seed() = sky.window("a", start, hike, status, emptyList())
+        seed()
+        assertNull(sky.window("b", start, hike, paused, emptyList()))
+        seed()
+        val next = start + 1_000L
+        assertNull(sky.window("a", next, hike.copy(hike = next / 1000), paused, emptyList()))
+        seed()
+        assertNull(sky.window("a", start, hike.copy(phase = HikeStateMsg.ENDED), paused, emptyList()))
+        for (invalid in listOf(
+            paused.copy(timeSynced = false), paused.copy(lat = Double.NaN),
+            paused.copy(gps = paused.gps.copy(spoof = true)), paused.copy(alerts = Proto.AL_SPOOF),
+            paused.copy(gps = paused.gps.copy(uncertain = true)), paused.copy(timeUtcMs = now - 1000),
+        )) {
+            seed()
+            assertNull(sky.window("a", start, hike, invalid, emptyList()))
+        }
+    }
+
+    @Test fun reopeningAPausedHikeUsesOnlyTrustedPointsFromItsOwnTimeRange() {
+        val point = TrackPoint(
+            now - 30_000, 55.8, 37.6, null, 8, 1.0, 4.0, false, 0, null, null,
+            1.0, 1.0, 50.0, 990.0, 100.0, 3.9, 0.0, 75, 120, 0.0, PositionSource.GPS, null,
+        )
+        fun reopen(vararg samples: TrackPoint) = HikeSun().window("a", start, hike, paused, samples.toList())
+        assertNull(reopen())
+        assertNull(reopen(point.copy(tsUtcMs = start - 1)))
+        assertNull(reopen(point.copy(tsUtcMs = now + 1)))
+        assertNull(reopen(point.copy(uncertain = true), point.copy(spoof = true)))
+        assertNull(reopen(point.copy(src = PositionSource.PAUSE)))
+        assertEquals(55.8, reopen(point, point.copy(src = PositionSource.PAUSE))!!.lat, 0.0)
+        assertEquals(37.6, reopen(point.copy(src = PositionSource.START))!!.lon, 0.0)
     }
 }

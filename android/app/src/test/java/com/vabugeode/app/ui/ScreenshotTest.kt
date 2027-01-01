@@ -66,6 +66,10 @@ import com.vabugeode.app.data.toTrackPoint
 import com.vabugeode.app.data.trackKm
 import com.vabugeode.app.demo.DemoDevice
 import com.vabugeode.app.demo.EmulatorStorage
+import com.vabugeode.app.astro.SunSchedule
+import com.vabugeode.app.model.PositionSource
+import com.vabugeode.app.ui.screens.GlassLight
+import com.vabugeode.app.ui.screens.glassScene
 import com.vabugeode.app.model.GpsFix
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.model.PowerMode
@@ -2338,8 +2342,53 @@ class ScreenshotTest {
 
     @Test
     @Config(qualifiers = "w393dp-h873dp-xhdpi")
+    fun pausedHomeSunAndGlassFollowDeviceTimeThroughSunset() {
+        val vm = activeHome(freezeClock = true)
+        val st = checkNotNull(vm.repo.status.value)
+        val noon = 180.0 - (st.timeUtcMs % 86_400_000L) / 240_000.0
+        val initial = st.copy(lat = 45.0, lon = noon, timeSynced = true)
+        val sunset = solarWindow(vm.repo.hikeStartMs.value, initial)!!.calculate()
+            .next(SunSchedule.Kind.SUNSET, st.timeUtcMs)!!.timeMs
+        compose.runOnIdle { vm.repo.status.value = initial }
+        compose.waitUntil(5_000) {
+            settleHomeTransition()
+            vm.sun.value?.next(SunSchedule.Kind.SUNSET, st.timeUtcMs)?.timeMs == sunset
+        }
+        val paused = initial.copy(recording = false, positionSource = PositionSource.NONE,
+            gps = initial.gps.copy(fix = GpsFix.OFF, satsUsed = 0, speedKmh = 0.0), lat = null, lon = null)
+        fun checkTime(offsetMinutes: Int, title: String, light: GlassLight) {
+            val time = sunset + offsetMinutes * 60_000L
+            compose.runOnIdle { vm.repo.status.value = paused.copy(timeUtcMs = time) }
+            settleHomeTransition()
+            compose.onNodeWithTag("home-sun").assertIsDisplayed()
+            compose.onNodeWithText(title).assertIsDisplayed()
+            compose.onNodeWithText("Запись на паузе").assertIsDisplayed()
+            compose.onNodeWithText("GPS: выключен").assertIsDisplayed()
+            org.junit.Assert.assertNull(vm.repo.status.value?.lat)
+            org.junit.Assert.assertEquals(light, glassScene(vm.sun.value, time, 9.0, true, null, time).light)
+        }
+        checkTime(-22, "До заката", GlassLight.SUNSET)
+        compose.onNodeWithText(Fmt.activityDuration(22 * 60_000L)).assertIsDisplayed()
+        checkTime(-9, "До заката", GlassLight.SUNSET)
+        compose.onNodeWithText(Fmt.activityDuration(9 * 60_000L)).assertIsDisplayed()
+        capture("pause-sunset")
+        checkTime(120, "До восхода", GlassLight.NIGHT)
+        capture("pause-night")
+        compose.onNodeWithTag("daylight-open").performClick()
+        compose.mainClock.autoAdvance = true
+        compose.mainClock.advanceTimeBy(600)
+        compose.onNodeWithText("По последней позиции до паузы").assertIsDisplayed()
+        compose.onNodeWithText("Ближайший восход", substring = true).assertIsDisplayed()
+    }
+
+    @Test
+    @Config(qualifiers = "w393dp-h873dp-xhdpi")
     fun pausedHomeKeepsForecastUnderReadings() {
         val vm = activeHome()
+        compose.waitUntil(5_000) {
+            settleHomeTransition()
+            compose.onAllNodesWithTag("home-sun").fetchSemanticsNodes().isNotEmpty()
+        }
         compose.onNodeWithText("Пауза").performClick()
         compose.waitUntil(5_000) {
             ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS)
@@ -2351,6 +2400,9 @@ class ScreenshotTest {
         compose.onNodeWithText("Акселерометр MPU6050 не отвечает", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Продолжить").assertIsDisplayed()
         compose.onNodeWithText("Санкт-Петербург").assertIsDisplayed()
+        compose.onNodeWithText("GPS: выключен").assertIsDisplayed()
+        compose.onNodeWithTag("home-sun").assertIsDisplayed()
+        compose.onNodeWithTag("daylight-open").assertIsDisplayed()
         capture("home-paused-forecast")
         compose.onNodeWithTag("home-forecast").performClick()
         compose.mainClock.advanceTimeBy(350)

@@ -28,6 +28,7 @@ internal fun DaylightSheet(
     schedule: SunSchedule?,
     pace: HikePace?,
     trustworthy: Boolean,
+    paused: Boolean = false,
     onClose: () -> Unit,
 ) {
     var pause by rememberSaveable { mutableIntStateOf(15) }
@@ -47,6 +48,9 @@ internal fun DaylightSheet(
             Icon(Icons.Filled.WbTwilight, null, tint = Palette.SunsetSun)
             Text("Световой день", Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.titleLarge)
             IconButton(onClick = onClose) { Icon(Icons.Filled.Close, "Закрыть расчёт") }
+        }
+        if (paused && trustworthy) {
+            Text("По последней позиции до паузы", style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
         }
         if (plan == null) {
             val label = when {

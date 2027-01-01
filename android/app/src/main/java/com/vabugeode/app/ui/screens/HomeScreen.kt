@@ -300,7 +300,17 @@ private fun HikeDisplay(
         allowGlance && !quiet && live && !paused && phase == HikeStateMsg.ACTIVE && st.recording,
         distance, elapsed, stopped, pace,
     )
-    val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
+    // A paused device may omit environmental measurements. Keep the last
+    // recorded conditions on the glass without changing the displayed readings.
+    val lastAir = if (paused && hikeStart != null && (!temp.isFinite() || !st.env.humidity.isFinite())) {
+        remember(track, hikeStart) {
+            track.lastOrNull { it.tsUtcMs >= hikeStart && (it.tempRaw.isFinite() || it.humidity.isFinite()) }
+        }?.takeIf { it.tsUtcMs <= now }
+    } else null
+    val glass = if (quiet) Modifier else homeGlass(
+        sun, now, if (temp.isFinite()) temp else lastAir?.tempRaw ?: Double.NaN, live, forecast,
+        if (st.env.humidity.isFinite()) st.env.humidity else lastAir?.humidity ?: Double.NaN, climate,
+    )
     val motion = showLight && finishMotion()
     val reflection = if (showLight) homeLight(arc) else Modifier
     val chartAction = if (onOpenChart != null && (recent.isNotEmpty() || paceSeries != null)) {
@@ -343,8 +353,9 @@ private fun HikeDisplay(
 
     var showDaylight by rememberSaveable(hikeStart) { mutableStateOf(false) }
     if (showDaylight) {
+        val located = if (paused) sun != null && !st.gps.spoof && !st.gps.recovering else st.navigationFix() != null
         DaylightSheet(now, sun, pace.takeIf { distance != null },
-            live && st.timeSynced != false && st.navigationFix() != null && climate == null) { showDaylight = false }
+            live && st.timeSynced != false && located && climate == null, paused = paused) { showDaylight = false }
     }
 
     @Composable
@@ -402,7 +413,7 @@ private fun HikeDisplay(
                 }
                 Column(Modifier.weight(1f)) {
                     if (climate == null) {
-                        HomeDial(metric, dialValue, accent, live, motion && !paused) {
+                        HomeDial(metric, dialValue, accent, live, motion) {
                             selected = nextDial(selected)
                             prefs.edit().putString("dial", selected.name).apply()
                         }
@@ -410,7 +421,7 @@ private fun HikeDisplay(
                         HikeDisplayLabel(Icons.Filled.Thermostat, "Демо", description = "Температура")
                         HikeDisplayValue(
                             temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
-                            reserve = "−00,0°", stale = !live, animate = live && !paused && !quiet,
+                            reserve = "−00,0°", stale = !live, animate = live && !quiet,
                         )
                     }
                     if (!wideReadings && !idle) {

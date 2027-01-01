@@ -562,8 +562,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Восходы и закаты на весь поход и ближайшие сутки по известной позиции. */
-    val sun: StateFlow<SunSchedule?> = combine(repo.hikeStartMs, repo.status) { start, st ->
-        solarWindow(start, st)
+    private val hikeSun = HikeSun()
+    val sun: StateFlow<SunSchedule?> = combine(
+        repo.hikeStartMs, repo.lifecycle, repo.status, repo.track,
+    ) { start, hike, status, track ->
+        hikeSun.window(repo.currentTransport.key, start, hike, status, track)
     }
         .distinctUntilChanged { a, b -> a === b || (a != null && b != null && a.covers(b)) }
         .map { it?.calculate() }
