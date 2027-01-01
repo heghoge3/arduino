@@ -2079,7 +2079,9 @@ class ScreenshotTest {
 
     @Test fun thePendingFixDoesNotCountAsANewSampleWhenTheHikeIsConfirmed() = arrivalAroundPendingCommand(false)
 
-    private fun activeHome(scale: Float = 1f, seedHistory: Boolean = false, freezeClock: Boolean = false): AppViewModel {
+    private fun activeHome(
+        scale: Float = 1f, seedHistory: Boolean = false, freezeClock: Boolean = false, historyMin: Int = 88,
+    ): AppViewModel {
         if (scale != 1f) RuntimeEnvironment.setFontScale(scale)
         val app = RuntimeEnvironment.getApplication()
         val preferences = app.getSharedPreferences("emulator-v2", 0)
@@ -2088,7 +2090,7 @@ class ScreenshotTest {
             override fun save(bytes: ByteArray): Boolean =
                 preferences.edit().putString("checkpoint", Base64.encodeToString(bytes, Base64.NO_WRAP)).commit()
         })
-        demo.restart(historyMin = 88, live = false)
+        demo.restart(historyMin = historyMin, live = false)
         org.junit.Assert.assertTrue(demo.checkpoint())
         compose.mainClock.autoAdvance = false
         // Room is shared across Robolectric cases. Do not mix the previous hike with this checkpoint.
@@ -2145,7 +2147,7 @@ class ScreenshotTest {
     @Test
     @Config(qualifiers = "w360dp-h800dp-xhdpi")
     fun homePaceOnTheGlassMatchesTheFullChartAndKeepsForecast() {
-        val vm = activeHome(freezeClock = true)
+        val vm = activeHome(freezeClock = true, historyMin = 102)
         val track = vm.repo.track.value
         val trace = com.vabugeode.app.data.paceTrace(track, vm.pdrSettings.value.strideCm / 100.0)
         val value = Fmt.pace(trace.samples.last().second.toInt())
@@ -2155,13 +2157,22 @@ class ScreenshotTest {
         compose.onNodeWithTag("home-dial").assert(androidx.compose.ui.test.hasText(value, substring = true))
         compose.onNodeWithText("Санкт-Петербург · обн.", substring = true).assertIsDisplayed()
         assertMotionAboveNavigation()
+        compose.onNodeWithText("Без остановки").assertIsDisplayed()
+        compose.onNodeWithText("42 мин").assertIsDisplayed()
+        compose.onNodeWithText("ТЕМП · 30 МИН").assertIsDisplayed()
+        compose.onNodeWithText("Темп ровный").assertIsDisplayed()
+        compose.onAllNodesWithText("мин/км", substring = true).assertCountEquals(1)
         capture("pace-home")
         compose.onNodeWithTag("home-chart").performClick()
         settleHomeTransition()
         compose.onNodeWithText("Графики").assertIsSelected()
         compose.onNodeWithTag("chart-primary").assert(androidx.compose.ui.test.hasText("Темп"))
         compose.onAllNodesWithText(value).fetchSemanticsNodes().let { org.junit.Assert.assertTrue(it.isNotEmpty()) }
+        compose.onNodeWithText("Темп ровный").assertIsDisplayed()
         capture("pace-full")
+        compose.onNodeWithTag("chart-period-1").performClick()
+        settleHomeTransition()
+        compose.onNodeWithText("Темп ровный").assertIsDisplayed()
     }
 
     @Test
@@ -2260,7 +2271,7 @@ class ScreenshotTest {
     private fun checkHomeScale(scale: Float, name: String) {
         val vm = activeHome(scale)
         compose.onNodeWithText("ДЕМО").assertIsDisplayed()
-        compose.onNodeWithText("мин/км").assertIsDisplayed()
+        compose.onNodeWithText("Без остановки").assertIsDisplayed()
         capture(name)
         compose.runOnIdle {
             vm.repo.status.value = checkNotNull(vm.repo.status.value).copy(sdOk = false)
@@ -2862,7 +2873,7 @@ class ScreenshotTest {
         compose.onNodeWithText(Fmt.duration(status.timeUtcMs - start)).assertIsDisplayed()
         compose.onNodeWithContentDescription("Длительность похода").assertIsDisplayed()
         compose.onNodeWithText("ПРОЙДЕНО").assertIsDisplayed()
-        compose.onNodeWithText("Темп за 3 км").assertIsDisplayed()
+        compose.onNodeWithText("Без остановки").assertIsDisplayed()
         val finish = compose.onNodeWithContentDescription("Завершить поход").fetchSemanticsNode().boundsInRoot
         val pause = compose.onNodeWithText("Пауза").fetchSemanticsNode().boundsInRoot
         org.junit.Assert.assertTrue("Пауза слева от завершения", pause.right <= finish.left)
@@ -3092,12 +3103,12 @@ class ScreenshotTest {
             assertMotionAboveNavigation()
             compose.onNodeWithText("Стоянка · запись идёт").assertIsDisplayed()
             compose.onNodeWithText("На стоянке").assertIsDisplayed()
-            compose.onNodeWithText("Темп за ", substring = true).assertDoesNotExist()
+            compose.onNodeWithText("Без остановки").assertDoesNotExist()
             compose.onNodeWithText("GPS: выключен").assertIsDisplayed()
             compose.onNodeWithText("HDOP —").assertDoesNotExist()
             compose.onNodeWithContentDescription("Уровень сигнала недоступен").assertIsDisplayed()
         } else {
-            compose.onNodeWithText("Темп за ", substring = true).assertIsDisplayed()
+            compose.onNodeWithText("Без остановки").assertIsDisplayed()
             compose.onNodeWithText("Темп за 3 км").assertDoesNotExist()
         }
         capture(name)

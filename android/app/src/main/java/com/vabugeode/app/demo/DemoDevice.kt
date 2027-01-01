@@ -474,17 +474,26 @@ class DemoDevice(
 
     private fun minute(): Double = (simMs - startMs) / 60_000.0
 
-    /** Стоянка: GPS выключен, запись раз в 60 с. Цикл: 50 мин идём, 15 стоим. */
-    private fun isResting(mode: EmulatorRestMode = restSetting.value): Boolean {
-        when (mode) {
-            EmulatorRestMode.REST -> return true
-            EmulatorRestMode.WALK -> return false
-            EmulatorRestMode.SCENARIO -> Unit
+    /** First stop at 45 min, then 15 min resting and 50 min walking per cycle. */
+    private fun scenarioPhaseMs(): Long {
+        val elapsed = simMs - startMs - FIRST_WALK_MS
+        return if (elapsed < 0) elapsed else elapsed % CYCLE_MS
+    }
+
+    private fun isResting(mode: EmulatorRestMode = restSetting.value): Boolean = when (mode) {
+        EmulatorRestMode.REST -> true
+        EmulatorRestMode.WALK -> false
+        EmulatorRestMode.SCENARIO -> scenarioPhaseMs() in 0L until REST_MS
+    }
+
+    private fun untilTransitionMs(): Long {
+        if (restSetting.value != EmulatorRestMode.SCENARIO) return Long.MAX_VALUE
+        val phase = scenarioPhaseMs()
+        return when {
+            phase < 0 -> -phase
+            phase < REST_MS -> REST_MS - phase
+            else -> CYCLE_MS - phase
         }
-        val m = minute()
-        if (m < 45) return false
-        val cycle = (m - 45) % 65.0
-        return cycle < 15
     }
 
     /** Эпизоды подмены (минуты от старта). */
@@ -520,10 +529,24 @@ class DemoDevice(
     // ---- Шаг симуляции ----
 
     private fun advance(dtMs: Long) {
+        if (lifecycle.value.phase != HikeStateMsg.ACTIVE || !recording || !powered.value) {
+            simMs += dtMs
+            return
+        }
+        // A fast clock tick can straddle a stop. Finish each interval in its
+        // original mode and save a boundary point before changing cadence.
+        var left = dtMs
+        while (left > 0) {
+            val boundary = untilTransitionMs()
+            val slice = minOf(left, boundary)
+            advanceSlice(slice, isResting(), slice == boundary)
+            left -= slice
+        }
+    }
+
+    private fun advanceSlice(dtMs: Long, resting: Boolean, atTransition: Boolean) {
         simMs += dtMs
-        if(lifecycle.value.phase!=1 || !recording || !powered.value)return
         val dt = dtMs / 1000.0
-        val resting = isResting()
         val spoof = spoofTarget()
         val indoor = isIndoor()
         // Движение
@@ -580,7 +603,7 @@ class DemoDevice(
         // Запись точки: раз в 10 с в движении, раз в 60 с на стоянке
         sinceLastPointMs = if (sinceLastPointMs == Long.MAX_VALUE) Long.MAX_VALUE else sinceLastPointMs + dtMs
         val interval = if (resting) idleIntervalMs else movingIntervalMs
-        if (sinceLastPointMs >= interval) appendPointIfNew(resting, spoof, indoor)
+        if (atTransition || sinceLastPointMs >= interval) appendPointIfNew(resting, spoof, indoor)
         logEvents(resting, spoof, indoor)
     }
 
@@ -1073,6 +1096,9 @@ class DemoDevice(
         const val MIN_WALKING_KMH = 1.0
         const val MAX_WALKING_KMH = 8.0
         private const val TICK_MS = 200L
+        private const val FIRST_WALK_MS = 45 * 60_000L
+        private const val REST_MS = 15 * 60_000L
+        private const val CYCLE_MS = REST_MS + 50 * 60_000L
         private const val M_PER_DEG = 111_320.0
         private const val STEP_M = 0.75
         private const val BATT_MAH = 3000.0 // 18650 на тестах

@@ -3,6 +3,7 @@ package com.vabugeode.app.ui.screens
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.astro.SunSchedule.Event
 import com.vabugeode.app.astro.SunSchedule.Kind
+import com.vabugeode.app.data.PaceTrace
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -39,15 +40,21 @@ class HomeDashboardTest {
         )), 10 * hour))
     }
 
-    @Test fun paceChangeUsesOnlyTheSameMovementAndShowsMinutes() {
-        val samples = listOf(0L to 600.0, 120_000L to 645.0, 240_000L to 603.0, 360_000L to 605.0)
+    @Test fun paceChangeUsesThirtyMinutesAndStrictMinuteThresholdOnTheSameWalk() {
+        val window = 1_800_000L
+        fun change(delta: Int, restart: Boolean = false): String? {
+            val samples = listOf(0L to 600.0, window - 120_000L to 300.0, window to 600.0 + delta)
+            val starts = if (restart) listOf(0L, window - 120_000L) else listOf(0L)
+            return PaceTrace(samples, starts).changeAt(window)
+        }
         assertEquals("10:45", Metric.PACE.reading(645.0))
         assertEquals("—", Metric.PACE.reading(null))
-        assertEquals("Медленнее на 0:45", paceChange(samples, 120_000L, 0L))
-        assertEquals("Быстрее на 0:42", paceChange(samples, 240_000L, 0L))
-        assertEquals("Темп ровный", paceChange(samples, 360_000L, 0L))
-        assertNull(paceChange(samples, 240_000L, 240_000L))
-        assertNull(paceChange(samples, 1_000L, 0L))
+        assertEquals("Медленнее на 1:00", change(60))
+        assertEquals("Быстрее на 1:00", change(-60))
+        assertEquals("Темп ровный", change(59))
+        assertEquals("Темп ровный", change(-59))
+        assertNull(change(70, restart = true))
+        assertNull(PaceTrace(listOf(0L to 600.0), listOf(0L)).changeAt(0L))
     }
 
     @Test fun paceFollowsTemperatureAndIsRemembered() {

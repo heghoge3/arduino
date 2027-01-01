@@ -91,12 +91,45 @@ class HikePaceTest {
     }
 
     @Test fun rollingPaceUsesDistanceAndProportionallyClipsTheOldestInterval() {
-        val track = listOf(point(0, 0), point(10, 20), point(60, 120), point(150, 210))
+        val track = listOf(point(0, 0), point(60, 120)) +
+            (1..6).map { point(60L + it * 300, 120 + it * 300) }
         val trace = paceTrace(track, 1.0)
-        // Last 120 seconds contain 30 s at 2 m/s and 90 s at 1 m/s.
-        assertEquals(listOf(60_000L to 500.0, 150_000L to 800.0), trace.samples)
+        // 30 minutes at 1 m/s, even though the first minute was twice as fast.
+        assertEquals(1000.0, trace.samples.last().second, .01)
+        assertEquals(1250.0, paceTrace(track, .8).samples.last().second, .01)
+        val halfMinuteEarlier = track.dropLast(1) + point(1830, 1890)
+        // 30 seconds at 2 m/s and 1770 seconds at 1 m/s.
+        assertEquals(984.0, paceTrace(halfMinuteEarlier, 1.0).samples.last().second, .01)
         assertEquals(listOf(60_000L), trace.starts)
-        assertEquals(1000.0, paceTrace(track, .8).samples.last().second, .01)
+        assertEquals(0L, walkStartMs(track, 1.0))
+    }
+
+    @Test fun walkClockRestartsAfterStopsPausesAndMissingIntervals() {
+        val track = listOf(point(0, 0), point(60, 90), point(120, 90))
+        assertNull(walkStartMs(emptyList(), .75))
+        assertNull(walkStartMs(track, .75))
+        assertEquals(120_000L, walkStartMs(track + point(180, 160), .75))
+        val pause = point(200, 160).copy(src = PositionSource.PAUSE)
+        assertNull(walkStartMs(track + pause + point(220, 180), .75))
+        assertEquals(220_000L, walkStartMs(track + pause + point(220, 180) + point(280, 220), .75))
+        val gap = point(200, 100).copy(measurementGap = true)
+        assertEquals(200_000L, walkStartMs(track + gap + point(260, 140), .75))
+        assertNull(walkStartMs(track + point(900, 200), .75))
+        assertNull(walkStartMs(track + point(180, 0), .75))
+    }
+
+    @Test fun olderMixedIntervalsDoNotCreatePaceSpikesAtEitherEndOfAStop() {
+        fun walking(t: Long, steps: Int) = point(t, steps).copy(
+            src = PositionSource.GPS, lat = 60.0 + steps * .75 / 111195, lon = 30.0, speedKmh = 4.3)
+        val track = listOf(walking(0, 0), walking(60, 96), point(120, 104),
+            point(180, 104), walking(252, 139), walking(312, 235))
+        val trace = paceTrace(track, .75)
+        assertEquals(listOf(60_000L, 312_000L), trace.starts)
+        assertEquals(trace.starts, trace.samples.map { it.first })
+        assertEquals(252_000L, walkStartMs(track, .75))
+        // Valid walking without GPS must still be measured using steps.
+        val moving = listOf(walking(0, 0), point(60, 96), point(120, 192))
+        assertEquals(2, paceTrace(moving, .75).samples.size)
     }
 
     @Test fun rollingPaceDoesNotConnectStopsRecordingGapsOrCounterResets() {

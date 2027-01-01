@@ -1,6 +1,7 @@
 package com.vabugeode.app.ui.screens
 
 import com.vabugeode.app.data.PACE_WINDOW_MS
+import com.vabugeode.app.data.PaceTrace
 import com.vabugeode.app.data.isRoutePoint
 import com.vabugeode.app.data.routeSegments
 import com.vabugeode.app.data.sameAltitudeSource
@@ -125,8 +126,10 @@ internal fun Metric.reading(value: Double?): String = when {
     else -> Fmt.num(value, digits)
 }
 
-/** Compare with a recorded window two minutes earlier, never across a stop or gap. */
-internal fun paceChange(samples: ChartSamples, time: Long, start: Long): String? {
+/** Use the full series, even when only a 15-minute chart interval is visible. */
+internal fun PaceTrace.changeAt(time: Long): String? {
+    val index = starts.binarySearch(time).let { if (it >= 0) it else -it - 2 }
+    val start = starts.getOrNull(index) ?: return null
     val target = time - PACE_WINDOW_MS
     val current = samples.exactAt(time) ?: return null
     val i = samples.binarySearchBy(target) { it.first }.let { if (it >= 0) it else -it - 2 }
@@ -134,7 +137,7 @@ internal fun paceChange(samples: ChartSamples, time: Long, start: Long): String?
     if (previous.first < start || target - previous.first > 30_000L) return null
     val delta = (current - previous.second).roundToInt()
     return when {
-        abs(delta) < 5 -> "Темп ровный"
+        abs(delta) < 60 -> "Темп ровный"
         delta > 0 -> "Медленнее на " + Fmt.pace(delta)
         else -> "Быстрее на " + Fmt.pace(-delta)
     }

@@ -34,6 +34,8 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.astro.SunSchedule
+import com.vabugeode.app.data.PACE_MINUTES
+import com.vabugeode.app.data.PaceTrace
 import com.vabugeode.app.data.chartInsight
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
@@ -72,6 +74,7 @@ internal fun ChartExplorer(
     sun: SunSchedule?,
     bands: List<ChartBand>,
     series: Map<Metric, ChartSamples>,
+    pace: PaceTrace,
     selected: Metric,
     startPressure: Double?,
     onSelect: (Metric) -> Unit,
@@ -174,15 +177,17 @@ internal fun ChartExplorer(
             return@Column
         }
         Row(Modifier.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-            ChannelValue(primary, time, Modifier.weight(1f))
+            ChannelValue(primary, time, pace, Modifier.weight(1f))
             if (pair != null) {
                 Spacer(Modifier.width(6.dp))
-                ChannelValue(pair, time, Modifier.weight(1f))
+                ChannelValue(pair, time, pace, Modifier.weight(1f))
             } else {
                 Column(Modifier.weight(1f), horizontalAlignment = Alignment.End) {
                     Text(if (span == 0) "За поход" else "За интервал", style = MaterialTheme.typography.labelSmall, color = Palette.Text)
-                    Text((if (selected == Metric.PACE) "Быстрее " else "Мин. ") + primary.label(primary.low?.second), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                    Text((if (selected == Metric.PACE) "Медленнее " else "Макс. ") + primary.label(primary.high?.second), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    HeaderLabel(if (selected == Metric.PACE) "Быстрее " + primary.scaleLabel(primary.low?.second)
+                        else "Мин. " + primary.label(primary.low?.second), MaterialTheme.typography.labelMedium, Palette.TextDim)
+                    HeaderLabel(if (selected == Metric.PACE) "Медленнее " + primary.scaleLabel(primary.high?.second)
+                        else "Макс. " + primary.label(primary.high?.second), MaterialTheme.typography.labelMedium, Palette.TextDim)
                 }
             }
         }
@@ -231,7 +236,7 @@ internal fun ChartExplorer(
         PanelDisclosure("Где это было", showRoute, { showRoute = !showRoute })
         if (showRoute) ChartPosition(track, from, until, time, ::move)
         val notes = buildList {
-            if (selected == Metric.PACE || secondary == Metric.PACE) add("Темп за 2 мин · Выше на графике — медленнее")
+            if (selected == Metric.PACE || secondary == Metric.PACE) add("Темп за $PACE_MINUTES мин · Выше — медленнее")
             if (pair != null) add("Разные шкалы")
             if (secondary == Metric.ALTITUDE) add("Высота от старта")
             if (secondary == Metric.BATTERY) add("Заряд сглажен")
@@ -289,7 +294,7 @@ private fun MetricMenu(
 }
 
 @Composable
-private fun ChannelValue(channel: PlotChannel, time: Long, modifier: Modifier) {
+private fun ChannelValue(channel: PlotChannel, time: Long, pace: PaceTrace, modifier: Modifier) {
     val value = channel.points.exactAt(time)
     val m = channel.metric
     Column(modifier) {
@@ -303,7 +308,7 @@ private fun ChannelValue(channel: PlotChannel, time: Long, modifier: Modifier) {
         val origin = channel.baseline(time)
         val subtitle = when {
             value == null || origin == null -> "Нет замера"
-            m == Metric.PACE -> paceChange(channel.points, time, origin.first) ?: "Темп движения"
+            m == Metric.PACE -> pace.changeAt(time) ?: "Темп движения"
             time == origin.first -> "Начало серии"
             else -> {
                 val unit = if (m.unit == "%") "п.п." else m.unit

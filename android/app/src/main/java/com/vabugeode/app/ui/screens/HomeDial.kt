@@ -16,6 +16,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.vabugeode.app.data.PACE_MINUTES
 import com.vabugeode.app.data.altitudeFromStart
 import com.vabugeode.app.model.DeviceStatus
 import com.vabugeode.app.ui.Fmt
@@ -57,7 +58,7 @@ internal fun HomeDial(
             }
             val label = when {
                 metric == Metric.TEMP -> if (width < 117.dp) "Датчик" else "На приборе"
-                metric == Metric.PACE && width >= 115.dp -> "Темп · 2 мин"
+                metric == Metric.PACE && width >= 115.dp -> "Темп · $PACE_MINUTES мин"
                 metric == Metric.ALTITUDE -> "Высота"
                 else -> metric.title
             }

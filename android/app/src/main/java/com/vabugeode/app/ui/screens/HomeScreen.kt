@@ -270,6 +270,14 @@ private fun HikeDisplay(
     }
     val pace = remember(track, strideMeters) { movingPace(track, strideMeters) }
     val showingLiveChart = live && !paused && st.recording
+    val walkStart = remember(track, strideMeters) { walkStartMs(track, strideMeters) }
+    val walking = walkStart?.let { since ->
+        val last = track.last().tsUtcMs
+        (now - maxOf(since, hikeStart ?: since)).takeIf {
+            showingLiveChart && st.mode != PowerMode.CAMP && stopped == null &&
+                now - last in 0..MAX_SAMPLE_GAP_MS && st.steps >= track.last().steps && it >= 0
+        }
+    }
     val windowEnd = if (showingLiveChart) maxOf(now, latestSample ?: now) else latestSample ?: now
     val earliest = hikeStart?.takeIf { it <= windowEnd }
         ?: (if (paceSeries != null) track.firstOrNull() else track.firstOrNull { metric.value(it, startPressure).isFinite() })
@@ -283,7 +291,7 @@ private fun HikeDisplay(
     }
     val lastPace = if (paceSeries != null) recent.lastOrNull() else null
     val currentPace = lastPace?.takeIf {
-        showingLiveChart && it.first == latestSample && stopped == null && windowEnd - it.first <= MAX_SAMPLE_GAP_MS
+        showingLiveChart && st.mode != PowerMode.CAMP && it.first == latestSample && stopped == null && windowEnd - it.first <= MAX_SAMPLE_GAP_MS
     }
     val dialValue = if (metric == Metric.PACE) currentPace?.second ?: Double.NaN else metric.homeValue(st, startPressure)
     val restarts = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } }
@@ -302,7 +310,7 @@ private fun HikeDisplay(
     @Composable
     fun Chart(height: Dp) {
         if (paceSeries != null) {
-            val change = currentPace?.let { paceChange(recent, it.first, paceSeries.starts.last()) }
+            val change = currentPace?.let { paceSeries.changeAt(it.first) }
             val label = when {
                 currentPace != null -> change ?: "Темп движения"
                 lastPace != null -> "В " + Fmt.time(lastPace.first) + " · " + metric.reading(lastPace.second)
@@ -389,7 +397,7 @@ private fun HikeDisplay(
                     if (!wideReadings) {
                         Duration()
                         Spacer(Modifier.height(if (roomy) 18.dp else 12.dp))
-                        HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
+                        HikeMotionReadout(walking, stopped, paused)
                     }
                 }
                 Column(Modifier.weight(1f)) {
@@ -417,7 +425,7 @@ private fun HikeDisplay(
             if (wideReadings || idle) {
                 if (!idle) {
                     Duration()
-                    HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
+                    HikeMotionReadout(walking, stopped, paused)
                 }
                 Sun()
                 if (showChart) Chart(96.dp)
@@ -428,25 +436,13 @@ private fun HikeDisplay(
 }
 
 @Composable
-private fun HikeMotionReadout(pace: HikePace?, stopped: Long?, paused: Boolean) {
+private fun HikeMotionReadout(walking: Long?, stopped: Long?, paused: Boolean) {
     if (paused) return
-    val label = when {
-        stopped != null -> "На стоянке"
-        pace != null -> "Темп за ${paceDistance(pace.distanceMeters)}"
-        else -> return
-    }
-    Text(label, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-    val value = when {
-        stopped != null -> if (stopped < 60_000) "< 1 мин" else Fmt.duration(stopped)
-        pace != null -> Fmt.pace(pace.secondsPerKm)
-        else -> return
-    }
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-        Text(value, style = MaterialTheme.typography.titleMedium, color = Palette.Text, fontWeight = FontWeight.SemiBold)
-        if (stopped == null) {
-            Text("мин/км", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-        }
-    }
+    val duration = stopped ?: walking ?: return
+    Text(if (stopped != null) "На стоянке" else "Без остановки",
+        style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+    Text(if (duration < 60_000) "< 1 мин" else Fmt.duration(duration),
+        style = MaterialTheme.typography.titleMedium, color = Palette.Text, fontWeight = FontWeight.SemiBold)
 }
 
 @Composable
@@ -520,13 +516,6 @@ internal fun HikeDisplayValue(
             softWrap = false,
         )
     }
-}
-
-private fun paceDistance(meters: Double): String = when {
-    meters >= 3000 -> "3 км"
-    meters >= 2950 -> "${Fmt.num(minOf(meters / 1000, 2.99), 2)} км"
-    meters >= 1000 -> "${Fmt.num(meters / 1000)} км"
-    else -> "${Fmt.num(meters, 0)} м"
 }
 
 @OptIn(ExperimentalLayoutApi::class)

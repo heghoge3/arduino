@@ -205,7 +205,7 @@ internal fun ChartsBody(
         }
     }
     Box(Modifier.fillMaxWidth().bringIntoViewRequester(mainChart)) {
-        ChartExplorer(track, start, sun, bands, series, selected, startPressure, onSelect)
+        ChartExplorer(track, start, sun, bands, series, pace, selected, startPressure, onSelect)
     }
 
     SectionLabel("Показатели", Modifier.padding(top = 4.dp))
