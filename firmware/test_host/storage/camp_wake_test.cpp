@@ -7,7 +7,8 @@ struct State {
   storage::CsvExtra campCsv[3];
 } P;
 struct { uint32_t now=hikeId+4; } N;
-bool g_storageReady, g_sdError;
+bool g_storageReady;
+storage::WriteFault g_sdError;
 void saveRecordCheckpoint() {}
 namespace dlog { void flush() {} void attachStorage() {} }
 #define LOGW(...) ((void)0)

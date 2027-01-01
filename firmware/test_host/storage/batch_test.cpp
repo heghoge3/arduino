@@ -7,7 +7,7 @@ struct State {
   uint32_t lastFlushAt=0;
 } P;
 struct { uint32_t now=hikeId+17; } N;
-bool g_sdError;
+storage::WriteFault g_sdError;
 unsigned checkpoints;
 void saveRecordCheckpoint() { ++checkpoints; }
 void ensureStorage() {}
@@ -59,8 +59,9 @@ void failedWrite(bool altitude,unsigned where) {
   if (where%2==1) {
     assert(P.campN==15-where/2);
     flushCamp();
+    assert(!g_sdError);
     assert(SD.data[csv]==full); // The delayed current still belongs to this row.
-  }
+  } else assert(g_sdError);
   assert(!P.campN && SD.csvCloses==SD.csvOpens && storage::pointCount()==15);
   for(unsigned i=0;i<15;i++) {
     proto::Point p{};
@@ -68,9 +69,34 @@ void failedWrite(bool altitude,unsigned where) {
   }
   assert(storage::verifyClosedCheckpoint());
 }
+void latchSafety(bool alt) {
+  for (unsigned fault=0;fault<9;++fault) {
+    storage::restoreCampHead(nullptr);
+    prepare(alt,1,false);
+    if(fault==0) g_sdError=true; // earlier fault
+    if(fault==2) SD.shortCsv=1;
+    else if(fault==3) SD.partial=13;
+    else SD.shortWrite=1;
+    flushCamp();
+    assert(g_sdError);
+    if(fault==1) g_sdError=true; // unrelated failure during retry window
+    if(fault==3) SD.data[track][0]^=1; // conflicting partial record
+    if(fault==4) P.campBuf[0][2]^=1; // different head
+    if(fault==5) SD.shortRead=2; // final checkpoint readback
+    if(fault==6) SD.shortCsv=1; // CSV failure during recovery
+    if(fault==7) SD.loseWrite=true;
+    if(fault==8) SD.data[track].assign(3,255); // unknown prefix
+    const auto previous=SD.data;
+    flushCamp();
+    assert(g_sdError);
+    if(fault==3 || fault==4 || fault==8) assert(P.campN==1 && SD.data==previous);
+  }
+  storage::restoreCampHead(nullptr);
+}
 }
 int main() {
   for (bool alt:{false,true}) {
+    latchSafety(alt);
     for(bool limited:{false,true}) for(unsigned n=0;n<=15;n++) exercise(alt,n,limited);
     for(unsigned write=1;write<=30;write++) failedWrite(alt,write);
   }

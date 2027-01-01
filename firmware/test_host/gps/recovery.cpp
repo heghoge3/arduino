@@ -98,7 +98,8 @@ struct {
 unsigned sentAnchors,navAnchors;
 struct { void append(const proto::Point& p) { if (p.startAnchor) ++navAnchors; } } g_navigationTrack;
 uint32_t g_navigationHike,g_lastEnvMs,g_lastResyncS,g_lastSelftestMs,g_altitudeGpsTime,g_tick,g_timerSampleMs;
-bool g_gpsDiagnostic,g_fixAnnounced,g_sdError,g_sampleWithRadio,g_sampleWithGps,g_firstPowerTick;
+bool g_gpsDiagnostic,g_fixAnnounced,g_sampleWithRadio,g_sampleWithGps,g_firstPowerTick;
+storage::WriteFault g_sdError;
 GpsOverride g_consoleGps;
 campsleep::Motion g_campMotion;
 campsleep::Cadence g_cadence;
@@ -955,7 +956,44 @@ void kilometerBell() {
 }
 }
 
+// A transient failed pause used to leave ACK_BUSY latched even after
+// the only queued point was confirmed on a later RECORD(false).
+void pauseRetry() {
+  for (bool alt : {false,true}) for (unsigned failure=0;failure<5;++failure) {
+    g_sdError=false;
+    storage::restoreCampHead(nullptr);
+    start(0,10,81,alt);
+    P.stepDet.setCount(0);
+    P.power.config().logCampS=60;
+    for (int i=0;i<5;i++) tick(Silence,false);
+    assert(P.recording && P.campN==1);
+    const auto width=alt?proto::POINT_ALT_SIZE:proto::POINT_SIZE;
+    if (failure==0) SD.shortWrite=1;
+    if (failure==1) SD.partial=width-1;
+    if (failure==2) SD.underreport=true;
+    if (failure==3) SD.dirs.insert(track); // FakeSD refuses append on this path
+    if (failure==4) SD.refuseFurtherWrites=true;
+    assert(commitMeasurementRecording(false)==proto::ACK_BUSY);
+    assert(g_sdError && P.recording && P.campN==1);
+    if (failure==3) SD.dirs.erase(track);
+    if (failure==4) {
+      for (int n=0;n<3;n++) assert(commitMeasurementRecording(false)==proto::ACK_BUSY);
+      assert(g_sdError && P.recording && P.campN==1 && SD.data[track].empty());
+      SD.refuseFurtherWrites=false;
+    }
+    assert(commitMeasurementRecording(false)==proto::ACK_OK);
+    assert(!g_sdError && !P.recording && !P.campN && storage::verifyClosedCheckpoint());
+    assert(storage::pointCount()==1 && SD.data[track].size()==width);
+    const auto snapshot=SD.data;
+    assert(commitMeasurementRecording(false)==proto::ACK_OK && SD.data==snapshot);
+    assert(commitMeasurementRecording(true)==proto::ACK_OK && P.recording);
+    assert(SD.data==snapshot);
+  }
+  puts("PASS: RECORD pause retry after failed open, short, torn, unacknowledged and repeated writes, both formats");
+}
+
 int main() {
+  if(std::getenv("GPS_RETRY_ONLY")) { pauseRetry(); return 0; }
   if (std::getenv("GPS_ANCHOR_ONLY")) {
     fakePsram=!std::getenv("GPS_NO_PSRAM");
     manualStartSuite();
@@ -972,6 +1010,7 @@ int main() {
   assert(slow.total==2050 && slow.longest==2050 && !strcmp(slow.stage,"TICK"));
   g_loopTiming.suspend();
   simulatedStallMs=0;
+  pauseRetry();
   kilometerBell();
   diagnosticGps();
   profile();

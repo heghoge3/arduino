@@ -76,7 +76,7 @@ navigation::Track g_navigationTrack;
 uint32_t g_navigationHike = 0;
 
 bool g_storageReady = false;
-bool g_sdError = false;
+storage::WriteFault g_sdError;
 storage::SdHealth g_sdHealth;
 GpsOverride g_consoleGps;
 uint32_t g_bootMs = 0;
@@ -1220,7 +1220,11 @@ uint8_t setMeasurementRecording(bool recording) {
   const bool before=P.recording;
   const uint8_t result=commitMeasurementRecording(recording);
   if (result==proto::ACK_OK) ui::play(polimer_sounds::recordingChange(before,P.recording));
-  else if (H.phase==hike::ACTIVE) actionFailed();
+  else if (H.phase==hike::ACTIVE) {
+    LOGW(M_SYS,"RECORD %u busy: SD=%u fault=%u retry=%u queue=%u restore=%u",
+         recording, storage::sdOk(), bool(g_sdError), g_sdError.pending(), P.campN, g_incompleteRestore);
+    actionFailed();
+  }
   return result;
 }
 

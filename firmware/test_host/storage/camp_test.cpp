@@ -8,7 +8,7 @@ struct {
   uint32_t lastFlushAt;
 } P;
 struct { uint32_t now; } N;
-bool g_sdError;
+storage::WriteFault g_sdError;
 void ensureStorage() {}
 void saveRecordCheckpoint() {}
 namespace dlog { void flush() {} }

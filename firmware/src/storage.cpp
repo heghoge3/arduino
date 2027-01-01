@@ -499,7 +499,7 @@ static bool separateCsvTail() {
 }
 
 static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError,
-                      File& csv, bool& reuse) {
+                      File& csv, bool& reuse, bool* interrupted=nullptr) {
   if (verifiedOnError) *verifiedOnError = false;
   if (!g_hike) return false;
   uint8_t pkt[proto::POINT_ALT_SIZE];
@@ -533,13 +533,21 @@ static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifi
     reuse = false;
     b = SD.open(g_trackBin, FILE_APPEND);
   }
-  if (!b) return false;
+  if (!b) {
+    // No bytes were offered to this handle. A future append must still
+    // see the expected offset; Pending never authorizes a torn prefix.
+    if (interrupted) *interrupted = true;
+    return false;
+  }
   const size_t end = b.size();
   if (end == offset) {
     g_pointTail = Tail::Attempted;
     const bool written = b.write(pkt, width) == width;
     b.close();
-    if (!written || ((retry || p.startAnchor) && !verified(width))) return false;
+    if (!written || ((retry || p.startAnchor) && !verified(width))) {
+      if (interrupted) *interrupted = true;
+      return false;
+    }
   } else {
     b.close();
     // Only resume our own interrupted append in this session. A pre-existing
@@ -553,7 +561,10 @@ static bool appendRow(const proto::Point& p, const CsvExtra& extra, bool* verifi
       const size_t missing = width - prefix;
       const bool written = tail && tail.size() == end && tail.write(pkt + prefix, missing) == missing;
       tail.close();
-      if (!written || !verified(width)) return false;
+      if (!written || !verified(width)) {
+        if (interrupted) *interrupted = true;
+        return false;
+      }
     }
   }
 
@@ -606,7 +617,22 @@ bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnE
 }
 
 uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE], const CsvExtra* extra,
-                   uint8_t count, bool& error) {
+                   uint8_t count, WriteFault& error) {
+  // Never clear a fault based on another hike, a changed head or an
+  // unrelated append. A retry in appendRow verifies the full record on SD.
+  const auto ownsHead = [](const uint8_t* head) {
+    if (!g_sd || !g_trackReady || !g_hike || g_ramPointCount != g_sdPointCount + 1 ||
+        memcmp(head, pointSlot(g_sdPointCount), proto::POINT_ALT_SIZE)) return false;
+    if (g_pointTail == Tail::Pending) return !g_campAttempt.hike;
+    return g_pointTail == Tail::Attempted && g_campAttempt.hike == g_hike &&
+        g_campAttempt.index == g_sdPointCount && g_campAttempt.altitude == g_altitudeTrack &&
+        !memcmp(head, g_campAttempt.packet, proto::POINT_ALT_SIZE);
+  };
+  if (!count) return 0;
+  if (error.pending() && !ownsHead(packets[0])) {
+    error = true;
+    return 0;
+  }
   // Retain only the CSV handle, only within this synchronous flush. Keep
   // closing and validating the authoritative binary file for every row.
   File csv;
@@ -615,18 +641,20 @@ uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE], const CsvExt
   while (saved<count) {
     if (saved+1==count) reuse=false;
     proto::Point p{};
-    bool verified=false;
+    bool verified=false, interrupted=false;
     if (!proto::decodePoint(packets[saved],proto::POINT_ALT_SIZE,p) ||
-        !appendRow(p,extra[saved],&verified,csv,reuse)) {
-      error=true;
-      if (!verified) {
-        retainCampHead(packets[saved]);
-        break;
-      }
+        !appendRow(p,extra[saved],&verified,csv,reuse,&interrupted)) {
+      if (!verified) retainCampHead(packets[saved]);
+      if (interrupted && ownsHead(packets[saved])) error.interrupted();
+      else error=true;
+      if (!verified) break;
     }
     ++saved;
   }
   if (csv) csv.close();
+  // No extra reads on healthy writes. An uncertain final readback keeps
+  // recording controls and HOLD protected, even after the queue drained.
+  if (error.pending() && saved == count) error = !verifyClosedCheckpoint();
   return saved;
 }
 

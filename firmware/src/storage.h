@@ -66,10 +66,27 @@ void renameHike(uint32_t newStart);
 
 // false — запись на SD не удалась (тревога «ошибка SD»); в PSRAM запись есть в любом случае
 // On failure a camp flush may discard the item only after a binary read-back.
+// A failed point still in the camp queue may be retried. Other errors
+// (including a lost sample or CSV row) must survive all later successes.
+class WriteFault {
+  enum class State : uint8_t { Clean, Pending, Latched };
+  State state_ = State::Clean;
+ public:
+  operator bool() const { return state_ != State::Clean; }
+  WriteFault& operator=(bool failed) {
+    state_ = failed ? State::Latched : State::Clean;
+    return *this;
+  }
+  bool pending() const { return state_ == State::Pending; }
+  void interrupted() {
+    if (state_ == State::Clean) state_ = State::Pending;
+  }
+};
+
 // Save one camp queue in order. Return the number of committed head rows.
 // A CSV-only error flags the session but never repeats a verified binary point.
 uint8_t appendCamp(const uint8_t (*packets)[proto::POINT_ALT_SIZE], const CsvExtra* extra,
-                   uint8_t count, bool& error);
+                   uint8_t count, WriteFault& error);
 bool appendPoint(const proto::Point& p, const CsvExtra& extra, bool* verifiedOnError=nullptr);
 // Outside the RTC camp queue, retry an interrupted binary append exactly once.
 bool appendImmediatePoint(const proto::Point& p, const CsvExtra& extra);

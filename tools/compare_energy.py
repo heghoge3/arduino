@@ -74,6 +74,9 @@ def run(ref, driver):
             if archive.wait()!=0:
                 raise RuntimeError(f'Could not export {ref}')
         target=Path(tmp)/'firmware'
+        # Older receivers expose a bool latch in place of WriteFault.
+        if 'class WriteFault' not in (target/'src/storage.h').read_text():
+            driver=driver.replace('storage::WriteFault g_sdError;', 'bool g_sdError;')
         (target/'test_host/gps/recovery.cpp').write_text(driver)
         result=subprocess.check_output(['bash','test_host/gps/check.sh'],cwd=target,
                                        env=dict(os.environ,GPS_HOURS="1"),text=True)
