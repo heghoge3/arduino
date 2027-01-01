@@ -1,0 +1,11 @@
+ПОЛИМЕР · 0.10.75-night.18 (113) · com.vabugeode.app.night
+Подписанный комплект OTA 0.1.67 · ESP32-S3 s3 · wiring 3 · profile 1 · release 323
+OTA app.bin SHA256 5976010c76e5f2246c51e746ff0ecb30c445a3467cb669e02effb1a47827ab60
+
+Исходники приложения и прошивки
+https://github.com/heghoge3/arduino/commit/8e0d3d976ed36548550f02b7dee98aeb390bb699
+https://github.com/heghoge3/arduino/tree/sources/polimer-113
+https://github.com/heghoge3/arduino/blob/8e0d3d976ed36548550f02b7dee98aeb390bb699/SOURCE-113.md
+
+Предыдущая версия 112
+https://github.com/heghoge3/arduino/commit/82a3cb4fb5248d38f32b52499cd2412f0fe4173e
