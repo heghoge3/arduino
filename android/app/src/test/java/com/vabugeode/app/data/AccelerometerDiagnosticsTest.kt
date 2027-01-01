@@ -78,7 +78,7 @@ class AccelerometerDiagnosticsTest {
     }
 
     @Test fun currentFirmwareDefersOnlyAPausedMissingSensorAndRechecksOnResume() = runTest {
-        for (patch in listOf(65, 66)) for (after in listOf(healthy, missing)) {
+        for (patch in 65..67) for (after in listOf(healthy, missing)) {
             val g = Gadget(this)
             val info = report.copy(fwPatch = patch)
             g.receive(info.copy(checks = listOf(healthy)), active, recording)
@@ -111,7 +111,7 @@ class AccelerometerDiagnosticsTest {
         g.receive(active)
         assertEquals(CheckLevel.DEFERRED, g.accelerometer.level)
         for (ineligible in listOf(
-            report.copy(fwPatch = 43), report.copy(fwPatch = 54), report.copy(fwPatch = 60),
+            report.copy(fwPatch = 43), report.copy(fwPatch = 54), report.copy(fwPatch = 60), report.copy(fwPatch = 68),
             report.copy(checks = listOf(missing.copy(addr = 0x68))),
             report.copy(checks = listOf(missing.copy(code = 2))),
         )) {

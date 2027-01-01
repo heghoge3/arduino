@@ -42,7 +42,7 @@ internal class AccelerometerDiagnostics {
         if (newReport) statusSinceInfo = false
         val hike = report.hikeStartUtc
         // pauseMeasurements() stops the 0x72 driver and clears g_pres.mpu in these builds.
-        val stopsAccelerometer = report.fwPatch in 44..53 || report.fwPatch in 65..66
+        val stopsAccelerometer = report.fwPatch in 44..53 || report.fwPatch in 65..67
         if (report.fwMajor != 0 || report.fwMinor != 1 || !stopsAccelerometer ||
             hike == null || hike <= 0 || life?.phase != HikeStateMsg.ACTIVE || life.hike != hike
         ) {
