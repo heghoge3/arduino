@@ -78,6 +78,8 @@ import com.vabugeode.app.data.switchValue
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -106,6 +108,7 @@ import com.vabugeode.app.ui.screens.Metric
 import com.vabugeode.app.ui.screens.MapScreen
 import com.vabugeode.app.ui.screens.HikesScreen
 import com.vabugeode.app.ui.screens.SettingsScreen
+import com.vabugeode.app.ui.screens.tabTouchEnabled
 import com.vabugeode.app.ui.screens.SettingsPage
 import com.vabugeode.app.ui.screens.MapTool
 import com.vabugeode.app.ui.screens.AchievementsScreen
@@ -542,6 +545,8 @@ private fun Modifier.scanlines() = drawWithContent {
 
 @Composable
 private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIssue?, onSelect: (Tab) -> Unit) {
+    val tactile = tabTouchEnabled()
+    val feedback = LocalHapticFeedback.current
     Column(
         Modifier
             .background(Palette.Surface)
@@ -559,7 +564,10 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
                 Tab.entries.forEach { t ->
                     val on = t == selected
                     val tint = if (on) Palette.Geo else Palette.TextDim
-                    ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
+                    ConsoleKey(tint, onClick = {
+                        if (!on && tactile) feedback.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onSelect(t)
+                    }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
                         Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(
                                 t.icon,

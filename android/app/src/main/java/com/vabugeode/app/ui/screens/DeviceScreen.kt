@@ -162,6 +162,7 @@ internal fun DeviceScreen(vm: AppViewModel, contentPadding: PaddingValues, issue
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(6.dp),
         ) { Text("Диагностика →") }
+        CampClockButton(vm)
         if (source == Source.GADGET) WherePanel(vm)
         Spacer(Modifier.height(8.dp))
     }

@@ -66,6 +66,7 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -163,6 +164,8 @@ internal fun HikesScreen(
     val showDemo = searching || (demoExpanded ?: recorded.isEmpty())
     val scope = rememberCoroutineScope()
     val thumbnails = remember { ImprintThumbnails() }
+    var selectedMode by rememberSaveable { mutableStateOf(MemoryMode.LIST) }
+    val archiveState = rememberSaveableStateHolder()
     val open = openId?.let { id -> list.firstOrNull { it.id() == id } }
     LaunchedEffect(openId, open) {
         if (openId != null && open == null) onOpenHike(null)
@@ -185,10 +188,35 @@ internal fun HikesScreen(
         focusSearch = false
     }
     BackHandler(enabled = searchOpen) { closeSearch() }
+    // Search, arrival batches and cancellation of pending deletions retain the original list UX.
+    val showModes = !searchOpen && list.isNotEmpty()
+    val mode = if (showModes) selectedMode else MemoryMode.LIST
+    val currentStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
+    val currentKey = currentStart?.let { "${vm.repo.currentTransport.key}|${it / 1000}" }
+    val showSeed = !localArchive &&
+        (mode == MemoryMode.LIST || mode == MemoryMode.ALBUM)
+    val seed = if (showSeed) currentMemorySeed(list, vm.repo.currentTransport.key, currentStart)
+        ?.takeUnless { it.id() in deletions }
+        ?.takeIf { !searchOpen || it in recorded || it in demo && showDemo } else null
+    val demoRows = remember(seed, demo) { if (seed != null) demo.filterNot { it.id() == seed.id() } else demo }
+    val archiveEntries = remember(list, deletions, currentKey, zone, mode) {
+        if (mode == MemoryMode.LIST) emptyList()
+        else memoryEntries(list, deletions.keys, currentKey, zone, calendar = mode == MemoryMode.CALENDAR)
+    }
+    val columns = when {
+        LocalDensity.current.fontScale > 1.65f -> 1
+        LocalConfiguration.current.screenWidthDp >= 520 -> 3
+        else -> 2
+    }
+    BackHandler(enabled = mode != MemoryMode.LIST) {
+        selectedMode = MemoryMode.LIST
+        scope.launch { scroll.scrollToItem(0) }
+    }
     val newHikes = remember(list, batch) { if (batch.isEmpty()) emptyList() else list.filter { it.id() in batch } }
-    val months = remember(recorded, zone) {
+    val months = remember(recorded, zone, seed) {
         val month = DateTimeFormatter.ofPattern("LLLL yyyy", Locale("ru"))
-        recorded.groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
+        recorded.filterNot { seed != null && it.id() == seed.id() }
+            .groupBy { month.format(Instant.ofEpochMilli(it.startMs).atZone(zone)) }
     }
     Column(Modifier.fillMaxSize().padding(contentPadding)) {
         if (newHikes.isNotEmpty() && (scroll.canScrollBackward || searching)) {
@@ -280,8 +308,44 @@ internal fun HikesScreen(
                     }
                 }
             }
+            if (showModes) item("memory-tabs") {
+                MemoryTabs(mode) {
+                    selectedMode = it
+                    scope.launch { scroll.scrollToItem(0) }
+                }
+            }
+            if (seed != null) item("memory-seed-" + seed.id()) {
+                MemorySeedCard(seed, vm, scroll, thumbnails, onOpenHike, match = matches?.source(seed))
+            }
+            if (mode != MemoryMode.LIST) {
+                if (archiveEntries.firstOrNull()?.hike?.demo == true) {
+                    item("memory-demo") { SectionLabel("Демо-походы") }
+                }
+                if (archiveEntries.isEmpty()) {
+                    item("memory-none") {
+                        val message = if (mode == MemoryMode.CALENDAR) "Здесь появятся завершённые походы."
+                            else "Здесь появятся завершённые походы с замерами."
+                        Text(message, Modifier.padding(12.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim)
+                    }
+                } else if (mode == MemoryMode.ALBUM) {
+                    memoryAlbum(archiveEntries, thumbnails, onOpenHike, columns)
+                } else {
+                    item("memory-" + mode.name) {
+                        archiveState.SaveableStateProvider(mode.name) {
+                            when (mode) {
+                                MemoryMode.CALENDAR -> MemoryCalendar(archiveEntries, thumbnails, onOpenHike)
+                                MemoryMode.COMPARE -> MemoryCompare(archiveEntries, thumbnails, onOpenHike)
+                                MemoryMode.SEASON -> MemorySeason(archiveEntries, thumbnails, onOpenHike)
+                                else -> Unit
+                            }
+                        }
+                    }
+                }
+                return@LazyColumn
+            }
             if (localArchive) item("local-backups") { BackupPanel(localArchive = true) }
-            if (!searching && recorded.isEmpty()) item("empty") {
+            if (!searching && recorded.isEmpty() && seed == null) item("empty") {
                 Text(when {
                     localArchive -> "На телефоне пока нет походов. Выберите файл .polymer, чтобы восстановить их."
                     else -> "Сохранённых походов с прибора пока нет."
@@ -294,8 +358,8 @@ internal fun HikesScreen(
                     HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, searching, matches?.source(hike), onOpenHike)
                 }
             }
-            if (demo.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
-            if (demo.isNotEmpty() && !searching) item("demo") {
+            if (demoRows.isNotEmpty() && searching) item("demo-search") { SectionLabel("Демо-походы") }
+            if (demoRows.isNotEmpty() && !searching) item("demo") {
                 Row(
                     Modifier.fillMaxWidth().heightIn(min = 48.dp)
                         .quietClick { demoExpanded = !showDemo }
@@ -312,7 +376,7 @@ internal fun HikesScreen(
                     )
                 }
             }
-            if (showDemo) items(demo, key = { it.id() }) { hike ->
+            if (showDemo) items(demoRows, key = { it.id() }) { hike ->
                 HikeListEntry(vm, hike, deletions[hike.id()], thumbnails, searching, matches?.source(hike), onOpenHike)
             }
         }
@@ -343,9 +407,12 @@ private fun HikeCard(
 ) {
     val print = h.imprint?.takeIf { h.phase == HikeStateMsg.ENDED || h.phase == null && !current }
     val hasTrack = h.preview.isNotEmpty()
-    val hasPreview = print != null || hasTrack
+    val unfinished = h.phase == HikeStateMsg.ACTIVE || h.phase == HikeStateMsg.RECOVERY ||
+        h.phase == null && current && h.completedAtMs == null
+    val hasPreview = unfinished || print != null || hasTrack
     val thumbnail: @Composable (Modifier) -> Unit = { modifier ->
         when {
+            unfinished -> SavedMemorySeed(h.imprint, thumbnails, modifier)
             print != null -> {
                 val art = rememberImprintArt(print, thumbnails)
                 if (art != null) thumbnails.clock.Miniature(h.id(), art, modifier.testTag("archive-imprint"))
@@ -357,7 +424,7 @@ private fun HikeCard(
     val elapsed = ((h.completedAtMs ?: h.endMs) - h.startMs).coerceAtLeast(0)
     val hours = elapsed / 3_600_000L
     val duration = if (hours >= 24) "${hours / 24} д ${hours % 24} ч" else Fmt.duration(elapsed)
-    val distance = Fmt.num(h.km)
+    val distance = h.archiveDistance()?.let { Fmt.num(it) } ?: "—"
     val width = LocalConfiguration.current.screenWidthDp
     val compact = searching && width in 320..349
     val large = LocalDensity.current.fontScale > 1.25f || width < 350 && !compact
@@ -428,6 +495,10 @@ private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean, matc
             Text(match, style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
         }
     }
+    if (h.phase == HikeStateMsg.ACTIVE || h.phase == HikeStateMsg.RECOVERY) {
+        Text(if (h.phase == HikeStateMsg.RECOVERY) "Запись прервана" else "Без финиша",
+            style = MaterialTheme.typography.labelSmall, color = Palette.Warn)
+    }
     if (pending) Text("Ожидает удаления", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
     if (h.localOnly) {
         Text(if (h.remoteDeleted) "Удалён с прибора · сохранён на телефоне" else "Из копии · только на телефоне", style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
@@ -435,7 +506,7 @@ private fun HikeCardHeading(h: HikeSummary, date: String, pending: Boolean, matc
 }
 
 @Composable
-private fun RouteThumbnail(h: HikeSummary, modifier: Modifier) {
+internal fun RouteThumbnail(h: HikeSummary, modifier: Modifier) {
     val points = remember(h.preview) { h.preview.flatten() }
     val background = if (h.demo) Palette.Surface else Palette.SurfaceHigh
     Box(modifier.background(background).border(1.dp, Palette.Outline).drawWithCache {

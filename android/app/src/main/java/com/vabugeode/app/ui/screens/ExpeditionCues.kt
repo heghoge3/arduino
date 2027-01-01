@@ -73,6 +73,20 @@ private fun SharedPreferences.observeCues(): CueOptions {
 }
 
 @Composable
+internal fun tabTouchEnabled(): Boolean {
+    val prefs = cuePrefs()
+    var enabled by remember(prefs) { mutableStateOf(prefs.switchValue("tab-touch", true)) }
+    DisposableEffect(prefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { current, _ ->
+            enabled = current.switchValue("tab-touch", true)
+        }
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose { prefs.unregisterOnSharedPreferenceChangeListener(listener) }
+    }
+    return enabled
+}
+
+@Composable
 internal fun CueSettings() {
     val prefs = cuePrefs()
     val options = prefs.observeCues()
@@ -85,6 +99,10 @@ internal fun CueSettings() {
         }
     }
     Panel(title = "Отклик телефона") {
+        CueSwitch("Вибрация при смене вкладки", tabTouchEnabled()) {
+            preview = 0
+            prefs.edit().putBoolean("tab-touch", it).apply()
+        }
         CueSwitch("Звуки записи", options.sound) { preview = 0; prefs.edit().putBoolean("sound", it).apply() }
         CueSwitch("Тактильный отклик", options.touch) { preview = 0; prefs.edit().putBoolean("touch", it).apply() }
         if (options.sound || options.touch) {

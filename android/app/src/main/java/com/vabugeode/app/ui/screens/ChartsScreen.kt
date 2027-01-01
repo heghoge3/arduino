@@ -1,21 +1,15 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.background
-import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -50,12 +44,12 @@ import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.data.hikeAltitude
-import com.vabugeode.app.data.chartInsight
+import com.vabugeode.app.data.restartSeparator
 import com.vabugeode.app.data.hikeStartPressure
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
-import com.vabugeode.app.ui.components.ChartSeries
 import com.vabugeode.app.ui.components.ChartBand
+import com.vabugeode.app.ui.components.ChartSeries
 import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.dischargeSeries
 import com.vabugeode.app.ui.components.KeyValue
@@ -194,7 +188,6 @@ internal fun ChartsBody(
             if (metric == Metric.BATTERY) dischargeSeries(samples, restarts) else samples
         }
     }
-    val charts = rememberSaveableStateHolder()
     val mainChart = remember { BringIntoViewRequester() }
     var openMainChart by remember { mutableStateOf(false) }
     LaunchedEffect(selected, openMainChart) {
@@ -204,9 +197,7 @@ internal fun ChartsBody(
         }
     }
     Box(Modifier.fillMaxWidth().bringIntoViewRequester(mainChart)) {
-        charts.SaveableStateProvider(selected.name) {
-            BigChart(selected, series.getValue(selected), track, sun, startPressure, bands)
-        }
+        ChartExplorer(track, start, sun, bands, series, selected, startPressure, onSelect)
     }
 
     SectionLabel("Показатели", Modifier.padding(top = 4.dp))
@@ -231,7 +222,9 @@ internal fun ChartsBody(
 
 /** Ряд для графика без пустых значений (датчик не ответил). */
 private fun seriesOf(track: List<TrackPoint>, f: (TrackPoint) -> Double) =
-    track.mapNotNull { p -> f(p).takeIf { it.isFinite() }?.let { p.tsUtcMs to it } }
+    track.mapNotNull { p ->
+        if (p.restartSeparator) null else f(p).takeIf { it.isFinite() }?.let { p.tsUtcMs to it }
+    }
 
 /**
  * Сводка «что происходит после заката» — ради этого проект и затевался.
@@ -313,99 +306,6 @@ internal fun nextLiveSun(
     if (!active || !live || nowMs <= 0L || nowMs < sampleMs) return null
     return sun.events.firstOrNull {
         it.timeMs > nowMs && (it.kind == SunSchedule.Kind.SUNRISE || it.kind == SunSchedule.Kind.SUNSET)
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BigChart(
-    m: Metric, samples: List<Pair<Long, Double>>, track: List<TrackPoint>,
-    sun: SunSchedule?, startPressure: Double?, bands: List<ChartBand>,
-) {
-    Column(Modifier.fillMaxWidth().readingPanelSurface(Palette.TextFaint).padding(12.dp)) {
-        Text(m.title, style = MaterialTheme.typography.titleSmall, color = m.color)
-        if (samples.isEmpty()) {
-            Text("Нет замеров", color = Palette.TextDim)
-            return@Column
-        }
-        val values = remember(samples) { samples.map { it.second } }
-        val restarts = remember(bands) { bands.filter { it.restart }.map { it.endMs }.sorted() }
-        var pinned by rememberSaveable { mutableStateOf<Long?>(null) }
-        val index = pinned?.let { samples.binarySearchBy(it) { point -> point.first } }?.takeIf { it >= 0 }
-        val current = index ?: samples.lastIndex
-        val reading = samples[current]
-        val numberSize = with(LocalDensity.current) { 48.dp.toSp() }
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.padding(end = 8.dp)) {
-                Text(
-                    Fmt.num(reading.second, m.digits),
-                    fontFamily = Fonts.Pixel, fontSize = numberSize, lineHeight = numberSize, color = m.color,
-                )
-                Spacer(Modifier.width(4.dp))
-                Text(m.unit, color = Palette.TextDim, modifier = Modifier.padding(bottom = 4.dp))
-            }
-            Column(horizontalAlignment = Alignment.End, modifier = Modifier.align(Alignment.CenterVertically)) {
-                Text("За поход", style = MaterialTheme.typography.labelSmall, color = Palette.Text)
-                Text("макс ${Fmt.num(values.max(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-                Text("мин ${Fmt.num(values.min(), m.digits)} ${m.unit}", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-            }
-        }
-        LineChart(
-            series = listOf(ChartSeries(samples, m.color, m.title.lowercase())),
-            modifier = Modifier.fillMaxWidth().height(282.dp),
-            readingTimeMs = reading.first,
-            cursorTime = { pinned },
-            onTimeTap = { time ->
-                val sample = chartPointAt(samples, time, restarts)
-                if (sample != null) pinned = sample.first.takeUnless { it == pinned }
-            },
-            unit = m.unit, digits = m.digits,
-            sun = sun, bands = bands, timeBounds = track.first().tsUtcMs..track.last().tsUtcMs,
-        )
-        if (samples.size > 1) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(enabled = current > 0, onClick = { pinned = samples[current - 1].first }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, "Предыдущий замер")
-                }
-                if (index != null) {
-                    TextButton(onClick = { pinned = null }, modifier = Modifier.weight(1f)) { Text("К последнему") }
-                } else {
-                    Text("Последний замер", Modifier.weight(1f), style = MaterialTheme.typography.labelMedium,
-                        textAlign = androidx.compose.ui.text.style.TextAlign.Center, color = Palette.TextDim)
-                }
-                IconButton(enabled = current < samples.lastIndex, onClick = { pinned = samples[current + 1].first }) {
-                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, "Следующий замер")
-                }
-            }
-        }
-        val insight = remember(m, track, startPressure) {
-            if (m == Metric.BATTERY) "Колебания оценки заряда сглажены."
-            else chartInsight(m.name, track) { Metric.ALTITUDE.value(it, startPressure) }
-        }
-        if (insight != null) {
-            Spacer(Modifier.height(8.dp))
-            Text(insight, style = MaterialTheme.typography.bodySmall, color = Palette.TextDim)
-        }
-        // Какие отрезки есть на графике — подписи цветом
-        val kinds = bands.distinctBy { it.label }
-        if (kinds.isNotEmpty()) {
-            Spacer(Modifier.height(4.dp))
-            FlowRow(Modifier.padding(start = 4.dp)) {
-                kinds.forEach { b ->
-                    Text("▮ ${b.label}", color = b.color, fontSize = 11.sp)
-                    Spacer(Modifier.width(12.dp))
-                }
-            }
-        }
-        if (m == Metric.ALTITUDE) {
-            Spacer(Modifier.height(6.dp))
-            Text(
-                if (track.any { it.relativeAltitudeM != null })
-                    "Оценка от старта по барометру с поправкой по GPS и на стоянках."
-                else "Точка отсчёта — замер давления у старта. Погода может сдвигать показания.",
-                color = Palette.TextFaint, fontSize = 11.sp, modifier = Modifier.padding(start = 4.dp),
-            )
-        }
     }
 }
 

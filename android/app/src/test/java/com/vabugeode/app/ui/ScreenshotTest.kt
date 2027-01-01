@@ -2487,6 +2487,8 @@ class ScreenshotTest {
         compose.mainClock.advanceTimeBy(650)
         compose.onNodeWithText("Осадки 70%").assertIsDisplayed()
         compose.onNodeWithText("Осадки 0%").assertIsDisplayed()
+        compose.onNodeWithTag("home-sensors").performClick()
+        compose.mainClock.advanceTimeBy(350)
         compose.onNodeWithText("ДАВЛЕНИЕ").assertIsDisplayed()
         compose.onNodeWithText("ДАВЛЕНИЕ").performClick()
         settleHomeTransition()
@@ -2494,6 +2496,10 @@ class ScreenshotTest {
         capture("home-pressure")
         compose.onNodeWithText("Давление").assertIsDisplayed()
         compose.onNodeWithText("Главная").performClick()
+        settleHomeTransition()
+        compose.onNodeWithText("ДАВЛЕНИЕ").assertIsDisplayed()
+        // Advance the frozen Compose clock explicitly while scrolling the expanded panel.
+        compose.onRoot().performTouchInput { swipeUp(startY = height * .78f, endY = height * .32f) }
         settleHomeTransition()
         compose.onNodeWithText("Осадки 0%").assertIsDisplayed()
         capture("home-expanded-forecast")
