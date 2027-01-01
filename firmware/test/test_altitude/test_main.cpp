@@ -8,13 +8,15 @@ void tearDown() {}
 namespace {
 
 altitude::Estimate update(altitude::Filter& filter, uint32_t t, double barometricM,
-                          double gpsMslM = NAN, bool mpuQuiet = false, bool moving = false) {
+                          double gpsMslM = NAN, bool mpuQuiet = false, bool moving = false,
+                          bool quietCamp = false) {
   altitude::Sample sample;
   sample.timeS = t;
   sample.pressureHpa = 978.0 * std::pow(1.0 - barometricM / 44330.0, 5.255);
   sample.trustedGpsMslM = gpsMslM;
   sample.mpuQuiet = mpuQuiet;
   sample.moving = moving;
+  sample.quietCamp = quietCamp;
   return filter.update(sample);
 }
 
@@ -125,6 +127,47 @@ void unrepresentable_height_never_sets_or_extends_a_gps_series() {
   TEST_ASSERT_TRUE(update(filter,150,0,95).gpsCorrection);
 }
 
+void camp_rechecks_isolated_spikes_without_storing_a_false_height_offset() {
+  for (int sign=-1;sign<=1;sign+=2) for (unsigned gap=1;gap<=5;gap++) {
+    altitude::Filter f;
+    update(f,0,0,NAN,true);
+    TEST_ASSERT_TRUE(update(f,60,0,NAN,true).stationary);
+    uint32_t now=60;
+    for (unsigned i=0;i<100;i++) {
+      now+=gap;
+      auto peak=update(f,now,sign*.67,NAN,true,false,true);
+      TEST_ASSERT_FALSE(peak.stationary);
+      TEST_ASSERT_TRUE(f.needsPressureCheck());
+      TEST_ASSERT_DOUBLE_WITHIN(.001,sign*.67,peak.relativeM);
+      TEST_ASSERT_DOUBLE_WITHIN(.001,0,f.checkpoint().correctionM);
+      TEST_ASSERT_FALSE(update(f,now,0,NAN,true,false,true).observed);
+      TEST_ASSERT_TRUE(f.needsPressureCheck());
+      auto next=update(f,++now,0,NAN,true,false,true);
+      TEST_ASSERT_FALSE(f.needsPressureCheck());
+      TEST_ASSERT_TRUE(next.stationary);
+      TEST_ASSERT_DOUBLE_WITHIN(.001,0,next.relativeM);
+    }
+  }
+}
+
+void camp_recheck_preserves_real_motion_and_expires_on_gaps_or_restart() {
+  for (int scenario=0;scenario<6;scenario++) {
+    altitude::Filter f;
+    update(f,1,0,NAN,true);
+    update(f,61,0,NAN,true);
+    update(f,66,2,NAN,true,false,true);
+    TEST_ASSERT_TRUE(f.needsPressureCheck());
+    if (scenario==0) f.resetTiming();
+    if (scenario==1) TEST_ASSERT_TRUE(f.restore(f.checkpoint()));
+    if (scenario==2) TEST_ASSERT_TRUE(std::isnan(update(f,67,NAN,NAN,true,false,true).relativeM));
+    if (scenario<3) TEST_ASSERT_FALSE(f.needsPressureCheck());
+    auto next=update(f,scenario==3?183:68,scenario==4?.2:2.5,NAN,true,scenario==4,true);
+    TEST_ASSERT_FALSE(next.stationary);
+    TEST_ASSERT_FALSE(f.needsPressureCheck());
+    TEST_ASSERT_DOUBLE_WITHIN(.001,scenario==4?.2:2.5,next.relativeM);
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -137,5 +180,7 @@ int main() {
   RUN_TEST(invalid_pressure_has_no_estimate_and_cannot_be_the_start);
   RUN_TEST(saved_pressure_and_correction_survive_a_restart_and_clock_change);
   RUN_TEST(unrepresentable_height_never_sets_or_extends_a_gps_series);
+  RUN_TEST(camp_rechecks_isolated_spikes_without_storing_a_false_height_offset);
+  RUN_TEST(camp_recheck_preserves_real_motion_and_expires_on_gaps_or_restart);
   return UNITY_END();
 }

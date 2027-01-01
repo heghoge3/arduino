@@ -1,25 +1,28 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.material3.IconButton
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Pause
+import androidx.compose.runtime.key
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
-import com.vabugeode.app.data.MAX_SAMPLE_GAP_MS
+import com.vabugeode.app.ui.components.chartPointAt
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -39,11 +42,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -62,9 +62,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -82,13 +84,12 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
@@ -98,6 +99,10 @@ import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.GoalIcon
 import com.vabugeode.app.data.HikeGoalPlan
@@ -105,7 +110,8 @@ import com.vabugeode.app.data.HikeActivity
 import com.vabugeode.app.data.HikeReplay
 import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.HikeSummary
-import com.vabugeode.app.data.METERS_PER_KILOMETER
+import com.vabugeode.app.data.KilometerReview
+import com.vabugeode.app.data.kilometerReview
 import com.vabugeode.app.data.ReplayPoint
 import com.vabugeode.app.data.hikeReplay
 import com.vabugeode.app.data.isRoutePoint
@@ -113,10 +119,12 @@ import com.vabugeode.app.data.longitudeDelta
 import com.vabugeode.app.data.mercatorY
 import com.vabugeode.app.data.reviewHike
 import com.vabugeode.app.model.Mark
+import com.vabugeode.app.data.recordKey
 import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.SectionLabel
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.readingPanelSurface
 import com.vabugeode.app.ui.components.recessedDisplay
 import com.vabugeode.app.ui.theme.Fonts
@@ -136,6 +144,7 @@ private data class HikeReviewContent(
     val sun: SunSchedule?,
     val measurements: HikeMeasurementData,
     val moments: List<HikeMoment>,
+    val kilometers: KilometerReview?,
 )
 
 @Composable
@@ -144,27 +153,34 @@ internal fun HikeDetailsReview(
     data: Pair<List<TrackPoint>, List<Mark>>?,
     strideMeters: Double,
     completed: Boolean,
+    imprint: @Composable () -> Unit,
     afterSummary: @Composable () -> Unit,
     compare: @Composable () -> Unit,
     journal: @Composable () -> Unit,
+    markStore: com.vabugeode.app.data.HikeGoals? = null,
+    export: (@Composable (List<TrackPoint>, List<Mark>, Int?) -> Unit)? = null,
 ) {
     val track = data?.first
     val end = (hike.completedAtMs ?: hike.endMs).coerceAtLeast(hike.startMs)
-    val result by produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters, completed) {
-        value = withContext(Dispatchers.Default) {
-            track?.let {
-                val review = reviewHike(track, hike.startMs, end, strideMeters)
-                val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
-                    SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
+    val result by key(hike.device, hike.hike) {
+        produceState<HikeReviewContent?>(null, hike.startMs, end, track, strideMeters, completed) {
+            value = withContext(Dispatchers.Default) {
+                track?.let {
+                    val review = reviewHike(track, hike.startMs, end, strideMeters)
+                    val sun = track.firstOrNull { it.isRoutePoint() }?.let { point ->
+                        SunSchedule.compute(hike.startMs, end, point.lat, point.lon)
+                    }
+                    val measurements = hikeMeasurementData(track, review)
+                    val route = hikeReplay(track, review.stops, strideMeters)
+                    HikeReviewContent(review, route, sun, measurements,
+                        if (completed) hikeMoments(review, measurements, sun, track, route) else emptyList(),
+                        if (completed) review.kilometerReview(route) else null)
                 }
-                val measurements = hikeMeasurementData(track, review)
-                HikeReviewContent(review, hikeReplay(track, review.stops, strideMeters), sun, measurements,
-                    if (completed) hikeMoments(review, measurements, sun) else emptyList())
             }
         }
     }
     val content = result
-    ReviewGlass(hike, end, content?.review?.activity)
+    ReviewGlass(hike, end, content, imprint)
     afterSummary()
     if (content == null || data == null) {
         if (LocalFinishStage.current == FinishStage.DONE) Text("Загружаем замеры…", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
@@ -174,30 +190,54 @@ internal fun HikeDetailsReview(
     val stage = LocalFinishStage.current
     val playback = rememberPlayback(review.startMs)
     val route = content.route
-    val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || data.second.any { it.lat != null && it.lon != null }
+    val markKey = com.vabugeode.app.data.HikeGoalKey(hike.device, hike.hike)
+    val edits = markStore?.markEdits?.collectAsStateWithLifecycle()?.value
+    val hidden = remember(markStore, markKey, edits) { markStore?.hidden(markKey).orEmpty() }
+    // A new sample changes the track, never the phone's saved pin list.
+    // The active plan publishes additions directly, including ones made without a track update.
+    val current = key(markStore) { markStore?.plan?.collectAsStateWithLifecycle()?.value }
+    val saved = current?.takeIf { it.key == markKey }?.savedMarks ?: remember(markStore, markKey, edits) {
+        markStore?.savedMarks(markKey).orEmpty()
+    }
+    val allMarks = remember(data, review.startMs, review.endMs, markKey, hidden, saved) {
+        val origin = com.vabugeode.app.data.startMark(review.startMs, data.first, review.endMs,
+            demoStart = data.second.firstOrNull()?.takeIf { hike.demo })
+        (listOf(origin) + data.second).filterNot { it.recordKey in hidden } + saved
+    }
+    val mapMarks = remember(completed, allMarks, review.startMs, review.endMs) {
+        if (!completed) allMarks
+        else allMarks.filter { it.replayStatus(review.startMs, review.endMs) == MarkReplay.AVAILABLE }
+    }
+    val hasMap = route.lines.isNotEmpty() || route.stops.isNotEmpty() || mapMarks.any { it.lat != null && it.lon != null }
     if (stage < FinishStage.ROUTE) return
-    ReviewMap(data.second, review, route, completed, playback, content)
+    // Export exactly the visible map pins, after hidden and edited marks are resolved.
+    if (completed) export?.invoke(data.first, mapMarks, edits)
+    val pins = if (completed && markStore != null) ReplayPins(data.first, saved) { fix, name ->
+        markStore.saveReplayMark(markKey, fix, name) != null
+    } else null
+    ReviewMap(mapMarks, review, route, completed, playback, content, pins)
     if (stage == FinishStage.ROUTE) return
+    if (completed) ArchivedMarks(allMarks, review.startMs, review.endMs,
+        remove = markStore?.let { store -> { pin -> store.deleteMark(markKey, pin, archive = true) } },
+        restore = if (hidden.isEmpty()) null else ({ markStore?.restoreMarks(markKey) }),
+        onOpen = playback::open)
+    if (completed && review.startMs == hike.startMs && review.endMs == end) {
+        val temperature = content.measurements.measurements.first { it.kind == HikeMeasurementKind.TEMPERATURE }
+        HikeDaysPanel(review, route, temperature.points, playback::open)
+    }
     MomentsPanel(content.moments, hasMap, playback::open)
     compare()
-    PaceHistory(review)
+    val kilometers = content.kilometers.takeIf { completed && review.startMs == hike.startMs && review.endMs == end }
+    PaceHistory(review, hike.km, kilometers, if (hasMap && completed) playback::open else null,
+        showStages = completed && review.startMs == hike.startMs && review.endMs == end, stageRoute = route)
     HikeMeasurements(content.measurements, review, content.sun, if (hasMap) playback else null)
-    if (data.second.isNotEmpty()) {
-        SectionLabel("Метки · ${data.second.size}")
-        Column {
-            data.second.forEach { mark ->
-                Box(Modifier.clickable(enabled = hasMap, onClickLabel = "На карте") { playback.open(mark.tsUtcMs) }) {
-                    MarkLine(mark, hike.startMs)
-                }
-            }
-        }
-    }
     journal()
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?) {
+private fun ReviewGlass(hike: HikeSummary, endMs: Long, content: HikeReviewContent?, imprint: @Composable () -> Unit) {
+    val activity = content?.review?.activity
     val elapsed = endMs - hike.startMs
     val days = elapsed / 86_400_000L
     val (hours, minutes) = Fmt.hikeClock(elapsed % 86_400_000L).split(":")
@@ -206,34 +246,56 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
     else reviewReading(hours.trimStart('0').ifEmpty { "0" } to "ч", minutes to "мин")
     val stage = LocalFinishStage.current
     val showingEyes = stage == FinishStage.JOY || stage == FinishStage.BLINK
-    val reveal = animateFloatAsState(if (showingEyes) 0f else 1f, androidx.compose.animation.core.tween(420), label = "Итоги")
+    val intro = stage <= FinishStage.IMPRINT
+    val skip = LocalSkipFinish.current
+    val reveal = animateFloatAsState(if (intro) 0f else 1f,
+        if (stage == FinishStage.DONE) snap() else androidx.compose.animation.core.tween(420), label = "Итоги")
+    val height by androidx.compose.animation.core.animateDpAsState(
+        if (intro) if (hike.imprint == null) 144.dp else 270.dp else 0.dp,
+        if (stage == FinishStage.DONE) snap() else androidx.compose.animation.core.tween(390), label = "Стекло")
     Box(Modifier.fillMaxWidth().testTag("review-glass").recessedDisplay()
         .padding(horizontal = 18.dp, vertical = 23.dp)
-        .heightIn(min = if (stage != FinishStage.DONE) 144.dp else 0.dp), contentAlignment = Alignment.Center) {
+        .heightIn(min = height), contentAlignment = Alignment.Center) {
         if (showingEyes) FinishEyes(Modifier.matchParentSize())
-        Column(Modifier.fillMaxWidth().graphicsLayer {
+        if (!intro) Column(Modifier.fillMaxWidth().graphicsLayer {
             alpha = reveal.value
             translationY = (1 - alpha) * 10.dp.toPx()
         }) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val gap = 18.dp
                 val measurer = rememberTextMeasurer()
-                val style = MaterialTheme.typography.bodyLarge.copy(fontFamily = Fonts.Pixel, fontSize = 58.sp, letterSpacing = 0.sp)
-                val available = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
+                val columnWidth = with(LocalDensity.current) { ((maxWidth - gap) / 2).toPx() }
+                val labelStyle = MaterialTheme.typography.labelSmall
+                val stacked = listOf("РАССТОЯНИЕ", "ДЛИТЕЛЬНОСТЬ").any {
+                    measurer.measure(it, labelStyle, maxLines = 1, softWrap = false).size.width > columnWidth
+                }
+                val style = MaterialTheme.typography.bodyLarge.copy(
+                    fontFamily = Fonts.Pixel, fontSize = if (stacked) 36.sp else 58.sp, letterSpacing = 0.sp,
+                )
+                val available = if (stacked) with(LocalDensity.current) { maxWidth.toPx() } else columnWidth
                 val widest = maxOf(
                     measurer.measure(distance, style, maxLines = 1, softWrap = false).size.width,
                     measurer.measure(duration, style, maxLines = 1, softWrap = false).size.width,
                 )
                 val fitted = style.copy(fontSize = style.fontSize * ((available - 1f) / widest).coerceIn(0.01f, 1f))
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    SectionLabel("Расстояние", Modifier.weight(1f))
-                    SectionLabel("Длительность", Modifier.weight(1f))
+                if (stacked) {
+                    Column(Modifier.fillMaxWidth()) {
+                        SectionLabel("Расстояние")
+                        Text(distance, color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                        SectionLabel("Длительность", Modifier.padding(top = 4.dp))
+                        Text(duration, color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                    }
+                } else {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        SectionLabel("Расстояние", Modifier.weight(1f))
+                        SectionLabel("Длительность", Modifier.weight(1f))
+                    }
+                    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                        Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                        Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
+                    }
+                    Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
                 }
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 5.dp), horizontalArrangement = Arrangement.spacedBy(gap)) {
-                    Text(distance, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
-                    Text(duration, Modifier.weight(1f).alignByBaseline(), color = Palette.Geo, style = fitted, maxLines = 1, softWrap = false)
-                }
-                Box(Modifier.align(Alignment.Center).width(1.dp).height(57.dp).background(Palette.Geo.copy(alpha = 0.23f)))
             }
             if (activity != null && activity.knownMs > 0) {
                 HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))
@@ -242,16 +304,36 @@ private fun ReviewGlass(hike: HikeSummary, endMs: Long, activity: HikeActivity?)
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    ReviewLegend("В движении ${Fmt.duration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
-                    ReviewLegend("Стоянки ${Fmt.duration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
+                    ReviewLegend("В движении ${Fmt.activityDuration(activity.movingMs).removeSuffix(" 00 мин")}", Palette.Geo)
+                    ReviewLegend("Стоянки ${Fmt.activityDuration(activity.stoppedMs).removeSuffix(" 00 мин")}", Palette.Warn)
                 }
                 ActivitySummary(activity, elapsed)
-            } else if (activity != null && elapsed > 0) {
-                Text(
-                    "Без замеров · ${Fmt.duration(elapsed)}", Modifier.padding(top = 5.dp),
-                    style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+            } else if (content != null) {
+                // Step/GPS coverage is independent of the sensor log. Reuse the chart's
+                // filtered readings and units, including a single valid measurement.
+                val reading = content.measurements.measurements.firstOrNull {
+                    it.value != null && (it.kind == HikeMeasurementKind.TEMPERATURE ||
+                        it.kind == HikeMeasurementKind.PRESSURE || it.kind == HikeMeasurementKind.HUMIDITY)
+                }
+                if (reading != null) {
+                    HorizontalDivider(Modifier.padding(top = 5.dp, bottom = 9.dp), color = Palette.Geo.copy(alpha = 0.23f))
+                    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(reading.kind.title, Modifier.padding(end = 8.dp),
+                            style = MaterialTheme.typography.bodyMedium, color = Palette.Text)
+                        Text(reading.value.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = reading.kind.color)
+                    }
+                }
+                if (elapsed > 0) Text(
+                    NO_MOTION_DATA, Modifier.padding(top = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
                 )
             }
+        }
+        if (stage == FinishStage.IMPRINT) imprint()
+        if (intro) Box(Modifier.matchParentSize().quietClick(onClick = skip)) {
+            Text("Пропустить", Modifier.align(Alignment.BottomEnd),
+                color = Palette.TextDim, style = MaterialTheme.typography.labelMedium)
         }
     }
 }
@@ -264,29 +346,30 @@ private fun reviewReading(vararg parts: Pair<String, String>) = buildAnnotatedSt
     }
 }
 
-@Composable
-private fun ActivityBar(activity: HikeActivity, unknown: Long, modifier: Modifier) {
-    Row(modifier.clip(RoundedCornerShape(2.dp)).background(Palette.Outline)) {
-        if (activity.movingMs > 0) Box(Modifier.weight(activity.movingMs.toFloat()).height(8.dp).background(Palette.Geo))
-        if (activity.stoppedMs > 0) Box(Modifier.weight(activity.stoppedMs.toFloat()).height(8.dp).background(Palette.Warn))
-        if (unknown > 0) Spacer(Modifier.weight(unknown.toFloat()).height(8.dp))
+internal const val NO_MOTION_DATA = "Нет данных о движении"
+
+// Only partial intervals reach this label. Rounding must not erase a short known interval.
+internal fun motionGapLabel(ms: Long, percentage: Int): String {
+    val share = when (percentage) {
+        0 -> "< 1"
+        100 -> "> 99"
+        else -> percentage.toString()
     }
+    return "$NO_MOTION_DATA · ${Fmt.activityDuration(ms)} · $share%"
 }
 
 @Composable
 private fun ActivitySummary(activity: HikeActivity, elapsed: Long) {
     val unknown = (elapsed - activity.knownMs).coerceAtLeast(0)
+    val (movingPercent, stoppedPercent, unknownPercent) = activity.shares(unknown)
     Column(Modifier.padding(top = 8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
         ActivityBar(activity, unknown, Modifier.fillMaxWidth().height(6.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            val movingPercent = (100.0 * activity.movingMs / elapsed).roundToInt()
-            val stoppedPercent = if (unknown == 0L) 100 - movingPercent
-            else (100.0 * activity.stoppedMs / elapsed).roundToInt()
             Text("$movingPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
             Text("$stoppedPercent%", style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
         }
-        if (unknown >= 60_000L) Text(
-            "Без замеров · ${Fmt.duration(unknown)}", style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
+        if (unknown > 0) Text(
+            motionGapLabel(unknown, unknownPercent), style = MaterialTheme.typography.labelMedium, color = Palette.TextFaint,
         )
     }
 }
@@ -299,10 +382,17 @@ private fun ReviewLegend(text: String, color: Color) {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
-internal fun PaceHistory(review: HikeReview) {
-    val count = review.kilometerCount
+internal fun PaceHistory(
+    review: HikeReview, routeKm: Double? = null, kilometers: KilometerReview? = null,
+    onMap: ((Long) -> Unit)? = null, showStages: Boolean = false, stageRoute: HikeReplay? = null,
+) {
+    val intervals = remember(review, kilometers) { review.paceIntervals(kilometers) }
+    val fastest = when {
+        kilometers != null -> kilometers.fastest?.number?.minus(1)
+        review.paceSummarySamples.isEmpty() -> review.fastestKilometer?.first
+        else -> null
+    }
     val average = review.activity.paceSeconds?.let(Fmt::pace)
     Column(Modifier.fillMaxWidth().readingPanelSurface()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
@@ -323,61 +413,20 @@ internal fun PaceHistory(review: HikeReview) {
                 )
             }
             Spacer(Modifier.height(8.dp))
-            HikePaceHistoryChart(review)
-        }
-
-        if (count > 0) {
-            var expanded by rememberSaveable(review.startMs) { mutableStateOf(false) }
-            HorizontalDivider(Modifier.padding(horizontal = 12.dp), color = Palette.Outline)
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 40.dp)
-                    .clickable(role = Role.Button) { expanded = !expanded }
-                    .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
-                    .padding(horizontal = 12.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Text("Все интервалы ($count)", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-                Icon(
-                    if (expanded) Icons.Filled.KeyboardArrowUp else Icons.Filled.KeyboardArrowDown,
-                    contentDescription = null, modifier = Modifier.size(18.dp), tint = Palette.Geo,
-                )
+            if (routeKm != null && kotlin.math.abs(routeKm * 1000 - review.activity.meters) >= 1) {
+                Text("Для темпа учтено ${Fmt.num(review.activity.meters / 1000, 2)} км по замерам движения. Общий путь рассчитан по треку и шагам.",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
-            if (expanded) {
-                val fastestIndex = review.fastestKilometer?.first
-                val requester = remember { BringIntoViewRequester() }
-                LaunchedEffect(Unit) {
-                    withFrameNanos { }
-                    requester.bringIntoView()
-                }
-                PaceHoursList(Modifier.heightIn(max = 146.dp).bringIntoViewRequester(requester)) {
-                    items(count) { index ->
-                        val interval = review.kilometer(index)
-                        val fastest = index == fastestIndex
-                        val label = if (interval.toMeters - interval.fromMeters >= METERS_PER_KILOMETER) "Километр ${index + 1}"
-                            else "${index}–${Fmt.num(interval.toMeters / METERS_PER_KILOMETER, 2)} км"
-                        HorizontalDivider(color = Palette.Outline)
-                        Row(
-                            Modifier.fillMaxWidth().padding(vertical = 7.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Text(
-                                label, Modifier.weight(1f),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (fastest) Palette.Good else Palette.TextDim,
-                            )
-                            Text(
-                                interval.seconds?.let { "${Fmt.pace(it)} мин/км" } ?: "Нет данных",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (fastest) Palette.Good else Palette.Text,
-                                textAlign = TextAlign.End,
-                            )
-                        }
-                    }
-                }
+            if (kilometers != null && kilometers.splits.isNotEmpty()) {
+                KilometersHeader(kilometers)
+                Spacer(Modifier.height(12.dp))
             }
+            HikePaceHistoryChart(review, intervals, fastest, kilometers)
         }
+        if (intervals.isNotEmpty()) KilometerPanel(
+            review.startMs, intervals, kilometers, fastest, review.paceSummarySamples.isNotEmpty(), onMap,
+        )
+        if (showStages) WalkingStagesButton(review, stageRoute, onMap)
         Spacer(Modifier.height(6.dp))
     }
 }
@@ -427,6 +476,16 @@ internal fun PaceHoursList(modifier: Modifier = Modifier, content: LazyListScope
     }
 }
 
+// Speed belongs to a measured interval. Its midpoint on the chart need not be the
+// nearest point in time when the logger changes cadence, e.g. 1 min to 5 min at camp.
+internal fun HikeReview.replaySpeedAt(timeMs: Long): Double? {
+    val samples = activitySamples()
+    val found = samples.binarySearchBy(timeMs) { it.startMs }
+    val sample = samples.getOrNull(if (found >= 0) found else -found - 2) ?: return null
+    if (timeMs > sample.endMs || sample.endMs <= sample.startMs) return null
+    return sample.meters * 3600 / (sample.endMs - sample.startMs)
+}
+
 private const val REPLAY_SPEED = 300L
 
 internal class Playback(
@@ -457,22 +516,13 @@ private fun rememberPlayback(start: Long): Playback {
     return remember(start) { Playback(time, fullscreen) }
 }
 
-private fun HikeMeasurement.near(time: Long): Double? {
-    val index = points.binarySearchBy(time) { it.first }
-    if (index >= 0) return points[index].second
-    val i = -index - 1
-    val a = points.getOrNull(i - 1)
-    val b = points.getOrNull(i)
-    if (a != null && b != null && (b.first - a.first > MAX_SAMPLE_GAP_MS || b.first in breaks)) return null
-    val nearest = listOfNotNull(a,b).minByOrNull { kotlin.math.abs(it.first - time) }
-    return nearest?.takeIf { kotlin.math.abs(it.first - time) <= MAX_SAMPLE_GAP_MS / 2 }?.second
-}
+private fun HikeMeasurement.near(time: Long): Double? = chartPointAt(points, time, breaks)?.second
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ReviewMap(
     marks: List<Mark>, review: HikeReview, route: HikeReplay, completed: Boolean,
-    player: Playback, content: HikeReviewContent,
+    player: Playback, content: HikeReviewContent, pins: ReplayPins?,
 ) {
     val hasMarks = marks.any { it.lat != null && it.lon != null }
     if (route.lines.isEmpty() && route.stops.isEmpty() && !hasMarks) {
@@ -487,75 +537,106 @@ private fun ReviewMap(
     val expanded = player.expanded
     val baseMap = rememberSaveable { mutableStateOf(BaseMap.SCHEME) }
     val selectedMs = player.time?.coerceIn(review.startMs, review.endMs) ?: if (intro) review.startMs else review.endMs
-    LaunchedEffect(intro, player.playing, review.endMs) {
-        if (intro) {
-            val start = withFrameNanos { it }
-            while (true) {
-                val fraction = ((withFrameNanos { it } - start) / 1_800_000_000.0).coerceIn(0.0, 1.0)
-                player.time = review.startMs + (review.durationMs * fraction).toLong()
-                if (fraction >= 1.0) break
-                kotlinx.coroutines.delay(42)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, intro, player.playing, review.startMs, review.endMs) {
+        if (!intro && !player.playing) {
+            if (!player.interrupted) player.time = null
+            return@LaunchedEffect
+        }
+        // Keep the playhead, but start a new frame interval after every resume.
+        // At 300x even a short trip to another app can skip most of the hike.
+        var introElapsed = 0L
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (intro) {
+                val start = withFrameNanos { it } - introElapsed
+                while (true) {
+                    introElapsed = withFrameNanos { it } - start
+                    val fraction = (introElapsed / 1_800_000_000.0).coerceIn(0.0, 1.0)
+                    player.time = review.startMs + (review.durationMs * fraction).toLong()
+                    if (fraction >= 1.0) break
+                    kotlinx.coroutines.delay(42)
+                }
+            } else {
+                var last = withFrameNanos { it }
+                while (player.playing) {
+                    kotlinx.coroutines.delay(64)
+                    val now = withFrameNanos { it }
+                    if (!player.playing) break
+                    val next = (player.time ?: review.startMs) + (now - last) * REPLAY_SPEED / 1_000_000
+                    last = now
+                    if (next >= review.endMs) { player.seek(null); break }
+                    player.time = next
+                }
             }
-        } else if (player.playing) {
-            var last = withFrameNanos { it }
-            while (player.playing) {
-                kotlinx.coroutines.delay(64)
-                val now = withFrameNanos { it }
-                val next = (player.time ?: review.startMs) + (now - last) * REPLAY_SPEED / 1_000_000
-                last = now
-                if (next >= review.endMs) { player.seek(null); break }
-                player.time = next
-            }
-        } else if (!player.interrupted) player.time = null
+        }
     }
     val progress = if (review.durationMs > 0) ((selectedMs - review.startMs).toDouble() / review.durationMs).toFloat() else 1f
     val cursor = HikeMapCursor(route, selectedMs, completed)
-    val stop = route.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
+    // A recorded stop still has a duration when there was no reliable fix for its pin.
+    val stop = review.stops.firstOrNull { selectedMs in it.startMs..<it.endMs }
     val estimated = route.lines.any { it.estimated }
     val bySteps = route.lines.any { it.source == PositionSource.PDR }
 
-    val readings = content.measurements.measurements
+    val readings = remember(content.measurements) {
+        content.measurements.measurements.filter {
+            it.kind == HikeMeasurementKind.TEMPERATURE || it.kind == HikeMeasurementKind.SPEED ||
+                it.kind == HikeMeasurementKind.ALTITUDE
+        }.map { it.copy(breaks = content.measurements.replayBreaks(it)) }
+    }
     val controls: @Composable () -> Unit = {
         if (review.durationMs > 0) {
-            ReviewTimeline(review, route, progress, selectedMs, player.playing, onToggle = {
+            ReviewTimeline(review, progress, selectedMs, player.playing, pins, onTime = player::seek, onToggle = {
                 player.interrupted = true
                 if (selectedMs >= review.endMs) player.time = review.startMs
                 player.playing = !player.playing
             }) {
-                player.seek(if (it >= 1f) null else review.startMs + (it.toDouble() * review.durationMs).roundToLong())
+                player.seek(review.replaySeekTime(it))
             }
         }
     }
     val mapReadings: @Composable () -> Unit = {
         if (player.time != null || expanded) {
-            FlowRow(Modifier.padding(8.dp).readingPanelSurface().padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                for (m in readings) {
-                    if (m.kind == HikeMeasurementKind.PRESSURE || m.kind == HikeMeasurementKind.HUMIDITY) continue
-                    m.near(selectedMs)?.let {
-                        Text("${Fmt.num(it, m.kind.digits)} ${m.kind.unit}", style = MaterialTheme.typography.labelMedium, color = m.kind.color)
+            val values = readings.mapNotNull { m ->
+                val value = if (m.kind == HikeMeasurementKind.SPEED) review.replaySpeedAt(selectedMs) else m.near(selectedMs)
+                value?.let { m.kind to it }
+            }
+            if (values.isNotEmpty()) {
+                FlowRow(Modifier.testTag("review-map-readings").padding(8.dp).readingPanelSurface().padding(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    for ((kind, value) in values) {
+                        Text("${Fmt.num(value, kind.digits)} ${kind.unit}", style = MaterialTheme.typography.labelMedium, color = kind.color)
                     }
                 }
             }
         }
     }
     val mapOverlay: @Composable BoxScope.() -> Unit = {
-        if (route.lines.isNotEmpty()) {
-            ReviewSpeedScale(Modifier.align(Alignment.TopStart).padding(8.dp))
-        }
-        stop?.let {
-            Text(
-                "Стоянка · ${Fmt.duration(it.endMs - it.startMs)}",
-                Modifier.align(Alignment.TopEnd).padding(8.dp).readingPanelSurface().padding(horizontal = 8.dp, vertical = 5.dp),
-                style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
-            )
+        FlowRow(
+            Modifier.fillMaxWidth().padding(8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            if (route.lines.isNotEmpty()) ReviewSpeedScale(Modifier, wideTitle = true)
+            stop?.let {
+                Text(
+                    "Стоянка · ${Fmt.duration(it.endMs - it.startMs)}",
+                    Modifier.readingPanelSurface().padding(horizontal = 8.dp, vertical = 5.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
+                )
+            }
         }
     }
 
+    // Large text makes the overlaid readings taller. Keep enough space
+    // between them and the scale without growing the regular-size map.
+    val extra = (LocalDensity.current.fontScale - 1f).coerceIn(0f, 1.25f)
+    // Keep the embedded camera and its gesture state under the fullscreen dialog.
+    // Send scrub frames only to the visible map, then publish the final position on close.
+    val inlineCursor = if (expanded) remember(route, completed) { cursor } else cursor
     Column(Modifier.fillMaxWidth().readingPanelSurface(accent = Palette.TextFaint)) {
         TrackMap(
-            emptyList(), marks, Modifier.fillMaxWidth().height(354.dp),
-            cursor = cursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
+            emptyList(), marks, Modifier.fillMaxWidth().height(354.dp + 160.dp * extra),
+            cursor = inlineCursor, onStopTap = player::seek, insideScrollablePage = true, onReviewExpand = { player.expanded = true },
             sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
         )
         Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
@@ -585,12 +666,16 @@ private fun ReviewMap(
     }
 
     if (expanded) {
-        Dialog(onDismissRequest = { player.expanded = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        val ruler = rememberRuler()
+        LaunchedEffect(ruler.active) { if (ruler.active && player.playing) player.seek(player.time) }
+        Dialog(onDismissRequest = { if (ruler.active) ruler.close() else player.expanded = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Column(Modifier.fillMaxSize().background(Palette.Bg).statusBarsPadding().navigationBarsPadding().padding(10.dp)) {
                 TrackMap(
                     emptyList(), marks, Modifier.fillMaxWidth().weight(1f).readingPanelSurface(accent = Palette.TextFaint),
                     cursor = cursor, onStopTap = player::seek, onReviewExpand = { player.expanded = false }, expandedReview = true,
-                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay, reviewReadings = mapReadings,
+                    sharedBaseMap = baseMap, reviewOverlay = mapOverlay,
+                    reviewReadings = mapReadings, ruler = ruler,
                 )
                 controls()
             }
@@ -599,13 +684,14 @@ private fun ReviewMap(
 }
 
 @Composable
-internal fun ReviewSpeedScale(modifier: Modifier) {
+internal fun ReviewSpeedScale(modifier: Modifier, wideTitle: Boolean = false) {
     val style = MaterialTheme.typography.labelSmall
+    val width = with(LocalDensity.current) { (124.dp * fontScale).coerceAtMost(if (wideTitle) 240.dp else 164.dp) }
     Column(
-        modifier.width(124.dp).readingPanelSurface(accent = Palette.TextFaint).padding(horizontal = 8.dp, vertical = 5.dp),
+        modifier.width(width).readingPanelSurface(accent = Palette.TextFaint).padding(horizontal = 8.dp, vertical = 5.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Text("Скорость, км/ч", style = style, color = Palette.Text)
+        Text(if (!wideTitle && LocalDensity.current.fontScale > 1.25f) "Скорость,\nкм/ч" else "Скорость, км/ч", style = style, color = Palette.Text)
         Box(Modifier.fillMaxWidth().height(5.dp).background(
             Brush.horizontalGradient(listOf(reviewSpeedColor(2.0), reviewSpeedColor(4.0), reviewSpeedColor(6.0))), CircleShape,
         ))
@@ -615,13 +701,24 @@ internal fun ReviewSpeedScale(modifier: Modifier) {
     }
 }
 
+// The recorder timestamps points and marks to seconds. A Float slider can put
+// 90% of a 9 h recording 1 ms early. Prefer an exact second only if it maps
+// back to the very same slider value. Neighbouring positions stay distinct.
+internal fun HikeReview.replaySeekTime(fraction: Float): Long? {
+    if (fraction >= 1f) return null
+    if (!(fraction > 0f) || durationMs <= 0L) return startMs
+    val time = startMs + (fraction.toDouble() * durationMs).roundToLong()
+    val second = (time / 1000.0).roundToLong() * 1000L
+    return if (second in startMs..endMs && ((second - startMs).toDouble() / durationMs).toFloat() == fraction)
+        second else time
+}
+
 private val timelineDayFormat = DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru"))
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun ReviewTimeline(
-    review: HikeReview, route: HikeReplay, progress: Float, selectedMs: Long,
-    playing: Boolean, onToggle: () -> Unit, onChange: (Float) -> Unit,
+    review: HikeReview, progress: Float, selectedMs: Long,
+    playing: Boolean, pins: ReplayPins?, onTime: (Long) -> Unit, onToggle: () -> Unit, onChange: (Float) -> Unit,
 ) {
     val zone = ZoneId.systemDefault()
     val crossesMidnight = remember(review, zone) {
@@ -635,8 +732,19 @@ private fun ReviewTimeline(
         return "$date · $time"
     }
     val selectedLabel = timeLabel(selectedMs)
-    val stops = remember(review, route) {
-        route.stops.mapNotNull { stop ->
+    var clock by rememberSaveable(review.startMs) { mutableStateOf(false) }
+    fun openTime() {
+        onTime(selectedMs)
+        clock = true
+    }
+    if (clock) {
+        ReplayClockSheet(review.startMs, review.endMs, selectedMs, zone, close = { clock = false }, pins = pins) {
+            onTime(it)
+            clock = false
+        }
+    }
+    val stops = remember(review) {
+        review.stops.mapNotNull { stop ->
             val start = maxOf(stop.startMs, review.startMs)
             val end = minOf(stop.endMs, review.endMs)
             if (start >= end) null else {
@@ -647,54 +755,112 @@ private fun ReviewTimeline(
         }
     }
 
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        IconButton(onClick = onToggle, modifier = Modifier.size(48.dp)) {
-            Icon(
-                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут",
-                tint = Palette.Geo,
-            )
+    // Reserve a full date even on the first of the month so dragging across midnight
+    // never changes the mapping from finger position to time.
+    val style = MaterialTheme.typography.labelMedium
+    val measurer = rememberTextMeasurer()
+    val sample = if (crossesMidnight) "30 сент · 23:59" else "23:59"
+    val labelWidth = with(LocalDensity.current) { measurer.measure(sample, style).size.width.toDp() + 2.dp }
+    BoxWithConstraints(Modifier.fillMaxWidth().testTag("review-timeline")) {
+        val separateTime = maxWidth < 48.dp + 120.dp + 28.dp + labelWidth
+        Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                ReviewPlayButton(playing, onToggle)
+                ReviewScrubber(progress, selectedLabel, stops, onChange, Modifier.weight(1f))
+                if (!separateTime) ReplayClockButton(selectedLabel, labelWidth, ::openTime)
+            }
+            if (separateTime) ReplayClockButton(selectedLabel, null, ::openTime)
         }
-        Slider(
-            progress, onChange, Modifier.weight(1f).semantics {
-                contentDescription = "Время на треке"
-                stateDescription = selectedLabel
-            },
-            thumb = { Box(Modifier.size(16.dp).background(Palette.Geo, CircleShape)) },
-            track = { state ->
-                Canvas(Modifier.fillMaxWidth().height(12.dp)) {
-                    val y = size.height / 2
-                    val thickness = 4.dp.toPx()
-                    val left = thickness / 2
-                    val right = size.width - left
-                    if (right <= left) return@Canvas
-                    val progress = state.value
-                    drawLine(Palette.Outline, Offset(left, y), Offset(right, y), thickness, cap = StrokeCap.Round)
-                    if (progress > 0f) {
-                        drawLine(Palette.Geo, Offset(left, y), Offset(left + (right - left) * progress, y), thickness, cap = StrokeCap.Round)
-                    }
-                    for ((from, to) in stops) {
-                        if (from >= progress) continue
-                        val start = left + (right - left) * from
-                        val end = left + (right - left) * minOf(to, progress)
-                        drawLine(Palette.Warn, Offset(start, y), Offset(end, y), thickness)
-                    }
-                }
-            },
-        )
-        Text(
-            selectedLabel, Modifier.padding(start = 10.dp),
-            style = MaterialTheme.typography.labelMedium, color = Palette.Geo,
-        )
     }
 }
 
 @Composable
-internal fun RoutePinLegend(pin: ReviewPin, label: String) {
+private fun ReviewPlayButton(playing: Boolean, onToggle: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    val label = if (playing) "Пауза воспроизведения" else "Воспроизвести маршрут"
+    Box(
+        Modifier.size(48.dp).semantics { contentDescription = label }
+            .clickable(interaction, indication = null, role = Role.Button, onClick = onToggle),
+        contentAlignment = Alignment.Center,
+    ) {
+        // Keep the entire target, with only a small pixel glyph at rest.
+        Canvas(Modifier.size(28.dp)) {
+            val ink = if (pressed || focused) Palette.Text else Palette.Geo
+            if (pressed || focused) drawRect(Palette.Geo.copy(alpha = .14f))
+            if (focused) drawRect(Palette.Geo, style = Stroke(1.dp.toPx()))
+            // Snap the shared edges of the pixel rows to avoid hairline seams.
+            val step = 14.dp.toPx() / 9
+            fun x(i: Float) = (center.x + i * step).roundToInt().toFloat()
+            fun y(i: Int) = (center.y + (i - 4.5f) * step + if (pressed) 1.dp.toPx() else 0f).roundToInt().toFloat()
+            if (playing) {
+                val bar = Size(x(4f) - x(1.5f), y(9) - y(0))
+                drawRect(ink, Offset(x(-4f), y(0)), bar)
+                drawRect(ink, Offset(x(1.5f), y(0)), bar)
+            } else {
+                for (i in 0..8) {
+                    val width = x(6f - 2 * kotlin.math.abs(i - 4)) - x(-3f)
+                    drawRect(ink, Offset(x(-3f), y(i)), Size(width, y(i + 1) - y(i)))
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun ReviewScrubber(
+    progress: Float, label: String, stops: List<Pair<Float, Float>>,
+    onChange: (Float) -> Unit, modifier: Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val dragging by interaction.collectIsDraggedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val focused by interaction.collectIsFocusedAsState()
+    Slider(
+        progress, onChange, modifier.heightIn(min = 48.dp).semantics {
+            contentDescription = "Время на треке"
+            stateDescription = label
+        },
+        interactionSource = interaction,
+        thumb = {
+            Canvas(Modifier.size(14.dp)) {
+                val active = dragging || pressed || focused
+                val radius = if (active) 6.dp.toPx() else 4.5.dp.toPx()
+                drawCircle(Palette.Bg, radius + 1.dp.toPx())
+                drawCircle(if (active) Palette.Text else Palette.Geo, radius)
+            }
+        },
+        track = { state ->
+            Canvas(Modifier.fillMaxWidth().height(5.dp)) {
+                if (size.width <= 0f) return@Canvas
+                val start = Offset(0f, center.y)
+                val end = Offset(size.width, center.y)
+                val thickness = 3.dp.toPx()
+                drawLine(Palette.Bg, start, end, size.height, cap = StrokeCap.Round)
+                drawLine(Palette.Outline, start, end, thickness, cap = StrokeCap.Round)
+                val played = state.value
+                if (played > 0f) {
+                    drawLine(Palette.Geo, start, Offset(size.width * played, center.y), thickness, cap = StrokeCap.Round)
+                }
+                for ((from, to) in stops) {
+                    if (from >= played) continue
+                    val left = Offset(size.width * from, center.y)
+                    val right = Offset(size.width * minOf(to, played), center.y)
+                    drawLine(Palette.Warn, left, right, thickness)
+                }
+            }
+        },
+    )
+}
+
+@Composable
+internal fun RoutePinLegend(pin: ReviewPin, label: String, style: TextStyle = MaterialTheme.typography.labelSmall) {
     val icon = remember(pin) { reviewPinBitmap(pin).asImageBitmap() }
     Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
         Image(icon, contentDescription = null, modifier = Modifier.size(16.dp))
-        Text(label, style = MaterialTheme.typography.labelSmall, color = Palette.TextDim)
+        Text(label, style = style, color = Palette.TextDim)
     }
 }
 
@@ -706,6 +872,9 @@ internal fun ReplayMapPreview(
     liveMarker: MapPositionPin? = null,
     bottomOverlayPx: Int = 0,
     goalPlan: HikeGoalPlan = HikeGoalPlan(),
+    marks: List<Mark> = emptyList(),
+    topOverlayPx: Int = 0,
+    ruler: MapRuler? = null,
 ) {
     val icons = remember { ReviewPin.entries.associateWith { reviewPinBitmap(it).asImageBitmap() } }
     val goalIcons = remember(cursor.liveMap) {
@@ -713,34 +882,31 @@ internal fun ReplayMapPreview(
             listOf(false, true).map { active -> (icon to active) to goalIconBitmap(icon, active).asImageBitmap() }
         }.toMap() else emptyMap()
     }
-    val reference = remember(cursor.route, liveMarker?.point, goalPlan.goals) {
+    val markIcons = remember { MapMarkIcon.entries.associateWith { it.bitmap().asImageBitmap() } }
+    val geoMarks = remember(marks) {
+        marks.filter { it.hasMapPosition() }.map { ReplayPoint(it.tsUtcMs, it.lat!!, it.lon!!) to it.pinIcon() }
+    }
+    val reference = remember(cursor.route, liveMarker?.point, goalPlan.goals, geoMarks) {
         cursor.route.lines.flatMap { it.points }.ifEmpty {
             cursor.route.stops.mapNotNull { stop -> stop.position?.let { ReplayPoint(stop.startMs, it.lat, it.lon) } }
         }.let { points ->
             (points + listOfNotNull(liveMarker?.point)).ifEmpty {
-                goalPlan.goals.map { ReplayPoint(0, it.lat, it.lon) }
+                geoMarks.map { it.first } + goalPlan.goals.map { ReplayPoint(0, it.lat, it.lon) }
             }
         }
     }
-    Canvas(modifier.background(reviewMapGround)) {
-        if (reference.isEmpty()) return@Canvas
-        val first = reference.first()
-        val originY = mercatorY(first.lat)
-        fun x(p: ReplayPoint) = Math.toRadians(longitudeDelta(first.lon, p.lon))
-        fun y(p: ReplayPoint) = originY - mercatorY(p.lat)
-        val minX = reference.minOf(::x)
-        val maxX = reference.maxOf(::x)
-        val minY = reference.minOf(::y)
-        val maxY = reference.maxOf(::y)
-        val inset = reviewMapInset.toPx()
-        val visibleHeight = size.height - bottomOverlayPx
-        val scale = minOf((size.width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
-            (visibleHeight - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
-        if (scale <= 0) return@Canvas
-        fun position(p: ReplayPoint) = Offset(
-            (size.width / 2 + (x(p) - (minX + maxX) / 2) * scale).toFloat(),
-            (visibleHeight / 2 + (y(p) - (minY + maxY) / 2) * scale).toFloat(),
-        )
+    var frameSize by remember { mutableStateOf(IntSize.Zero) }
+    val inset = with(LocalDensity.current) { reviewMapInset.toPx() }
+    val view = remember(reference, frameSize, topOverlayPx, bottomOverlayPx, inset) {
+        if (reference.isEmpty()) null else PreviewFrame(reference, frameSize.width, frameSize.height,
+            topOverlayPx, bottomOverlayPx, inset)
+    }
+    val taps = if (ruler?.active == true && view != null) Modifier.pointerInput(view, ruler) {
+        detectTapGestures { view.tap(it, ruler) }
+    } else Modifier
+    Canvas(modifier.testTag("replay-ground").background(reviewMapGround).onSizeChanged { frameSize = it }.then(taps)) {
+        if (view == null || view.scale <= 0) return@Canvas
+        fun position(p: ReplayPoint) = view.position(p)
         fun path(points: List<ReplayPoint>) = Path().apply {
             points.forEachIndexed { i, point ->
                 val p = position(point)
@@ -789,6 +955,14 @@ internal fun ReplayMapPreview(
         }
         cursor.route.startPoint?.let { pin(it, ReviewPin.START) }
         if (!cursor.liveMap) cursor.route.endPoint?.let { pin(it, cursor.endPin) }
+        geoMarks.forEach { (point, icon) ->
+            if (point.tsMs <= cursor.timeMs) {
+                val at = position(point)
+                drawImage(markIcons.getValue(icon),
+                    dstOffset = IntOffset((at.x - 14.dp.toPx()).roundToInt(), (at.y - 36.dp.toPx()).roundToInt()),
+                    dstSize = IntSize(28.dp.roundToPx(), 36.dp.roundToPx()), filterQuality = FilterQuality.High)
+            }
+        }
         val active = goalPlan.activeId
         val iconSize = GOAL_ICON_DP.dp.roundToPx()
         goalPlan.goals.sortedBy { it.id == active }.forEach { goal ->
@@ -800,5 +974,42 @@ internal fun ReplayMapPreview(
             )
         }
         liveMarker?.let { pin(it.point, it.kind) }
+        val dots = ruler?.points.orEmpty().map { position(ReplayPoint(0, it.lat, it.lon)) }
+        dots.zipWithNext { a, b ->
+            drawLine(Palette.Bg, a, b, 5.dp.toPx())
+            drawLine(Palette.Warn, a, b, 2.5.dp.toPx())
+        }
+        dots.forEach { at ->
+            drawCircle(Palette.Warn, 7.5.dp.toPx(), at)
+            drawCircle(Palette.Bg, 5.dp.toPx(), at)
+        }
+    }
+}
+
+// The JVM map uses the same fitted Mercator frame for drawing and for test taps.
+internal class PreviewFrame(
+    reference: List<ReplayPoint>, width: Int, height: Int, top: Int, bottom: Int, inset: Float,
+) {
+    private val first = reference.first()
+    private val originY = mercatorY(first.lat)
+    private fun x(p: ReplayPoint) = Math.toRadians(longitudeDelta(first.lon, p.lon))
+    private fun y(p: ReplayPoint) = originY - mercatorY(p.lat)
+    private val minX = reference.minOf(::x)
+    private val maxX = reference.maxOf(::x)
+    private val minY = reference.minOf(::y)
+    private val maxY = reference.maxOf(::y)
+    private val visibleHeight = height - bottom - top
+    val scale = minOf((width - 2 * inset) / (maxX - minX).coerceAtLeast(1e-10),
+        (visibleHeight - 2 * inset) / (maxY - minY).coerceAtLeast(1e-10))
+    private val cx = width / 2.0 - (minX + maxX) / 2 * scale
+    private val cy = top + visibleHeight / 2.0 - (minY + maxY) / 2 * scale
+
+    fun position(p: ReplayPoint) = Offset((cx + x(p) * scale).toFloat(), (cy + y(p) * scale).toFloat())
+
+    fun tap(p: Offset, ruler: MapRuler) {
+        if (scale <= 0) return
+        val mercator = originY - (p.y - cy) / scale
+        ruler.tap(Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(mercator))),
+            first.lon + Math.toDegrees((p.x - cx) / scale))
     }
 }

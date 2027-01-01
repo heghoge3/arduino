@@ -25,7 +25,7 @@ namespace storage {
 bool altitudeTrack() { return false; }
 bool ensureArchiveReserve() { return true; }
 bool saveCompletion(uint32_t,const void*,size_t) { return true; }
-bool prepareHike(uint32_t id) {
+bool prepareHike(uint32_t id,const char**) {
   ++prepare;
   preparedId=id;
   if (readRecovers) g_prefs.denyRead.clear();

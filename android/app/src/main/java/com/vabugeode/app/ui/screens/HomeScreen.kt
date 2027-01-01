@@ -1,22 +1,30 @@
 package com.vabugeode.app.ui.screens
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.LinearOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.automirrored.filled.ShowChart
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -25,8 +33,11 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -34,8 +45,11 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.Dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vabugeode.app.astro.SunSchedule
+import com.vabugeode.app.data.navigationFix
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import com.vabugeode.app.data.*
 import com.vabugeode.app.model.*
 import com.vabugeode.app.protocol.HikeStateMsg
@@ -51,6 +65,7 @@ internal fun HomeScreen(
     contentPadding: PaddingValues,
     issues: List<GadgetIssue> = emptyList(),
     onOpenGadget: (() -> Unit)? = null,
+    onOpenChart: ((Metric) -> Unit)? = null,
 ) {
     val status by vm.repo.status.collectAsStateWithLifecycle()
     val track by vm.repo.track.collectAsStateWithLifecycle()
@@ -70,16 +85,40 @@ internal fun HomeScreen(
     val startPressure = remember(track, start) { hikeStartPressure(track, start) }
     val live = fresh && link == LinkState.CONNECTED
     val st = status
+    val roomy = LocalConfiguration.current.screenHeightDp >= 850 && LocalDensity.current.fontScale <= 1.15f
 
+    val hike = lifecycle
+    val from = start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
+    val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
+        ?.times(1000L) ?: Long.MAX_VALUE
+    val activity = remember(track, from, end, pdrSettings.strideCm) {
+        from?.let { measuredActivity(track, it, end, pdrSettings.strideCm / 100.0) }
+    }
+    // Оставляем место для подписи короткого пропуска выше панели навигации.
+    val measuredUntil = if (end != Long.MAX_VALUE) end else track.lastOrNull()?.tsUtcMs
+    val elapsed = if (from != null && measuredUntil != null) (measuredUntil - from).coerceAtLeast(0) else 0L
+    val hasGap = activity != null && activity.knownMs < elapsed
+    val spacing = when {
+        roomy && hasGap -> 8.dp
+        roomy -> 10.dp
+        hasGap -> 4.dp
+        else -> 5.dp
+    }
+    val scroll = rememberScrollState()
+    val critical = issues.any { it.critical }
+    // A new recording failure or lost link must be visible even when details were open.
+    LaunchedEffect(critical, live) {
+        if (critical || !live) scroll.scrollTo(0)
+    }
     Column(
         Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(contentPadding)
+            .verticalScroll(scroll)
             .padding(horizontal = 16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(spacing),
     ) {
-        Spacer(Modifier.height(4.dp))
+        if (roomy) Spacer(Modifier.height(4.dp))
         if (!live || st == null) {
             HomeConnectionStatus(
                 link, st?.timeUtcMs, selectedId != null, source == Source.GADGET, scanError,
@@ -100,8 +139,16 @@ internal fun HomeScreen(
         }
         val paused = firmwareConfirmed && vm.repo.supportsFullPause() &&
             lifecycle?.phase == HikeStateMsg.ACTIVE && !st.recording
+        val stopped = if (st.recording && st.mode != PowerMode.MOVING) {
+            remember(track, st.steps, st.timeUtcMs, st.mode) {
+                stoppedDurationMs(track, st.steps, st.timeUtcMs)
+                    ?.takeIf { it >= 300_000L || st.mode == PowerMode.CAMP && st.steps > 0 }
+            }
+        } else null
+        val charts = onOpenChart?.takeIf { track.size >= 2 && lifecycle?.phase == HikeStateMsg.ACTIVE }
         if (live || pending || busy) {
-            HikeControls(vm.repo, compactOnHome = true, issues = issues, onOpenGadget = onOpenGadget)
+            HikeControls(vm.repo, compactOnHome = true, issues = issues, onOpenGadget = onOpenGadget,
+                atRest = stopped != null || st.mode == PowerMode.CAMP)
         }
         if (live && firmwareConfirmed && !vm.repo.supportsGpsPolicy2()) {
             Text("Для новой фильтрации GPS нужна прошивка 0.1.25 или новее.", color = Palette.Warn,
@@ -113,30 +160,59 @@ internal fun HomeScreen(
         if (climate != null) {
             TextButton(onClick = { vm.climate.value = null }) {
                 val name = climates.entries.firstOrNull { it.value == climate }?.key ?: "Свои условия"
-                Text("Камера · $name   ×   Выключить", color = Palette.Warn)
+                Text("Демо погоды · $name   ×   Выйти", color = Palette.Warn)
             }
         }
         HikeDisplay(st, track, sun, start, lifecycle, live, paused, pdrSettings.strideCm / 100.0, forecast, climate,
-            standby = vm.takeIf { lifecycle?.phase == HikeStateMsg.IDLE && companionVisible() })
-        Column {
-            GpsSummary(st, live, paused, lifecycle?.phase)
-            BatterySummary(st.power, live)
-        }
-        WeatherPanel(vm)
-        val hike = lifecycle
-        val from = start?.takeIf { it > 0 && hike?.phase != HikeStateMsg.IDLE && hike?.phase != HikeStateMsg.ERROR }
-        val end = hike?.endedAt?.takeIf { hike.phase == HikeStateMsg.ENDED && it > 0 }
-            ?.times(1000L) ?: Long.MAX_VALUE
+            stopped = stopped, quiet = critical || !live, onOpenChart = charts,
+            device = vm.repo.currentTransport.key, allowGlance = !busy && !pending)
+        DeviceReadings(st, live, paused, lifecycle?.phase)
         val totals = remember(track, from, end) {
             from?.let { reviewAltitude(track, it, end, includeSamples = false) }
         }
-        val average = remember(track, from, end, pdrSettings.strideCm) {
-            from?.let { averageMovingKmh(track, it, end, pdrSettings.strideCm / 100.0) }
-        }
         val cadence = if (from != null && hike?.phase == HikeStateMsg.ACTIVE && st.recording)
             cadencePerMinute(track, from, st.timeUtcMs, st.steps) else null
-        SensorReadouts(st, startPressure, live, totals, average, cadence)
-        Spacer(Modifier.height(8.dp))
+        val average = activity?.takeIf { it.movingMs > 0 }?.speedKmh
+        var expanded by rememberSaveable { mutableStateOf(false) }
+        SensorReadouts(st, startPressure, live, totals, average, cadence, charts, expanded) { expanded = !expanded }
+        WeatherPanel(vm, expanded)
+        if (activity != null && elapsed > 0) MotionSummary(activity, elapsed, live)
+        Spacer(Modifier.height(4.dp))
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MotionSummary(activity: HikeActivity, elapsed: Long, live: Boolean) {
+    val gap = (elapsed - activity.knownMs).coerceAtLeast(0)
+    @Composable
+    fun Duration(label: String, ms: Long, color: Color) {
+        val time = Fmt.activityDuration(ms).removeSuffix(" 00 мин")
+        Text(buildAnnotatedString {
+            append("$label ")
+            withStyle(SpanStyle(color = color)) { append(time.replace(' ', ' ')) }
+        }, style = MaterialTheme.typography.labelLarge, color = Palette.Text)
+    }
+    Column(
+        Modifier.fillMaxWidth().padding(horizontal = 3.dp, vertical = 4.dp)
+            .testTag("home-motion-summary").alpha(if (live) 1f else .78f),
+        verticalArrangement = Arrangement.spacedBy(if (gap > 0) 4.dp else 7.dp),
+    ) {
+        if (activity.knownMs == 0L) {
+            Text(NO_MOTION_DATA, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+            return@Column
+        }
+        FlowRow(
+            Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Box(Modifier.padding(end = 8.dp)) { Duration("В движении", activity.movingMs, Palette.Geo) }
+            Duration("Стоянки", activity.stoppedMs, Palette.Warn)
+        }
+        ActivityBar(activity, gap, Modifier.fillMaxWidth().height(6.dp))
+        if (gap > 0) {
+            Text(motionGapLabel(gap, activity.shares(gap).third), style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+        }
     }
 }
 
@@ -152,7 +228,11 @@ private fun HikeDisplay(
     strideMeters: Double,
     forecast: Weather.Forecast?,
     climate: Climate?,
-    standby: AppViewModel?,
+    stopped: Long?,
+    quiet: Boolean,
+    device: String?,
+    allowGlance: Boolean,
+    onOpenChart: ((Metric) -> Unit)?,
 ) {
     val now = st.timeUtcMs
     val temp = climate?.temperature?.toDouble() ?: st.env.tempRaw
@@ -161,11 +241,12 @@ private fun HikeDisplay(
         sun?.next(SunSchedule.Kind.SUNSET, now), sun?.next(SunSchedule.Kind.SUNRISE, now),
     ).minByOrNull { it.timeMs }
     val phase = lifecycle?.phase
+    val idle = phase == HikeStateMsg.IDLE
     val hikeStart = startMs?.takeIf { it > 0 && phase != HikeStateMsg.IDLE && phase != HikeStateMsg.ERROR }
     val latestSample = track.lastOrNull { it.tempRaw.isFinite() }?.tsUtcMs
     val elapsedEnd = when (phase) {
         HikeStateMsg.ENDED -> lifecycle.endedAt.takeIf { it > 0 }?.times(1_000) ?: latestSample
-        HikeStateMsg.RECOVERY -> latestSample
+        HikeStateMsg.RECOVERY -> track.lastOrNull()?.tsUtcMs
         else -> now
     }
     val elapsed = hikeStart?.let { start -> elapsedEnd?.takeIf { it >= start }?.minus(start) }
@@ -181,10 +262,6 @@ private fun HikeDisplay(
         (hikeStart != null || st.recording && phase == null) && it.isFinite() && it >= 0
     }
     val pace = remember(track, strideMeters) { movingPace(track, strideMeters) }
-    val stopped = if (st.recording && st.mode != PowerMode.MOVING) {
-        remember(track, st.steps, now) { stoppedDurationMs(track, st.steps, now) }
-            ?.takeIf { it >= 300_000L || st.mode == PowerMode.CAMP && st.steps > 0 }
-    } else null
     val showingLiveChart = live && !paused && st.recording
     val windowEnd = if (showingLiveChart) maxOf(now, latestSample ?: now) else latestSample ?: now
     val earliest = hikeStart?.takeIf { it <= windowEnd } ?: track.firstOrNull { it.tempRaw.isFinite() }?.tsUtcMs ?: windowEnd
@@ -192,124 +269,170 @@ private fun HikeDisplay(
     val recentTrack = remember(track, windowStart, windowEnd) { track.filter { it.tsUtcMs in windowStart..windowEnd } }
     val recent = remember(recentTrack) { recentTrack.filter { it.tempRaw.isFinite() }.map { it.tsUtcMs to it.tempRaw } }
 
-    val distanceWidth = 0.5f
-    val gutter = 20.dp
-    val rule = Palette.Geo.copy(alpha = 0.17f)
-    Row(
-        Modifier.fillMaxWidth().testTag("climate-glass").recessedDisplay()
-            .then(homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate))
-            .padding(horizontal = 14.dp, vertical = 12.dp)
-            .drawBehind {
-                val x = (size.width - gutter.toPx()) * distanceWidth + gutter.toPx() / 2
-                drawLine(rule, Offset(x, 3.dp.toPx()), Offset(x, size.height - 3.dp.toPx()))
-            },
-        horizontalArrangement = Arrangement.spacedBy(gutter),
-    ) {
-        if (standby != null) {
-            StandbyEyes(standby, Modifier.weight(distanceWidth).height(138.dp).align(Alignment.CenterVertically))
-        } else Column(Modifier.weight(distanceWidth)) {
-            HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, "Пройдено")
-            HikeDisplayValue(
-                distance?.let { Fmt.num(it) } ?: "—",
-                reserve = "00,0", stale = !live, animate = false, unit = if (distance != null) "км" else "",
-            )
-            HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
-            Row(
-                Modifier.padding(top = 8.dp),
-                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Icon(Icons.Filled.Timer, "Длительность похода", tint = Palette.TextDim, modifier = Modifier.size(14.dp))
-                Text(
-                    elapsedLabel, style = MaterialTheme.typography.labelLarge, color = Palette.TextDim,
-                    maxLines = 1, softWrap = false,
-                )
-            }
-            if (!live) {
-                Text(
-                    if (now > 0) "Было в ${Fmt.time(now)}" else "Нет свежих данных", Modifier.padding(top = 5.dp),
-                    style = MaterialTheme.typography.labelMedium, color = Palette.Warn,
-                )
+    val glance = Modifier.glanceAction(
+        device, hikeStart,
+        allowGlance && !quiet && live && !paused && phase == HikeStateMsg.ACTIVE && st.recording,
+        distance, elapsed, stopped, pace,
+    )
+    val glass = if (quiet) Modifier else homeGlass(sun, now, temp, live, forecast, st.env.humidity, climate)
+    val chartAction = if (onOpenChart != null && recent.isNotEmpty()) {
+        Modifier.frameAction(tempColor, "График температуры") { onOpenChart(Metric.TEMP) }
+    } else Modifier
+    @Composable
+    fun Chart(height: Dp) {
+        LineChart(
+            series = listOf(ChartSeries(recent, tempColor, "t")),
+            modifier = Modifier.fillMaxWidth().height(height).then(chartAction).alpha(if (live) 1f else .62f),
+            sun = sun, showAxes = false, interactive = false, showBackground = false,
+            bands = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } },
+            recentScale = RecentChartScale(
+                windowStart, maxOf(windowEnd, windowStart + 1),
+                if (showingLiveChart) "сейчас" else latestSample?.let(Fmt::time) ?: "—",
+            ),
+        )
+    }
+
+    @Composable
+    fun Duration() {
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Filled.Timer, "Длительность похода", tint = Palette.Geo, modifier = Modifier.size(16.dp))
+            Text(elapsedLabel, style = MaterialTheme.typography.titleMedium, color = Palette.Text)
+        }
+    }
+
+    var showDaylight by rememberSaveable(hikeStart) { mutableStateOf(false) }
+    if (showDaylight) {
+        DaylightSheet(now, sun, pace.takeIf { distance != null },
+            live && st.timeSynced != false && st.navigationFix() != null && climate == null) { showDaylight = false }
+    }
+
+    @Composable
+    fun Sun() {
+        if (climate != null) {
+            Text("График датчика", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+        } else if (nextEvent != null) {
+            val rising = nextEvent.kind == SunSchedule.Kind.SUNRISE
+            val color = if (rising) Palette.Sunrise else Palette.SunsetSun
+            Row(Modifier.testTag("daylight-open").quietClick("Открыть расчёт светового дня") { showDaylight = true },
+                horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(if (rising) Icons.Filled.WbSunny else Icons.Filled.WbTwilight, null, tint = color, modifier = Modifier.size(16.dp))
+                Text("${if (rising) "Восход" else "Закат"} ${Fmt.time(nextEvent.timeMs)}",
+                    style = MaterialTheme.typography.labelLarge, color = color)
+                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = color, modifier = Modifier.size(14.dp))
             }
         }
-        Column(Modifier.weight(1f - distanceWidth)) {
-            HikeDisplayLabel(Icons.Filled.Thermostat, if (climate == null) "Температура" else "В камере")
-            HikeDisplayValue(
-                temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
-                reserve = "−00,0°", stale = !live, animate = live && !paused,
-            )
-            if (climate != null) {
-                Text("Замеры похода ↓", style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-            } else if (nextEvent != null) {
-                val rising = nextEvent.kind == SunSchedule.Kind.SUNRISE
-                val color = if (rising) Palette.Sunrise else Palette.SunsetSun
-                Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Icon(if (rising) Icons.Filled.WbSunny else Icons.Filled.WbTwilight, null, tint = color, modifier = Modifier.size(14.dp))
-                    Text(
-                        "${if (rising) "Восход" else "Закат"} ${Fmt.time(nextEvent.timeMs)}",
-                        style = MaterialTheme.typography.labelMedium, color = color,
+    }
+
+    val tall = LocalConfiguration.current.screenHeightDp >= 850
+    BoxWithConstraints(
+        Modifier.fillMaxWidth().testTag("climate-glass").recessedDisplay().then(glass)
+            .padding(horizontal = 15.dp, vertical = if (tall) 14.dp else 11.dp),
+    ) {
+        // At large font sizes the chart and secondary readings need the full width.
+        val wideReadings = maxWidth / LocalDensity.current.fontScale < 255.dp
+        val showChart = recent.isNotEmpty()
+        val roomy = tall && !wideReadings
+        val rule = Palette.Geo.copy(alpha = 0.17f)
+        Column(verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(
+                Modifier.fillMaxWidth().drawBehind {
+                    drawLine(rule, Offset(center.x, 3.dp.toPx()), Offset(center.x, size.height - 3.dp.toPx()))
+                },
+                horizontalArrangement = Arrangement.spacedBy(22.dp),
+            ) {
+                if (idle) Column(Modifier.weight(1f).testTag("standby-time")) {
+                    HikeDisplayLabel(Icons.Filled.Schedule, "Время", description = "Время на приборе")
+                    HikeDisplayValue(
+                        if (now > 0 && st.timeSynced != false) Fmt.time(now) else "—",
+                        reserve = "00:00", stale = !live, animate = false,
                     )
+                } else Column(Modifier.weight(1f).then(glance)) {
+                    HikeDisplayLabel(Icons.AutoMirrored.Filled.DirectionsWalk, if (wideReadings) "Путь" else "Пройдено")
+                    HikeDisplayValue(
+                        distance?.let { Fmt.num(it) } ?: "—",
+                        reserve = "00,0", stale = !live, animate = false, unit = if (distance != null) "км" else "",
+                    )
+                    if (!wideReadings) {
+                        Duration()
+                        Spacer(Modifier.height(if (roomy) 18.dp else 12.dp))
+                        HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
+                    }
+                }
+                Column(Modifier.weight(1f)) {
+                    val label = when {
+                        climate != null -> "Демо"
+                        wideReadings -> "Датчик"
+                        else -> "На приборе"
+                    }
+                    HikeDisplayLabel(Icons.Filled.Thermostat, label, description = "Температура")
+                    HikeDisplayValue(
+                        temp.takeIf { it.isFinite() }?.let { Fmt.signed(it).removePrefix("+") + "°" } ?: "—",
+                        reserve = "−00,0°", stale = !live, animate = live && !paused && !quiet,
+                    )
+                    if (!wideReadings && !idle) {
+                        Sun()
+                        if (showChart) {
+                            Spacer(Modifier.height(6.dp))
+                            Chart(if (roomy) 88.dp else 69.dp)
+                        }
+                    }
                 }
             }
-            Spacer(Modifier.height(4.dp))
-            LineChart(
-                series = listOf(ChartSeries(recent, tempColor, "t")),
-                modifier = Modifier.fillMaxWidth().height(88.dp).alpha(if (live) 1f else .62f),
-                sun = sun, showAxes = false, interactive = false, showBackground = false,
-                bands = remember(recentTrack) { chartBands(recentTrack).filter { it.restart } },
-                recentScale = RecentChartScale(
-                    windowStart, maxOf(windowEnd, windowStart + 1),
-                    if (showingLiveChart) "сейчас" else latestSample?.let(Fmt::time) ?: "—",
-                ),
-            )
+            if (wideReadings || idle) {
+                if (!idle) {
+                    Duration()
+                    HikeMotionReadout(pace.takeIf { distance != null }, stopped, paused)
+                }
+                Sun()
+                if (showChart) Chart(96.dp)
+            }
         }
     }
 }
 
 @Composable
 private fun HikeMotionReadout(pace: HikePace?, stopped: Long?, paused: Boolean) {
+    if (paused) return
     val label = when {
-        paused -> "Запись на паузе"
-        stopped != null -> "Остановка"
+        stopped != null -> "На стоянке"
         pace != null -> "Темп за ${paceDistance(pace.distanceMeters)}"
-        else -> "Темп"
+        else -> return
     }
     Text(label, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
-    if (!paused) {
-        val value = when {
-            stopped != null -> if (stopped < 60_000) "< 1 мин" else Fmt.duration(stopped)
-            pace != null -> Fmt.pace(pace.secondsPerKm)
-            else -> "—"
+    val value = when {
+        stopped != null -> if (stopped < 60_000) "< 1 мин" else Fmt.duration(stopped)
+        pace != null -> Fmt.pace(pace.secondsPerKm)
+        else -> return
+    }
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+        Text(value, style = MaterialTheme.typography.titleMedium, color = Palette.Text, fontWeight = FontWeight.SemiBold)
+        if (stopped == null) {
+            Text("мин/км", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         }
-        Text(
-            buildAnnotatedString {
-                append(value)
-                if (stopped == null && pace != null) {
-                    withStyle(MaterialTheme.typography.labelMedium.toSpanStyle().copy(color = Palette.TextDim)) {
-                        append("\u00a0мин/км")
-                    }
-                }
-            },
-            style = MaterialTheme.typography.titleLarge, color = Palette.Text, fontWeight = FontWeight.SemiBold,
-        )
     }
 }
 
 @Composable
-private fun HikeDisplayLabel(icon: ImageVector, label: String) {
+private fun HikeDisplayLabel(icon: ImageVector, label: String, description: String? = null) {
     Row(
         Modifier.heightIn(min = 22.dp),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(icon, null, tint = Palette.Geo, modifier = Modifier.size(16.dp))
+        Icon(icon, description, tint = Palette.Geo, modifier = Modifier.size(16.dp))
         SectionLabel(label)
     }
 }
 
 @Composable
-internal fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, unit: String = "", stale: Boolean = false) {
-    val style = MaterialTheme.typography.displayLarge
+internal fun HikeDisplayValue(
+    value: String, reserve: String, animate: Boolean, unit: String = "", stale: Boolean = false, compact: Boolean = false,
+) {
+    val display = MaterialTheme.typography.displayLarge
+    val style = if (compact) {
+        val size = with(LocalDensity.current) { 50.dp.toSp() }
+        display.copy(fontSize = size, lineHeight = size)
+    } else display
     val unitStyle = MaterialTheme.typography.labelLarge.copy(color = Palette.TextDim)
     val unitText = if (unit.isNotEmpty()) "\u00A0$unit" else ""
     val measurer = rememberTextMeasurer()
@@ -342,11 +465,19 @@ internal fun HikeDisplayValue(value: String, reserve: String, animate: Boolean, 
             val unitWidth = if (unitText.isEmpty()) 0 else measurer.measure(unitText, unitStyle, maxLines = 1).size.width
             val reserveWidth = measurer.measure(reserve, style, maxLines = 1).size.width
             val valueWidth = measurer.measure(value, style, maxLines = 1).size.width
-            ((availableWidth - unitWidth - 1f) / maxOf(reserveWidth, valueWidth).coerceAtLeast(1)).coerceIn(0.01f, 1f)
+            ((availableWidth - unitWidth - 2f) / maxOf(reserveWidth, valueWidth).coerceAtLeast(1)).coerceIn(0.01f, 1f)
+        }
+        // Android 14+ scales large and small sp values differently. Apply the
+        // measured ratio in pixels so even narrow columns keep their unit.
+        val fittedStyle = if (scale == 1f) style else with(LocalDensity.current) {
+            style.copy(
+                fontSize = (style.fontSize.toPx() * scale).toSp(),
+                lineHeight = (style.lineHeight.toPx() * scale).toSp(),
+            )
         }
         Text(
             digits,
-            style = style.copy(fontSize = style.fontSize * scale, lineHeight = style.lineHeight * scale),
+            style = fittedStyle,
             color = if (stale) Palette.TextDim else lerp(Palette.Text, Palette.Geo, 0.55f),
             maxLines = 1,
             softWrap = false,
@@ -361,46 +492,129 @@ private fun paceDistance(meters: Double): String = when {
     else -> "${Fmt.num(meters, 0)} м"
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GpsSummary(st: DeviceStatus, live: Boolean, paused: Boolean, phase: Int?) {
+private fun DeviceRow(
+    tag: String, icon: ImageVector, tint: Color,
+    primary: @Composable RowScope.() -> Unit, secondary: String?,
+) {
+    Row(
+        Modifier.fillMaxWidth().heightIn(min = 44.dp).testTag(tag).semantics(mergeDescendants = true) {}
+            .padding(horizontal = 3.dp, vertical = 7.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = tint, modifier = Modifier.size(19.dp))
+        FlowRow(
+            Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Row(
+                Modifier.padding(end = 6.dp).align(Alignment.CenterVertically),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                content = primary,
+            )
+            if (secondary != null) {
+                Text(secondary, Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.labelLarge,
+                    color = Palette.TextDim)
+            }
+        }
+    }
+}
+
+@Composable
+private fun DeviceReadings(st: DeviceStatus, live: Boolean, paused: Boolean, phase: Int?) {
     val g = st.gps
     val hasFix = g.fix == GpsFix.FIX_2D || g.fix == GpsFix.FIX_3D
     val accepted = live && !paused && hasFix && !g.spoof && !g.recovering &&
         (g.gpsPolicy < 2 || st.positionSource != PositionSource.NONE)
     val hasSatelliteData = accepted && g.satsUsed > 0
     val snr = if (hasSatelliteData) g.satellites.filter { it.used && it.snr > 0 }.map { it.snr }.average() else Double.NaN
-    val hdop = g.hdop.takeIf { hasSatelliteData && it.isFinite() && it > 0 }?.let { Fmt.num(it) } ?: "—"
+    val hdop = g.hdop.takeIf { hasSatelliteData && it.isFinite() && it > 0 }
+    val off = paused || g.fix == GpsFix.OFF
     val (color, title) = when {
-        !live -> Palette.TextDim to "нет связи"
-        paused -> Color.Gray to "выключен — пауза"
-        g.fix == GpsFix.OFF -> {
-            val reason = when {
-                phase == HikeStateMsg.ENDED -> "поход завершён"
-                phase == HikeStateMsg.IDLE -> null
-                phase == HikeStateMsg.RECOVERY -> "запись прервана"
-                st.mode == PowerMode.CRITICAL -> "критический заряд"
-                !st.recording -> "запись не идёт"
-                st.mode == PowerMode.CAMP -> "привал"
-                st.mode == PowerMode.ECONOMY -> "экономия заряда"
-                else -> null
-            }
-            Color.Gray to ("выключен" + (reason?.let { " — $it" } ?: ""))
-        }
+        !live -> Palette.TextDim to "нет данных"
+        off -> Palette.TextDim to "выключен"
         g.recovering -> Palette.Warn to "позиция проверяется"
         g.spoof -> Palette.Bad to "подозрение на подмену"
         g.fix == GpsFix.SEARCHING -> Palette.Warn to "ищет спутники"
-        !accepted -> Palette.Warn to "позиция проверяется"
-        else -> Palette.Geo to "${g.satsUsed} ${satelliteWord(g.satsUsed)}"
+        !hasSatelliteData -> Palette.Warn to "позиция проверяется"
+        else -> Palette.Geo to "${g.satsUsed} ${satelliteWord(g.satsUsed)}"
     }
+    val reason = when {
+        !live || !off -> null
+        paused || phase == HikeStateMsg.ENDED || phase == HikeStateMsg.IDLE || phase == HikeStateMsg.RECOVERY -> null
+        st.mode == PowerMode.CRITICAL -> "Критический заряд"
+        !st.recording -> "Запись не идёт"
+        st.mode == PowerMode.ECONOMY -> "Экономия заряда"
+        else -> null
+    }
+    val power = st.power
+    val known = power.batteryKnown && power.percent in 0..100
+    val batteryColor = when {
+        !live || !known -> Palette.TextDim
+        power.charging -> Palette.Battery
+        power.percent < 5 -> Palette.Bad
+        power.percent < 20 -> Palette.Warn
+        else -> Palette.Battery
+    }
+    val textColor = if (live) Palette.Text else Palette.TextDim
+    val space = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale
+    Column(Modifier.fillMaxWidth()) {
+        DeviceRow(
+            tag = "home-gps", icon = Icons.Filled.SatelliteAlt, tint = color,
+            secondary = hdop?.let { "HDOP ${Fmt.num(it)}" } ?: reason,
+            primary = {
+                Text("GPS: $title", Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelLarge, color = textColor)
+                GpsSignalBars(snr)
+            },
+        )
+        HorizontalDivider(Modifier.padding(horizontal = 4.dp), color = Palette.Outline)
+        DeviceRow(
+            tag = "home-battery",
+            icon = if (live && known && power.charging) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryStd,
+            tint = batteryColor,
+            secondary = if (live && known) Fmt.batteryRunTime(power) else null,
+            primary = {
+                val charge = when {
+                    !known -> "Заряд неизвестен"
+                    !live -> "Последний заряд: ${power.percent} %"
+                    else -> "Заряд: ${power.percent} %"
+                }
+                Text(charge, Modifier.weight(1f, fill = false),
+                    style = MaterialTheme.typography.labelLarge, color = textColor)
+                if (known && space >= 340f) {
+                    Meter(power.percent / 100f, batteryColor, Modifier.width(if (space < 375f) 32.dp else 46.dp),
+                        height = 7.dp, segments = 6)
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ReadingsHeader(expanded: Boolean, showAction: Boolean, onToggle: () -> Unit) {
+    val interaction = remember { MutableInteractionSource() }
+    val focused by interaction.collectIsFocusedAsState()
+    val pressed by interaction.collectIsPressedAsState()
+    val rotation by animateFloatAsState(
+        if (expanded) 180f else 0f, tween(if (finishMotion()) 180 else 0), label = "readings arrow",
+    )
     Row(
-        Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(horizontal = 5.dp),
-        horizontalArrangement = Arrangement.spacedBy(7.dp),
+        Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("home-sensors")
+            .semantics { stateDescription = if (expanded) "Развёрнуто" else "Свёрнуто" }
+            .clickable(interaction, null, role = Role.Button,
+                onClickLabel = if (expanded) "Свернуть" else "Раскрыть · Показатели", onClick = onToggle)
+            .padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Icon(Icons.Filled.SatelliteAlt, null, tint = color, modifier = Modifier.size(18.dp))
-        Text("GPS: $title", Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = Palette.Text)
-        GpsSignalBars(snr)
-        Text("HDOP $hdop", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim, maxLines = 1)
+        Text("Показатели", Modifier.weight(1f), color = Palette.Text, style = MaterialTheme.typography.titleMedium)
+        if (showAction) Text(if (expanded) "Свернуть" else "Детали", style = MaterialTheme.typography.labelLarge, color = Palette.Geo)
+        Icon(Icons.Default.ExpandMore, null, Modifier.size(18.dp).rotate(rotation).drawBehind {
+            if (focused) drawCircle(Palette.Geo, radius = 13.dp.toPx(), style = Stroke(1.dp.toPx()))
+        }, tint = if (pressed || focused) Palette.Text else Palette.Geo)
     }
 }
 
@@ -443,98 +657,93 @@ private fun trendArrow(trend: Double): String = when {
     else -> "→"
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BatterySummary(power: PowerState, live: Boolean) {
-    val known = power.batteryKnown && power.percent in 0..100
-    val color = when {
-        !live || !known -> Palette.TextDim
-        power.charging -> Palette.Battery
-        power.percent < 5 -> Palette.Bad
-        power.percent < 20 -> Palette.Warn
-        else -> Palette.Battery
-    }
-    FlowRow(
-        Modifier.fillMaxWidth().heightIn(min = 30.dp).padding(horizontal = 5.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Row(
-            Modifier.heightIn(min = 30.dp).padding(end = 7.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(if (power.charging) Icons.Filled.BatteryChargingFull else Icons.Filled.BatteryStd,
-                null, Modifier.size(18.dp), tint = color)
-            Text(if (known) "Заряд: ${power.percent} %" else "Заряд: —",
-                style = MaterialTheme.typography.labelLarge, color = if (live) Palette.Text else Palette.TextDim)
-            if (known) Meter(power.percent / 100f, color, Modifier.width(48.dp), height = 6.dp, segments = 6)
-        }
-        if (known) {
-            Text(if (live) Fmt.batteryRunTime(power) else "Последний замер",
-                Modifier.align(Alignment.CenterVertically),
-                style = MaterialTheme.typography.labelMedium, color = if (live) Palette.TextDim else Palette.Warn)
-        }
-    }
-}
+private data class Reading(
+    val title: String, val value: String, val unit: String, val tint: Color,
+    val detail: String, val extra: String? = null, val metric: Metric? = null,
+)
 
 @Composable
 private fun SensorReadouts(
     status: DeviceStatus, startPressure: Double?, live: Boolean, totals: AltitudeReview?,
-    average: Double?, cadence: Int?,
+    average: Double?, cadence: Int?, onOpenChart: ((Metric) -> Unit)?,
+    expanded: Boolean, onToggle: () -> Unit,
 ) {
     val env = status.env
     val gps = status.gps
     val trend = env.pressureTrend3h
     val dew = dewPointC(env.tempRaw, env.humidity)
     val altitude = env.relativeAltitudeM ?: altitudeFromStart(env.pressureHpa, startPressure)
-    val gpsAltitude = gps.altGps?.takeIf { it.isFinite() && !gps.spoof && !gps.uncertain }
+    val gpsAltitude = gps.altGps?.takeIf { it.isFinite() && !gps.spoof && !gps.recovering }
     val moving = status.mode == PowerMode.MOVING
-    val row = Modifier.height(IntrinsicSize.Min)
-    val spacing = Arrangement.spacedBy(8.dp)
-
-    Column(
-        Modifier.fillMaxWidth().alpha(if (live) 1f else .72f),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Row(row, horizontalArrangement = spacing) {
-            StatTile(
-                Icons.Filled.Landscape, "Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
-                Modifier.weight(1f).fillMaxHeight(),
-                sub = if (altitude.isFinite()) "от старта" else "",
-                sub2 = gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" } ?: "GPS —",
-            )
-            StatTile(
-                Icons.Filled.TrendingUp, "Набор", totals?.ascentM?.let { Fmt.num(it, 0) } ?: "—",
-                if (totals?.ascentM != null) "м" else "", Palette.Sunrise,
-                Modifier.weight(1f).fillMaxHeight(),
-                sub = totals?.descentM?.let { "Спуск ${Fmt.num(it, 0)} м" } ?: "Спуск —",
-            )
+    val readings = listOf(
+        Reading("Высота", Fmt.signed(altitude, 0), "м", Palette.Altitude,
+            if (altitude.isFinite()) "От старта" else "Нет данных", gpsAltitude?.let { "GPS ≈${Fmt.num(it, 0)} м" } ?: "GPS —", Metric.ALTITUDE),
+        Reading("Набор", totals?.ascentM?.let { Fmt.num(it, 0) } ?: "—", "м", Palette.Sunrise,
+            totals?.descentM?.let { "Спуск ${Fmt.num(it, 0)} м" } ?: "Спуск —"),
+        Reading("Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure,
+            if (trend.isFinite()) "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч" else "Тренд неизвестен",
+            if (trend <= -3.0) "Быстро падает" else null, Metric.PRESSURE),
+        Reading("Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity,
+            dew?.let { "Точка росы ${Fmt.signed(it)}°" } ?: "Точка росы —", metric = Metric.HUMIDITY),
+        Reading("Шаги", status.steps.toString(), "", Palette.Geo, cadence?.let { "$it шаг/мин" } ?: "— шаг/мин"),
+        Reading("Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
+            average?.let { "Средняя ${Fmt.num(it)} км/ч" } ?: "Средняя —"),
+    )
+    BoxWithConstraints(Modifier.fillMaxWidth().alpha(if (live) 1f else .78f)) {
+        val width = maxWidth / LocalDensity.current.fontScale
+        val roomy = LocalConfiguration.current.screenHeightDp >= 850 && width >= 326.dp
+        val columns = when {
+            width < 255.dp -> 1
+            expanded || width < 326.dp -> 2
+            else -> 3
         }
-        Row(row, horizontalArrangement = spacing) {
-            StatTile(
-                Icons.Filled.Speed, "Давление", Fmt.num(env.pressureHpa, 0), "гПа", Palette.Pressure,
-                Modifier.weight(1f).fillMaxHeight(),
-                sub = if (trend.isFinite()) "${trendArrow(trend)} ${Fmt.signed(trend)} за 3 ч" else "",
-                sub2 = if (trend <= -3.0) "к непогоде" else "",
-                subColor = Palette.Pressure,
-            )
-            StatTile(
-                Icons.Filled.WaterDrop, "Влажность", Fmt.num(env.humidity, 0), "%", Palette.Humidity,
-                Modifier.weight(1f).fillMaxHeight(),
-                sub = dew?.let { "Точка росы ${Fmt.signed(it)}°" } ?: "Точка росы —",
-            )
-        }
-        Row(row, horizontalArrangement = spacing) {
-            StatTile(
-                Icons.AutoMirrored.Filled.DirectionsWalk, "Шаги", status.steps.toString(), "", Palette.Geo,
-                Modifier.weight(1f).fillMaxHeight(), sub = cadence?.let { "$it шаг/мин" } ?: "— шаг/мин",
-            )
-            StatTile(
-                Icons.Filled.Speed, "Скорость", Fmt.num(if (moving) gps.speedKmh else 0.0), "км/ч", Palette.Cold,
-                Modifier.weight(1f).fillMaxHeight(),
-                sub = average?.let { "Средняя ${Fmt.num(it)} км/ч" } ?: "Средняя —",
-            )
+        val density = LocalDensity.current
+        val measurer = rememberTextMeasurer()
+        val tileWidth = (maxWidth - 8.dp * (columns - 1)) / columns - 20.dp
+        val digitStyle = MaterialTheme.typography.displayLarge.copy(fontSize = 36.sp)
+        val unitStyle = MaterialTheme.typography.labelMedium
+        Column {
+            ReadingsHeader(expanded, width >= 200.dp, onToggle)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                for (line in readings.chunked(columns)) {
+                    Row(Modifier.height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        for (item in line) {
+                            val action = if (onOpenChart != null && item.metric != null) {
+                                Modifier.frameAction(item.tint, "Открыть график") {
+                                    onOpenChart(item.metric)
+                                }
+                            } else Modifier
+                            Column(Modifier.weight(1f).fillMaxHeight().readingPanelSurface().then(action)
+                                .semantics(mergeDescendants = true) {}.padding(horizontal = 10.dp, vertical = if (roomy) 11.dp else 8.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(item.title.uppercase(), Modifier.weight(1f), color = Palette.TextDim,
+                                        style = MaterialTheme.typography.labelMedium)
+                                    if (item.metric != null && onOpenChart != null) {
+                                        Icon(Icons.AutoMirrored.Filled.ShowChart, null, Modifier.size(15.dp), tint = item.tint)
+                                    }
+                                }
+                                Spacer(Modifier.height(4.dp))
+                                val unit = item.unit.takeUnless { item.value == "—" }.orEmpty()
+                                // Reserve the full suffix before fitting long counts and signed elevations.
+                                val size = remember(measurer, digitStyle, unitStyle, tileWidth, item.value, unit) {
+                                    val suffix = if (unit.isEmpty()) 0f else {
+                                        measurer.measure(unit, unitStyle, maxLines = 1).size.width + with(density) { 4.dp.toPx() }
+                                    }
+                                    val available = with(density) { tileWidth.toPx() } - suffix - 2f
+                                    val digits = measurer.measure(item.value, digitStyle, maxLines = 1).size.width
+                                    val scale = (available / digits.coerceAtLeast(1)).coerceIn(.1f, 1f)
+                                    with(density) { (digitStyle.fontSize.toPx() * scale).toSp() }
+                                }
+                                BigValue(item.value, unit, item.tint, size)
+                                if (expanded) {
+                                    Text(item.detail, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                                    item.extra?.let { Text(it, style = MaterialTheme.typography.labelMedium, color = Palette.TextDim) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -549,6 +758,8 @@ internal fun HomeConnectionStatus(
     onOpenGadget: (() -> Unit)? = null,
 ) {
     val reconnecting = hasGadget && link != LinkState.CONNECTED && scanError == null
+    val open = onOpenGadget?.takeIf { hardware && (scanError != null || !hasGadget) && link != LinkState.CONNECTED }
+    val stackAction = LocalConfiguration.current.screenWidthDp / LocalDensity.current.fontScale < 340
     val title = when {
         !hasGadget -> "Устройство не выбрано"
         link == LinkState.CONNECTED -> "Ожидаем свежие показания"
@@ -561,8 +772,8 @@ internal fun HomeConnectionStatus(
     ) {
         Box(Modifier.height(20.dp), contentAlignment = Alignment.Center) {
             SignalLamp(
-                if (reconnecting) Palette.Warn else Palette.Geo,
-                lit = reconnecting,
+                Palette.Warn,
+                lit = reconnecting || link == LinkState.CONNECTED,
                 pulsing = reconnecting,
             )
         }
@@ -575,15 +786,14 @@ internal fun HomeConnectionStatus(
                 )
             }
             when {
-                !hasGadget -> Text("Откройте вкладку «Устройство», чтобы подключиться.", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
+                !hasGadget -> Text("Выберите прибор для подключения.", style = MaterialTheme.typography.labelMedium, color = Palette.Geo)
                 link != LinkState.CONNECTED && scanError != null ->
                     Text(scanError, style = MaterialTheme.typography.labelMedium, color = Palette.Warn)
                 reconnecting && hardware ->
-                    Text("Для подключения нажмите любую кнопку на устройстве.", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                    Text("На приборе нажмите любую кнопку.", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
             }
+            if (stackAction && open != null) TextButton(onClick = open) { Text("Устройство →") }
         }
-        if (hardware && (scanError != null || !hasGadget) && onOpenGadget != null && link != LinkState.CONNECTED) {
-            TextButton(onClick = onOpenGadget) { Text("Устройство →") }
-        }
+        if (!stackAction && open != null) TextButton(onClick = open) { Text("Устройство →") }
     }
 }

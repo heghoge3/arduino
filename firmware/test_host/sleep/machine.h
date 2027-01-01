@@ -20,6 +20,8 @@ struct Machine {
   bool on=true, button=false, pressOnFlush=false, offOnFlush=false;
   bool paused=false, motion=true, pollOnly=false, cardBad=false;
   bool visible=false, connected=false, started=false, low=false;
+  bool walking=false, usb=false, tone=false, held=false, compass=false, ota=false;
+  bool gps=false,economy=false;
   bool cardFailsOnFlush=false, linkPending=false, linkOnFlush=false;
   bool timer=false, ext1=false, ext0=false;
   uint64_t timerUs=0, ext1Mask=0;
@@ -92,10 +94,11 @@ void esp_deep_sleep_start() {
 
 struct Persist {
   struct {
-    logic::Power state() const { return board.low ? logic::CRITICAL : logic::CAMP; }
-    bool low() const { return board.low; }
+    logic::Power state() const { return board.low ? logic::CRITICAL : board.economy ?
+        logic::ECONOMY : board.walking ? logic::MOVING : logic::CAMP; }
+    bool low() const { return board.low || board.economy; }
     bool critical() const { return board.low; }
-    bool moving() const { return false; }
+    bool moving() const { return board.walking; }
     uint16_t beaconIntervalS(uint16_t s) const { return s; }
   } power;
   logic::Alerts alerts;
@@ -105,7 +108,7 @@ struct Persist {
   bool measurementGapPending=false, gpsBreakPending=false;
   struct { bool broken=false; void breakGeometry() { broken=true; } } distance;
   uint8_t campBuf[1][1]{};
-  uint32_t lastFlushAt=0,hikeStart=123,nextLogAt=0,nextBeaconAt=0;
+  uint32_t lastFlushAt=0,hikeStart=123,nextLogAt=0,nextBeaconAt=0,sleptS=0;
   bool recording=true,altitudeQuietSleep=false;
   float usedMah=0;
 } P;
@@ -120,7 +123,7 @@ struct { uint32_t now; struct {
   bool batteryKnown() const { return true; }
   float voltage=3.8f,currentMa=10; uint8_t pct=60;
 } pwr; logic::PowerLogic::Rest rest; } N;
-struct { uint16_t beaconS=60; } S;
+struct { uint16_t beaconS=60; uint8_t gpsMode=logic::GPS_ALWAYS; } S;
 hike::State H;
 poweroff::Slider g_sliderOff;
 bool g_lightFailed=false,keyTest=false,g_parkingRadio=false;
@@ -172,22 +175,22 @@ bool settledForSleep(uint32_t) { return idleForSleep(); }
 void shutdown() { ++board.shutdowns; }
 }
 namespace ui {
-bool busy() { return false; }
+bool busy() { return board.tone; }
 bool screenActive() { return board.visible; }
-bool anyHeld() { return false; }
+bool anyHeld() { return board.held; }
 void sleep() {}
 }
-namespace gps { bool isOn() { return false; } void power(bool) {} }
-namespace compassusb { bool active() { return false; } }
+namespace gps { bool isOn() { return board.gps; } void power(bool on) { board.gps=on; } }
+namespace compassusb { bool active() { return board.compass; } }
 namespace clockx { uint32_t now() { return board.utc; } }
-namespace ota { bool exclusive() { return false; } }
+namespace ota { bool exclusive() { return board.ota; } }
 namespace powergate {
 bool switchOn() { return board.on; }
 bool sliderProfile() { return true; }
 uint64_t sliderWakeMask() { return 1ULL<<PIN_POWER_SWITCH; }
 bool retainForSleep() { ++board.attempts; return board.fault!=Fault::Hold; }
 }
-namespace HWCDC { bool isPlugged() { return false; } }
+namespace HWCDC { bool isPlugged() { return board.usb; } }
 namespace backlight { bool on() { return false; } }
 namespace logbuf { constexpr unsigned RING_N=40; }
 namespace dlog { unsigned pending() { return board.logMs?32:0; } void beforeSleep() {} }
@@ -221,6 +224,7 @@ void reset() {
   P.nextLogAt=board.utc+15;
   P.nextBeaconAt=board.utc+60;
   S.beaconS=60;
+  S.gpsMode=logic::GPS_ALWAYS;
   g_awake={};
   g_lightFailed=false;
   g_campStats={};

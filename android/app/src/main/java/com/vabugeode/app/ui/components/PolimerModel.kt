@@ -2,22 +2,14 @@ package com.vabugeode.app.ui.components
 
 import android.app.ActivityManager
 import android.os.Build
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.offset
-import androidx.compose.foundation.layout.size
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.dp
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.unit.IntSize
-import kotlin.math.roundToInt
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -57,17 +49,26 @@ import kotlinx.coroutines.launch
 @Composable
 internal fun PolimerModel(
     modifier: Modifier = Modifier,
-    reveal: () -> Float = { 1f },
-    boot: Float = 0f,
-    onEmulate: () -> Unit,
+    reveal: Float,
+    boot: Float,
+    found: Float,
+    buttons: Boolean,
+    animateScene: Boolean,
+    overlay: @Composable (ModelFrame, Boolean) -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val initial = PolimerOrbit(-65f, 12f)
+    val initial = if (buttons) PolimerOrbit(-42f, -5f) else PolimerOrbit(0f, -60f)
+    val power = remember { Animatable(0f) }
+    val powered = buttons || boot > 0f
+    LaunchedEffect(powered, animateScene) {
+        val target = if (powered) 1f else 0f
+        if (animateScene) power.animateTo(target, tween(220)) else power.snapTo(target)
+    }
     val scope = rememberCoroutineScope()
     var motion by remember { mutableStateOf<Job?>(null) }
-    var yaw by rememberSaveable { mutableFloatStateOf(25f) }
-    var pitch by rememberSaveable { mutableFloatStateOf(initial.pitch) }
+    var yaw by rememberSaveable { mutableFloatStateOf(if (animateScene) 115f else initial.yaw) }
+    var pitch by rememberSaveable { mutableFloatStateOf(if (animateScene) -12f else initial.pitch) }
     // Robolectric has no EGL surface. The same Compose gestures still drive the camera state.
     val usePreview = Build.FINGERPRINT == "robolectric"
     var unavailable by remember(context) {
@@ -82,10 +83,14 @@ internal fun PolimerModel(
     }
     fun settle(intro: Boolean = false) {
         motion?.cancel()
+        if (!animateScene) {
+            setView(initial)
+            return
+        }
         val from = PolimerOrbit(yaw, pitch)
         motion = scope.launch {
             val spec = if (intro) {
-                tween<Float>(1700, 1150, FastOutSlowInEasing)
+                tween<Float>(1200, 250, FastOutSlowInEasing)
             } else {
                 spring<Float>(dampingRatio = .84f, stiffness = 95f)
             }
@@ -97,17 +102,18 @@ internal fun PolimerModel(
             }
         }
     }
-    LaunchedEffect(Unit) { settle(intro = true) }
+    LaunchedEffect(initial, animateScene, boot > 0f) {
+        if (boot > 0f) motion?.cancel() else settle(intro = reveal == 0f && !buttons)
+    }
     fun accessibleTurn(degrees: Float): Boolean {
         motion?.cancel()
         setView(initial.copy(yaw = initial.yaw + degrees))
         settle()
         return true
     }
-    var viewport by remember { mutableStateOf(IntSize.Zero) }
-    val rotation = remember { FloatArray(16) }
+    val frame = ModelFrame(orbit, reveal, boot, power.value, found)
     Box(
-        modifier.testTag("polimer-model").onSizeChanged { viewport = it }.semantics {
+        modifier.testTag("polimer-model").semantics {
             contentDescription = "3D-модель корпуса ПОЛИМЕРА"
             if (!unavailable && boot == 0f) {
                 stateDescription = orbit.viewName
@@ -125,7 +131,8 @@ internal fun PolimerModel(
     ) {
         if (useSurface) {
             val surface = remember(context) { PolimerSurface(context) { unavailable = true } }
-            LaunchedEffect(surface, lifecycle) {
+            LaunchedEffect(surface, lifecycle, animateScene) {
+                if (!animateScene) return@LaunchedEffect
                 var phase = 0f
                 lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                     var last = android.os.SystemClock.elapsedRealtime()
@@ -152,23 +159,27 @@ internal fun PolimerModel(
                 lifecycle.addObserver(observer)
                 onDispose { lifecycle.removeObserver(observer) }
             }
-            AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize(), update = { it.display(orbit, reveal(), boot) })
+            AndroidView(factory = { surface }, modifier = Modifier.fillMaxSize(), update = { it.display(frame) })
         } else {
             Image(
-                painterResource(if (boot < .45f) R.drawable.polimer_switch_preview else R.drawable.polimer_v2_preview),
+                painterResource(when {
+                    boot > 0f -> R.drawable.polimer_v2_preview
+                    buttons -> R.drawable.polimer_buttons_preview
+                    else -> R.drawable.polimer_switch_preview
+                }),
                 contentDescription = null,
                 modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Fit,
             )
         }
         if (boot == 0f) {
-            Box(Modifier.matchParentSize().pointerInput(unavailable) {
+            Box(Modifier.matchParentSize().pointerInput(unavailable, initial, animateScene) {
                 if (unavailable) return@pointerInput
                 var drag = Offset.Zero
                 detectDragGestures(
                     onDragStart = {
                         motion?.cancel()
                         // Invert the resistance curve so re-grabbing during return never jumps.
-                        drag = Offset(unbend(yaw - initial.yaw, 105f), unbend(pitch - initial.pitch, 45f))
+                        drag = Offset(unbend(yaw - initial.yaw, 150f), unbend(pitch - initial.pitch, 95f))
                     },
                     onDragCancel = { settle() },
                     onDragEnd = { settle() },
@@ -176,32 +187,13 @@ internal fun PolimerModel(
                     change.consume()
                     val scale = 200f / minOf(size.width, size.height).coerceAtLeast(1)
                     drag += Offset(delta.x, -delta.y) * scale
-                    setView(PolimerOrbit(initial.yaw + bend(drag.x, 105f), initial.pitch + bend(drag.y, 45f)))
+                    setView(PolimerOrbit(initial.yaw + bend(drag.x, 150f), initial.pitch + bend(drag.y, 95f)))
                 }
-            }) {
-                if (viewport.width > 0) {
-                    // The static fallback is fitted into a 3:5 canvas, always at the switch angle.
-                    val view = if (useSurface) orbit else initial
-                    val scale = modelCamera(rotation, viewport.width, viewport.height, view,
-                        if (useSurface) reveal() else 1f, 0f, 0f)
-                    if (rotation[2] > .22f) {
-                        val unit = if (useSurface) scale else minOf(viewport.width * .6f, viewport.height * .36f)
-                        fun coordinate(row: Int) = rotation[row] * .539f - rotation[row + 4] * .27f + rotation[row + 8] * .1495f
-                        val x = viewport.width / 2f + coordinate(0) * unit
-                        val y = viewport.height / 2f - coordinate(1) * unit
-                        Box(Modifier.offset {
-                            val radius = 26.dp.roundToPx()
-                            IntOffset(x.roundToInt() - radius, y.roundToInt() - radius)
-                        }.size(52.dp).testTag("power-switch").semantics {
-                            contentDescription = "Включить эмулятор"
-                        }.clickable(
-                            interactionSource = remember { MutableInteractionSource() }, indication = null,
-                            onClickLabel = "Включить эмулятор", onClick = onEmulate,
-                        ))
-                    }
-                }
-            }
+            })
         }
+        // Static views are fitted into a 3:5 canvas, with the same final camera angles.
+        overlay(if (useSurface) frame else frame.copy(orbit = initial, reveal = 1f,
+            boot = if (boot > 0f) 1f else 0f), !useSurface)
     }
 }
 

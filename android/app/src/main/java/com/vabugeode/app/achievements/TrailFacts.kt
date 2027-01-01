@@ -2,10 +2,12 @@ package com.vabugeode.app.achievements
 
 import com.vabugeode.app.astro.SunCalc
 import com.vabugeode.app.data.distanceM
+import com.vabugeode.app.data.stepsBeforeSignalLoss
 import com.vabugeode.app.model.*
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlin.math.*
 
 /** Только наблюдённые интервалы: разрыв, пауза и сброс счётчика не превращаются в движение. */
@@ -15,6 +17,25 @@ data class DayFacts(val steps: Double = 0.0, val km: Double = 0.0, val seconds: 
 }
 data class TrailFacts(val values: Map<String,Double> = emptyMap(), val days: Map<LocalDate,DayFacts> = emptyMap(),
     val sets: Map<String,Set<String>> = emptyMap())
+
+// Короткий измеренный интервал может пересекать полночь, границу
+// местного часа или перевод часов. Длительности всегда считаем по UTC.
+private inline fun eachLocalHour(
+    fromMs: Long, toMs: Long, end: ZonedDateTime, visit: (ZonedDateTime, Long) -> Unit,
+) {
+    var cursor = fromMs
+    while (cursor < toMs) {
+        val local = Instant.ofEpochMilli(cursor).atZone(end.zone)
+        val msInHour = local.toLocalTime().toNanoOfDay() / 1_000_000L % 3_600_000L
+        var next = minOf(toMs, cursor + 3_600_000L - msInHour)
+        if (local.offset != end.offset) {
+            val transition = end.zone.rules.nextTransition(local.toInstant())
+            if (transition != null) next = minOf(next, transition.instant.toEpochMilli())
+        }
+        visit(local, next - cursor)
+        cursor = next
+    }
+}
 
 object TrailAnalyzer {
     private val additive = setOf("km","steps","movingHours","recordedHours","nightKm","nightHours","hikes",
@@ -29,7 +50,7 @@ object TrailAnalyzer {
         out["daySteps"]=days.values.maxOfOrNull {it.steps}?:0.0
         out["dayKm"]=days.values.maxOfOrNull {it.km}?:0.0
         out["dayTempSpan"]=days.values.filter {it.seconds>=3600 && it.low.isFinite()&&it.high.isFinite()}.maxOfOrNull {it.high-it.low}?:0.0
-        val active=days.filterValues {it.steps>=1000 || it.km>=1}.keys.sorted()
+        val active=days.filterValues { it.activeDay }.keys.sorted()
         out["activeDays"]=active.size.toDouble()
         out["months"]=active.map {it.monthValue}.toSet().size.toDouble()
         out["seasons"]=active.map {(it.monthValue%12)/3}.toSet().size.toDouble()
@@ -42,8 +63,42 @@ object TrailAnalyzer {
         ExpeditionAnalyzer.aggregate(out,days,sets)
         return out
     }
-    fun gps(p: TrackPoint) = p.src==PositionSource.GPS && !p.spoof && p.sats>=4 && p.hdop in .1..5.0 &&
+    fun gps(p: TrackPoint) = p.src==PositionSource.GPS && !p.spoof && !p.uncertain && p.sats>=4 && p.hdop in .1..5.0 &&
         p.lat.isFinite()&&p.lon.isFinite()&&p.lat in -90.0..90.0&&p.lon in -180.0..180.0
+
+    /**
+     * GPS can confirm a whole span at once. Check its still-uncredited seconds
+     * before running the local-time, temperature and day counters for each pair.
+     * Only entered from an accepted fix, so the prior fix for each consecutive
+     * candidate is exactly the preceding one. No speculative samples after a gap.
+     */
+    private class MotionProof(private val track: List<TrackPoint>) {
+        private var checkedThrough = -1
+        private var confirmed = false
+
+        fun ahead(index: Int, anchor: TrackPoint): Boolean {
+            if (index <= checkedThrough) return confirmed
+            checkedThrough = index
+            confirmed = false
+            for (j in index + 1 until track.size) {
+                val a = track[j - 1]
+                val p = track[j]
+                val dt = (p.tsUtcMs - a.tsUtcMs) / 1000.0
+                if (p.tsUtcMs - anchor.tsUtcMs > 180_000L || dt !in 1.0..180.0 ||
+                    p.breakBefore || p.measurementGap || p.steps < a.steps ||
+                    !gps(p) || !(p.speedKmh >= 1.5) || distanceM(a.lat, a.lon, p.lat, p.lon) > dt * 15 + 10
+                ) break
+                checkedThrough = j
+                val span = distanceM(anchor.lat, anchor.lon, p.lat, p.lon)
+                if (span > max(5.0, maxOf(anchor.hdop, a.hdop, p.hdop) * 3)) {
+                    confirmed = span * 3600 >= (p.tsUtcMs - anchor.tsUtcMs) * 1.5
+                    break
+                }
+            }
+            return confirmed
+        }
+    }
+
 
     fun analyze(input: List<TrackPoint>, marks: List<Mark>, hikeMs: Long, zone: ZoneId, stride: Double=.75,
                 nowMs: Long=System.currentTimeMillis()): TrailFacts {
@@ -63,78 +118,125 @@ object TrailAnalyzer {
         val acceptedGps=mutableSetOf<Long>()
         var recordingRun=0.0; var gpsRun=0.0; var lost=0.0;var lostSteps=0.0;var firstGps:TrackPoint?=null
         var geographicAnchor:TrackPoint?=null
+        val motionProof = MotionProof(track)
+        var distanceAnchor: TrackPoint? = null
         var pressureStart:TrackPoint?=null;var stableStart:TrackPoint?=null;var stableLow=0.0;var stableHigh=0.0
         val stepM=stride.takeIf {it.isFinite()&&it in .3..1.5}?:.75
         val first=track.first();val firstAge=(first.tsUtcMs-hikeMs)/1000.0
-        if(firstAge in 1.0..180.0 && first.steps in 0..(firstAge*6).toInt() && first.src!=PositionSource.PAUSE) add("steps",first.steps.toDouble())
+        if(!first.measurementGap && firstAge in 1.0..180.0 && first.steps in 0..(firstAge*6).toInt() && first.src!=PositionSource.PAUSE) {
+            add("steps",first.steps.toDouble())
+            // Первая запись подтверждает шаги, но не движение на всём интервале.
+            if (first.steps > 0) eachLocalHour(hikeMs, first.tsUtcMs, Instant.ofEpochMilli(first.tsUtcMs).atZone(zone)) { local, ms ->
+                val day = local.toLocalDate()
+                val steps = first.steps * (ms.toDouble() / (first.tsUtcMs - hikeMs))
+                days[day] = (days[day] ?: DayFacts()) + DayFacts(steps = steps)
+            }
+        }
         track.forEachIndexed { i,p ->
-            val date=Instant.ofEpochMilli(p.tsUtcMs).atZone(zone).toLocalDate()
+            val localEnd=Instant.ofEpochMilli(p.tsUtcMs).atZone(zone)
+            val date=localEnd.toLocalDate()
             if(p.src==PositionSource.PAUSE)geographicAnchor=null
             val ref=geographicAnchor
             val age=ref?.let{(p.tsUtcMs-it.tsUtcMs)/1000.0}
             val good=gps(p) && (ref==null || age==null || age>180 ||
                 distanceM(ref.lat,ref.lon,p.lat,p.lon)<=age*15+10)
+            var fromFirst = Double.POSITIVE_INFINITY
             if(good){
                 acceptedGps+=p.tsUtcMs
                 geographicAnchor=p
                 if(firstGps==null) firstGps=p
                 val a=firstGps!!
-                peak("excursionKm",distanceM(a.lat,a.lon,p.lat,p.lon)/1000)
+                fromFirst = distanceM(a.lat, a.lon, p.lat, p.lon)
+                peak("excursionKm",fromFirst/1000)
                 // Сетка ограничивает рост памяти; эллипсоидные клетки одинаковы по площади лишь приближённо.
                 val row=floor((p.lat+90)*111.195/5).toInt()
                 val bandLat=(row+.5)*5/111.195-90
                 val col=floor((p.lon+180)*111.195*max(.01,cos(Math.toRadians(bandLat)))/5).toInt()
                 collect("cells","$row:$col")
-                if((v["km"]?:0.0)>=2 && distanceM(a.lat,a.lon,p.lat,p.lon)<=100)flag("loop")
             }
             if(temp(p)){
                 val d=days[date]?:DayFacts();days[date]=d.copy(low=min(d.low,p.tempCorr),high=max(d.high,p.tempCorr))
             }
             val a=track.getOrNull(i-1)?:return@forEachIndexed
             val dt=(p.tsUtcMs-a.tsUtcMs)/1000.0
-            val paused=a.src==PositionSource.PAUSE||p.src==PositionSource.PAUSE
+            val paused=p.measurementGap||a.src==PositionSource.PAUSE||p.src==PositionSource.PAUSE
             val continuous=dt in 1.0..180.0 && !paused && p.steps>=a.steps
             val ds=(p.steps.toLong()-a.steps.toLong()).takeIf {!paused && dt>0 && it>=0 && it<=dt*6}?.toDouble()?:0.0
             if(!continuous){
+                distanceAnchor = null
                 runs.clear();recordingRun=0.0;gpsRun=0.0;lost=0.0;lostSteps=0.0;pressureStart=null;stableStart=null
                 v.keys.filter {it.startsWith("run:")}.toList().forEach {v.remove(it)}
                 return@forEachIndexed
             }
             add("steps",ds)
-            val pair=good&&gps(a)
+            // Пара может начаться только с принятой точки. Одних спутников
+            // и HDOP недостаточно, если предыдущая позиция была скачком.
+            val pair=good && a.tsUtcMs in acceptedGps && !p.breakBefore
             val d=if(pair) distanceM(a.lat,a.lon,p.lat,p.lon) else 0.0
             val validPair=pair && d<=dt*15+10
-            val gpsMeters=if(validPair && (ds>0 || a.speedKmh>=1.5 || p.speedKmh>=1.5) && d>=max(5.0,max(p.hdop,a.hdop)*3))d else 0.0
-            val km=if(validPair)gpsMeters/1000 else ds*stepM/1000
-            val moving=ds>0 || (gpsMeters>0 && p.speedKmh>=1.5)
+            // При частых записях каждый шаг короче погрешности GPS. Считаем
+            // от последней опоры, проверяя при этом каждую соседнюю пару.
+            val gpsMotion = validPair && (ds > 0 || a.speedKmh >= 1.5 || p.speedKmh >= 1.5)
+            val origin = distanceAnchor ?: a
+            val span = if (gpsMotion && origin !== a) distanceM(origin.lat, origin.lon, p.lat, p.lon) else d
+            val noise = max(5.0, maxOf(origin.hdop, a.hdop, p.hdop) * 3)
+            val gpsMeters = if (gpsMotion && span > noise) span else 0.0
+            distanceAnchor = if (gpsMotion && gpsMeters == 0.0) origin else null
+            // Count an interrupted short burst as steps only. It must not extend
+            // confirmed GPS kilometres, directional records or a clean GPS run.
+            val tail = if (distanceAnchor != null)
+                stepsBeforeSignalLoss(origin, p, track.getOrNull(i + 1), stepM) else 0.0
+            val km=if(validPair)(gpsMeters + tail)/1000 else ds*stepM/1000
+            val moving = ds > 0 || validPair && p.speedKmh >= 1.5 &&
+                (gpsMeters > 0 || a.speedKmh >= 1.5 && motionProof.ahead(i, origin))
             add("km",km);add("recordedHours",dt/3600)
             if(moving)add("movingHours",dt/3600)
             recordingRun+=dt;peak("recordingRunHours",recordingRun/3600)
             if(!pair)add("offlineKm",ds*stepM/1000)
-            val middle=Instant.ofEpochMilli((a.tsUtcMs+p.tsUtcMs)/2).atZone(zone)
-            // Короткий интервал через полночь делится между днями.
-            val startDay=Instant.ofEpochMilli(a.tsUtcMs).atZone(zone).toLocalDate()
-            if(startDay!=date){
-                val boundary=date.atStartOfDay(zone).toInstant().toEpochMilli()
-                val left=((boundary-a.tsUtcMs)/1000.0/dt).coerceIn(0.0,1.0)
-                days[startDay]=(days[startDay]?:DayFacts())+DayFacts(ds*left,km*left,dt*left)
-                days[date]=(days[date]?:DayFacts())+DayFacts(ds*(1-left),km*(1-left),dt*(1-left))
-            }else days[date]=(days[date]?:DayFacts())+DayFacts(ds,km,dt)
-            if(middle.hour<4){add("nightKm",km);if(moving)add("nightHours",dt/3600)}
+            // GPS подтверждает путь от опоры сразу за несколько замеров.
+            // Часы и шаги уже разобраны по парам, делим заново только расстояние.
+            val splitDistance = (gpsMeters > 0.0 || tail > 0.0) && origin !== a &&
+                Instant.ofEpochMilli(origin.tsUtcMs).atZone(zone).let { it.hour != localEnd.hour || it.toLocalDate() != date }
+            eachLocalHour(a.tsUtcMs, p.tsUtcMs, localEnd) { local, ms ->
+                val day = local.toLocalDate()
+                val portion = ms.toDouble() / (p.tsUtcMs - a.tsUtcMs)
+                val partKm = if (splitDistance) 0.0 else km * portion
+                days[day] = (days[day] ?: DayFacts()) + DayFacts(ds * portion, partKm, ms / 1000.0)
+                if (local.hour < 4) {
+                    add("nightKm", partKm)
+                    if (moving) add("nightHours", ms / 3_600_000.0)
+                }
+                updateCalendarFacts(v, local, ms, partKm, moving)
+            }
+            if (splitDistance) {
+                eachLocalHour(origin.tsUtcMs, p.tsUtcMs, localEnd) { local, ms ->
+                    val day = local.toLocalDate()
+                    val partKm = km * (ms.toDouble() / (p.tsUtcMs - origin.tsUtcMs))
+                    days[day] = (days[day] ?: DayFacts()) + DayFacts(km = partKm)
+                    if (local.hour < 4) add("nightKm", partKm)
+                    updateCalendarFacts(v, local, ms, partKm, moving = false)
+                }
+            }
             if(moving && good){
                 val sunKey="$date:${(p.lat*10).roundToInt()}:${(p.lon*10).roundToInt()}"
-                val sun=sunCache.getOrPut(sunKey){SunCalc.times(date,p.lat,p.lon)}
+                val sun=sunCache.getOrPut(sunKey){SunCalc.timesAtLocalNoon(date,p.lat,p.lon,zone)}
                 if(sun.sunriseUtcMs?.let{abs(p.tsUtcMs-it)<=300_000}==true)collect("sunrises",date.toString())
                 if(sun.sunsetUtcMs?.let{abs(p.tsUtcMs-it)<=300_000}==true)collect("sunsets",date.toString())
             }
+            // Для возвращения нужен выход за пределы стартового круга.
+            // Проверяем после прибавления последнего отрезка пути.
+            if (fromFirst <= 100 && (v["excursionKm"] ?: 0.0) > .1 && (v["km"] ?: 0.0) >= 2.0) flag("loop")
             if(validPair){
                 gpsRun+=gpsMeters/1000;peak("gpsRunKm",gpsRun)
                 if(lost>=300 && lostSteps>=50)add("recoveries",1.0)
                 lost=0.0;lostSteps=0.0
                 if((a.lat<60 && p.lat>=60)||(a.lat>60&&p.lat<=60))flag("cross60")
-                if((a.lon<30 && p.lon>=30)||(a.lon>30&&p.lon<=30))flag("cross30")
+                val wraps=abs(p.lon-a.lon)>180
+                if(!wraps && ((a.lon<30 && p.lon>=30)||(a.lon>30&&p.lon<=30)))flag("cross30")
                 if(gpsMeters>0){
-                    val dy=p.lat-a.lat;val dx=(p.lon-a.lon)*cos(Math.toRadians(p.lat))
+                    val dy=p.lat-origin.lat
+                    val deltaLon=(p.lon-origin.lon+540)%360-180
+                    val dx=deltaLon*cos(Math.toRadians(p.lat))
                     val bearing=(Math.toDegrees(atan2(dx,dy))+360)%360
                     add("dir${((bearing+22.5)/45).toInt()%8}",gpsMeters/1000)
                 }
@@ -156,7 +258,7 @@ object TrailAnalyzer {
                 if(span in 3_600_000..10_800_000){peak("pressureFall",start.pressureHpa-p.pressureHpa);peak("pressureRise",p.pressureHpa-start.pressureHpa)}
                 if(span>=10_800_000)pressureStart=p
             }else pressureStart=null
-            updateHiddenFacts(v,p,a,dt,km,moving,lost,envOk,date,middle.hour,middle.minute)
+            updateHiddenFacts(v,p,a,dt,moving,lost,envOk,date,localEnd.hour,good,validPair)
             if(envOk){
                 if(stableStart==null){stableStart=a;stableLow=a.tempCorr;stableHigh=a.tempCorr}
                 stableLow=min(stableLow,p.tempCorr);stableHigh=max(stableHigh,p.tempCorr)
@@ -170,9 +272,17 @@ object TrailAnalyzer {
         v["found"]=filteredMarks.count {it.type==MarkType.FOUND}.toDouble()
         filteredMarks.forEach {collect("markTypes",it.type.name)}
         v["hikeKm"]=v["km"]?:0.0
-        v["hikes"]=if((v["km"]?:0.0)>=1 && (v["movingHours"]?:0.0)>=5.0/60)1.0 else 0.0
+        v["hikes"] = if ((v["km"] ?: 0.0).reachesTrailLimit(1.0) &&
+            (v["movingHours"] ?: 0.0).reachesTrailLimit(5.0 / 60)) 1.0 else 0.0
         finalizeHiddenFacts(v,track,filteredMarks,zone)
         val expedition=ExpeditionAnalyzer.analyze(track,filteredMarks,acceptedGps,days,v,zone,stepM)
         return TrailFacts(v+expedition.values,days,sets+expedition.sets)
     }
 }
+
+// Сумма дробных шагов, километров и часов может не дойти до точного
+// порога из-за арифметики Double. Сами значения храним без округления.
+internal fun Double.reachesTrailLimit(limit: Double): Boolean = this >= limit - 1e-10
+
+internal val DayFacts.activeDay: Boolean
+    get() = steps.reachesTrailLimit(1000.0) || km.reachesTrailLimit(1.0)

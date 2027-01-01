@@ -1,8 +1,9 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -13,7 +14,6 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.achievements.AchievementProgress
 import com.vabugeode.app.ui.theme.Palette
@@ -22,9 +22,9 @@ import kotlin.math.*
 @Composable
 internal fun PatchSwitch() {
     val prefs = LocalContext.current.getSharedPreferences("journal", 0)
-    var enabled by remember { mutableStateOf(prefs.getBoolean("patches", true)) }
+    var enabled by remember { mutableStateOf(prefs.switchValue("patches", true)) }
     Row(
-        Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch) {
+        Modifier.fillMaxWidth().quietToggle(enabled) {
             enabled = it
             prefs.edit().putBoolean("patches", it).apply()
         }.heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically,

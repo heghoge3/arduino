@@ -5,6 +5,7 @@ import com.vabugeode.app.data.HikeSummary
 import com.vabugeode.app.transport.VIRTUAL_ID
 import com.vabugeode.app.ui.screens.HikeNote
 import com.vabugeode.app.ui.screens.JournalPhoto
+import com.vabugeode.app.ui.screens.PhotoRemoval
 import com.vabugeode.app.ui.screens.journalPixels
 import org.junit.Assert.*
 import org.junit.Test
@@ -42,6 +43,19 @@ class HikeJournalTest {
         assertFalse(photo.replace(Uri.parse("file:///private.jpg")))
         assertFalse(photo.replace(Uri.parse("https://example.org/a.jpg")))
         assertNull(photo.read())
+    }
+
+    @Test fun distinguishesExternalSharedAndLastPhotoBeforeDeletion() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val store = JournalPhoto(ctx, hike)
+        val imported = Uri.parse("content://${ctx.packageName}.files/restored-photos/example.jpg")
+        val prefs = ctx.getSharedPreferences("journal-photos", 0)
+        prefs.edit().putString("one/123", imported.toString()).commit()
+        assertEquals(PhotoRemoval.EXTERNAL, store.removalEffect(Uri.parse("content://gallery/123")))
+        assertEquals(PhotoRemoval.LAST_COPY, store.removalEffect(imported))
+        prefs.edit().putString("two/456", imported.toString()).commit()
+        assertEquals(PhotoRemoval.SHARED, store.removalEffect(imported))
+        prefs.edit().remove("two/456").remove("one/123").commit()
     }
 
     @Test fun illustrationIsStableAndRespondsToRecordedConditions() {

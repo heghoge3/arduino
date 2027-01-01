@@ -40,6 +40,7 @@ class VirtualTransport(
     private var session: Job? = null
     /** Живой сеанс: STATUS и SATS шлются только после SESSION live — как в прошивке. */
     private var live = false
+    private var statusOnly = false
     private var seq = 0
     private var sentPoints = 0
     private var sentMarks = 0
@@ -66,12 +67,13 @@ class VirtualTransport(
             sentPoints = device.pointCount
             sentMarks = device.markCount
             live = false
+            statusOnly = false
             state.value = LinkState.CONNECTED
             var tick = 0
             while (isActive) {
-                if (live) {
+                if (live || statusOnly) {
                     emit(Channel.STATUS, device.statusMsg(seq++))
-                    if (tick % 5 == 0) emit(Channel.STATUS, device.satsMsg())
+                    if (live && tick % 5 == 0) emit(Channel.STATUS, device.satsMsg())
                 }
                 pushNew()
                 tick++
@@ -86,10 +88,22 @@ class VirtualTransport(
         state.value = LinkState.DISCONNECTED
     }
 
-    override suspend fun send(data: ByteArray): Boolean {
+    override suspend fun send(data: ByteArray): Boolean = sendCommand(data, null)
+
+    override suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
+        sendCommand(data, submitted)
+
+    override suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean =
+        sendCommand(data, submitted, allowed)
+
+    private suspend fun sendCommand(
+        data: ByteArray, submitted: (() -> Unit)?, allowed: () -> Boolean = { true },
+    ): Boolean {
         if (state.value != LinkState.CONNECTED) return false
         delay(30) // задержка радио
         if(state.value!=LinkState.CONNECTED || !device.powered.value)return false
+        if (!allowed()) return false
+        submitted?.invoke()
         ArchiveWire.parseRequest(data)?.let { request ->
             for (reply in device.archive.reply(request, device)) {
                 if (state.value != LinkState.CONNECTED || !device.powered.value) return false
@@ -115,11 +129,18 @@ class VirtualTransport(
             emit(Channel.EVENT,device.stateMessage(result,cmd.operation))
             return true
         }
+        if (cmd is Cmd.Mark) {
+            // The firmware can broadcast the mark before its ACK. Losing only the ACK
+            // must still leave a real row in history without a duplicate on reconnect.
+            pushNew()
+            if (!device.loseNextReply.compareAndSet(true, false)) emit(Channel.EVENT, AckMsg(code, result))
+            return true
+        }
         emit(Channel.EVENT, AckMsg(code, result))
         when (cmd) {
             is Cmd.DeleteHike -> emit(Channel.EVENT, HikeResultMsg(code, result, cmd.hike))
-            Cmd.GetInfo -> {
-                emit(Channel.EVENT, device.infoMsg())
+            Cmd.GetInfo, Cmd.ReadOptions -> {
+                emit(Channel.EVENT, device.infoMsg(withOptions = cmd == Cmd.ReadOptions))
                 emit(Channel.EVENT,device.stateMessage())
             }
             is Cmd.HikeEnd -> if(result==Proto.ACK_OK){
@@ -141,12 +162,14 @@ class VirtualTransport(
                 sentMarks = maxOf(sentMarks, to)
             }
             is Cmd.SyncLog -> {
-                val from = device.firstLogAfter(cmd.sinceSeq)
-                val to = device.logCount
-                for (i in from until to) emit(Channel.EVENT, device.logMsg(i))
-                emit(Channel.EVENT, SyncDoneMsg(Proto.CMD_SYNC_LOG, (to - from).toLong()))
+                val page = device.logPage(cmd.sinceSeq, cmd.limit)
+                for (line in page) emit(Channel.EVENT, line)
+                emit(Channel.EVENT, SyncDoneMsg(Proto.CMD_SYNC_LOG, page.size.toLong()))
             }
-            is Cmd.Session -> live = cmd.live
+            is Cmd.Session -> {
+                live = cmd.live
+                statusOnly = cmd.statusOnly
+            }
             Cmd.Bye -> disconnect()
             else -> pushNew() // метка по команде появится сразу
         }

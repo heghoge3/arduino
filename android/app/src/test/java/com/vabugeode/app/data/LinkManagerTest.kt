@@ -23,7 +23,9 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.runCurrent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -43,7 +45,11 @@ class LinkManagerTest {
         override val found = MutableStateFlow<Map<String, FoundGadget>>(emptyMap())
         override val scanning = MutableStateFlow(false)
         override val error = MutableStateFlow<String?>(null)
-        override fun start() { scanning.value = true }
+        var starts = 0
+        override fun start() {
+            if (!scanning.value) starts++
+            scanning.value = true
+        }
         override fun stop() { scanning.value = false }
         fun hear(id: String) {
             val b = BeaconMsg(1, 0, 0, 5.0, 80, 7, 1010.0, 0, 1, 0)
@@ -80,11 +86,66 @@ class LinkManagerTest {
         val repo = ProtocolDeviceRepository(scope.backgroundScope, virtual, emptyList(), elapsedMs = { scope.testScheduler.currentTime })
         val ble = FakeScanner()
         val transports = mutableMapOf<String, FakeTransport>()
+        val watchSelections = mutableListOf<Pair<Source, String?>>()
         val link = LinkManager(
             scope.backgroundScope, repo, prefs,
             VirtualScanner(scope.backgroundScope, dev) { repo.currentTransport === virtual && repo.link.value != LinkState.DISCONNECTED },
             virtual, { ble }, { id, name -> FakeTransport(name).also { transports[id] = it } },
+            selectionChanged = { watchSelections += prefs.source to prefs.gadgetId },
         )
+    }
+
+    @Test
+    fun existingBondConnectsOnceWithoutBeaconAndStillNeedsFreshStatus() = runTest {
+        val prefs = MemPrefs(Source.GADGET)
+        val rig = Rig(this, prefs)
+        val known = com.vabugeode.app.transport.PairedPolimer("AA:BB:CC:DD:EE:01", "vabuGEOde")
+        rig.link.setForeground(true)
+        rig.link.choosePaired(known)
+        rig.link.choosePaired(known.copy(address = "AA:BB:CC:DD:EE:02"))
+        runCurrent()
+        assertEquals(known.address, prefs.gadgetId)
+        assertEquals(1, rig.transports.size)
+        val target = rig.transports.getValue(known.address)
+        assertEquals(1, target.connects)
+        assertEquals(null, rig.link.lastBeacon.value)
+        assertTrue(rig.link.firstConnectionPending.value)
+        target.state.value = LinkState.CONNECTED
+        runCurrent()
+        assertTrue(rig.link.firstConnectionPending.value)
+        target.emit(rig.dev.statusMsg(1))
+        advanceTimeBy(100)
+        assertFalse(rig.link.firstConnectionPending.value)
+    }
+
+    @Test
+    fun manualConnectionRestoresForegroundAndCancelsQuietTimeout() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "tracker"))
+        rig.link.setForeground(false)
+        advanceTimeBy(31_000)
+        rig.link.connectNow()
+        runCurrent()
+        assertTrue(rig.repo.foreground)
+        assertEquals(1, rig.transports.getValue("A").connects)
+        assertTrue(rig.ble.scanning.value)
+    }
+
+    @Test
+    fun localArchiveStopsDiscoveryIncludingResumeFromFilePicker() = runTest {
+        val r = Rig(this, MemPrefs(Source.GADGET))
+        r.link.setForeground(true)
+        assertTrue(r.ble.scanning.value)
+        r.link.setLocalArchive(true)
+        assertFalse(r.ble.scanning.value)
+        r.link.setForeground(false)
+        r.link.setForeground(true)
+        r.link.restartScan()
+        advanceTimeBy(10000)
+        assertFalse(r.ble.scanning.value)
+        assertTrue(r.transports.isEmpty())
+        r.link.setLocalArchive(false)
+        assertTrue(r.ble.scanning.value)
+        assertEquals(Source.GADGET, r.link.source.value)
     }
 
     @Test
@@ -234,6 +295,8 @@ class LinkManagerTest {
         // Обратно на эмулятор
         r.link.setSource(Source.EMULATOR)
         assertSame(r.virtual, r.repo.currentTransport)
+        assertEquals(listOf(Source.GADGET to "AA:BB:CC:DD:EE:02", Source.GADGET to null,
+            Source.EMULATOR to null), r.watchSelections)
     }
 
     @Test
@@ -254,5 +317,135 @@ class LinkManagerTest {
         transport.disconnect()
         advanceTimeBy(2 * LinkManager.RECONNECT_RETRY_MS)
         assertEquals(2, transport.connects)
+    }
+
+    @Test fun lateStopAfterSecondStartKeepsLiveSessionBeyondByeDeadline() = runTest {
+        val rig = Rig(this, MemPrefs())
+        val windows = VisibleWindows(rig.link::setForeground)
+        val previous = Any()
+        val current = Any()
+        windows.show(previous)
+        advanceTimeBy(1_000)
+        windows.show(current)
+        windows.show(current) // RESUME for the same window
+        windows.hide(previous)
+        windows.hide(previous) // DESTROY after STOP
+        for (seconds in listOf(43, 83)) {
+            val before = rig.repo.stats.value.lastSeq ?: -1
+            advanceTimeBy(seconds * 1_000L)
+            assertTrue(rig.repo.appVisible.value)
+            assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+            assertTrue(rig.repo.statusFresh.value)
+            assertTrue(rig.repo.status.value?.sdOk == true)
+            assertTrue((rig.repo.stats.value.lastSeq ?: -1) > before)
+        }
+        windows.hide(current)
+        advanceTimeBy(LinkManager.QUIET_AFTER_MS + 7_000)
+        assertFalse(rig.repo.appVisible.value)
+        assertFalse(rig.repo.statusFresh.value)
+        windows.show(current)
+        advanceTimeBy(2_000)
+        assertTrue(rig.repo.statusFresh.value)
+        advanceTimeBy(LinkManager.BYE_AFTER_MS)
+        assertTrue(rig.repo.statusFresh.value)
+        assertEquals(LinkState.CONNECTED, rig.repo.link.value)
+    }
+
+    @Test fun stableGattStopsDiscoveryAndRapidReturnsDoNotRestartIt() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A"))
+        val device = rig.transports.getValue("A")
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        device.state.value = LinkState.CONNECTED
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
+        repeat(60) {
+            rig.link.setForeground(false)
+            advanceTimeBy(40)
+            rig.link.setForeground(true)
+            advanceTimeBy(100)
+        }
+        assertEquals(1, rig.ble.starts)
+        assertEquals(1, device.connects)
+        assertFalse(rig.ble.scanning.value)
+        device.disconnect()
+        runCurrent()
+        assertTrue(rig.ble.scanning.value)
+        rig.ble.hear("A")
+        runCurrent()
+        assertEquals(2, device.connects)
+    }
+
+    @Test fun firstPairingKeepsDiscoveryUntilFreshStatusAndForgettingRestartsIt() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A", firstConnectionPending = true))
+        val device = rig.transports.getValue("A")
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        device.state.value = LinkState.CONNECTED
+        advanceTimeBy(30_000)
+        assertTrue(rig.ble.scanning.value)
+        device.emit(rig.dev.statusMsg(1))
+        advanceTimeBy(10_001)
+        assertFalse(rig.link.firstConnectionPending.value)
+        assertFalse(rig.ble.scanning.value)
+        rig.link.forget()
+        runCurrent()
+        assertTrue(rig.ble.scanning.value)
+        rig.link.setForeground(false)
+        advanceTimeBy(130_000)
+        assertFalse(rig.ble.scanning.value)
+    }
+
+    @Test fun explicitSearchAndBeaconWatchRemainActiveAcrossWindows() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A"))
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        rig.transports.getValue("A").state.value = LinkState.CONNECTED
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
+        val first = rig.link.requestDiscovery()
+        val second = rig.link.requestDiscovery()
+        first()
+        first()
+        advanceTimeBy(20_000)
+        assertTrue(rig.ble.scanning.value)
+        second()
+        advanceTimeBy(5_000)
+        rig.link.setWatchedDevice("A")
+        advanceTimeBy(20_000)
+        assertTrue(rig.ble.scanning.value)
+        assertEquals(2, rig.ble.starts)
+        rig.link.setForeground(false)
+        assertFalse(rig.ble.scanning.value)
+        rig.link.setForeground(true)
+        advanceTimeBy(20_000)
+        assertTrue(rig.ble.scanning.value)
+        rig.link.setWatchedDevice(null)
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
+    }
+
+    @Test fun quickReconnectAndSearchTogglesReuseAnActiveScan() = runTest {
+        val rig = Rig(this, MemPrefs(Source.GADGET, "A", "A"))
+        val device = rig.transports.getValue("A")
+        rig.link.setForeground(true)
+        advanceTimeBy(100)
+        repeat(5) {
+            device.state.value = LinkState.CONNECTED
+            advanceTimeBy(400)
+            device.disconnect()
+            advanceTimeBy(400)
+        }
+        device.state.value = LinkState.CONNECTED
+        advanceTimeBy(100)
+        repeat(40) {
+            val release = rig.link.requestDiscovery()
+            advanceTimeBy(100)
+            release()
+            advanceTimeBy(200)
+        }
+        assertEquals(1, rig.ble.starts)
+        advanceTimeBy(10_001)
+        assertFalse(rig.ble.scanning.value)
     }
 }

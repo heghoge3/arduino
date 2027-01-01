@@ -78,8 +78,26 @@ internal object BackupFile {
         }.getOrDefault(false)
     }
 
-    suspend fun <T> readVerified(file: File, body: suspend DataInputStream.() -> T): T {
-        return DataInputStream(file.inputStream().buffered()).use { input ->
+    // A gap can be discovered only at the last mark. Revisit this one entry on the
+    // same private file descriptor without retaining up to 250,000 packets in memory.
+    private class Buffer(val source: java.io.FileInputStream) : java.io.BufferedInputStream(source) {
+        fun offset(): Long = source.channel.position() - (count - pos)
+        fun seek(offset: Long) {
+            source.channel.position(offset)
+            count = 0
+            pos = 0
+            markpos = -1
+        }
+    }
+
+    class Reader private constructor(private val data: Buffer) : DataInputStream(data) {
+        constructor(file: File) : this(Buffer(file.inputStream()))
+        fun offset(): Long = data.offset()
+        fun seek(offset: Long) = data.seek(offset)
+    }
+
+    suspend fun <T> readVerified(file: File, body: suspend Reader.() -> T): T {
+        return Reader(file).use { input ->
             require(input.readUTF() == MAGIC)
             input.body().also {
                 input.readFully(ByteArray(DIGEST_SIZE))

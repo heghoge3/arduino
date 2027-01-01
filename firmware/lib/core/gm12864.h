@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <string.h>
 
 // GM12864-59N IIC. The vendor's 0x7e is the write byte, not a 7-bit address.
 namespace gm12864 {
@@ -26,14 +27,24 @@ template<class Bus> bool initialize(Bus& bus) {
 
 // U8g2 full buffer in R0, bit 0 at top. Column counter advances on data writes.
 using BeforePage = void (*)(uint8_t page);
-template<class Bus> bool frame(Bus& bus, const uint8_t* pixels, BeforePage beforePage=nullptr) {
+template<class Bus> bool frame(Bus& bus, const uint8_t* pixels, BeforePage beforePage=nullptr,
+                              const uint8_t* previous=nullptr) {
   if (!pixels) return false;
   constexpr uint8_t chunk = 16;
   for (uint8_t page = 0; page < 8; ++page) {
+    // At most one contiguous span per page. Keep the 16-byte boundaries
+    // and existing bus budget even for a checkerboard of changed pixels.
+    unsigned first=0, end=128;
+    if (previous && !beforePage) {
+      const unsigned row=128*page;
+      while (first<end && !memcmp(previous+row+first,pixels+row+first,chunk)) first+=chunk;
+      if (first==end) continue;
+      while (end>first+chunk && !memcmp(previous+row+end-chunk,pixels+row+end-chunk,chunk)) end-=chunk;
+    }
     if (beforePage) beforePage(page); // between transactions, with the bus idle
-    if (!command(bus, 0xb0 | page) || !command(bus, 0x10) || !command(bus, 0x00))
+    if (!command(bus, 0xb0 | page) || !command(bus, 0x10 | (first>>4)) || !command(bus, 0x00))
       return false;
-    for (unsigned x = 0; x < 128; x += chunk)
+    for (unsigned x = first; x < end; x += chunk)
       if (!bus.write(0x40, pixels + 128 * page + x, chunk)) return false;
   }
   return true;

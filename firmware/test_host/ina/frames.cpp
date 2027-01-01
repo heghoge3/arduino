@@ -10,7 +10,8 @@ constexpr uint8_t ADDR_INA=0x40, INA219_REG_CONFIG=0, INA219_REG_SHUNTVOLTAGE=1,
                   INA219_REG_BUSVOLTAGE=2;
 constexpr uint16_t INA219_CONFIG_BVOLTAGERANGE_16V=0, INA219_CONFIG_GAIN_1_40MV=0,
     INA219_CONFIG_BADCRES_12BIT=0x180, INA219_CONFIG_SADCRES_12BIT_1S_532US=0x18,
-    INA219_CONFIG_SADCRES_12BIT_128S_69MS=0x78, INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS=7;
+    INA219_CONFIG_SADCRES_12BIT_128S_69MS=0x78, INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS=7,
+    INA219_CONFIG_MODE_SANDBVOLT_TRIGGERED=3;
 constexpr unsigned BATT_RISE_STEP_S=180;
 uint32_t elapsed=0;
 namespace clockx { uint32_t uptimeS(){return elapsed/1000;} }
@@ -31,7 +32,7 @@ struct MockBus {
   uint16_t data[3]={};
   unsigned n=0, pos=0, reads=0, writes=0, rejectAt=99, faultReg=99;
   uint8_t tx[3]={};
-  bool busy=false, ignoreWrites=false, writeNack=false;
+  bool busy=false, ignoreWrites=false, writeNack=false, late=false;
   void beginTransmission(uint8_t addr) {
     assert(!busy && addr==ADDR_INA);
     n=0;
@@ -58,6 +59,7 @@ struct MockBus {
   int requestFrom(uint8_t addr,uint8_t count) {
     assert(!busy && addr==ADDR_INA && count==2 && n==1 && tx[0]<3);
     ++reads;
+    if (late && tx[0]==2 && reads==3) data[2]|=2;
     pos=0;
     return fault==Short && tx[0]==faultReg ? 1 : 2;
   }
@@ -101,6 +103,7 @@ void nominal() {
     }
     const unsigned count=7999*17;
     assert(Wire.reads==count*3 && Wire.writes==(camp?0:count));
+    assert(Wire.data[0]==(camp ? 0x01ff : 0x019b));
     assert(millis()-start==(camp?0:count*2));
   }
   std::printf("%u valid register combinations, normal and averaged\n",n);
@@ -159,6 +162,15 @@ void faults() {
 
 void transitions() {
   prepare(false);
+  Wire.late=true;
+  const auto before=millis();
+  assert(sample(500,3840,0).ok && millis()-before==3);
+  assert(Wire.writes==1 && Wire.reads==4 && Wire.data[0]==0x019b);
+  assert(sample(600).currentMa==60 && Wire.writes==2); // same config must retrigger
+  prepare(false);
+  Wire.ignoreWrites=true; // old continuous mode, any previous voltage is stale
+  assert(!sample().ok && Wire.data[0]==0x019f);
+  prepare(false);
   assert(campAveraging(true) && Wire.data[0]==0x1ff);
   Wire.data[0]=0x399f;
   assert(!sample().ok && Wire.data[0]==0x1ff);
@@ -172,11 +184,11 @@ void transitions() {
   assert(ina.attempts==240);
   ina.ok=true;
   assert(campAveraging(false));
-  assert(sample().ok && Wire.data[0]==0x019f);
+  assert(sample().ok && Wire.data[0]==0x019b);
   assert(triggerSleepPower() && Wire.data[0]==0x01fb);
   Wire.data[1]=23;
   assert(std::abs(readSleepMa()-2.3f)<.001f);
-  assert(sample().ok && Wire.data[0]==0x019f);
+  assert(sample().ok && Wire.data[0]==0x019b);
   assert(std::isnan(readSleepMa()));
   Wire.ignoreWrites=true;
   Wire.data[0]=0x399f;

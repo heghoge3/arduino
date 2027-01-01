@@ -26,7 +26,7 @@ class AwakeTimer {
   uint32_t started_ = 0, duration_ = 0;
 };
 
-enum class Action { Awake, Deep, ParkRadio, Light };
+enum class Action { Awake, Deep, ParkRadio, Light, WalkLight };
 
 // Bluetooth OFF only means that advertising has stopped. A brief, ordinary
 // RTC wake clears an initialized controller once, never on each sample.
@@ -109,8 +109,16 @@ class Motion {
     last_=now;
   }
 
+  bool fresh(uint32_t now,uint32_t period=SampleMs) const {
+    return seen_ && now-last_<period;
+  }
   bool quiet(uint32_t now,uint32_t period=SampleMs) const {
-    return seen_ && now-last_<period && local_>=QuietMs;
+    return fresh(now,period) && local_>=QuietMs;
+  }
+  // A matched gravity vector after a scheduled BLE restart (or a known
+  // maintenance delay). Keep all 75 fast checks before stretching intervals.
+  bool rechecking(uint32_t now) const {
+    return fresh(now) && local_<QuietMs && still_>=QuietMs;
   }
   uint32_t intervalMs() const {
     if (!seen_ || local_<QuietMs) return SampleMs;
@@ -164,6 +172,8 @@ inline uint32_t napUs(uint32_t now, uint32_t sample, uint32_t tick, uint32_t per
 struct Stats {
   uint32_t naps, remainderUs, lightS, parks, failures;
   uint32_t shortPolls, restPolls, longPolls, splitPolls;
+  uint32_t walkNaps, walkRemainderUs, walkS, walkLate;
+  uint32_t recheckNaps, recheckLate, envSkipped;
   void sampled(uint32_t period) {
     if (period==ShortMs) ++shortPolls;
     else if (period==RestMs) ++restPolls;
@@ -172,13 +182,14 @@ struct Stats {
   }
   // Only successful light-sleep calls. An early GPIO wake counts its actual
   // duration, and time spent running after wake is never added to the request.
-  uint32_t add(uint32_t requestUs, int64_t elapsedUs) {
+  uint32_t add(uint32_t requestUs, int64_t elapsedUs, bool walking=false) {
     if (elapsedUs<=0 || !requestUs) return 0;
-    ++naps;
-    remainderUs+=elapsedUs>requestUs ? requestUs : uint32_t(elapsedUs);
-    const uint32_t seconds=remainderUs/1000000;
-    remainderUs%=1000000;
-    lightS+=seconds;
+    ++(walking ? walkNaps : naps);
+    auto& remainder=walking ? walkRemainderUs : remainderUs;
+    remainder+=elapsedUs>requestUs ? requestUs : uint32_t(elapsedUs);
+    const uint32_t seconds=remainder/1000000;
+    remainder%=1000000;
+    (walking ? walkS : lightS)+=seconds;
     return seconds;
   }
 };

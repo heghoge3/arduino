@@ -311,9 +311,13 @@ const Presence& presence() { return g_pres; }
 
 #ifndef FAKE_SENSORS  // INA219 active and sleep register I/O
 namespace {
+// In normal operation both channels are read together once per request.
+// MODE=011 retriggers on every CONFIG write, then the ADC powers down.
+// Preserve the rolling average across short camp naps (MODE=111) and the
+// separate long sleep conversion in sleep_power::Config.
 constexpr uint16_t InaNormal = INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
     INA219_CONFIG_BADCRES_12BIT | INA219_CONFIG_SADCRES_12BIT_1S_532US |
-    INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
+    INA219_CONFIG_MODE_SANDBVOLT_TRIGGERED;
 constexpr uint16_t InaCamp = INA219_CONFIG_BVOLTAGERANGE_16V | INA219_CONFIG_GAIN_1_40MV |
     INA219_CONFIG_BADCRES_12BIT | INA219_CONFIG_SADCRES_12BIT_128S_69MS |
     INA219_CONFIG_MODE_SANDBVOLT_CONTINUOUS;
@@ -352,7 +356,14 @@ bool readActivePower(Power& p) {
     if (averaging) writeInaConfig(InaCamp); // retry the reading on the next tick
     return false;
   }
-  if (!readInaWord(INA219_REG_BUSVOLTAGE, bus) || (bus & 0x8006) != 2 ||
+  if (!readInaWord(INA219_REG_BUSVOLTAGE, bus)) return false;
+  // Two 12-bit conversions take about 1064 us. delay(2) can return near
+  // the first millisecond boundary. Retry CNVR once without retriggering.
+  if (!averaging && (bus & 0x8006)==0) {
+    delay(1);
+    if (!readInaWord(INA219_REG_BUSVOLTAGE, bus)) return false;
+  }
+  if ((bus & 0x8006) != 2 ||
       !readInaWord(INA219_REG_SHUNTVOLTAGE, shunt)) return false;
   const int16_t raw = int16_t(shunt);
   if (raw < -4096 || raw > 4095) return false; // impossible at gain 1

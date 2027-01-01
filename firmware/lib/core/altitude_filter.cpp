@@ -24,6 +24,7 @@ bool Filter::restore(const Checkpoint& state) {
 
 void Filter::resetTiming() {
   haveTime_ = false;
+  pendingS_ = 0;
   lastBarometricM_ = NAN;
   quietCandidate_ = false;
   gpsCount_ = 0;
@@ -33,7 +34,10 @@ Estimate Filter::update(const Sample& sample) {
   Estimate estimate;
   if (haveTime_ && sample.timeS <= lastTimeS_) return estimate;
   const uint32_t elapsedS = haveTime_ ? sample.timeS - lastTimeS_ : 0;
-  const bool continuous = elapsedS > 0 && elapsedS <= config_.maxGapS && std::isfinite(lastBarometricM_);
+  const uint32_t pending = pendingS_;
+  pendingS_ = 0;
+  const bool continuous = elapsedS > 0 && elapsedS <= config_.maxGapS &&
+      pending <= config_.maxGapS - elapsedS && std::isfinite(lastBarometricM_);
   estimate.observed = true;
   haveTime_ = true;
   lastTimeS_ = sample.timeS;
@@ -47,7 +51,22 @@ Estimate Filter::update(const Sample& sample) {
 
   if (!std::isfinite(startPressureHpa_)) startPressureHpa_ = sample.pressureHpa;
   estimate.barometricM = 44330.0 * (1.0 - std::pow(sample.pressureHpa / startPressureHpa_, 1.0 / 5.255));
-  estimate.stationary = updateStationary(sample, estimate.barometricM, elapsedS, continuous);
+  // A brief pressure spike could look slow over a five-second gap and
+  // fast on the one-second return. Never commit just one side of it to
+  // the weather correction. Keep reporting the actual pressure and height,
+  // then compare the next fresh reading to the last confirmed reference.
+  if (sample.quietCamp && sample.mpuQuiet && !sample.moving && continuous && !pending &&
+      elapsedS <= 5 && !std::isfinite(sample.trustedGpsMslM) && quietCandidate_ &&
+      sample.timeS - elapsedS - quietSinceS_ >= config_.stillForS &&
+      std::abs(estimate.barometricM - lastBarometricM_) > config_.maxStillVerticalMps) {
+    pendingS_ = uint8_t(elapsedS);
+    gpsCount_ = 0;
+    estimate.correctionM = correctionM_;
+    estimate.relativeM = estimate.barometricM + correctionM_;
+    return estimate;
+  }
+  estimate.stationary = updateStationary(sample, estimate.barometricM,
+                                         continuous ? elapsedS + pending : elapsedS, continuous);
   if (estimate.stationary) correctionM_ = lastRelativeM_ - estimate.barometricM;
 
   if (!continuous) gpsCount_ = 0;

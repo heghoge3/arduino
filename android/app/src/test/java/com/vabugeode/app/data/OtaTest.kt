@@ -1,6 +1,9 @@
 package com.vabugeode.app.data
 import com.vabugeode.app.protocol.*
 import com.vabugeode.app.ota.*
+import com.vabugeode.app.model.LinkState
+import com.vabugeode.app.ui.screens.UpdateGate
+import com.vabugeode.app.ui.screens.updateGate
 import org.junit.Test
 import org.junit.Assert.*
 import kotlinx.coroutines.*
@@ -41,12 +44,13 @@ class OtaTest {
  private inner class Peer(val scope:TestScope){
   lateinit var client:OtaClient
   var connected=true;var eligible=true;var confirm=true;var dropDataAck=false;var backgroundAtData=false
-  var ready=true;var expireStatusAtData=false
+  var ready=true;var expireStatusAtData=false;var queryCount=0
+  var deviceId=OtaWire.decode(vectors[3]).deviceId
   var release=0x11dL;var phase=4;var op=0L;var offset=0;var beginCount=0;var abortCount=0
   var currentHash=ByteArray(32){0x42};val writes=ByteArrayOutputStream();val journal=mutableMapOf<String,String?>()
   private fun caps(request:Long):OtaStatus{
    val base=OtaWire.decode(vectors[3]);val meta=base.metadata.copyOf();java.nio.ByteBuffer.wrap(meta).order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(16,release.toInt());meta[22]=(release and 255).toByte()
-   return base.copy(request=request,operation=op,phase=phase,flags=if(eligible)63 else 59,metadata=meta,offset=offset.toLong(),imageHash=currentHash,
+   return base.copy(request=request,operation=op,phase=phase,deviceId=deviceId,flags=if(eligible)63 else 59,metadata=meta,offset=offset.toLong(),imageHash=currentHash,
      pendingHash=if(phase==2||phase==3)bundle().hash else ByteArray(32),bootState=if(phase==3)1 else 2)
   }
   fun newClient():OtaClient=OtaClient(scope.backgroundScope,send={send(it)},connected={connected},ready={ready}).also{
@@ -56,6 +60,7 @@ class OtaTest {
   suspend fun send(packet:ByteArray):Boolean{
    val code=packet[1].toInt();val request=OtaWire.u32(packet,2)
    when(code){
+    OtaWire.QUERY->queryCount++
     OtaWire.BEGIN->{op=request;phase=1;offset=0;writes.reset();beginCount++}
     OtaWire.DATA->{val at=OtaWire.u32(packet,6).toInt();if(at==offset){writes.write(packet,14,packet.size-14);offset+=packet.size-14}
      if(expireStatusAtData)ready=false
@@ -69,6 +74,99 @@ class OtaTest {
    return true
   }
  }
+ @Test fun updateNeedsFreshStatusInfoAndIdleHikeInTheVisibleApp(){
+  fun gate(link:LinkState=LinkState.CONNECTED, visible:Boolean=true, fresh:Boolean=true,
+           info:Boolean=true, hikeFresh:Boolean=true, phase:Int?=HikeStateMsg.IDLE, pending:Boolean=false,
+           syncing:Boolean=false, archive:Boolean=false, busy:Boolean=false)=
+   updateGate(link,visible,fresh,info,hikeFresh,phase,pending,syncing,archive,busy)
+  assertEquals(UpdateGate.DISCONNECTED,gate(LinkState.DISCONNECTED))
+  assertEquals(UpdateGate.CONNECTING,gate(LinkState.CONNECTING))
+  assertEquals(UpdateGate.BACKGROUND,gate(visible=false))
+  assertEquals(UpdateGate.STATUS,gate(fresh=false))
+  assertEquals(UpdateGate.INFO,gate(info=false))
+  assertEquals(UpdateGate.HIKE,gate(hikeFresh=false))
+  assertEquals(UpdateGate.HIKE,gate(phase=null))
+  assertEquals(UpdateGate.HIKE,gate(pending=true))
+  assertEquals(UpdateGate.ACTIVE,gate(phase=HikeStateMsg.ACTIVE))
+  assertEquals(UpdateGate.BUSY,gate(busy=true))
+  assertEquals(UpdateGate.SYNC,gate(syncing=true,fresh=false))
+  assertEquals(UpdateGate.ARCHIVE,gate(archive=true))
+  assertEquals(UpdateGate.READY,gate())
+  assertEquals(UpdateGate.READY,gate(phase=HikeStateMsg.ENDED))
+ }
+
+ @Test fun repeatedInfoChecksOnlyOnceThenOnceWhenDataRecovers()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  peer.ready=false
+  repeat(5){client.checkIfNeeded();runCurrent()}
+  assertEquals(1,peer.queryCount)
+  assertFalse(client.state.value.canUpdate)
+  assertFalse(client.state.value.text.contains("Подключите"))
+  peer.ready=true
+  repeat(5){client.checkIfNeeded();runCurrent()}
+  assertEquals(2,peer.queryCount)
+  assertTrue(client.state.value.canUpdate)
+  client.check();runCurrent()
+  assertEquals(3,peer.queryCount)
+  peer.connected=false
+  client.connection(false)
+  assertFalse(client.state.value.canUpdate)
+  assertNull(client.state.value.caps)
+  peer.connected=true
+  client.connection(true)
+  repeat(5){client.checkIfNeeded();runCurrent()}
+  assertEquals(4,peer.queryCount)
+  assertTrue(client.state.value.canUpdate)
+  assertEquals(0,peer.beginCount)
+ }
+
+ @Test fun offerRequiresAnOlderCompatibleDeviceAndNeverBeginsByItself()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  peer.ready=false
+  client.check();runCurrent()
+  assertFalse(client.state.value.offer)
+  peer.ready=true
+  client.check();runCurrent()
+  val approved=client.state.value
+  assertTrue(approved.offer)
+  assertEquals(0,peer.beginCount)
+  peer.deviceId="second"
+  client.check();runCurrent()
+  client.start(approved);runCurrent()
+  assertEquals(0,peer.beginCount)
+  for(version in listOf(bundle().release, bundle().release+1, bundle().minimumRelease-1)){
+   peer.release=version
+   client.check();runCurrent()
+   assertFalse(client.state.value.offer)
+   assertFalse(client.state.value.canUpdate)
+  }
+  assertEquals(0,peer.beginCount)
+ }
+
+ @Test fun expectedRebootDisconnectWaitsForVerifiedImageOnReconnect()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  client.check();runCurrent()
+  client.start(client.state.value);runCurrent()
+  assertTrue(client.state.value.awaitingBoot)
+  peer.connected=false
+  client.connection(false);runCurrent()
+  assertFalse(client.busy)
+  assertTrue(client.state.value.awaitingBoot)
+  assertNotNull(peer.journal["test-device"])
+  assertFalse(client.state.value.text.startsWith("Обновление подтверждено"))
+  peer.connected=true
+  client.connection(true)
+  client.check();runCurrent()
+  assertTrue(client.state.value.text.startsWith("Обновление подтверждено"))
+  assertFalse(client.state.value.awaitingBoot)
+  assertFalse(client.state.value.offer)
+  assertNull(peer.journal["test-device"])
+  assertEquals(1,peer.beginCount)
+ }
+
  @Test fun successfulUpdateRequiresActualValidHash()=runTest {
   val peer=Peer(this);val client=peer.newClient();client.check();runCurrent();assertTrue(client.state.value.canUpdate)
   client.start();runCurrent();assertEquals(100,client.state.value.progress);assertTrue(client.state.value.busy)
@@ -97,6 +195,68 @@ class OtaTest {
   val peer=Peer(this);peer.confirm=false;var c=peer.newClient();c.check();runCurrent();c.start();runCurrent();c.interrupt();runCurrent()
   peer.phase=4;peer.release=bundle().release;peer.currentHash=bundle().hash
   c=peer.newClient();c.check();runCurrent();assertTrue(c.state.value.text.startsWith("Обновление подтверждено"));assertNull(peer.journal["test-device"])
+ }
+ @Test fun freshQueryStopsBeforeBeginAndLeavesJournalAlone()=runTest {
+  val b=bundle()
+  val changes=listOf<Peer.()->Unit>(
+   {release=b.release;currentHash=b.hash}, {release=b.release}, {release=b.release+1},
+   {release=b.minimumRelease-1}, {eligible=false}, {phase=1}, {phase=2}, {phase=3},
+  )
+  changes.forEachIndexed { index,change ->
+   val peer=Peer(this)
+   val client=peer.newClient()
+   client.check();runCurrent()
+   assertTrue(client.state.value.canUpdate)
+   peer.change()
+   client.start();runCurrent()
+   assertEquals("case $index",0,peer.beginCount)
+   assertEquals(0,peer.abortCount)
+   assertEquals(0,peer.writes.size())
+   assertTrue(peer.journal.isEmpty())
+   assertFalse(client.busy)
+   val result=client.state.value
+   assertFalse(result.canUpdate)
+   assertEquals(peer.release,result.caps?.release)
+   if(index==0)assertTrue(result.text.contains("Обновление не требуется"))
+   if(index==1)assertTrue(result.text.contains("образ отличается"))
+   if(index==3)assertTrue(result.text.contains("слишком старая"))
+  }
+ }
+ @Test fun changedPeerDoesNotOverwritePreviousJournalOrAbortAnotherOperation()=runTest {
+  val peer=Peer(this)
+  val prior="12|old|${bundle().release}|${peer.deviceId}|receiving"
+  peer.journal["test-device"]=prior
+  val client=peer.newClient()
+  client.check();runCurrent()
+  assertTrue(client.state.value.canUpdate)
+  peer.deviceId="other"
+  client.start();runCurrent()
+  assertFalse(client.busy)
+  assertFalse(client.state.value.canUpdate)
+  assertEquals(prior,peer.journal["test-device"])
+  assertEquals(0,peer.beginCount)
+  assertEquals(0,peer.abortCount)
+ }
+ @Test fun minimumReleaseAlsoAppliesAfterRollback()=runTest {
+  val peer=Peer(this)
+  peer.release=bundle().minimumRelease-1
+  peer.phase=5
+  val id=OtaWire.decode(vectors[3]).deviceId
+  peer.journal["test-device"]="42|pending|${bundle().release}|$id|selected"
+  val client=peer.newClient()
+  client.check();runCurrent()
+  assertFalse(client.state.value.canUpdate)
+  client.start();runCurrent()
+  assertEquals(0,peer.beginCount)
+ }
+ @Test fun startCannotBeQueuedTwice()=runTest {
+  val peer=Peer(this)
+  val client=peer.newClient()
+  client.check();runCurrent()
+  client.start();client.start();runCurrent()
+  advanceTimeBy(1600);runCurrent()
+  assertEquals(1,peer.beginCount)
+  assertTrue(client.state.value.text.startsWith("Обновление подтверждено"))
  }
  @Test fun ineligibleDeviceCannotStart()=runTest {
   val peer=Peer(this);peer.eligible=false;val c=peer.newClient();c.check();runCurrent();assertFalse(c.state.value.canUpdate);c.start();runCurrent();assertEquals(0,peer.beginCount)

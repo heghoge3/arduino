@@ -71,7 +71,8 @@ object HikeBackups {
     }
 
     private fun HikeSnapshot.Saved.summary(action: String) = "$action · походов $hikes" +
-        if (missingPhotos == 0) "" else " · фото пропущено $missingPhotos (нет доступа или больше 32 МБ)"
+        (if (missingPhotos == 0) "" else " · фото пропущено $missingPhotos (нет доступа или больше 32 МБ)") +
+        (if (shortenedNames == 0) "" else " · длинных названий сокращено в копии: $shortenedNames")
 
     private suspend fun runTask(context: Context, operation: suspend (HikeSnapshot) -> String) = lock.withLock {
         busy.value = true
@@ -79,6 +80,8 @@ object HikeBackups {
             message.value = operation(HikeSnapshot(context, StoreDb.get(context)))
         } catch (e: CancellationException) {
             throw e
+        } catch (e: TooManyHikePoints) {
+            message.value = e.explanation
         } catch (_: Exception) {
             message.value = "Не удалось обработать копию. Проверьте файл, доступ и свободное место. Лимит 512 МБ."
         } finally {
@@ -121,7 +124,7 @@ object HikeBackups {
                         snapshot.restore(temp, deleted)
                     } finally { temp.delete() }
                 }
-                "Восстановлено ${restored.added} · уже есть ${restored.existing} · пропущено удалённых ${restored.deleted}"
+                restored.summary()
             }
         }
     }

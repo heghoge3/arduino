@@ -92,6 +92,6 @@ static void temporaryZeroRead(bool stalled) {
 int main() {
   temporaryZeroRead(false);
   temporaryZeroRead(true);
-  for (unsigned step : {2,5,10,20,100,250,1000}) stream(step,64);
+  for (unsigned step : {2,5,8,10,20,100,250,1000}) stream(step,64);
   for (unsigned cap : {1,7,23}) stream(500,cap);
 }

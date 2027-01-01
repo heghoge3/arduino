@@ -9,7 +9,12 @@ import kotlinx.coroutines.flow.StateFlow
 /** Из какой характеристики пришёл пакет. */
 enum class Channel { STATUS, EVENT }
 
-class Packet(val channel: Channel, val data: ByteArray)
+class Packet(
+    val channel: Channel,
+    val data: ByteArray,
+    /** elapsedRealtime at the BLE callback. Virtual transports may omit it. */
+    val receivedAtMs: Long? = null,
+)
 
 /**
  * Канал байтов до устройства. Протокол поверх него одинаковый,
@@ -32,6 +37,16 @@ interface Transport {
 
     /** Запись в характеристику Command. false — не отправлено (нет связи). */
     suspend fun send(data: ByteArray): Boolean
+
+    /** ACK has no request ID for marks or settings. Check again at the actual write and never retry it. */
+    suspend fun sendOnce(data: ByteArray, allowed: () -> Boolean, submitted: () -> Unit): Boolean {
+        if (!allowed()) return false
+        return send(data).also { if (it) submitted() }
+    }
+
+    /** Receipt can be lost after a destructive write has been accepted by the transport. */
+    suspend fun sendDeletion(data: ByteArray, submitted: () -> Unit): Boolean =
+        send(data).also { if (it) submitted() }
 }
 
 /** Гаджет ещё не выбран: ни подключиться, ни отправить. */

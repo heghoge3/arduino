@@ -97,9 +97,33 @@ void transition(sensors::Power power){
   watchState();
 }
 int main(){
+  g_campStats.shortPolls=35685;
+  g_campStats.restPolls=29319;
+  g_campStats.longPolls=108126;
+  g_campStats.splitPolls=17000;
+  g_campStats.envSkipped=100000;
+  g_campStats.walkS=2220;
+  g_campStats.recheckNaps=4500;
+  g_campStats.recheckLate=1;
+  P.deepLastMs=51808;
+  P.deepSamples=765;
+  P.deepLastMa=10;
   g_storageReady=false;
   heartbeat();
   assert(has(dlog::logText," sd=idle ") && !storage::calls);
+  assert(has(dlog::logText," split=17000 skip=100000\n"));
+  assert(has(dlog::logText," mA=10.0 walkLS=2220s late=0/1\n"));
+  assert(has(dlog::logText," recheck=4500\n"));
+  unsigned rows=0;
+  for (size_t at=0;at<dlog::logText.size();) {
+    auto newline=dlog::logText.find('\n',at);
+    assert(newline!=std::string::npos);
+    if (rows>=5) assert(newline-at<=proto::MAX_LOG_TEXT);
+    ++rows;
+    at=newline+1;
+  }
+  assert(rows==8);
+  puts("PASS: energy counters fit the existing eight heartbeat rows without extra SD operations");
   g_storageReady=true;
   storage::mounted=false;
   dlog::logText.clear();

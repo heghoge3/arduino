@@ -29,6 +29,7 @@ struct Board {
   uint32_t ms=1000;
   bool a=false,b=false,on=false,soft=false,fail=false,connected=false,calibrating=false;
   unsigned sent=0,opens=0,closes=0,powers=0;
+  unsigned data=0,full=0;
   uint32_t onAt=0,epoch=0;
   bool secured=false,pairing=false;
   marks::Recent recent{};
@@ -114,15 +115,25 @@ struct LcdBackend {
   bool nacksOnly(){return board.soft && fault!=1;}
   bool initialize(uint8_t){return fault!=2;}
   bool initializeSoft(){return fault!=2;}
-  bool gmTransfer(bool,bool){
+  bool gmTransfer(bool,bool,gm12864::BeforePage beforePage=nullptr,const uint8_t* previous=nullptr){
     assert(settled());
     if(board.fail)return false;
     struct Bus {
-      size_t pos=0;
+      size_t pos=0,page=0,high=0,transmitted=0;
       bool write(uint8_t kind,const uint8_t* bytes,uint8_t size) {
-        if (kind!=0x40) return true;
+        if (kind!=0x40) {
+          assert(!kind && size==1);
+          if ((*bytes&0xf0)==0xb0) page=*bytes&15;
+          else if ((*bytes&0xf0)==0x10) high=*bytes&15;
+          else {
+            assert(*bytes<16 && page<8 && high<8);
+            pos=128*page+16*high+*bytes;
+          }
+          return true;
+        }
         assert(pos+size<=board.shown.size());
         memcpy(board.shown.data()+pos,bytes,size);
+        transmitted+=size;
         pos+=size;
         // First stripe has no pause row. Three stripes show the full row.
         if (pos==128 && (board.tap==Tap::Header || board.tap==Tap::HeaderRelease)) board.a=true;
@@ -130,20 +141,17 @@ struct LcdBackend {
         return true;
       }
     } bus;
-    assert(gm12864::frame(bus,oled.getBufferPtr(),beforePage));
-    assert(bus.pos==board.shown.size());
+    assert(gm12864::frame(bus,oled.getBufferPtr(),beforePage,previous));
+    assert(!memcmp(board.shown.data(),oled.getBufferPtr(),board.shown.size()));
+    assert(bus.transmitted && bus.transmitted<=1024);
+    if (!previous) assert(bus.transmitted==1024);
+    board.data+=bus.transmitted;
+    board.full+=(bus.transmitted==1024);
     if (board.tap!=Tap::None) board.ms+=100;
     if (board.tap==Tap::HeaderRelease || board.tap==Tap::RowRelease) board.a=false;
     board.tap=Tap::None;
     ++board.sent;
     return true;
-  }
-  gm12864::BeforePage beforePage=nullptr;
-  bool gmTransfer(bool soft,bool init,gm12864::BeforePage observe) {
-    beforePage=observe;
-    const bool ok=gmTransfer(soft,init);
-    beforePage=nullptr;
-    return ok;
   }
 } lcdBackend;
 #include "ui.inc"
@@ -351,6 +359,27 @@ void recentMarksDuringRedraw() {
     }
   fprintf(stderr,"recent marks: %u unexpected updates in %u cases, %u scans\n",bad,total,scans);
   assert(!bad);
+}
+
+void periodicTransfers() {
+  for (bool soft : {false,true}) {
+    start(hike::ACTIVE,soft,UINT32_MAX-2000);
+    assert(board.data==1024 && board.full==1);
+    const unsigned startBytes=board.data;
+    for (unsigned i=1;i<=12;++i) {
+      poll(1000);
+      ++N.now;
+      N.env.tempCorr+=1;
+      ui::draw(true);
+      assert(board.full==1+(soft ? i/5 : 0));
+    }
+    assert(board.sent==13 && board.data-startBytes<12*1024/2);
+    printf("LCD soft=%u: 12 changing frames %u / 12288 data bytes, %u full refreshes\n",
+           unsigned(soft),board.data-startBytes,board.full-1);
+    const auto full=board.full;
+    ui::draw(); // explicit action still redraws every byte
+    assert(board.full==full+1);
+  }
 }
 
 void changedPixels() {
@@ -749,6 +778,7 @@ int main(){
   durationOnThePathPage();
   kilometerOnThePathPage();
   changedPixels();
+  periodicTransfers();
   pairingChanges();
   failedWake();
   puts("PASS: timeout, wake, live pixels, transfer failure, locks, interrupted confirmations, compass");

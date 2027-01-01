@@ -3,7 +3,9 @@ package com.vabugeode.app.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.res.stringResource
 import com.vabugeode.app.R
+import com.vabugeode.app.model.ForecastState
 import com.vabugeode.app.model.PowerState
+import kotlin.math.roundToInt
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -20,10 +22,17 @@ object Fmt {
     fun batteryRunTime(power: PowerState): String = when {
         !power.batteryKnown -> "Заряд неизвестен"
         power.charging -> "Заряжается"
+        power.load?.state == ForecastState.RISING -> "Напряжение растёт"
+        power.load?.state == ForecastState.LEARNING -> "Оцениваем расход"
+        power.load?.state == ForecastState.MISSING -> "Время неизвестно"
         !power.hoursLeft.isFinite() || power.hoursLeft < 0 || power.hoursLeft == 0.0 && power.percent > 0 ->
             "Время неизвестно"
-        power.hoursLeft < 1 -> "≈${num(power.hoursLeft * 60, 0)} мин до разряда"
-        else -> "≈${num(power.hoursLeft, 0)} ч до разряда"
+        power.hoursLeft >= 24 -> power.hoursLeft.roundToInt().let { hours ->
+            val rest = if (hours % 24 == 0) "" else " ${hours % 24} ч"
+            "≈ ${hours / 24} д$rest"
+        }
+        power.hoursLeft < 1 -> "≈ ${num(power.hoursLeft * 60, 0)} мин"
+        else -> "≈ ${num(power.hoursLeft, 0)} ч"
     }
 
     private val zone: ZoneId get() = ZoneId.systemDefault()
@@ -48,6 +57,12 @@ object Fmt {
         .format(Instant.ofEpochMilli(ms).atZone(zone))
 
     /** 11 д 5 ч 19 мин / 2 ч 05 мин / 35 мин */
+    fun activityDuration(ms: Long): String = when (ms) {
+        in 1..999 -> "< 1 с"
+        in 1000..59_999 -> "${ms / 1000} с"
+        else -> duration(ms)
+    }
+
     fun duration(ms: Long): String {
         val totalMin = abs(ms) / 60_000
         val h = totalMin / 60

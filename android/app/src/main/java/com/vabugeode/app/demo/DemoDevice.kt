@@ -3,6 +3,7 @@ package com.vabugeode.app.demo
 import com.vabugeode.app.astro.SunCalc
 import com.vabugeode.app.protocol.HikeStateMsg
 import com.vabugeode.app.protocol.Codec
+import com.vabugeode.app.protocol.DeviceOptions
 import com.vabugeode.app.data.toTrackPoint
 import com.vabugeode.app.data.toMark
 import java.io.ByteArrayInputStream
@@ -37,6 +38,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -45,7 +47,6 @@ import kotlin.math.PI
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
-import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -72,6 +73,7 @@ class DemoDevice(
     private val storage: EmulatorStorage? = null,
     initialWalkingSpeedKmh: Double = DEFAULT_WALKING_KMH,
     initialRestMode: EmulatorRestMode = EmulatorRestMode.SCENARIO,
+    private val uptimeMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
 
     private val zone = ZoneId.of("Europe/Moscow")
@@ -152,7 +154,7 @@ class DemoDevice(
     private var timeSynced = false
 
     // Журнал гаджета (как в прошивке): номер растёт всё время жизни, перезапуск сценария его не сбрасывает
-    private val logs = ArrayList<LogMsg>()
+    private val logs = ArrayDeque<LogMsg>()
     private var logSeq = 0L
     private var debug = true
     private var lastBeatMs = 0L
@@ -179,6 +181,10 @@ class DemoDevice(
     private var savedCheckpoint:ByteArray?=null
     private val autoResumeWindowMs = 3_600_000L
 
+    private val selected = MutableStateFlow(true)
+
+    internal fun setSelected(value: Boolean) { selected.value = value }
+
     init { if(autoStart) boot() }
 
     private fun runClock() {
@@ -186,7 +192,17 @@ class DemoDevice(
         job=scope.launch {
             while(isActive){
                 delay(TICK_MS)
-                val tick=TICK_MS*speed.value
+                val phase = lifecycle.value.phase
+                val idle = phase == HikeStateMsg.IDLE || phase == HikeStateMsg.ENDED
+                // The idle simulator only advances its clock. While a real device is
+                // selected, skip periodic status generation and synchronous snapshots.
+                // Keep recording, manual pauses, recovery and power loss running.
+                val ticks = if (!selected.value && powered.value && idle) {
+                    val since = uptimeMs()
+                    selected.first { it }
+                    1 + (uptimeMs() - since).coerceAtLeast(0) / TICK_MS
+                } else 1L
+                val tick = ticks * TICK_MS * speed.value
                 if(powered.value){
                     advance(tick);scriptedMarks();publish()
                     if(simMs-checkpointAt>=300_000){checkpoint();checkpointAt=simMs}
@@ -329,8 +345,20 @@ class DemoDevice(
         if(storage?.save(bytes)==false)false else {savedCheckpoint=bytes;true}
     }.getOrDefault(false)
 
+    /** Compute the checksum on the writer's buffer. Only the finished record is copied out. */
+    private class SnapshotOutput(pointCount: Int) : ByteArrayOutputStream(
+        // Avoid repeated copies while recording, without reserving the whole archive.
+        256 + pointCount.coerceAtMost(200_000) * (Int.SIZE_BYTES + Proto.POINT_ALT_SIZE),
+    ) {
+        fun checksum(): Long {
+            val crc = java.util.zip.CRC32()
+            crc.update(buf, 0, count)
+            return crc.value
+        }
+    }
+
     fun snapshot(): ByteArray {
-        val bytes=ByteArrayOutputStream()
+        val bytes = SnapshotOutput(points.size)
         DataOutputStream(bytes).use { out ->
             fun packet(b:ByteArray){out.writeInt(b.size);out.write(b)}
             out.writeInt(0x56325331);packet(Codec.encode(lifecycle.value))
@@ -346,7 +374,7 @@ class DemoDevice(
             out.writeBoolean(preparedTarget != null)
             preparedTarget?.let { packet(Codec.encode(it)) }
             archive.write(out, ::packet)
-            out.writeLong(java.util.zip.CRC32().apply {update(bytes.toByteArray())}.value)
+            out.writeLong(bytes.checksum())
         }
         return bytes.toByteArray()
     }
@@ -355,9 +383,12 @@ class DemoDevice(
         require(bytes.size>=12)
         val size=bytes.size-8
         require(java.nio.ByteBuffer.wrap(bytes,size,8).long==java.util.zip.CRC32().apply{update(bytes,0,size)}.value)
-        DataInputStream(ByteArrayInputStream(bytes.copyOf(size))).use { input ->
+        DataInputStream(ByteArrayInputStream(bytes, 0, size)).use { input ->
             fun packet():ByteArray {val size=input.readInt();require(size in 2..1024);return ByteArray(size).also {input.readFully(it)}}
-            fun count()=input.readInt().also {require(it in 0..200_000)}
+            // Every counted item needs at least a four-byte length and
+            // two packet bytes, including archived records. Bound allocation
+            // by the bytes still present, also for older checkpoints.
+            fun count() = input.readInt().also { require(it in 0..(input.available() / 6)) }
             require(input.readInt()==0x56325331)
             lifecycle.value=Codec.decodeMsg(packet()) as HikeStateMsg
             lastAction=if(input.readBoolean())Codec.decodeCmd(packet()) as Cmd.HikeAction else null
@@ -365,8 +396,17 @@ class DemoDevice(
             lat=input.readDouble();lon=input.readDouble();heading=input.readDouble();steps=input.readInt()
             distanceM=input.readDouble();usedMah=input.readDouble();recording=input.readBoolean()
             timeSynced=input.readBoolean();powered.value=input.readBoolean()
-            points=ArrayList(List(count()){(Codec.decodeMsg(packet()) as PointMsg).let {it.toTrackPoint().copy(speedKmh=it.speedKmh)}})
-            markList=ArrayList(List(count()){(Codec.decodeMsg(packet()) as MarkMsg).toMark()})
+            val pointCount = count()
+            points = ArrayList<TrackPoint>(pointCount).also { list ->
+                repeat(pointCount) {
+                    val point = Codec.decodeMsg(packet()) as PointMsg
+                    list += point.toTrackPoint().copy(speedKmh = point.speedKmh)
+                }
+            }
+            val markCount = count()
+            markList = ArrayList<Mark>(markCount).also { list ->
+                repeat(markCount) { list += (Codec.decodeMsg(packet()) as MarkMsg).toMark() }
+            }
             val legacy = List(count()) { Codec.decodeMsg(packet()) as HikeStateMsg }
             measurementGapPending=input.available()>0 && input.readBoolean()
             preparedTarget = if (input.available() > 0 && input.readBoolean()) {
@@ -417,7 +457,7 @@ class DemoDevice(
         logLine(1, 6, "часы не проверены — ждём телефон или GPS")
         logLine(2, 0, "новый поход ${startMs / 1000}")
         logResting = false; logSpoof = false; logIndoor = false; lastBeatMs = startMs
-        addMarkInternal(MarkType.MARK, "Старт похода")
+        if (historyMin > 0) addMarkInternal(MarkType.MARK, "Старт похода")
         val historyEnd = startMs + historyMin * 60_000L
         while (simMs < historyEnd) {
             advance(5_000)
@@ -467,7 +507,7 @@ class DemoDevice(
             32 to (MarkType.INTERESTING to "Старая водонапорная башня"),
             70 to (MarkType.ENTER to "Зашли на территорию"),
             82 to (MarkType.FOUND to "Граффити на стене цеха"),
-            84 to (MarkType.SYNC to ""),
+            84 to (MarkType.TEXT to "Вода"),
             101 to (MarkType.GUARD to "Собака, уходим"),
             196 to (MarkType.ENTER to "Зашли в корпус"),
             206 to (MarkType.FOUND to "Крыша, вид на закат"),
@@ -486,8 +526,6 @@ class DemoDevice(
         val resting = isResting()
         val spoof = spoofTarget()
         val indoor = isIndoor()
-        logEvents(resting, spoof, indoor)
-
         // Движение
         if (!resting) {
             heading += rnd.nextGaussian() * 6.0 * sqrt(dt / 5.0)
@@ -543,6 +581,7 @@ class DemoDevice(
         sinceLastPointMs = if (sinceLastPointMs == Long.MAX_VALUE) Long.MAX_VALUE else sinceLastPointMs + dtMs
         val interval = if (resting) idleIntervalMs else movingIntervalMs
         if (sinceLastPointMs >= interval) appendPointIfNew(resting, spoof, indoor)
+        logEvents(resting, spoof, indoor)
     }
 
     private fun appendPointIfNew(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) {
@@ -555,16 +594,17 @@ class DemoDevice(
 
     private fun walkingSpeedSampleKmh() = (walkingSpeedTarget.value + rnd.nextGaussian() * 0.3).coerceAtLeast(0.0)
 
+    private fun positionSource(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) = when {
+        lifecycle.value.phase != HikeStateMsg.ACTIVE -> PositionSource.NONE
+        !recording -> PositionSource.PAUSE
+        resting || pdrActive || indoor || spoof != null -> PositionSource.NONE
+        else -> PositionSource.GPS
+    }
+
     private fun makePoint(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean): TrackPoint {
         val env = envNow(resting)
         val gps = gpsNow(resting || !recording || lifecycle.value.phase!=1, spoof, indoor)
-        val src = when {
-            lifecycle.value.phase!=1 -> PositionSource.NONE
-            !recording -> PositionSource.PAUSE
-            pdrActive || indoor || spoof!=null -> PositionSource.NONE
-            resting -> PositionSource.NONE
-            else -> PositionSource.GPS
-        }
+        val src = positionSource(resting, spoof, indoor)
         val (pLat, pLon) = if(!recording) Double.NaN to Double.NaN else if (pdrActive) pdrLat to pdrLon else lat to lon
         val pw = powerNow()
         return TrackPoint(
@@ -619,7 +659,8 @@ class DemoDevice(
             pressureHpa = p, altBaro = altBaro,
             // Тренд погоды — по давлению, приведённому к уровню моря, иначе подъёмы и спуски выглядят как «непогода».
             // В прошивке приведение будет по барометрической высоте с калибровкой.
-            pressureTrend3h = seaLevelPressure() - seaLevelPressure(max(startMs, simMs - 3 * HOUR)),
+            pressureTrend3h = if (simMs - startMs >= 3 * HOUR)
+                seaLevelPressure() - seaLevelPressure(simMs - 3 * HOUR) else Double.NaN,
         )
     }
 
@@ -687,14 +728,9 @@ class DemoDevice(
             humidity = last?.humidity ?: Double.NaN, pressureHpa = last?.pressureHpa ?: Double.NaN,
             altBaro = last?.altBaro ?: Double.NaN, pressureTrend3h = Double.NaN,
         ) else envNow(resting)
-        val src = when {
-            lifecycle.value.phase!=1 -> PositionSource.NONE
-            !recording -> PositionSource.PAUSE
-            pdrActive || indoor || spoof!=null -> PositionSource.NONE
-            resting -> PositionSource.NONE
-            else -> PositionSource.GPS
-        }
+        val src = positionSource(resting, spoof, indoor)
         val pos = when {
+            src == PositionSource.GPS -> lat to lon
             pdrActive -> pdrLat to pdrLon
             else -> points.lastOrNull { !it.spoof }?.let { it.lat to it.lon } ?: (lat to lon)
         }
@@ -733,7 +769,7 @@ class DemoDevice(
             altGps = g.altGps, speedKmh = if (st.mode == PowerMode.MOVING) g.speedKmh.coerceAtLeast(0.0) else 0.0,
             courseDeg = g.courseDeg,
             tempRaw = st.env.tempRaw, tempCorr = st.env.tempCorr, humidity = st.env.humidity,
-            pressureHpa = st.env.pressureHpa, altBaro = st.env.altBaro, trend3h = st.env.pressureTrend3h,
+            pressureHpa = st.env.pressureHpa, altBaro = st.env.altBaro, trend3h = st.env.pressureTrend3h.takeIf { it.isFinite() },
             battMv = (st.power.voltage * 1000).toInt(), battMa = st.power.currentMa,
             battPct = st.power.percent, usedMah = st.power.usedMah.toInt(),
             steps = st.steps.toLong(), headingDeg = st.headingDeg, distanceM = (st.distanceKm * 1000).toLong(),
@@ -768,7 +804,9 @@ class DemoDevice(
         }
     )
 
-    fun infoMsg(): InfoMsg {
+    private var pdr = Cmd.PdrSettings(75, 0, false)
+
+    fun infoMsg(withOptions: Boolean = false): InfoMsg {
         val st = current ?: run { publish(); current!! }
         val g = st.gps
         val gpsCheck = when {
@@ -780,7 +818,13 @@ class DemoDevice(
         return InfoMsg(
             fwMajor = 0, fwMinor = 1, fwPatch = 40, chip = 1,
             uptimeSec = (simMs - startMs) / 1000,
-            sdTotalMb = 7580, sdFreeMb = archive.freeMb(this), gnssMask = 0b11,
+            sdTotalMb = 7580, sdFreeMb = archive.freeMb(this), gnssMask = 0b11 or Proto.INFO_DEVICE_OPTIONS,
+            tempOffset100 = if (withOptions) 0 else null,
+            strideCm = if (withOptions) pdr.strideCm else null,
+            options = if (withOptions) DeviceOptions(
+                (movingIntervalMs / 1000).toInt(), (idleIntervalMs / 1000).toInt(),
+                pdr.headingOffset10, pdr.inverted, debug,
+            ) else null,
             hikeStartUtc = lifecycle.value.hike.takeIf{it>0},
             checks = listOf(
                 CheckMsg(1, 0, 0, 0x3F),
@@ -792,7 +836,7 @@ class DemoDevice(
                 gpsCheck,
                 CheckMsg(8, if (st.power.percent < 20) 1 else 0, if (st.power.percent < 20) 8 else 0, 0),
                 // Часы DS3231: до первой сверки с телефоном время считается непроверенным
-                if (timeSynced) CheckMsg(9, 0, 0, 0) else CheckMsg(9, 1, 11, 0),
+                if (timeSynced) CheckMsg(9, 0, 0, 0x68) else CheckMsg(9, 1, 11, 0x68),
             ),
         )
     }
@@ -846,13 +890,17 @@ class DemoDevice(
         logLine(3, 9, "команда ${cmd::class.simpleName}")
         when (cmd) {
             is Cmd.HikeAction -> return hikeAction(cmd)
-            is Cmd.HikeTarget -> {
+            is Cmd.Target -> {
                 val state = lifecycle.value
-                if (!powered.value || state.hike != cmd.hike || state.revision != cmd.revision ||
-                    (state.phase != HikeStateMsg.IDLE && state.phase != HikeStateMsg.ENDED)
-                ) return Proto.ACK_BUSY
+                val phaseAllowed = when (cmd) {
+                    is Cmd.ActiveTarget -> state.phase == HikeStateMsg.ACTIVE && state.hike > 0
+                    is Cmd.HikeTarget -> state.phase == HikeStateMsg.IDLE || state.phase == HikeStateMsg.ENDED
+                }
+                if (!powered.value || state.hike != cmd.hike || state.revision != cmd.revision || !phaseAllowed)
+                    return Proto.ACK_BUSY
                 val previous = preparedTarget
-                preparedTarget = cmd.takeIf { it.position != null }
+                // Keep the existing checkpoint layout readable by older versions.
+                preparedTarget = cmd.position?.let { Cmd.HikeTarget(cmd.hike, cmd.revision, it) }
                 if (!checkpoint()) {
                     preparedTarget = previous
                     return Proto.ACK_BUSY
@@ -885,11 +933,12 @@ class DemoDevice(
                 }
             }
             is Cmd.Mark -> {
-                if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return Proto.ACK_BUSY
                 val type = MarkType.entries.getOrNull(cmd.type) ?: return Proto.ACK_BAD_ARGS
-                addMarkInternal(type, cmd.text)
+                if (Codec.markTextBytes(cmd.text) !in 0..Proto.MAX_TEXT || cmd.text.any { it.isISOControl() })
+                    return Proto.ACK_BAD_ARGS
+                if (!addMarkInternal(type, cmd.text, persist = true)) return Proto.ACK_BUSY
             }
-            Cmd.Clap -> {if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return Proto.ACK_BUSY;addMarkInternal(MarkType.SYNC, "")}
+            Cmd.Clap -> if (!addMarkInternal(MarkType.SYNC, "", persist = true)) return Proto.ACK_BUSY
             Cmd.Find -> {} // пищать нечему
             Cmd.AchievementChime -> {}
             is Cmd.SetIntervals -> {
@@ -899,10 +948,14 @@ class DemoDevice(
             }
             is Cmd.CalibAlt -> {}
             is Cmd.CalibCompass -> {}
-            is Cmd.PdrSettings -> {}
+            is Cmd.SetStride -> pdr = pdr.copy(strideCm = cmd.cm)
+            is Cmd.PdrSettings -> {
+                if (cmd.strideCm !in 30..150 || cmd.headingOffset10 !in -1800..1800) return Proto.ACK_BAD_ARGS
+                pdr = cmd
+            }
             is Cmd.TemperatureOffset, is Cmd.SetStart -> return Proto.ACK_UNSUPPORTED
             is Cmd.Blacklist -> blacklist = cmd.points
-            Cmd.GetInfo, is Cmd.SyncTrack, is Cmd.SyncMarks, is Cmd.SyncLog -> {} // ответы шлёт транспорт
+            Cmd.GetInfo, Cmd.ReadOptions, is Cmd.SyncTrack, is Cmd.SyncMarks, is Cmd.SyncLog -> {} // ответы шлёт транспорт
             is Cmd.SetDebug -> debug = cmd.on
             is Cmd.Session, Cmd.Bye -> {} // режим сеанса ведёт транспорт
             is Cmd.SetGpsMode, is Cmd.SetRadio, is Cmd.AckAlert -> {}
@@ -911,22 +964,33 @@ class DemoDevice(
         return Proto.ACK_OK
     }
 
-    private fun addMarkInternal(type: MarkType, text: String) {
-        if(lifecycle.value.phase!=1 || !recording || sdFailed.value)return
-        val p = points.lastOrNull { !it.spoof }
-        markList.add(Mark(++markSeq, simMs, type, text, p?.lat?.takeIf{it.isFinite()} ?: lat, p?.lon?.takeIf{it.isFinite()} ?: lon))
+    private fun addMarkInternal(type: MarkType, text: String, persist: Boolean = false): Boolean {
+        if (!powered.value || lifecycle.value.phase != HikeStateMsg.ACTIVE || !recording ||
+            sdFailed.value || markSeq >= 0xffff
+        ) return false
+        // Never substitute the most recent track point for a live GPS fix. In particular a
+        // rest stop, spoofing episode or dead reckoning produces a time-only mark.
+        val located = positionSource(isResting(), spoofTarget(), isIndoor()) == PositionSource.GPS &&
+            lat in -90.0..90.0 && lon in -180.0..180.0
+        markList.add(Mark(++markSeq, simMs, type, text, lat.takeIf { located }, lon.takeIf { located }))
+        if (persist && !checkpoint()) {
+            markList.removeAt(markList.lastIndex)
+            markSeq--
+            return false
+        }
         logLine(2, 8, "метка #$markSeq ${type.title}")
+        return true
     }
 
     // ---- Журнал ----
 
     private fun logLine(level: Int, module: Int, text: String) {
-        if(logs.size>=5000)logs.removeAt(0)
         if (level == 3 && !debug) return
+        if (logs.size >= 5_000) logs.removeFirst()
         logs.add(LogMsg(++logSeq, simMs / 1000, (simMs - startMs) / 1000, level, timeSynced, module, text))
     }
 
-    /** Переходы состояний и снимок раз в 10 мин (в отладке — раз в минуту), как в прошивке */
+    /** Как в прошивке, в подробном режиме на стоянке пишем снимок реже. */
     private fun logEvents(resting: Boolean, spoof: Pair<Double, Double>?, indoor: Boolean) {
         if (resting != logResting) {
             logLine(2, 1, if (resting) "режим в пути -> стоянка" else "режим стоянка -> в пути")
@@ -943,13 +1007,26 @@ class DemoDevice(
             logLine(if (indoor) 1 else 2, 2, if (indoor) "фикс потерян, спутн 3 — в здании?" else "фикс за 35 с: 9 спутн, HDOP 0.9")
             logIndoor = indoor
         }
-        val every = if (debug) 60_000L else 600_000L
+        val every = when {
+            !debug -> 600_000L
+            resting -> 300_000L
+            else -> 60_000L
+        }
         if (simMs - lastBeatMs >= every) {
             lastBeatMs = simMs
-            current?.let { st ->
-                logLine(3, 0, "ST mode=${st.mode.ordinal} rec=${if (recording) 1 else 0} gps=${if (st.gps.fix == GpsFix.OFF) 0 else 1} sats=${st.gps.satsUsed}/${st.gps.satsInView} bt=0")
-                logLine(3, 4, "ENV T=%.1f P=%.1f H=%.0f U=%.2f I=%.0f %d%%".format(java.util.Locale.US, st.env.tempCorr, st.env.pressureHpa, st.env.humidity, st.power.voltage, st.power.currentMa, st.power.percent))
-            }
+            // Firmware heartbeats are INFO even with debug off. During a history
+            // replay current still refers to the previous hike. Do not sample GPS
+            // again here: consuming its random stream would change the track.
+            val mode = if (resting) PowerMode.CAMP else PowerMode.MOVING
+            val sats = points.lastOrNull()?.takeIf { it.tsUtcMs == simMs }?.sats
+            val env = envNow(resting)
+            val power = powerNow()
+            logLine(2, 0, "ST mode=${mode.ordinal} rec=1 gps=${if (resting) 0 else 1}" +
+                (sats?.let { " sats=$it" } ?: "") + " bt=0")
+            logLine(2, 4, "ENV T=%.1f P=%.1f H=%.0f U=%.2f I=%.0f %d%%".format(
+                java.util.Locale.US, env.tempCorr, env.pressureHpa, env.humidity,
+                power.voltage, power.currentMa, power.percent,
+            ))
         }
     }
 
@@ -957,8 +1034,18 @@ class DemoDevice(
     fun logMsg(i: Int): LogMsg = logs[i]
 
     /** Индекс первой строки с номером больше since; since = 0 — последние 500 */
-    fun firstLogAfter(since: Long): Int =
-        if (since == 0L) maxOf(0, logs.size - 500) else logs.indexOfFirst { it.seq > since }.let { if (it < 0) logs.size else it }
+    fun firstLogAfter(since: Long): Int {
+        if (since == 0L) return maxOf(0, logs.size - 500)
+        val index = logs.binarySearchBy(since) { it.seq }
+        return if (index >= 0) index + 1 else index.inv()
+    }
+
+    /** Emitting a page may suspend. A rotation must not move unread rows underneath it. */
+    internal fun logPage(since: Long, limit: Int?): List<LogMsg> {
+        val from = firstLogAfter(since)
+        val size = minOf(logs.size - from, limit ?: logs.size)
+        return List(size) { logs[from + it] }
+    }
 
     // ---- Утилиты ----
 

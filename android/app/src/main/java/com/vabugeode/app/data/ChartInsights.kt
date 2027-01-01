@@ -7,14 +7,29 @@ import kotlin.math.ln
 
 /** Условные пояснения за последние 30–60 минут; без непрерывных данных ничего не показываем. */
 fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint) -> Double = { it.altBaro }): String? {
-    val sorted = track.distinctBy { it.tsUtcMs }.sortedBy { it.tsUtcMs }
-    if (sorted.size < 7) return null
-    val end = sorted.last().tsUtcMs
-    val duration = if (end - sorted.first().tsUtcMs >= 3_600_000) 3_600_000L else 1_800_000L
-    if (end - sorted.first().tsUtcMs < duration) return null
-    val points = sorted.filter { it.tsUtcMs >= end - duration }
-    if (points.size < 7 || points.first().tsUtcMs > end - duration + 120_000 ||
-        points.zipWithNext().any { (a, b) -> b.tsUtcMs - a.tsUtcMs > 300_000 }) return null
+    val end = track.maxOfOrNull { it.tsUtcMs } ?: return null
+    // Для часового окна нужен максимум один предыдущий интервал. Не сортируем
+    // много дней похода при обновлении последних точек.
+    val sorted = track.asSequence().filter { it.tsUtcMs >= end - 3_900_000L }
+        .distinctBy { it.tsUtcMs }.sortedBy { it.tsUtcMs }.toList()
+    var start = 0
+    for (i in sorted.indices.reversed()) {
+        val p = sorted[i]
+        if (p.restartSeparator) {
+            start = i + 1
+            break
+        }
+        if (p.measurementGap || i > 0 && p.tsUtcMs - sorted[i - 1].tsUtcMs > 300_000L) {
+            start = i
+            break
+        }
+    }
+    if (sorted.size - start < 7) return null
+    val span = end - sorted[start].tsUtcMs
+    val duration = if (span >= 3_600_000L) 3_600_000L else 1_800_000L
+    if (span < duration) return null
+    val points = sorted.subList(start, sorted.size).filter { it.tsUtcMs >= end - duration }
+    if (points.size < 7 || points.first().tsUtcMs > end - duration + 120_000L) return null
     fun stats(value: (TrackPoint) -> Double, valid: (Double) -> Boolean = { it.isFinite() }): Trend? {
         val good = points.mapNotNull { p -> value(p).takeIf(valid)?.let { p.tsUtcMs to it } }
         if (good.size < 7 || good.size < points.size * 0.8 ||
@@ -29,7 +44,7 @@ fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint)
     val h = stats({ it.humidity }, { it.isFinite() && it in 1.0..100.0 })
     val a = stats(altitude)
     val v = stats({ if (it.battV in 0.5..6.0) it.battV else Double.NaN })
-    val b = stats({ if (it.battV in 0.5..6.0) it.battPercent.toDouble() else Double.NaN })
+    val b = stats({ if (it.battV in 0.5..6.0 && it.battPercent in 0..100) it.battPercent.toDouble() else Double.NaN })
     val period = if (duration == 3_600_000L) "За последний час" else "За последние 30 минут"
     fun f(x: Double) = String.format(Locale("ru"), "%.1f", abs(x))
     val text = when (metric) {
@@ -46,7 +61,8 @@ fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint)
         }
         "PRESSURE" -> when {
             p == null -> null
-            a != null && abs(a.delta) >= 30 && abs(p.delta) >= 1 -> "Давление изменилось на ${f(p.delta)} гПа вместе с барометрической высотой. По этому сочетанию нельзя отличить подъём/спуск от смены погоды."
+            a != null && abs(a.delta) >= 30 && abs(p.delta) >= 1 &&
+                points.all { it.sameAltitudeSource(points.first()) } -> "Давление изменилось на ${f(p.delta)} гПа вместе с барометрической высотой. По этому сочетанию нельзя отличить подъём/спуск от смены погоды."
             p.delta <= -1 && t != null && t.delta >= 1 -> "Давление упало на ${f(p.delta)} гПа, температура выросла на ${f(t.delta)} °C. При неизменной высоте возможна смена воздушной массы; осадки не гарантированы."
             p.delta <= -1 && t != null && t.delta <= -1 -> "Давление и температура снизились. При неизменной высоте возможна смена погоды, но по одному часу нельзя предсказать дождь."
             p.delta <= -2 -> "Давление заметно упало: на ${f(p.delta)} гПа. Если высота не менялась, следите за погодой и прогнозом."
@@ -67,7 +83,7 @@ fun chartInsight(metric: String, track: List<TrackPoint>, altitude: (TrackPoint)
             else -> null
         }
         "ALTITUDE" -> when {
-            a == null -> null
+            a == null || points.any { !it.sameAltitudeSource(points.first()) } -> null
             points.zipWithNext().any { (x, y) ->
                 val before = altitude(x)
                 val after = altitude(y)

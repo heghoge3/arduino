@@ -1,6 +1,5 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -39,7 +38,6 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -51,6 +49,7 @@ import com.vabugeode.app.model.SpoofReason
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.components.Meter
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.components.Panel
 import com.vabugeode.app.ui.components.SignalLamp
 import com.vabugeode.app.ui.components.SnrBars
@@ -231,9 +230,9 @@ private fun StatusColumn(
     below: (@Composable () -> Unit)? = null,
 ) {
     Column(
-        modifier.fillMaxHeight().heightIn(min = 48.dp).clickable(
+        modifier.fillMaxHeight().heightIn(min = 48.dp).quietClick(
             onClickLabel = if (expanded) "Свернуть: $label" else "Подробнее: $label",
-            role = Role.Button, onClick = onClick,
+            onClick = onClick,
         ).padding(horizontal = 4.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -301,7 +300,8 @@ private fun GpsDetails(status: DeviceStatus, info: GpsReadout) {
         if (gps.fix != GpsFix.OFF) {
             val summary = buildList {
                 if (gps.fix != GpsFix.SEARCHING) add(gps.fix.title)
-                add("${gps.satsUsed} из ${gps.satsInView} спутников")
+                if (gps.satsUsed > 0) add("В решении · ${gps.solutionCount()}")
+                else if (gps.satsInView > 0) add("Видно · ${gps.satsInView}")
                 if (gps.hdop.isFinite()) add("HDOP ${Fmt.num(gps.hdop)}")
             }
             Text(summary.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = Palette.Text)

@@ -18,6 +18,9 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.layout.Layout
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,7 +38,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.foundation.layout.offset
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
@@ -58,6 +61,18 @@ import androidx.compose.ui.unit.sp
 import com.vabugeode.app.R
 import com.vabugeode.app.ui.theme.Fonts
 import com.vabugeode.app.ui.theme.Palette
+
+@Composable
+internal fun pocketLogoSize(inDetail: Boolean = false): TextUnit {
+    val narrow = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp < 350
+    return with(LocalDensity.current) {
+        when {
+            narrow && inDetail || fontScale > 1.3f && (inDetail || narrow) -> 13.dp
+            fontScale > 1.3f || inDetail || narrow -> 17.dp
+            else -> 20.dp
+        }.toSp()
+    }
+}
 
 /** Shared ten-unit cap height. The second glyph doubles as the instrument's orange bezel. */
 @Composable
@@ -103,6 +118,7 @@ fun Logo(size: TextUnit = 20.sp, modifier: Modifier = Modifier, eyes: (@Composab
  * Блок-рамка терминала. title — подпись в разрыве верхней линии (как legend у fieldset).
  * accent — цвет рамки и подписи по смыслу блока; fill — заливка (тревога); thick — рамка 2 dp.
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun Panel(
     modifier: Modifier = Modifier,
@@ -115,20 +131,43 @@ fun Panel(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val line = accent ?: Palette.Outline
-    Box(modifier) {
+    val titled = title != null || titleRight != null
+    @Composable fun Body() {
         Column(
             Modifier
-                .padding(top = if (title != null || titleRight != null) 7.dp else 0.dp)
                 .fillMaxWidth()
                 .background(fill ?: Palette.Bg)
                 .border(if (thick) 2.dp else 1.dp, line)
                 .padding(padding)
-                .padding(top = if (title != null || titleRight != null) 4.dp else 0.dp),
+                .padding(top = if (titled) 4.dp else 0.dp),
             content = content,
         )
-        if (title != null) Legend(title, accent ?: Palette.TextDim, fill = thick && fill != null, Modifier.padding(start = 10.dp))
-        if (titleRight != null) {
-            Legend(titleRight, accent ?: Palette.TextDim, fill = false, Modifier.align(Alignment.TopEnd).padding(end = 10.dp))
+    }
+    if (!titled) {
+        Box(modifier) { Body() }
+        return
+    }
+    // A scaled legend can wrap. Keep it on the border without covering the first reading.
+    Layout(modifier = modifier, content = {
+        FlowRow(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp),
+            horizontalArrangement = if (title == null) Arrangement.End else Arrangement.SpaceBetween,
+        ) {
+            if (title != null) Legend(title, accent ?: Palette.TextDim, fill = thick && fill != null, Modifier)
+            if (titleRight != null) Legend(titleRight, accent ?: Palette.TextDim, fill = false, Modifier)
+        }
+        Body()
+    }) { parts, constraints ->
+        val label = parts[0].measure(constraints.copy(minHeight = 0))
+        val top = maxOf(7.dp.roundToPx(), label.height - padding.calculateTopPadding().roundToPx())
+            .coerceAtMost(constraints.maxHeight)
+        val body = parts[1].measure(constraints.copy(
+            minHeight = (constraints.minHeight - top).coerceAtLeast(0),
+            maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight - top else constraints.maxHeight,
+        ))
+        layout(maxOf(label.width, body.width), top + body.height) {
+            body.placeRelative(0, top)
+            label.placeRelative(0, 0)
         }
     }
 }
@@ -284,7 +323,7 @@ fun TermButton(text: String, color: Color, modifier: Modifier = Modifier, select
         modifier = modifier
             .border(1.dp, color.copy(alpha = if (selected) 1f else 0.7f))
             .background(if (selected) color else color.copy(alpha = 0.08f))
-            .clickable(onClick = onClick)
+            .frameAction(if (selected) Palette.Bg else color, shape = RectangleShape, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 8.dp),
     )
 }
@@ -300,7 +339,8 @@ fun Waiting(contentPadding: PaddingValues, text: String = "Ждём данные
 /** Строка «подпись — значение». */
 @Composable
 fun KeyValue(key: String, value: String, valueColor: Color = Palette.Text) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(key, style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim, modifier = Modifier.weight(1f))
         Text(value, style = MaterialTheme.typography.bodyMedium, color = valueColor, fontWeight = FontWeight.Medium)
     }

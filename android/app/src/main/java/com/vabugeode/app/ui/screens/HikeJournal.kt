@@ -1,7 +1,6 @@
 package com.vabugeode.app.ui.screens
 
 import android.content.Context
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -13,11 +12,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.DialogProperties
 import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.ui.components.quietClick
 import com.vabugeode.app.ui.theme.Palette
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /** The same identity as the local hike, independent of title, list order and the active device. */
 internal class HikeNote(context: Context, device: String, hike: Long) {
@@ -27,20 +34,27 @@ internal class HikeNote(context: Context, device: String, hike: Long) {
 
     fun read() = prefs.getString(key, null).orEmpty()
     fun save(text: String) {
-        require(text.isNotBlank() && text.length <= LIMIT)
-        prefs.edit().putString(key, text).apply()
+        check(change(read(), text))
     }
+    fun change(expected: String, text: String?): Boolean {
+        require(text == null || text.isNotBlank() && text.length <= LIMIT)
+        val current = prefs.getString(key, null)
+        if (current.orEmpty() != expected) return false
+        return prefs.commitJournalValue(key, current, text)
+    }
+
+    // Cleanup after deletion of the entire hike is separate from the editor.
     fun remove() = prefs.edit().remove(key).apply()
 
     companion object { const val LIMIT = 4000 }
 }
 
 @Composable
-internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
-    var saved by remember(store) { mutableStateOf(store.read()) }
+internal fun JournalNoteButton(store: HikeNote, saved: String, modifier: Modifier, onChanged: (String) -> Unit) {
+    val context = LocalContext.current
     var editing by rememberSaveable { mutableStateOf(false) }
     Row(
-        modifier.heightIn(min = 48.dp).clickable(role = Role.Button, onClickLabel = "Открыть заметку") {
+        modifier.heightIn(min = 48.dp).quietClick("Открыть заметку") {
             editing = true
         }.padding(horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -48,17 +62,53 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
     ) {
         Icon(Icons.Filled.EditNote, null, tint = Palette.Geo, modifier = Modifier.size(22.dp))
         Text(
-            saved.ifEmpty { "Добавить заметку" },
-            style = MaterialTheme.typography.bodyMedium, color = if (saved.isEmpty()) Palette.Geo else Palette.Text,
+            saved, style = MaterialTheme.typography.bodyMedium, color = Palette.Text,
             maxLines = 2, overflow = TextOverflow.Ellipsis,
         )
     }
     if (!editing) return
-    var draft by rememberSaveable { mutableStateOf(saved) }
+    val initial = rememberSaveable { saved }
+    var input by rememberSaveable(stateSaver = TextFieldValue.Saver) {
+        mutableStateOf(TextFieldValue(initial))
+    }
+    val draft = input.text
     var discard by rememberSaveable { mutableStateOf(false) }
     var remove by rememberSaveable { mutableStateOf(false) }
+    var error by rememberSaveable { mutableStateOf<String?>(null) }
+    var saving by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    fun close() {
+        editing = false
+        val latest = store.read()
+        if (latest != saved) onChanged(latest)
+    }
+    fun update(value: String?) {
+        if (saving) return
+        saving = true
+        error = null
+        scope.launch {
+            try {
+                val success = withContext(Dispatchers.IO) {
+                    store.change(initial, value).also { changed ->
+                        if (changed) com.vabugeode.app.backup.HikeBackups.schedule(context)
+                    }
+                }
+                if (success) {
+                    onChanged(value.orEmpty())
+                    editing = false
+                } else {
+                    error = if (store.read() != initial) "Заметка изменилась. Скопируйте свой текст и откройте её снова."
+                        else "Не удалось записать заметку. Проверьте свободное место."
+                }
+            } finally {
+                saving = false
+            }
+        }
+    }
     val cancel: () -> Unit = {
-        if (draft != saved) discard = true else editing = false
+        if (!saving) {
+            if (draft != initial && draft != store.read()) discard = true else close()
+        }
     }
     if (discard || remove) {
         val back: () -> Unit = { remove = false; discard = false }
@@ -68,10 +118,9 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
             confirmButton = {
                 TextButton(onClick = {
                     if (remove) {
-                        store.remove()
-                        saved = ""
-                    }
-                    editing = false
+                        remove = false
+                        update(null)
+                    } else close()
                 }) { Text(if (remove) "Удалить" else "Не сохранять", color = Palette.Bad) }
             },
             dismissButton = { TextButton(onClick = back) { Text("Вернуться") } },
@@ -80,30 +129,36 @@ internal fun JournalNoteButton(store: HikeNote, modifier: Modifier = Modifier) {
     }
     AlertDialog(
         onDismissRequest = cancel,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+        modifier = Modifier.padding(horizontal = 16.dp).widthIn(max = 480.dp).fillMaxWidth(),
         title = { Text("Полевая заметка") },
         text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(
-                    value = draft, onValueChange = { if (it.length <= HikeNote.LIMIT) draft = it },
-                    minLines = 4, maxLines = 9, modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("Что запомнилось в пути?") },
-                    supportingText = { Text("На этом телефоне · ${draft.length}/${HikeNote.LIMIT}") },
-                )
-                if (saved.isNotEmpty()) {
-                    TextButton(onClick = { remove = true }) { Text("Удалить заметку", color = Palette.BadText) }
+            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState())) {
+                error?.let {
+                    Text(it, color = Palette.BadText, style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
                 }
+                OutlinedTextField(
+                    value = input, readOnly = saving, onValueChange = {
+                        if (it.text.length <= HikeNote.LIMIT) {
+                            input = it
+                            error = null
+                        } else error = "Максимум ${HikeNote.LIMIT} символов"
+                    },
+                    maxLines = 9, modifier = Modifier.fillMaxWidth().heightIn(min = 112.dp),
+                    placeholder = { Text("Что запомнилось в пути?") },
+                )
+                Text("На этом телефоне · ${draft.length}/${HikeNote.LIMIT}", Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
+                TextButton(enabled = !saving, onClick = { remove = true }) { Text("Удалить заметку", color = Palette.BadText) }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = draft.isNotBlank() && draft != saved,
-                onClick = {
-                    store.save(draft)
-                    saved = draft
-                    editing = false
-                },
+                enabled = !saving && draft.isNotBlank() && draft != initial,
+                onClick = { update(draft) },
             ) { Text("Сохранить") }
         },
-        dismissButton = { TextButton(onClick = cancel) { Text("Отмена") } },
+        dismissButton = { TextButton(enabled = !saving, onClick = cancel) { Text("Отмена") } },
     )
 }

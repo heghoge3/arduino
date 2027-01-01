@@ -36,6 +36,28 @@ class EconomySettingsTest {
             return true
         }
     }
+    @Test fun loadStatsOnlyAfterFirmwareInfoAndForSupportedPeer()=runTest {
+        for (patch in listOf(51,52)) {
+            val g=Gadget(patch)
+            val repo=ProtocolDeviceRepository(backgroundScope,g,emptyList())
+            repo.connect()
+            advanceTimeBy(1500)
+            val sessions=g.commands.filterIsInstance<Cmd.Session>()
+            assertTrue(sessions.isNotEmpty())
+            assertEquals(patch==52,sessions.any { it.includePower })
+            if (patch==52) {
+                val load=BatteryLoad(ForecastState.READY,105.5,null,105.5,108.0,120L)
+                val bytes=java.io.File("../../docs/protocol_vectors.json").readLines()
+                    .first { it.contains("\"status\"") }.split('"')[3]
+                    .chunked(2).map { it.toInt(16).toByte() }.toByteArray()
+                g.emit((Codec.decodeMsg(bytes) as StatusMsg).copy(load=load))
+                advanceTimeBy(100)
+                assertEquals(load,repo.status.value?.power?.load)
+            }
+            repo.disconnect()
+            advanceTimeBy(100)
+        }
+    }
     @Test fun readsCorrectionFromDeviceAndChangesOnlyAfterConfirmation()=runTest {
         val g=Gadget();val r=ProtocolDeviceRepository(backgroundScope,g,emptyList())
         r.connect();advanceTimeBy(1000)

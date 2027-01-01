@@ -16,7 +16,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -29,6 +33,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vabugeode.app.data.HikeReview
 import com.vabugeode.app.data.KilometerPace
+import com.vabugeode.app.data.KilometerReview
 import com.vabugeode.app.data.METERS_PER_KILOMETER
 import com.vabugeode.app.ui.Fmt
 import com.vabugeode.app.ui.theme.Palette
@@ -39,57 +44,100 @@ import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
+// Both the chart and its single list must use the same boundaries and gap rules.
+// Legacy archives only contain hourly averages. Keep those original intervals intact.
+internal fun HikeReview.paceIntervals(report: KilometerReview?): List<KilometerPace> {
+    if (paceSummarySamples.isNotEmpty()) {
+        var meters = 0.0
+        return paceSummarySamples.filter { it.meters > 0.0 }.map { sample ->
+            val from = meters
+            meters += sample.meters
+            val pace = ((sample.endMs - sample.startMs) / sample.meters).roundToInt().takeIf { it > 0 }
+            KilometerPace(from, meters, pace)
+        }
+    }
+    return List(kilometerCount) { index ->
+        val split = report?.interval(index)
+        // The live page has no comparison report. Use the same interruption rule
+        // as its best kilometre, also for the last, still incomplete interval.
+        val interrupted = split?.interrupted ?: (index in interruptedKilometers)
+        if (split == null && !interrupted) kilometer(index)
+        else KilometerPace(index * METERS_PER_KILOMETER,
+            minOf((index + 1) * METERS_PER_KILOMETER, activity.meters), split?.seconds, interrupted)
+    }
+}
+
+internal fun KilometerPace.intervalLabel(index: Int, legacy: Boolean): String {
+    if (!legacy && toMeters - fromMeters >= METERS_PER_KILOMETER) return "Км ${index + 1}"
+    fun boundary(meters: Double) = Fmt.num(meters / METERS_PER_KILOMETER, 3)
+        .let { if (',' in it) it.trimEnd('0').trimEnd(',') else it }
+    val start = boundary(fromMeters)
+    val end = boundary(toMeters)
+    return if (start == end) "< 1 м" else "$start–$end км"
+}
+
+internal fun paceTicks(values: List<Int>, fontScale: Float): List<Int> {
+    val low = values.minOrNull() ?: return emptyList()
+    val high = values.max()
+    val span = high - low
+    val padding = maxOf(12.0, span * .07)
+    val desired = maxOf(3.0, 5.5 / fontScale.coerceAtLeast(1f))
+    val target = span / desired
+    val step = listOf(10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 300, 600, 900, 1800, 3600)
+        .firstOrNull { it >= target } ?: (ceil(target / 3600) * 3600).toInt()
+    val first = floor((low - padding) / step).coerceAtLeast(0.0).toLong() * step
+    val last = ceil((high + padding) / step).toLong() * step
+    return (first..last step step.toLong()).map { it.coerceAtMost(Int.MAX_VALUE.toLong()).toInt() }.distinct()
+}
+
+// Draw only across adjacent measured splits, including a recorded partial finish.
+// A gap at an exact kilometre boundary still breaks the line.
+internal fun KilometerReview.connectedSplits(): List<IntRange> = buildList {
+    var first = 0
+    val size = splits.size + if (partial == null) 0 else 1
+    for (i in 0 until size) {
+        val split = checkNotNull(interval(i))
+        if (split.seconds == null || split.breakBefore) {
+            if (i - first > 1) add(first until i)
+            first = if (split.seconds == null) i + 1 else i
+        }
+    }
+    if (size - first > 1) add(first until size)
+}
+
 @Composable
-internal fun HikePaceHistoryChart(review: HikeReview) {
+internal fun HikePaceHistoryChart(
+    review: HikeReview, intervals: List<KilometerPace>, fastestIndex: Int?, report: KilometerReview?,
+) {
     val distance = review.activity.meters
     val average = review.activity.paceSeconds
     val summaries = review.paceSummarySamples
-    val intervals = remember(review) {
-        if (summaries.isEmpty()) List(review.kilometerCount, review::kilometer) else {
-            var meters = 0.0
-            summaries.filter { it.meters > 0.0 }.map { sample ->
-                val from = meters
-                meters += sample.meters
-                val pace = ((sample.endMs - sample.startMs) / sample.meters).roundToInt().takeIf { it > 0 }
-                KilometerPace(from, meters, pace)
-            }
-        }
-    }
-    val fastest = if (summaries.isEmpty()) review.fastestKilometer?.first?.let(intervals::getOrNull) else null
-    val scales = remember(intervals, average) {
-        val values = intervals.mapNotNull { it.seconds } + listOfNotNull(average)
-        val fastest = values.minOrNull() ?: 0
-        val slowest = values.maxOrNull() ?: 0
-        val step = (ceil((slowest.toDouble() - fastest + 30.0) / 180.0) * 60).coerceAtLeast(60.0)
-        val top = (floor((fastest - 15.0) / step) * step).coerceAtLeast(0.0)
-        val divisions = ceil((slowest - top) / step).toInt().coerceAtLeast(3)
-        (0..divisions).map { (top + step * it).roundToInt() }
+    val fastest = fastestIndex?.let(intervals::getOrNull)
+    val fontScale = LocalDensity.current.fontScale
+    val runs = remember(report) { report?.connectedSplits().orEmpty() }
+    val scales = remember(intervals, average, fontScale) {
+        paceTicks(intervals.mapNotNull { it.seconds } + listOfNotNull(average), fontScale)
     }
     if (distance <= 0.0 || intervals.none { it.seconds != null }) {
         Text("Нет замеров темпа", style = MaterialTheme.typography.labelMedium, color = Palette.TextDim)
         return
     }
 
-    var selected by remember(review) { mutableStateOf<Int?>(null) }
+    var selected by remember(review, intervals) { mutableStateOf<Int?>(null) }
     val annotation = selected?.let { index ->
         val interval = intervals[index]
-        val label = when {
-            summaries.isNotEmpty() -> "${kilometers(interval.fromMeters)}–${kilometers(interval.toMeters)} км"
-            interval.toMeters - interval.fromMeters < METERS_PER_KILOMETER ->
-                "${kilometers(interval.fromMeters)}–${kilometers(interval.toMeters)} км"
-            else -> "Км ${index + 1}"
-        }
+        val label = interval.intervalLabel(index, summaries.isNotEmpty())
         "$label · ${Fmt.pace(checkNotNull(interval.seconds))} мин/км"
     }
     val measurer = rememberTextMeasurer()
     val axisStyle = MaterialTheme.typography.labelSmall.copy(color = Palette.TextDim, letterSpacing = 0.sp)
-    val averageStyle = axisStyle.copy(color = Palette.Text)
+    val averageStyle = axisStyle.copy(color = Palette.Geo)
     val labels = remember(measurer, axisStyle, scales) { scales.map { measurer.measure(Fmt.pace(it), axisStyle) } }
     val averageLabel = average?.let { measurer.measure(Fmt.pace(it), averageStyle) }
     val endLabel = measurer.measure("${kilometers(distance)} км", axisStyle)
     val density = LocalDensity.current
     val left = with(density) { maxOf(labels.maxOf { it.size.width }, averageLabel?.size?.width ?: 0) + 7.dp.toPx() }
-    val rightMargin = with(density) { 2.dp.toPx() }
+    val rightMargin = with(density) { 5.dp.toPx() }
     val top = with(density) { labels.first().size.height / 2f + 3.dp.toPx() }
     val footer = with(density) { endLabel.size.height + if (review.paceStops.isEmpty()) 6.dp.toPx() else 22.dp.toPx() }
 
@@ -145,7 +193,7 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
         fun marker(interval: KilometerPace, seconds: Int) =
             Offset(x((interval.fromMeters + interval.toMeters) / 2), y(seconds))
         val fastestRadius = 5.dp.toPx()
-        val grid = Palette.Geo.copy(alpha = 0.17f)
+        val grid = Palette.Geo.copy(alpha = 0.12f)
         val gap = 6.dp.toPx()
         drawRect(Palette.SurfaceHigh, Offset(left, top), Size(width, bottom - top))
 
@@ -172,17 +220,43 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
         drawLine(grid, Offset(left, top), Offset(left, bottom))
         drawLine(grid, Offset(right, top), Offset(right, bottom))
 
+        val lineColor = Palette.Geo
+        val wash = Brush.verticalGradient(
+            listOf(lineColor.copy(alpha = .20f), lineColor.copy(alpha = .015f)), top, bottom,
+        )
+        for (run in runs) {
+            val path = Path()
+            for (index in run) {
+                val item = intervals[index]
+                val p = marker(item, checkNotNull(item.seconds))
+                if (index == run.first) path.moveTo(p.x, p.y) else path.lineTo(p.x, p.y)
+            }
+            drawPath(path, lineColor.copy(alpha = .78f),
+                style = Stroke(width = 1.5.dp.toPx(), join = StrokeJoin.Round))
+            val first = intervals[run.first]
+            val last = intervals[run.last]
+            path.lineTo(x((last.fromMeters + last.toMeters) / 2), bottom)
+            path.lineTo(x((first.fromMeters + first.toMeters) / 2), bottom)
+            path.close()
+            drawPath(path, wash)
+        }
+        val pointRadius = (width / intervals.size * .20f).coerceIn(1.dp.toPx(), 3.dp.toPx())
         val averageY = average?.let(::y)
+        var lastLabelY = Float.NEGATIVE_INFINITY
         scales.zip(labels).forEach { (seconds, label) ->
             val yy = y(seconds)
-            drawLine(grid, Offset(left, yy), Offset(right, yy))
-            if (averageY == null || abs(yy - averageY) >= label.size.height) {
+            if (averageY == null || abs(yy - averageY) > 4.dp.toPx()) {
+                drawLine(grid, Offset(left, yy), Offset(right, yy))
+            }
+            if (yy - lastLabelY >= label.size.height &&
+                (averageY == null || abs(yy - averageY) >= label.size.height)) {
                 drawText(label, topLeft = Offset(left - label.size.width - 5.dp.toPx(), yy - label.size.height / 2f))
+                lastLabelY = yy
             }
         }
         if (averageY != null && averageLabel != null) {
             drawLine(
-                Palette.Geo.copy(alpha = 0.6f), Offset(left, averageY), Offset(right, averageY),
+                Palette.Geo.copy(alpha = .64f), Offset(left, averageY), Offset(right, averageY), 1.dp.toPx(),
                 pathEffect = PathEffect.dashPathEffect(floatArrayOf(3.dp.toPx(), 2.dp.toPx())),
             )
             drawText(averageLabel, topLeft = Offset(left - averageLabel.size.width - 5.dp.toPx(), averageY - averageLabel.size.height / 2f))
@@ -191,7 +265,11 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
         for (interval in intervals) {
             val seconds = interval.seconds ?: continue
             if (summaries.isEmpty()) {
-                if (interval != fastest) drawCircle(Palette.Geo, 3.dp.toPx(), marker(interval, seconds))
+                if (interval != fastest) {
+                    val point = marker(interval, seconds)
+                    if (pointRadius >= 2.dp.toPx()) drawCircle(Palette.SurfaceHigh, pointRadius + 1.dp.toPx(), point)
+                    drawCircle(Palette.Geo, pointRadius, point)
+                }
             } else {
                 val yy = y(seconds)
                 val from = x(interval.fromMeters)
@@ -204,10 +282,16 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
         val selectedInterval = selected?.let(intervals::get)
         val selectedPoint = selectedInterval?.let { marker(it, checkNotNull(it.seconds)) }
         if (selectedPoint != null) {
+            drawLine(Palette.Text.copy(alpha = .48f), Offset(selectedPoint.x, top),
+                Offset(selectedPoint.x, bottom), 1.dp.toPx())
             val outlineRadius = if (selectedInterval == fastest) fastestRadius + 1.dp.toPx() else 4.dp.toPx()
             drawCircle(Palette.Text, outlineRadius, selectedPoint, style = Stroke(1.dp.toPx()))
         }
-        fastest?.seconds?.let { drawCircle(Palette.Good, fastestRadius, marker(fastest, it)) }
+        fastest?.seconds?.let {
+            val point = marker(fastest, it)
+            drawCircle(Palette.Good.copy(alpha = .18f), fastestRadius + 3.dp.toPx(), point)
+            drawCircle(Palette.Good, fastestRadius, point)
+        }
         val stopY = tickLabelY + endLabel.size.height + 5.dp.toPx()
         for (stop in review.paceStops) {
             val xx = x(stop.meters.coerceIn(0.0, distance))
@@ -216,7 +300,8 @@ internal fun HikePaceHistoryChart(review: HikeReview) {
 
         if (annotation != null && selectedPoint != null) {
             val inset = 5.dp.toPx()
-            val label = measurer.measure(annotation, averageStyle)
+            val label = measurer.measure(annotation, averageStyle.copy(color = Palette.Text),
+                constraints = Constraints(maxWidth = (size.width - 2 * inset).toInt().coerceAtLeast(1)))
             val labelSize = Size(label.size.width + 2 * inset, label.size.height + 2 * inset)
             val px = (selectedPoint.x + inset).coerceIn(0f, (size.width - labelSize.width).coerceAtLeast(0f))
             val py = if (selectedPoint.y + inset + labelSize.height <= bottom) selectedPoint.y + inset

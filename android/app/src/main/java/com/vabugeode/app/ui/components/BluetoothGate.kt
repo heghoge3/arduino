@@ -41,10 +41,7 @@ private fun locationGranted(ctx: Context): Boolean =
         (Build.VERSION.SDK_INT >= 31 || Build.VERSION.SDK_INT < 29) &&
         ctx.granted(Manifest.permission.ACCESS_COARSE_LOCATION)
 
-fun hasBlePermissions(ctx: Context): Boolean =
-    if (Build.VERSION.SDK_INT >= 31) {
-        ctx.granted(Manifest.permission.BLUETOOTH_SCAN) && ctx.granted(Manifest.permission.BLUETOOTH_CONNECT)
-    } else locationGranted(ctx)
+fun hasBlePermissions(ctx: Context): Boolean = com.vabugeode.app.transport.hasScanAccess(ctx)
 
 internal data class AppPermissions(val bluetooth: Boolean, val location: Boolean, val notifications: Boolean)
 
@@ -69,7 +66,7 @@ internal fun AppPermissions.requests(sdk: Int): List<String> = buildList {
 }
 
 @Composable
-internal fun rememberAppPermissions(onGranted: () -> Unit): AppPermissions {
+internal fun rememberAppPermissions(requestInitial: Boolean, onGranted: () -> Unit): AppPermissions {
     val ctx = LocalContext.current
     var current by remember(ctx) { mutableStateOf(readPermissions(ctx)) }
     val restart by rememberUpdatedState(onGranted)
@@ -82,7 +79,8 @@ internal fun rememberAppPermissions(onGranted: () -> Unit): AppPermissions {
     }
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { refresh() }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { refresh() }
-    LaunchedEffect(ctx) {
+    LaunchedEffect(ctx, requestInitial) {
+        if (!requestInitial) return@LaunchedEffect
         val prefs = ctx.getSharedPreferences("app-permissions", Context.MODE_PRIVATE)
         if (prefs.getBoolean("initial-request", false)) return@LaunchedEffect
         prefs.edit().putBoolean("initial-request", true).apply()
@@ -112,7 +110,7 @@ internal fun PermissionWarning() {
             else "Геолокация — позиция телефона и сверка GPS.",
             style = style, color = Palette.Text,
         )
-        if (!state.notifications) Text("Уведомления — тревоги от устройства.", style = style, color = Palette.Text)
+        if (!state.notifications) Text("Уведомления — сводка и предупреждения при фоновом наблюдении.", style = style, color = Palette.Text)
         Spacer(Modifier.height(8.dp))
         OutlinedButton(
             onClick = { ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", ctx.packageName, null))) },

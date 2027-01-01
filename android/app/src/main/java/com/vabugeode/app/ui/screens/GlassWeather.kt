@@ -11,6 +11,9 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.drawscope.*
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.delay
 import kotlin.math.*
 import kotlin.random.Random
@@ -84,10 +87,15 @@ internal fun rememberWipe(enabled: Boolean, motion: Boolean): WipeTrail? {
     if (!enabled) return null
     val trail = remember { WipeTrail() }
     val wiping by remember { derivedStateOf { trail.visible } }
-    LaunchedEffect(wiping, motion) {
-        while (trail.visible) {
-            delay(if (motion) 80 else 1000)
-            trail.tick()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, wiping, motion) {
+        if (!wiping) return@LaunchedEffect
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            trail.tick() // A trace may already have expired during a pause.
+            while (trail.visible) {
+                delay(if (motion) 80 else 1000)
+                trail.tick()
+            }
         }
     }
     return trail

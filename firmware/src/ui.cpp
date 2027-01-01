@@ -50,18 +50,19 @@ struct LcdBackend {
     return sensors::probeDisplay() ? sensors::displayAddress() : 0;
   }
   bool nacksOnly() { return sensors::displayNacksOnly(); }
-  bool gmTransfer(bool software, bool init, gm12864::BeforePage beforePage=nullptr) {
+  bool gmTransfer(bool software, bool init, gm12864::BeforePage beforePage=nullptr,
+                  const uint8_t* previous=nullptr) {
     if (!settled() || !oled.getBufferPtr() ||
         oled.getBufferTileWidth() != 16 || oled.getBufferTileHeight() != 8) return false;
     if (!software) {
       lcdbus::WireBus bus;
-      return init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr(), beforePage);
+      return init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr(), beforePage, previous);
     }
     if (init && !powergate::switchOn()) return false;
     lcdbus::ScopedPins pins;
     if (!pins.active()) return false;
     gm12864::SoftwareBus<lcdbus::ScopedPins> bus(pins);
-    const bool ok = init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr(), beforePage);
+    const bool ok = init ? gm12864::initialize(bus) : gm12864::frame(bus, oled.getBufferPtr(), beforePage, previous);
     softAcks = bus.addressAcks();
     return ok;
   }
@@ -391,11 +392,11 @@ void draw(bool periodic) {
   // An unchanged software frame still occupies the shared bus for ~100 ms.
   // Keep a periodic refresh on the write-only path for screens that used to
   // be sent every second. Never suppress the first frame or a button action.
-  static uint32_t lastSent=0;
+  static uint32_t lastFull=0;
+  const bool refreshDue=software && uint32_t(millis()-lastFull)>=5000;
   const bool refresh=software && !g_menu.navigationPage() && g_menu.page!=Page::Settings &&
-      uint32_t(millis()-lastSent)>=5000;
+      refreshDue;
   const bool compare=periodic && !firstFrame && !refresh && !g_pendingSplash[0];
-  if (compare) memcpy(previous,oled.getBufferPtr(),sizeof(previous));
   oled.clearBuffer();
   g_progressVisible=false;
   g_splashVisible=g_pendingSplash[0]!=0;
@@ -431,8 +432,11 @@ void draw(bool periodic) {
       if (page==1 && digitalRead(PIN_BTN_A)==LOW) g_controls.waitForRelease();
     };
   }
+  // Only a periodic update of the same powered page can rely on RAM in
+  // the LCD. Re-entry, rail changes, write failures and actions start full.
+  const bool partial=lcdBackend.gm && compare && !refreshDue && !beforePage && shownPage==g_menu.page;
   if (lcdBackend.gm) {
-    if (!lcdBackend.gmTransfer(software, false, beforePage)) {
+    if (!lcdBackend.gmTransfer(software, false, beforePage, partial ? previous : nullptr)) {
       sensors::displayTransfer(false, software);
       g_displayOk = false;
       compassusb::closePage();
@@ -446,7 +450,10 @@ void draw(bool periodic) {
     oled.sendBuffer();
   }
   shownPage=g_menu.page;
-  lastSent=millis();
+  // The drawing buffer is scratch space. Only a completed transfer is a
+  // valid reference for skipping pixels on the next powered frame.
+  memcpy(previous,oled.getBufferPtr(),sizeof(previous));
+  if (!partial) lastFull=millis();
   sensors::displayTransfer(true, software);
   g_displayOk = true;
   if (firstFrame && (digitalRead(PIN_BTN_A)==LOW || digitalRead(PIN_BTN_B)==LOW))

@@ -36,7 +36,8 @@ struct VolatileTail { uint32_t points, marks; };
 VolatileTail volatileTail(const uint8_t* head);
 uint32_t hikeStart();
 bool altitudeTrack();
-bool prepareHike(uint32_t id);
+// On failure stage points to a static label for the SD log.
+bool prepareHike(uint32_t id, const char** stage=nullptr);
 // Read back closed binary files after draining buffers. Does not prove SD power-loss durability.
 bool verifyClosedCheckpoint();
 bool readCompletion(uint32_t id, void* data, size_t size);

@@ -2,10 +2,12 @@ package com.vabugeode.app.ui.screens
 
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,10 +42,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.astro.SunSchedule
@@ -55,6 +55,7 @@ import com.vabugeode.app.ui.components.ChartSeries
 import com.vabugeode.app.ui.components.LineChart
 import com.vabugeode.app.ui.components.chartBands
 import com.vabugeode.app.ui.components.readingPanelSurface
+import com.vabugeode.app.ui.components.frameAction
 import com.vabugeode.app.ui.theme.Palette
 
 internal enum class HikeMeasurementKind(
@@ -85,6 +86,12 @@ internal data class HikeMeasurement(
 
 internal data class HikeMeasurementData(val measurements: List<HikeMeasurement>, val bands: List<ChartBand>)
 
+// Taps and the map must honour the same restarts as the chart drawn underneath.
+internal fun HikeMeasurementData.replayBreaks(measurement: HikeMeasurement): List<Long> {
+    val restarts = bands.filter { it.restart }.map { it.endMs }
+    return if (restarts.isEmpty()) measurement.breaks else (measurement.breaks + restarts).sorted()
+}
+
 internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): HikeMeasurementData {
     val withinHike = track.filter { it.tsUtcMs in review.startMs..review.endMs }
     val bands = chartBands(withinHike).filter { it.label != "привал" } +
@@ -104,7 +111,10 @@ internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): H
                     previousEnd = sample.endMs
                 }
             }
-            HikeMeasurementKind.ALTITUDE -> points += review.altitude.samples
+            HikeMeasurementKind.ALTITUDE -> {
+                points += review.altitude.samples
+                breaks += review.altitude.breaks.sorted()
+            }
             else -> {
                 var missing = false
                 for (point in withinHike) {
@@ -155,7 +165,7 @@ internal fun hikeMeasurementData(track: List<TrackPoint>, review: HikeReview): H
             else -> {
                 value = range?.let { (min, max) -> if (min == max) "$min ${kind.unit}" else "$min…$max ${kind.unit}" }
                 caption = if (points.size == 1) "один замер" else "мин — макс"
-                detail = range?.let { (min, max) -> "Мин $min   Макс $max" }
+                detail = range?.let { (min, max) -> "Мин\u00A0$min   Макс\u00A0$max" }
             }
         }
         HikeMeasurement(kind, listOf(ChartSeries(points, kind.color, kind.title)), breaks, value, caption, detail)
@@ -177,6 +187,7 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
     }
     val timeBounds = review.startMs..review.endMs
     val current = data.measurements.first { it.kind == selected }
+    val tapBreaks = remember(data, current) { data.replayBreaks(current) }
     Column(Modifier.fillMaxWidth().padding(top = 4.dp).testTag("hike-measurements")) {
         Text(
             "Замеры за поход", Modifier.padding(bottom = 10.dp), style = MaterialTheme.typography.titleMedium,
@@ -208,12 +219,12 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
                     }
                 } else {
                     LineChart(
-                        series = current.series, modifier = Modifier.fillMaxWidth().height(222.dp),
+                        series = current.series, modifier = Modifier.fillMaxWidth().heightIn(min = 222.dp),
                         unit = selected.unit, digits = selected.digits, sun = sun, bands = data.bands,
                         compactHeader = header, timeBounds = timeBounds, sampleBreaks = current.breaks,
                         cursorTime = { player?.time },
                         onTimeTap = player?.let { p -> { time ->
-                            val point = com.vabugeode.app.ui.components.chartPointAt(current.points, time, current.breaks)
+                            val point = com.vabugeode.app.ui.components.chartPointAt(current.points, time, tapBreaks)
                             if (point != null) p.open(point.first)
                         } },
                         holdLevel = selected == HikeMeasurementKind.BATTERY,
@@ -222,52 +233,61 @@ internal fun HikeMeasurements(data: HikeMeasurementData, review: HikeReview, sun
             }
         }
         val restarts = remember(data.bands) { data.bands.filter { it.restart } }
-        Column(Modifier.fillMaxWidth().padding(top = 12.dp).readingPanelSurface(accent = Palette.TextFaint)) {
-            data.measurements.forEachIndexed { index, measurement ->
-                MeasurementRow(measurement, timeBounds, restarts, selected == measurement.kind) {
-                    scrollToChart = true
-                    selected = measurement.kind
-                }
-                if (index < data.measurements.lastIndex) {
-                    HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = Palette.Outline)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(top = 12.dp).readingPanelSurface(accent = Palette.TextFaint)) {
+            val relativeWidth = maxWidth / LocalDensity.current.fontScale
+            Column {
+                data.measurements.forEachIndexed { index, measurement ->
+                    MeasurementRow(measurement, timeBounds, restarts, relativeWidth.value, selected == measurement.kind) {
+                        scrollToChart = true
+                        selected = measurement.kind
+                    }
+                    if (index < data.measurements.lastIndex) {
+                        HorizontalDivider(Modifier.padding(horizontal = 8.dp), color = Palette.Outline)
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MeasurementRow(
-    measurement: HikeMeasurement, timeBounds: LongRange, bands: List<ChartBand>, active: Boolean, onSelect: () -> Unit,
+    measurement: HikeMeasurement, timeBounds: LongRange, bands: List<ChartBand>,
+    relativeWidth: Float, active: Boolean, onSelect: () -> Unit,
 ) {
     val kind = measurement.kind
     val shape = RoundedCornerShape(6.dp)
     Box(
         Modifier.fillMaxWidth().clip(shape).background(if (active) kind.color.copy(alpha = 0.11f) else Color.Transparent)
-            .clickable(role = Role.RadioButton, onClick = onSelect).semantics { selected = active },
+            .frameAction(kind.color, shape = shape, selected = active, onClick = onSelect),
     ) {
         if (active) Box(Modifier.align(Alignment.CenterStart).width(3.dp).height(36.dp).background(kind.color, shape))
-        Row(
-            Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(7.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(kind.icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = kind.color)
-            Text(kind.title, Modifier.weight(1.05f), style = MaterialTheme.typography.labelMedium, color = Palette.Text)
-            Box(Modifier.weight(0.65f)) {
-                if (measurement.points.size >= 2) {
-                    LineChart(
-                        measurement.series, Modifier.fillMaxWidth().height(28.dp),
-                        showAxes = false, interactive = false, showBackground = false,
-                        bands = bands, timeBounds = timeBounds, sampleBreaks = measurement.breaks,
-                        holdLevel = kind == HikeMeasurementKind.BATTERY,
-                    )
+        Box(Modifier.fillMaxWidth().heightIn(min = 52.dp).padding(horizontal = 10.dp, vertical = 6.dp)) {
+            val stacked = relativeWidth < 336f
+            val icon: @Composable () -> Unit = {
+                Icon(kind.icon, contentDescription = null, modifier = Modifier.size(17.dp), tint = kind.color)
+            }
+            val label: @Composable (Modifier) -> Unit = { modifier ->
+                Text(kind.title, modifier, style = MaterialTheme.typography.labelMedium, color = Palette.Text)
+            }
+            val trend: @Composable (Modifier) -> Unit = { modifier ->
+                Box(modifier) {
+                    if (measurement.points.size >= 2) {
+                        LineChart(
+                            measurement.series, Modifier.fillMaxWidth().height(28.dp),
+                            showAxes = false, interactive = false, showBackground = false,
+                            bands = bands, timeBounds = timeBounds, sampleBreaks = measurement.breaks,
+                            holdLevel = kind == HikeMeasurementKind.BATTERY,
+                        )
+                    }
                 }
             }
-            Column(Modifier.weight(1.53f), horizontalAlignment = Alignment.End, verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            val readings: @Composable () -> Unit = {
                 Text(
-                    measurement.value ?: "—", style = MaterialTheme.typography.labelMedium, color = Palette.Text,
-                    textAlign = TextAlign.End,
+                    measurement.value ?: "—", if (stacked) Modifier.padding(end = 8.dp) else Modifier,
+                    style = MaterialTheme.typography.labelMedium, color = Palette.Text,
+                    textAlign = if (stacked) TextAlign.Start else TextAlign.End,
                 )
                 Text(
                     when {
@@ -276,8 +296,47 @@ private fun MeasurementRow(
                         else -> measurement.caption
                     },
                     style = MaterialTheme.typography.labelSmall, color = Palette.TextDim,
-                    textAlign = TextAlign.End,
+                    textAlign = if (stacked) TextAlign.Start else TextAlign.End,
                 )
+            }
+            if (stacked) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                    ) {
+                        icon()
+                        if (relativeWidth >= 224f) {
+                            label(Modifier.weight(1f))
+                            trend(Modifier.fillMaxWidth(.42f))
+                        } else {
+                            label(Modifier)
+                            trend(Modifier.weight(1f))
+                        }
+                    }
+                    FlowRow(
+                        Modifier.fillMaxWidth().padding(start = 24.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        readings()
+                    }
+                }
+            } else {
+                Row(
+                    Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    icon()
+                    label(Modifier.weight(1.05f))
+                    trend(Modifier.weight(0.65f))
+                    Column(
+                        Modifier.weight(1.53f), horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        readings()
+                    }
+                }
             }
         }
     }

@@ -102,6 +102,7 @@ bool g_gpsDiagnostic,g_fixAnnounced,g_sdError,g_sampleWithRadio,g_sampleWithGps,
 GpsOverride g_consoleGps;
 campsleep::Motion g_campMotion;
 campsleep::Cadence g_cadence;
+campsleep::Stats g_campStats{};
 void saveGpsDiagnostic(const spoof::Detector&,const spoof::Input&,const spoof::Diagnostic::Meta&,spoof::Result) {}
 void ensureStorage() {}
 // An already restored active hike. Storage retry faults have their own suite.
@@ -112,7 +113,8 @@ void sendPacketEvent(const uint8_t* bytes,size_t length) {
   if (proto::decodePoint(bytes,length,p) && p.startAnchor) ++sentAnchors;
 }
 void onClockJump(int32_t) { assert(false); }
-bool altitudeMpuQuiet(uint32_t) { return false; }
+bool quietAltitude=false;
+bool altitudeMpuQuiet(uint32_t) { return quietAltitude; }
 bool saveAltitudeCheckpoint() { return true; }
 uint32_t simulatedStallMs=0;
 void updateAlerts(uint8_t) { baseMs+=simulatedStallMs; }
@@ -681,6 +683,82 @@ void preservePulseRecovery() {
 namespace {
 // Synthetic loads make the amount attributable to each GPS/BLE second exact.
 // The GPS driver, scheduler, SD writes and accounting run unmodified.
+void quietCampSchedule() {
+  for (const unsigned logS : {1u, 37u, 60u, 600u}) {
+    start(0,10,80,true);
+    P.stepDet.setCount(0);
+    P.power.config().logCampS=logS;
+    baseMs=UINT32_MAX-9613; // elapsed milliseconds roll over inside the first minute
+    N.env={true,16,16,45,1000,120,20};
+    quietAltitude=true;
+    g_campMotion.reset();
+    g_cadence.sampled();
+    S.beaconS=30;
+    P.nextBeaconAt=hikeId+17;
+    const unsigned duration=logS==1 ? 120 : 3600;
+    g_campStats.envSkipped=UINT32_MAX-10;
+    for (;t<duration;) {
+      for (unsigned i=0;i<25;++i)
+        g_campMotion.sample(millis()-960+i*40,0,0,1,false);
+      bool beacon=clockx::now()==P.nextBeaconAt;
+      const bool log=clockx::now()==P.nextLogAt;
+      const unsigned before=sensors::envReads;
+      tick(Silence,false);
+      if (log || beacon) assert(sensors::envReads==before+1);
+      if (beacon) P.nextBeaconAt+=60;
+      assert(N.now+1==clockx::now() && !N.gpsOn && P.power.state()==logic::CAMP);
+      assert(millis()-g_lastEnvMs<=5000 && sensors::powerReads==t);
+    }
+    assert(records(logS)==0 && storage::pointCount()==(duration+logS-1)/logS);
+    assert(g_campStats.envSkipped-(UINT32_MAX-10)==duration-sensors::envReads);
+    for(unsigned i=0;i<storage::pointCount();++i)
+      assert(readAt(i).time==hikeId+i*logS);
+    printf("CAMP log=%us, %us: BME=%u INA=%u points=%u\n",
+           logS,t,sensors::envReads,sensors::powerReads,storage::pointCount());
+    if(logS!=1) assert(sensors::envReads<duration/4);
+    else assert(sensors::envReads==t);
+  }
+  // Every veto must force a fresh conversion even one second after the last.
+  auto poll=[&](bool expect, bool motion=false) {
+    for(unsigned i=0;i<25;++i)
+      g_campMotion.sample(millis()-960+i*40,0,0,1,motion);
+    unsigned before=sensors::envReads;
+    tick(Silence,false);
+    assert(sensors::envReads==before+unsigned(expect));
+  };
+  poll(true); // scheduled log at t=3600
+  poll(false);
+  ui::screen=true; poll(true); ui::screen=false;
+  radio::current=radio::State::WINDOW; poll(true);
+  radio::current=radio::State::OFF; poll(true);
+  quietAltitude=false; poll(true); quietAltitude=true;
+  N.env.ok=false; poll(true); N.env.ok=true;
+  poll(true,true);
+  poll(true);
+  // A spike across a long interval must not be absorbed as weather and
+  // then leave its inverse in the altitude when the next interval is short.
+  S.beaconS=0;
+  for(unsigned i=0;i<100;++i) {
+    for(unsigned j=0;j<25;++j)
+      g_campMotion.sample(millis()-960+j*40,0,0,1,false);
+    tick(Silence,false);
+  }
+  assert(P.altitudeEstimate.stationary);
+  P.nextLogAt=clockx::now()+60;
+  while (millis()-g_lastEnvMs<5000) poll(false);
+  const auto held=P.altitudeEstimate.relativeM;
+  N.env.pressHpa=1000.08f;
+  poll(true);
+  assert(P.altitudeFilter.needsPressureCheck());
+  N.env.pressHpa=1000;
+  poll(true);
+  assert(!P.altitudeFilter.needsPressureCheck() && P.altitudeEstimate.stationary);
+  assert(fabs(P.altitudeEstimate.relativeM-held)<.001);
+  poll(false);
+  quietAltitude=false;
+  g_campMotion.reset();
+}
+
 void powerSchedule() {
   for (unsigned period : {0,15,30,60,600}) for (bool window : {false,true}) {
     start(period);
@@ -911,6 +989,7 @@ int main() {
   economy();
   pauseDuringJump();
   preservePulseRecovery();
+  quietCampSchedule();
   powerSchedule();
   powerChanges();
   manualStartSuite();

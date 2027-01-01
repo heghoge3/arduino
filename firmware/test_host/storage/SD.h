@@ -15,6 +15,7 @@ constexpr int CARD_NONE = 0;
 constexpr const char* FILE_READ = "r";
 constexpr const char* FILE_WRITE = "w";
 constexpr const char* FILE_APPEND = "a";
+constexpr int SeekEnd=2;
 
 struct FakeSD {
   using Bytes = std::vector<uint8_t>;
@@ -23,6 +24,11 @@ struct FakeSD {
   Bytes directoryHandle;
   bool failMkdir=false;
   int failSeek=0, shortRead=0, shortWrite=0;
+  // Arduino-ESP32 2.0.17 caches stat() before fopen. On a newly created
+  // file the first size() can be stale. The open stream is still empty.
+  size_t newFileSize=0x5a5a5a5a;
+  String staleOnly;
+  unsigned staleQueries=0, failEnd=0, failPosition=0;
   unsigned shortCsv=0;
   size_t partialCsv=0;
   bool underreportCsv=false;
@@ -72,6 +78,8 @@ struct FakeSD {
     FakeSD& sd;
     size_t pos;
     bool directory=false;
+    bool stale=false;
+    size_t cachedSize=0;
     File();
     File(Bytes* b, FakeSD& owner, size_t offset, bool dir=false) :
         bytes(b), sd(owner), pos(offset), directory(dir) {}
@@ -79,7 +87,19 @@ struct FakeSD {
     bool watched() const { return bytes && !sd.watchCsv.empty() && bytes==&sd.data[sd.watchCsv]; }
     bool isDirectory() const { return directory; }
     explicit operator bool() const { return bytes; }
-    size_t size() const { return bytes?bytes->size():0; }
+    size_t size() const {
+      if (bytes && stale) { ++sd.staleQueries; return cachedSize; }
+      return bytes?bytes->size():0;
+    }
+    bool seek(size_t at,int origin) {
+      if (!bytes || directory || origin!=SeekEnd || at || (sd.failEnd && !--sd.failEnd)) return false;
+      pos=bytes->size();
+      return true;
+    }
+    size_t position() const {
+      if (sd.failPosition && !--sd.failPosition) return SIZE_MAX;
+      return pos;
+    }
     bool seek(size_t at) {
       ++sd.seeks;
       if (sd.failSeek && !--sd.failSeek) return false;
@@ -94,6 +114,7 @@ struct FakeSD {
       pos+=n; return int(n);
     }
     size_t write(const uint8_t* src,size_t n) {
+      stale=false;
       ++sd.attempts;
       if (sd.dropOnWrite && !--sd.dropOnWrite) return n;
       if (sd.refuseFurtherWrites) return 0;
@@ -123,7 +144,8 @@ struct FakeSD {
       const int n=snprintf(line,sizeof(line),fmt,args...);
       return n>0 && size_t(n)<sizeof(line)?print(line):0;
     }
-    File& operator=(File other) { bytes=other.bytes; pos=other.pos; directory=other.directory; return *this; }
+    File& operator=(File other) { bytes=other.bytes; pos=other.pos; directory=other.directory;
+      stale=other.stale; cachedSize=other.cachedSize; return *this; }
   };
   File open(const char* path,const char* mode) {
     if (*mode=='r' && !exists(path)) return {nullptr,*this,0};
@@ -134,11 +156,16 @@ struct FakeSD {
       ++binaryOpens;
     }
     if (watchCsv==path) ++csvOpens;  // Includes tail reads, as does close().
-    const bool created=*mode=='a' && !data.count(path);
+    const bool absent=!data.count(path);
+    const bool created=*mode=='a' && absent;
     auto& b=data[path];
+    const auto previous=b.size();
     if (created) changed();
     if (*mode=='w') { b.clear(); changed(); }
-    return {&b,*this,*mode=='a'?b.size():0};
+    File result(&b,*this,*mode=='a'?b.size():0);
+    result.stale=(created || *mode=='w') && (staleOnly.empty() || staleOnly==path);
+    result.cachedSize=absent ? newFileSize : previous;
+    return result;
   }
 };
 using File=FakeSD::File;

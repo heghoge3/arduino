@@ -20,7 +20,8 @@ bool writeInaConfig(int config) {
 #include "ina.inc"
 }
 unsigned naps=0;
-bool napAtCamp() {
+bool shortNap(bool walking) {
+  assert(!walking);
   assert(sensors::averaging && !g_lightFailed && !board.started);
   ++naps;
   return true;

@@ -48,7 +48,7 @@ internal fun TrailMemoryButton(vm: AppViewModel) {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 when {
                     history == null -> Text("Читаем записи…")
-                    stats == null -> Text("В завершённом походе с прибора выбери «Учитывать в статистике». Учебные походы сюда не попадают.")
+                    stats == null -> Text("В статистике пока нет завершённых походов с замерами.")
                     else -> {
                         Text("${Fmt.num(stats.kilometers)} км", color = Palette.Geo, style = MaterialTheme.typography.headlineMedium)
                         Text("Завершённых походов · ${stats.count}")

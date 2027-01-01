@@ -33,7 +33,7 @@ class EmulatorPanelTest {
    compose.onNodeWithText("Проверка сбоев").performScrollTo().performClick()
    compose.onNodeWithText("Смоделировать ошибку SD").performScrollTo().performClick()
    compose.onNodeWithText("Восстановить SD").assertExists().performClick()
-   compose.onNodeWithText("Потерять ответ следующей команды похода").performScrollTo().performClick()
+   compose.onNodeWithText("Потерять ответ на метку или команду похода").performScrollTo().performClick()
    compose.onNodeWithText("Потеря ответа включена — отменить").assertExists().performClick()
    compose.onNodeWithText("Внезапное отключение / разрядка").assertExists()
    compose.onNodeWithText("Завершить поход и выключить").performScrollTo().performClick()

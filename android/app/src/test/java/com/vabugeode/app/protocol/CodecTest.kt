@@ -1,5 +1,7 @@
 package com.vabugeode.app.protocol
 
+import com.vabugeode.app.model.BatteryLoad
+import com.vabugeode.app.model.ForecastState
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
@@ -17,6 +19,44 @@ class CodecTest {
         altBaro = 68.2, trend3h = -3.4, battMv = 3987, battMa = 47.3, battPct = 83, usedMah = 512,
         steps = 12345, headingDeg = 359.9, distanceM = 6789, hoursLeft = 41.5, seq = 65535, alerts = 0b1010,
     )
+
+    @Test fun powerExtensionMatchesS3AndRequiresCompletePacket() {
+        val load = BatteryLoad(ForecastState.READY, 105.5, 130.0, 90.0, null, 7200)
+        val msg = status.copy(relativeAltitudeM = -125.0, load = load)
+        val bytes = Codec.encode(msg)
+        assertEquals(79, bytes.size)
+        assertArrayEquals(Codec.encode(status), bytes.copyOf(64))
+        assertArrayEquals(byteArrayOf(-125, -1, 3, 31, 4, 20, 5, -124, 3, 0, 0, 32, 28, 0, 0), bytes.copyOfRange(64,79))
+        assertEquals(msg, Codec.decodeMsg(bytes))
+        val noAltitude = status.copy(load = load.copy(state = ForecastState.LEARNING))
+        assertEquals(noAltitude, Codec.decodeMsg(Codec.encode(noAltitude)))
+        assertTrue(runCatching { Codec.decodeMsg(bytes.copyOf(78)) }.isFailure)
+        val session = Cmd.Session(false, includeAltitude = true, statusOnly = true, includePower = true)
+        assertEquals(14, Codec.encode(session).last().toInt())
+        assertEquals(session, Codec.decodeCmd(Codec.encode(session)))
+    }
+
+    @Test fun deepSleepAllowsTenthsOfAMilliampOnlyInTheTwoProfilesThatIncludeIt() {
+        for (raw in (0..10) + listOf(31999, 32000, 32001, 65535)) {
+            val current = raw / 10.0
+            val load = BatteryLoad(ForecastState.READY, current, current, current, current, 3600)
+            val actual = Codec.decodeMsg(Codec.encode(status.copy(load = load)))
+            val sleep = current.takeIf { raw in 1..32000 }
+            val awake = current.takeIf { raw in 10..32000 }
+            assertEquals("raw=$raw", status.copy(load = BatteryLoad(
+                ForecastState.READY, sleep, awake, sleep, awake, 3600
+            )), actual)
+        }
+    }
+
+    @Test fun preserveGpsOnEquatorAndPrimeMeridianButNotMissingPairs() {
+        for (src in listOf(1, 2, 0x81)) {
+            listOf(status.copy(src = src, lat = 0.0), status.copy(src = src, lon = 0.0),
+                status.copy(src = src, lat = null, lon = null)).forEach {
+                assertEquals(it, Codec.decodeMsg(Codec.encode(it)))
+            }
+        }
+    }
 
     @Test
     fun statusRoundTrip() {
@@ -62,6 +102,10 @@ class CodecTest {
             pressureHpa = 1003.5, altBaro = 110.0, altGps = 12.0, battMv = 3900, battPct = 79,
             sats = 10, hdop = 0.7, steps = 16890, headingDeg = 85.0, speedKmh = 31.5,
         )
+        listOf(p.copy(src = 1, lat = 0.0), p.copy(lon = 0.0),
+            p.copy(lat = null, lon = null)).forEach {
+            assertEquals(it, Codec.decodeMsg(Codec.encode(it)))
+        }
         val b = Codec.encode(p)
         assertEquals(Proto.POINT_SIZE, b.size)
         assertEquals(p, Codec.decodeMsg(b))
@@ -120,6 +164,7 @@ class CodecTest {
             Cmd.Blacklist(listOf(Cmd.Blacklist.Entry(60.0346, 30.5693, 1000), Cmd.Blacklist.Entry(60.1161, 31.3864, 1000))),
             Cmd.GetInfo,
             Cmd.SyncTrack(1_793_000_000), Cmd.SyncMarks(0),
+            Cmd.SyncLog(5, 64), Cmd.SyncLog(0, 1), Cmd.Session(false, includeAltitude = true, statusOnly = true),
             Cmd.Session(true), Cmd.Session(false), Cmd.Session(false, includeAltitude = true), Cmd.Bye,
             Cmd.SetGpsMode(true, 45), Cmd.SetRadio(0), Cmd.AckAlert(3),
         )
@@ -143,6 +188,50 @@ class CodecTest {
         // «я» — 2 байта в UTF-8: 60 байт = 30 символов, без обрезанной половинки
         val d = Codec.decodeMsg(Codec.encode(MarkMsg(1, 0, 6, null, null, "я".repeat(100)))) as MarkMsg
         assertEquals("я".repeat(30), d.text)
+    }
+
+    @Test
+    fun markAndLogLimitsPreserveWholeCodePoints() {
+        val prefix = "я".repeat(29) + "!"
+        val mark = Codec.decodeCmd(Codec.encode(Cmd.Mark(0, prefix + "🌲"))) as Cmd.Mark
+        assertEquals(prefix, mark.text)
+        val exact = "я".repeat(28) + "🌲"
+        assertEquals(60, Codec.markTextBytes(exact))
+        assertEquals(exact, Codec.utf8Limited(exact).decodeToString())
+        assertEquals(63, Codec.markTextBytes(prefix + "🌲"))
+        assertNull(Codec.markTextBytes("🌲".take(1)))
+        for (symbol in listOf("a", "я", "雪", "🌲")) {
+            val length = symbol.encodeToByteArray().size
+            for (limit in 0..length) {
+                assertEquals(if (limit == length) symbol else "", Codec.utf8Limited(symbol, limit).decodeToString())
+            }
+        }
+        val log = "z".repeat(Proto.MAX_LOG_TEXT - 1)
+        assertEquals(log, Codec.utf8Limited(log + "🌲", Proto.MAX_LOG_TEXT).decodeToString())
+    }
+
+    @Test fun nonFiniteClimateValuesUseTheSameMissingCodesAsTheInstrument() {
+        for (invalid in listOf(Double.NaN, Double.POSITIVE_INFINITY, Double.NEGATIVE_INFINITY)) {
+            val empty = status.copy(tempRaw = invalid, tempCorr = invalid, altBaro = invalid,
+                trend3h = invalid, humidity = invalid, pressureHpa = invalid)
+            assertArrayEquals(Codec.encode(empty.copy(tempRaw = null, tempCorr = null, altBaro = null,
+                trend3h = null, humidity = 0.0, pressureHpa = 0.0)), Codec.encode(empty))
+            val beacon = BeaconMsg(1, 0, 0, invalid, 80, 0, invalid, 0, 0, 0)
+            assertArrayEquals(Codec.encodeBeacon(beacon.copy(tempCorr = null, pressureHpa = null)),
+                Codec.encodeBeacon(beacon))
+            val point = PointMsg(1793000000, null, null, 0, false, 0, null, null,
+                invalid, invalid, invalid, invalid, invalid, invalid, 4000, 80, 0, null, 0, 0.0, 0.0)
+            assertArrayEquals(Codec.encode(point.copy(tempRaw = null, tempCorr = null,
+                humidity = 0.0, pressureHpa = 0.0, altBaro = null, altGps = null)), Codec.encode(point))
+        }
+    }
+
+    @Test fun legacyAbsoluteHeightNeverInventsAFlatSummit() {
+        for (alt in listOf(-3276.8, -3276.7, 0.0, 3276.7, 3276.71, 4200.4, 8848.9)) {
+            val decoded = Codec.decodeMsg(Codec.encode(status.copy(altGps = alt, altBaro = alt))) as StatusMsg
+            assertEquals(alt.takeIf { it in -3276.7..3276.7 }, decoded.altGps)
+            assertEquals(decoded.altGps, decoded.altBaro)
+        }
     }
 
     @Test

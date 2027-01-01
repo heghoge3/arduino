@@ -7,6 +7,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Icon
@@ -21,6 +22,8 @@ import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.contentDescription
@@ -85,6 +88,19 @@ internal fun chartSunMarkers(sun: SunSchedule?, start: Long, end: Long): List<Su
     }.sortedBy { it.timeMs }
 }
 
+/** Сумерки заканчиваются только соседним событием. В белые ночи следующий
+ * конец сумерек может наступить через недели, уже после множества восходов. */
+internal fun chartTwilightEnd(sun: SunSchedule, index: Int): SunSchedule.Event? {
+    val event = sun.events[index]
+    val next = sun.events.getOrNull(index + 1) ?: return null
+    if (next.timeMs <= event.timeMs) return null
+    return when (event.kind) {
+        SunSchedule.Kind.SUNSET -> next.takeIf { it.kind == SunSchedule.Kind.DUSK }
+        SunSchedule.Kind.DAWN -> next.takeIf { it.kind == SunSchedule.Kind.SUNRISE }
+        else -> null
+    }
+}
+
 internal data class RecentChartScale(val startMs: Long, val endMs: Long, val endLabel: String)
 
 /**
@@ -119,18 +135,50 @@ internal fun LineChart(
     val reveal = remember { Animatable(0f) }
     LaunchedEffect(Unit) { reveal.animateTo(1f, tween(700, easing = FastOutSlowInEasing)) }
 
-    val all = series.flatMap { it.points }
+    val pointCount = series.sumOf { it.points.size }
     val readingTimeLabel = readingTimeMs?.let { "Замер · ${Fmt.dayMonth(it)}, ${Fmt.time(it)}" }
-    if (all.size < 2 && recentScale == null) {
+    if (pointCount < 2 && recentScale == null) {
         if (readingTimeLabel != null) Text(readingTimeLabel, color = Palette.TextDim, fontSize = 11.sp)
         else Canvas(modifier) {}
         return
     }
-    val fullStart = recentScale?.startMs ?: timeBounds?.first ?: all.minOf { it.first }
+    val fullStart = recentScale?.startMs ?: timeBounds?.first ?: remember(series) {
+        series.asSequence().flatMap { it.points }.minOf { it.first }
+    }
     val minimumDuration = if (timeBounds == null) 60_000L else 1L
-    val fullEnd = max(recentScale?.endMs ?: timeBounds?.last ?: all.maxOf { it.first }, fullStart + minimumDuration)
+    val end = recentScale?.endMs ?: timeBounds?.last ?: remember(series) {
+        series.asSequence().flatMap { it.points }.maxOf { it.first }
+    }
+    val latestEnd = max(end, fullStart + minimumDuration)
+    // Keep an inspected window stable when new telemetry extends the right edge.
+    val inspectable = readingTimeMs != null
+    var viewport by if (inspectable) {
+        rememberSaveable(fullStart, stateSaver = listSaver(
+            save = { view: ChartViewport -> listOf(view.start, view.span) },
+            restore = { ChartViewport(it[0], it[1]) },
+        )) { mutableStateOf(ChartViewport()) }
+    } else remember(fullStart) { mutableStateOf(ChartViewport()) }
+    var frozenEnd by if (inspectable) rememberSaveable(fullStart) { mutableStateOf<Long?>(null) }
+        else remember { mutableStateOf<Long?>(null) }
+    val selectedTime = if (inspectable) cursorTime?.invoke() else null
+    val fullEnd = frozenEnd?.coerceIn(selectedTime?.coerceIn(fullStart, latestEnd) ?: fullStart, latestEnd) ?: latestEnd
     val fullSpan = fullEnd - fullStart
-    var viewport by remember(fullStart) { mutableStateOf(ChartViewport()) }
+    if (inspectable) {
+        var wasPinned by remember { mutableStateOf(false) }
+        LaunchedEffect(viewport.zoomed, viewport.start + viewport.span < 0.999999, selectedTime, fullStart) {
+            if (wasPinned && selectedTime == null) {
+                frozenEnd = null
+                viewport = viewport.copy(start = 1.0 - viewport.span)
+            }
+            wasPinned = selectedTime != null
+            frozenEnd = if (selectedTime != null || viewport.zoomed && viewport.start + viewport.span < 0.999999) fullEnd else null
+            val focus = selectedTime ?: return@LaunchedEffect
+            val fraction = (focus - fullStart).toDouble() / fullSpan
+            if (fraction !in viewport.start..(viewport.start + viewport.span)) {
+                viewport = viewport.copy(start = (fraction - viewport.span / 2).coerceIn(0.0, 1.0 - viewport.span))
+            }
+        }
+    }
     val minimumSpan = max(1.0 / 64, min(60_000.0 / fullSpan, 1.0))
     val currentMinimum by rememberUpdatedState(minimumSpan)
     val t0 = recentScale?.startMs ?: (fullStart + (viewport.start * fullSpan).toLong())
@@ -139,10 +187,12 @@ internal fun LineChart(
     val timeTicks = remember(t0, t1, zone, showAxes) {
         if (showAxes) chartTimeTicks(t0, t1, zone) else emptyList()
     }
-    val visibleSeries = series.map { it.copy(points = chartWindowPoints(it.points, t0, t1)) }
-    val visible = visibleSeries.flatMap { it.points }
-    var vMin = visible.minOfOrNull { it.second } ?: 0.0
-    var vMax = visible.maxOfOrNull { it.second } ?: 1.0
+    val window = remember(series, t0, t1, restarts, holdLevel) {
+        val curves = series.map { it.copy(points = chartWindowPoints(it.points, t0, t1)) }
+        ChartWindow(curves, restarts, holdLevel, t0..t1)
+    }
+    var vMin = window.minimum
+    var vMax = window.maximum
     if (vMax - vMin < 1e-6) { vMin -= 1; vMax += 1 }
     val padV = (vMax - vMin) * 0.12
     vMin -= padV; vMax += padV
@@ -249,9 +299,23 @@ internal fun LineChart(
                 controls()
             }
         }
-    Canvas(Modifier.weight(1f).fillMaxWidth().then(gestureMod).semantics {
+    // В архиве при переносе подписей растёт шапка. Графику оставляем
+    // те же 174 dp, что и при одной строке и панели управления в 48 dp.
+    val plot = if (interactive && showAxes && compactHeader != null) Modifier.height(174.dp)
+        else Modifier.weight(1f)
+    Canvas(plot.fillMaxWidth().then(gestureMod).semantics {
         contentDescription = if (recentSpan != null) "График температуры за ${recentTimeLabel(recentSpan)}" else "График"
-        stateDescription = recentScale?.endLabel ?: "Масштаб ${Fmt.num(viewport.zoom, 1)}"
+        val zoomLabel = "Масштаб ${Fmt.num(viewport.zoom, 1)}"
+        stateDescription = when {
+            recentScale != null -> recentScale.endLabel
+            readingTimeMs != null -> {
+                val sample = chartPointAt(series.first().points, readingTimeMs, restarts)
+                val value = sample?.let { Fmt.num(it.second, digits) }.orEmpty()
+                "${series.first().label}, $value $unit, ${Fmt.dateTime(readingTimeMs)}. " +
+                    "Период с ${Fmt.dateTime(t0)} по ${Fmt.dateTime(t1)}. $zoomLabel"
+            }
+            else -> zoomLabel
+        }
     }) {
 
         val left = if (showAxes) axisWidth else if (recentScale != null) 3.dp.toPx() else 0f
@@ -276,12 +340,9 @@ internal fun LineChart(
             for ((n0, n1) in sun.nights(t0, t1)) {
                 drawRect(NIGHT, topLeft = Offset(x(n0), top), size = Size(x(n1) - x(n0), h))
             }
-            for (e in sun.events) {
-                val other = when (e.kind) {
-                    SunSchedule.Kind.SUNSET -> sun.next(SunSchedule.Kind.DUSK, e.timeMs)
-                    SunSchedule.Kind.DAWN -> sun.next(SunSchedule.Kind.SUNRISE, e.timeMs)
-                    else -> null
-                } ?: continue
+            for ((i, e) in sun.events.withIndex()) {
+                if (e.timeMs >= t1) break
+                val other = chartTwilightEnd(sun, i) ?: continue
                 val a0 = max(e.timeMs, t0)
                 val a1 = min(other.timeMs, t1)
                 if (a1 <= a0) continue
@@ -330,8 +391,10 @@ internal fun LineChart(
             val first = measurer.measure(if (span < 1_000) "0 с" else "−${recentTimeLabel(span)}", recentLabelStyle)
             val last = measurer.measure(recentScale.endLabel, recentLabelStyle)
             val rightX = left + w - last.size.width
-            drawText(first, topLeft = Offset(left, labelTop))
-            drawText(last, topLeft = Offset(rightX, labelTop))
+            if (first.size.width <= w) drawText(first, topLeft = Offset(left, labelTop))
+            if (rightX >= left + first.size.width + 6.dp.toPx()) {
+                drawText(last, topLeft = Offset(rightX, labelTop))
+            }
         }
         if (showAxes) {
             val step = niceStep((vMax - vMin) / 4)
@@ -364,24 +427,28 @@ internal fun LineChart(
             // Подпись, которая налезла бы на предыдущую, пропускаем (узкий экран, длинный поход)
             var lastRight = Float.NEGATIVE_INFINITY
             var endLabelX = left + w
+            var shownEndDate: String? = null
             if (timeBounds != null) {
                 val first = Instant.ofEpochMilli(t0).atZone(zone)
                 val last = Instant.ofEpochMilli(t1).atZone(zone)
+                val datesOnly = t1 - t0 >= 172_800_000L
                 val labelFormat = when {
                     first.year != last.year -> dateWithYearAxis
-                    t1 - t0 >= 172_800_000L -> dateAxis
+                    datesOnly -> dateAxis
                     first.toLocalDate() != last.toLocalDate() -> dateTimeAxis
                     t1 - t0 < 60_000L -> secondsAxis
                     else -> timeAxis
                 }
                 val startLabel = measurer.measure(labelFormat.format(first), axisStyle)
-                val endLabel = measurer.measure(labelFormat.format(last), axisStyle)
+                val endText = labelFormat.format(last)
+                val endLabel = measurer.measure(endText, axisStyle)
                 val labelY = top + h + 4.dp.toPx()
                 drawText(startLabel, topLeft = Offset(left, labelY))
                 lastRight = left + startLabel.size.width
                 if (left + w - endLabel.size.width > lastRight + 6.dp.toPx()) {
                     endLabelX = left + w - endLabel.size.width
                     drawText(endLabel, topLeft = Offset(endLabelX, labelY))
+                    if (datesOnly) shownEndDate = endText
                 }
             }
             for (tick in timeTicks) {
@@ -389,6 +456,8 @@ internal fun LineChart(
                 if (xx > left && xx < left + w) {
                     drawLine(grid.copy(alpha = 0.18f), Offset(xx, top), Offset(xx, top + h))
                 }
+                // Keep the midnight grid line. A visible end label already names that day.
+                if (tick.label == shownEndDate) continue
                 val tl = measurer.measure(tick.label, axisStyle)
                 val l = xx - tl.size.width / 2
                 if (l > left && xx + tl.size.width / 2 + 6.dp.toPx() < endLabelX && l > lastRight + 6.dp.toPx()) {
@@ -402,24 +471,29 @@ internal fun LineChart(
         if (solarMarkers.isNotEmpty()) {
             var sunLabelRight = Float.NEGATIVE_INFINITY
             var sunIconRight = Float.NEGATIVE_INFINITY
-            for (e in solarMarkers) {
+            for ((i, e) in solarMarkers.withIndex()) {
                 val rising = e.kind == SunSchedule.Kind.SUNRISE
                 val c = if (rising) Palette.Sunrise else Palette.SunsetSun
                 val xs = x(e.timeMs)
                 val r = (if (showAxes) 4.5f else 3.5f).dp.toPx()
-                if (xs - 2 * r < sunIconRight) continue
-                sunIconRight = xs + 2 * r
+                // Пунктир относится к реальному времени даже при тесной паре значков.
                 drawLine(
                     c.copy(alpha = 0.48f), Offset(xs, top), Offset(xs, top + h), strokeWidth = 1.2.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 6f)),
                 )
+                val prev = solarMarkers.getOrNull(i - 1)?.let { x(it.timeMs) }
+                val next = solarMarkers.getOrNull(i + 1)?.let { x(it.timeMs) }
+                val icon = solarMarkerCenter(xs, prev, next, size.width, 5f * r, left)
+                if (icon - 2.2f * r < sunIconRight) continue
+                sunIconRight = icon + 2.2f * r
                 val horizon = if (showAxes) top - 3.dp.toPx() else top + r * 2.4f
-                drawSun(xs, horizon, r, c, rising)
+                drawSun(icon, horizon, r, c, rising)
                 if (showAxes) {
                     // Время — над солнышком, по центру; налезает на соседнее — пропускаем
                     val tl = measurer.measure(Fmt.time(e.timeMs), TextStyle(color = c, fontSize = 10.sp, fontWeight = FontWeight.SemiBold))
                     if (tl.size.width > size.width) continue
-                    val tx = (xs - tl.size.width / 2).coerceIn(0f, size.width - tl.size.width)
+                    val label = solarMarkerCenter(xs, prev, next, size.width, tl.size.width + 6.dp.toPx(), left)
+                    val tx = (label - tl.size.width / 2).coerceIn(0f, size.width - tl.size.width)
                     if (tx > sunLabelRight + 4.dp.toPx()) {
                         drawText(tl, topLeft = Offset(tx, horizon - r * 2.2f - tl.size.height))
                         sunLabelRight = tx + tl.size.width
@@ -432,13 +506,33 @@ internal fun LineChart(
         val maxPts = max(60, (w / 2.5f).toInt())
         val stepped = recentScale != null
         val edge = if (stepped) 2.dp.toPx() else 0f
+        val threshold = if (showAxes && !stepped && !holdLevel)
+            (vMax - vMin) * 4.dp.toPx() / h else Double.POSITIVE_INFINITY
+        val samples = window.samples(maxPts, threshold)
         clipRect(left = left - edge, top = top, right = left + (w + edge) * reveal.value, bottom = top + h) {
-            visibleSeries.forEach { s -> drawSeries(s, maxPts, ::x, ::y, top + h, restarts, compact = !showAxes, stepped = stepped || holdLevel, holdLevel = holdLevel) }
+            samples.forEach { (s, pts) ->
+                drawSeries(s, pts, ::x, ::y, top + h, compact = !showAxes,
+                    stepped = stepped || holdLevel, holdLevel = holdLevel)
+            }
+        }
+        // Точка на первой или последней секунде должна быть видна целиком.
+        if (threshold.isFinite() && samples.size == 1) {
+            val (s, pts) = samples.single()
+            for (p in pts) if (p.peak && x(p.t) <= left + w * reveal.value) {
+                val center = Offset(x(p.t), y(p.v))
+                drawCircle(lerp(s.color, Color.White, .22f), 3.dp.toPx(), center)
+                drawCircle(Palette.Bg, 1.6.dp.toPx(), center)
+            }
         }
 
         // Ползунок
         cursorTime?.invoke()?.takeIf { it in t0..t1 }?.let {
             drawLine(Palette.Geo, Offset(x(it), top), Offset(x(it), top + h), 1.dp.toPx())
+            if (inspectable) chartPointAt(series.first().points, it, restarts)?.let { sample ->
+                val center = Offset(x(sample.first), y(sample.second))
+                drawCircle(Palette.Bg, 6.dp.toPx(), center)
+                drawCircle(series.first().color, 4.dp.toPx(), center)
+            }
         }
         val tx = touchX
         if (tx != null && tx in left..(left + w)) {
@@ -476,6 +570,23 @@ private fun recentTimeLabel(ms: Long): String = when {
 }
 
 private val NIGHT = Color(0x4A2A2F66)
+
+/** Короткий день или ночь. Раздвигаем только тесную пару по сторонам от её середины.
+ * Если сразу три события слишком близки, остаётся обычная защита от наложения. */
+internal fun solarMarkerCenter(
+    x: Float, prev: Float?, next: Float?, width: Float, slot: Float, axis: Float = 0f,
+): Float {
+    // Значок не должен попадать на верхнюю подпись вертикальной оси.
+    val start = maxOf(0f, axis - slot / 2)
+    if (width - start < 2 * slot) return x
+    val left = prev?.takeIf { x - it < slot }
+    val right = next?.takeIf { it - x < slot }
+    return when {
+        left != null && right == null -> ((left + x) / 2).coerceIn(start + slot, width - slot) + slot / 2
+        right != null && left == null -> ((x + right) / 2).coerceIn(start + slot, width - slot) - slot / 2
+        else -> x
+    }
+}
 
 /** Солнышко на линии горизонта: половина диска, лучи и стрелка вверх (восход) или вниз (закат) */
 private fun DrawScope.drawSun(cx: Float, horizon: Float, r: Float, c: Color, rising: Boolean) {
@@ -518,18 +629,50 @@ private fun DrawScope.drawOscilloscopeBackground(left: Float, top: Float, width:
     drawRect(Color(0xFF6A8B87).copy(alpha = 0.26f), origin, bounds, style = Stroke(width = 1.dp.toPx()))
 }
 
+// The cursor and reveal change every frame, but the samples depend only on
+// the visible data, recording breaks, step mode and plot size.
+internal class ChartWindow(
+    private val curves: List<ChartSeries>,
+    private val restarts: List<Long>,
+    private val holdLevel: Boolean,
+    visible: LongRange,
+) {
+    private val low = curves.asSequence().flatMap { it.points }.minByOrNull { it.second }
+    private val high = curves.asSequence().flatMap { it.points }.maxByOrNull { it.second }
+    val minimum = low?.second ?: 0.0
+    val maximum = high?.second ?: 1.0
+    // За пределами окна хранится по одной соседней точке для отрисовки краёв.
+    private val extremes = if (curves.size == 1 && minimum < maximum)
+        listOfNotNull(low, high).filter { it.first in visible }.sortedBy { it.first }
+    else emptyList()
+    private var peakThreshold = Double.POSITIVE_INFINITY
+    private var limit = -1
+    private var cached = emptyList<Pair<ChartSeries, List<ChartPt>>>()
+
+    fun samples(maxPts: Int, threshold: Double): List<Pair<ChartSeries, List<ChartPt>>> {
+        if (limit == maxPts && threshold == peakThreshold) return cached
+        val samples = curves.map { it to downsample(it.points, maxPts, restarts, holdLevel, extremes, threshold) }
+        // Every discontinuity must survive sampling. Draw extreme fragmentation
+        // intact without retaining a second copy of the recording.
+        if (samples.sumOf { it.second.size } <= 4096) {
+            limit = maxPts
+            peakThreshold = threshold
+            cached = samples
+        }
+        return samples
+    }
+}
+
 private fun DrawScope.drawSeries(
     s: ChartSeries,
-    maxPts: Int,
+    pts: List<ChartPt>,
     x: (Long) -> Float,
     y: (Double) -> Float,
     baseY: Float,
-    restarts: List<Long>,
     compact: Boolean,
     stepped: Boolean,
     holdLevel: Boolean,
 ) {
-    val pts = downsample(s.points, maxPts, restarts, holdLevel)
     if (pts.isEmpty()) return
     pts.forEachIndexed { index, point ->
         if ((index == 0 || point.breakBefore) && (index == pts.lastIndex || pts[index + 1].breakBefore)) {
@@ -604,13 +747,17 @@ internal fun DrawScope.drawPixelTrace(path: Path, color: Color, width: Dp = 1.dp
 }
 
 /** Точка после прореживания; breakBefore — перед ней в исходных данных был пропуск. */
-private class ChartPt(val t: Long, val v: Double, val breakBefore: Boolean)
+internal class ChartPt(val t: Long, val v: Double, val breakBefore: Boolean, val peak: Boolean = false)
 
 /**
  * Прореживание по времени: среднее в корзинах одинаковой длительности.
+ * На развёрнутом графике сохраняем крайние точки, если среднее прячет их минимум на 4 dp.
  * Разрыв рисуем только там, где он был в исходных данных (а не из-за редкой записи на стоянке).
  */
-private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>, holdLevel: Boolean): List<ChartPt> {
+private fun downsample(
+    points: List<Pair<Long, Double>>, maxPts: Int, restarts: List<Long>, holdLevel: Boolean,
+    extremes: List<Pair<Long, Double>>, threshold: Double,
+): List<ChartPt> {
     if (points.isEmpty()) return emptyList()
     val t0 = points.first().first
     val span = max(1L, points.last().first - t0)
@@ -630,7 +777,22 @@ private fun downsample(points: List<Pair<Long, Double>>, maxPts: Int, restarts: 
         if (holdLevel) {
             val (time, value) = points[j - 1]
             out.add(ChartPt(time, value, brk))
-        } else out.add(ChartPt(sumT / n, sumV / n, brk))
+        } else {
+            // Если среднее заметно скрывает минимум или максимум, оставляем
+            // точное время и значение. В одной корзине могут быть обе точки.
+            val mean = sumV / n
+            val before = out.size
+            if (n > 1 && threshold.isFinite() && extremes.isNotEmpty()) {
+                val start = points[i].first
+                val end = points[j - 1].first
+                if (extremes.any { (t, v) -> t in start..end && abs(v - mean) >= threshold }) {
+                    for ((time, value) in extremes) if (time in start..end) {
+                        out.add(ChartPt(time, value, brk && out.size == before, peak = true))
+                    }
+                }
+            }
+            if (out.size == before) out.add(ChartPt(sumT / n, mean, brk))
+        }
         i = j
     }
     return out

@@ -97,12 +97,24 @@ constexpr char altitudeHeader[] = TRACK_CSV_COLUMNS
 // no evidence that the final println finished, even with a complete POINT.
 RTC_DATA_ATTR uint32_t cleanCsvHike=0;
 
+// Arduino-ESP32 2.0.17 caches stat() *before* fopen(). On creation the
+// cached length is undefined, on truncation it can still be the old length.
+// Check the open stream itself before the first write. Never treat a failed
+// seek/ftell as an empty file. Closed-file verification remains independent.
+bool streamEnd(File& file, size_t& size) {
+  if (!file || file.isDirectory() || !file.seek(0,SeekEnd)) return false;
+  size=file.position();
+  return size!=SIZE_MAX;
+}
+
 bool ensureHeader(const char* path, const char* header, bool checkEmpty=false, uint32_t trackId=0) {
   if (!checkEmpty && SD.exists(path)) return true;
   // exists() can also fail on I/O errors. Do not truncate a surviving CSV.
   File f = SD.open(path, FILE_APPEND);
-  const bool fresh=f && !f.size();
-  const bool ok=f && (!fresh || f.println(header)==strlen(header)+2);
+  size_t end;
+  if (!streamEnd(f,end)) { f.close(); return false; }
+  const bool fresh=!end;
+  const bool ok=!fresh || f.println(header)==strlen(header)+2;
   if (fresh && trackId) cleanCsvHike=ok ? trackId : 0;
   f.close();
   return ok;
@@ -354,32 +366,45 @@ VolatileTail volatileTail(const uint8_t* head) {
 uint32_t hikeStart() { return g_hike; }
 bool altitudeTrack() { return g_altitudeTrack; }
 
-bool prepareHike(uint32_t id) {
-  if (!id || !g_sd || freeMb()==0) return false;
+bool prepareHike(uint32_t id, const char** stage) {
+  if (stage) *stage=nullptr;
+  const auto fail=[stage](const char* reason) {
+    if (stage) *stage=reason;
+    return false;
+  };
+  if (!id) return fail("invalid ID");
+  if (!g_sd || freeMb()==0) return fail("capacity");
   // With reset clocks/NVS the proposed ID can already be in use, even
   // without a completion sidecar. Inspect every path before creating any.
   for (const char* ext : {"end", "del", "evc", "ack", "atp"}) {
     char path[40];
     snprintf(path,sizeof(path),"/tracks/%lu.%s",(unsigned long)id,ext);
-    if (!missing(path)) return false;
+    if (!missing(path)) return fail("archive ID");
   }
   char csv[40], legacyBin[40], markCsv[40], markBin[40], altitude[40];
   pathsForHike(id, csv, legacyBin, markCsv, markBin);
   hikefiles::altitudeTrackPath(id, altitude);
-  if (!missing(legacyBin) || !startFile(altitude) || !startFile(markBin)) return false;
-  if (missing(altitude) && (!missing(csv) || !missing(markCsv) || !missing(markBin))) return false;
-  if (!startFile(csv,altitudeHeader) || !startFile(markCsv,markHeader)) return false;
+  if (!missing(legacyBin) || !startFile(altitude) || !startFile(markBin)) return fail("existing binary");
+  if (missing(altitude) && (!missing(csv) || !missing(markCsv) || !missing(markBin))) return fail("orphan files");
+  if (!startFile(csv,altitudeHeader) || !startFile(markCsv,markHeader)) return fail("existing CSV");
   for (const char* path : {altitude,markBin}) {
     File f=SD.open(path,FILE_APPEND);
-    if (!f || f.size()) { f.close(); return false; }
+    size_t end;
+    if (!streamEnd(f,end) || end) {
+      f.close();
+      return fail(path==altitude ? "create track" : "create marks");
+    }
     f.flush(); f.close();
   }
-  if (!startFile(altitude,nullptr,true) || !startFile(markBin,nullptr,true) ||
-      !ensureHeader(csv,altitudeHeader,true) || !ensureHeader(markCsv,markHeader,true) ||
-      !startFile(csv,altitudeHeader,true) || !startFile(markCsv,markHeader,true)) return false;
+  if (!startFile(altitude,nullptr,true) || !startFile(markBin,nullptr,true)) return fail("verify binary");
+  if (!ensureHeader(csv,altitudeHeader,true)) return fail("track CSV");
+  if (!ensureHeader(markCsv,markHeader,true)) return fail("marks CSV");
+  if (!startFile(csv,altitudeHeader,true) || !startFile(markCsv,markHeader,true)) return fail("verify CSV");
   cleanCsvHike=id;  // startFile verified the exact header including CRLF.
   openHike(id);
-  return g_altitudeTrack && !g_sdPointCount && !g_marks.total && verifyClosedCheckpoint();
+  if (!g_altitudeTrack || g_sdPointCount || g_marks.total || !verifyClosedCheckpoint())
+    return fail("reopen");
+  return true;
 }
 
 bool verifyClosedCheckpoint() {
@@ -442,7 +467,8 @@ bool saveCompletion(uint32_t id,const void* data,size_t size) {
 
   File f=SD.open(path,malformed ? FILE_WRITE : FILE_APPEND);
   if (!f) return false;
-  const bool written=f.size()==prefix && f.write(bytes+prefix,size-prefix)==size-prefix;
+  size_t end;
+  const bool written=streamEnd(f,end) && end==prefix && f.write(bytes+prefix,size-prefix)==size-prefix;
   f.flush(); f.close();
   hike::State check{};
   return written && readCompletion(id,&check,size) && !memcmp(&check,data,size);
@@ -724,7 +750,16 @@ marks::Status appendMark(proto::Mark& m) {
   if (!rec[0]) return marks::Status::Refused;
   if (g_ramMarks) memcpy(g_ramMarks + (g_marks.total % RAM_MARKS) * MARK_REC, rec, MARK_REC);
   const bool verified = g_sd && !g_marks.fault &&
-    marks::appendRecord([](bool write) { return SD.open(g_markBin, write ? FILE_APPEND : FILE_READ); },
+    marks::appendRecord([](bool write) {
+      // Some old hikes have no mark file until the first mark. Open an
+      // existing file for the journal's normal pre-append size check.
+      if (write && !g_marks.disk && !SD.exists(g_markBin)) {
+        File create=SD.open(g_markBin,FILE_APPEND);
+        if (!create) return File{};
+        create.close();
+      }
+      return SD.open(g_markBin, write ? FILE_APPEND : FILE_READ);
+    },
                         g_marks.disk, rec);
   const auto status = g_marks.commit(verified, g_ramMarks != nullptr);
   if (status != marks::Status::Stored) return status;
@@ -736,7 +771,8 @@ marks::Status appendMark(proto::Mark& m) {
   const size_t len = marks::csvLine(m, ts, line, sizeof(line));
   File c = SD.open(g_markCsv, FILE_APPEND);
   if (!c) return marks::Status::CsvWarning;
-  const bool copied = len && c.size() && c.write(reinterpret_cast<const uint8_t*>(line), len) == len;
+  size_t end;
+  const bool copied = len && streamEnd(c,end) && end && c.write(reinterpret_cast<const uint8_t*>(line), len) == len;
   c.flush();
   c.close();
   return copied ? status : marks::Status::CsvWarning;
@@ -917,7 +953,8 @@ bool zoneWorkspace(bool create) {
   File f=SD.open(target,FILE_APPEND);
   if (!f) return false;
   const size_t n=sizeof(ownerText)-1;
-  const bool ok=!f.size() && f.write(reinterpret_cast<const uint8_t*>(ownerText),n)==n;
+  size_t end;
+  const bool ok=streamEnd(f,end) && !end && f.write(reinterpret_cast<const uint8_t*>(ownerText),n)==n;
   f.flush();
   f.close();
   return ok && inspectOwner(target)==Owner::Valid;
@@ -1035,7 +1072,8 @@ namespace storage {
 bool appendGpsDiagnostic(const uint8_t* data,size_t length) {
   if(!g_sd||!length||length>1200)return false;
   File f=SD.open("/logs/gnss-trace.bin",FILE_APPEND);
-  if(!f||f.size()+length>1024*1024){f.close();return false;}
+  size_t end;
+  if(!streamEnd(f,end)||end>1024*1024-length){f.close();return false;}
   bool ok=f.write(data,length)==length;f.flush();f.close();return ok;
 }
 }

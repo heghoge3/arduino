@@ -1,14 +1,21 @@
 package com.vabugeode.app
 
 import android.os.Bundle
-import androidx.compose.foundation.clickable
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
+import com.vabugeode.app.ui.screens.LocalImprintProgress
+import com.vabugeode.app.ui.screens.LocalSkipFinish
+import com.vabugeode.app.ui.components.quietClick
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.currentStateAsState
 import com.vabugeode.app.ui.screens.autoReview
-import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.graphics.graphicsLayer
+import com.vabugeode.app.ui.components.pocketLogoSize
 import com.vabugeode.app.ui.screens.PocketLogo
 import com.vabugeode.app.ui.screens.FinishStage
+import com.vabugeode.app.ui.screens.FirmwareUpdates
 import com.vabugeode.app.ui.screens.LocalFinishStage
 import com.vabugeode.app.ui.screens.LocalFinishScope
 import com.vabugeode.app.ui.screens.LocalFinished
@@ -24,11 +31,10 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.rememberTextMeasurer
-import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -54,8 +60,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.SnackbarHost
-import androidx.compose.material3.SnackbarHostState
+import com.vabugeode.app.ui.components.DeviceNotices
+import com.vabugeode.app.ui.components.DeviceMessageQueue
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -66,7 +72,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
+import com.vabugeode.app.data.switchValue
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -77,11 +86,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.vabugeode.app.data.Source
+import com.vabugeode.app.data.TransferStage
 import com.vabugeode.app.model.LinkState
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.GadgetIssue
 import com.vabugeode.app.ui.rememberGadgetIssues
 import com.vabugeode.app.ui.components.ConnectionIndicator
+import com.vabugeode.app.ui.components.HeaderLabel
+import com.vabugeode.app.ui.components.fittedLabel
 import com.vabugeode.app.ui.components.LocalAppPermissions
 import com.vabugeode.app.ui.components.ConsoleKey
 import com.vabugeode.app.ui.components.Logo
@@ -90,9 +102,12 @@ import com.vabugeode.app.ui.screens.ChartsScreen
 import com.vabugeode.app.ui.screens.DeviceScreen
 import com.vabugeode.app.ui.screens.FirstConnectionScreen
 import com.vabugeode.app.ui.screens.HomeScreen
+import com.vabugeode.app.ui.screens.Metric
 import com.vabugeode.app.ui.screens.MapScreen
 import com.vabugeode.app.ui.screens.HikesScreen
 import com.vabugeode.app.ui.screens.SettingsScreen
+import com.vabugeode.app.ui.screens.SettingsPage
+import com.vabugeode.app.ui.screens.MapTool
 import com.vabugeode.app.ui.screens.AchievementsScreen
 import com.vabugeode.app.ui.theme.Palette
 import com.vabugeode.app.ui.theme.VabuTheme
@@ -106,7 +121,8 @@ class MainActivity : ComponentActivity() {
             statusBarStyle = SystemBarStyle.dark(Palette.Bg.toArgb()),
             navigationBarStyle = SystemBarStyle.dark(Palette.Bg.toArgb()),
         )
-        if(intent.getBooleanExtra("achievements",false))achievementRequest++
+        // A recreated activity restores the screen chosen after the notification was opened.
+        if (savedInstanceState == null && intent.getBooleanExtra("achievements", false)) achievementRequest++
         setContent { VabuTheme { App(openAchievements = achievementRequest) } }
     }
     override fun onNewIntent(intent:android.content.Intent){
@@ -128,14 +144,53 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     var tab by rememberSaveable { mutableStateOf(Tab.HOME) }
     var openHikeId by rememberSaveable { mutableStateOf<String?>(null) }
     var settings by rememberSaveable { mutableStateOf(false) }
-    var achievements by rememberSaveable {mutableStateOf(openAchievements>0)}
-    LaunchedEffect(openAchievements){if(openAchievements>0)achievements=true}
-    val snackbar = remember { SnackbarHostState() }
+    var settingsPage by rememberSaveable(settings) { mutableStateOf<SettingsPage?>(null) }
+    val settingsSearch = rememberSaveable(settings) { mutableStateOf("") }
+    var fromDeparture by rememberSaveable(settings) { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
+    val messages = remember(scope) { DeviceMessageQueue(scope) }
+    val snackbar = messages.host
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
+    val hikeStart by vm.repo.hikeStartMs.collectAsStateWithLifecycle()
+    // A map opened from search is a child of that search. Closing it keeps
+    // the original tab and query, without automatically starting a hike.
+    val mapToolSaver = remember(source, selectedId, hikeStart) {
+        val owner = listOf(source.name, selectedId.orEmpty(), hikeStart.toString())
+        listSaver<MapTool?, String>(
+            save = { tool -> if (tool == null) emptyList() else owner + tool.name },
+            restore = { fields ->
+                if (fields.dropLast(1) != owner) null else MapTool.entries.firstOrNull { it.name == fields.last() }
+            },
+        )
+    }
+    var mapTool by rememberSaveable(settings, source, selectedId, hikeStart, stateSaver = mapToolSaver) {
+        mutableStateOf<MapTool?>(null)
+    }
+    fun backFromSettings() {
+        if (mapTool != null) {
+            mapTool = null
+            return
+        }
+        when {
+            settingsPage == SettingsPage.GUIDE -> settingsPage = SettingsPage.WATCH
+            fromDeparture -> {
+                fromDeparture = false
+                settingsPage = SettingsPage.DEPARTURE
+            }
+            settingsPage != null -> settingsPage = null
+            settingsSearch.value.isNotEmpty() -> settingsSearch.value = ""
+            else -> settings = false
+        }
+    }
+    var achievements by rememberSaveable {mutableStateOf(openAchievements>0)}
+    LaunchedEffect(openAchievements){if(openAchievements>0)achievements=true}
+    var metric by rememberSaveable(source, selectedId, hikeStart) { mutableStateOf(Metric.TEMP) }
+    val tabs = rememberSaveableStateHolder()
+    val history = rememberLazyListState()
+    var chartRequest by rememberSaveable { mutableIntStateOf(0) }
     val firstConnectionPending by vm.link.firstConnectionPending.collectAsStateWithLifecycle()
     val firstConnection = source == Source.GADGET && (selectedId == null || firstConnectionPending)
     // Keep the scene mounted while the selected transport changes and live data arrives.
@@ -147,72 +202,85 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     val gadgetIssue = issues.firstOrNull()
     val gadgetColor = if (link == LinkState.CONNECTED && fresh) gadgetIssue?.color ?: Palette.Good else null
     var gadgetRequest by rememberSaveable { mutableIntStateOf(0) }
-    val permissions = rememberAppPermissions(vm.link::restartScan)
-
-    fun toast(text: String) {
-        scope.launch {
-            snackbar.currentSnackbarData?.dismiss()
-            snackbar.showSnackbar(text)
-        }
+    val localArchive = tab == Tab.HIKES && source == Source.GADGET && selectedId == null
+    androidx.compose.runtime.SideEffect { vm.link.setLocalArchive(localArchive) }
+    // Keep the first view of the switch clear of the system permission dialog.
+    var pairingStarted by rememberSaveable { mutableStateOf(false) }
+    val permissions = rememberAppPermissions(requestInitial = selectedId != null || source != Source.GADGET || pairingStarted) {
+        vm.link.restartScan()
+        vm.refreshWatch()
     }
 
-    // Ответы устройства, которые надо показать (отказ команды, нет связи)
-    LaunchedEffect(Unit) { vm.repo.notices.collect { toast(it) } }
-    LaunchedEffect(Unit) { vm.achievementNotices.collect {toast(it)} }
+    fun toast(text: String) = messages.show(text)
+    LaunchedEffect(vm) { vm.repo.notices.collect { toast(it) } }
+    LaunchedEffect(vm) { vm.achievementNotices.collect { messages.show(it, badge = true) } }
 
-    // Приложение на экране — слушаем маячки и подключаемся; свернули — перестаём искать
+    // One observer per ViewModel, registered once per Android lifecycle. LifecycleRegistry
+    // removes it at DESTROY. Replacing a composition must never stop a visible window.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
-    androidx.compose.runtime.DisposableEffect(lifecycle) {
-        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
-            when (e) {
-                androidx.lifecycle.Lifecycle.Event.ON_START -> vm.link.setForeground(true)
-                androidx.lifecycle.Lifecycle.Event.ON_STOP -> vm.link.setForeground(false)
-                else -> {}
-            }
-        }
-        lifecycle.addObserver(obs)
-        onDispose {
-            lifecycle.removeObserver(obs)
-            if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED)) {
-                vm.link.setForeground(false)
-            }
-        }
-    }
+    LaunchedEffect(vm, lifecycle) { lifecycle.addObserver(vm.windowObserver) }
 
     // Первая загрузка может завершиться ещё на экране подключения.
     // Нет ключа — событие не приходило, false — ждём открытия, true — уже показали.
     val context = LocalContext.current.applicationContext
     val reviews = remember(context) { context.getSharedPreferences("finish-reviews", 0) }
-    var arrivals by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
+    // Only an explicit pending flag may launch the first-open animation.
+    // Unknown/corrupt values never prevent opening the hike itself.
+    fun pending(id: String) = !reviews.switchValue(id, true)
+    var arrivals by rememberSaveable { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(vm.repo) {
         vm.repo.archiveArrivals.collect { batch ->
             val ids = batch.map { (device, hike) -> "$device|$hike" }.distinct()
                 .filterNot { reviews.contains(it) }
             if (ids.isNotEmpty()) {
                 reviews.edit().apply { ids.forEach { putBoolean(it, false) } }.apply()
-                arrivals = ArrayList(arrivals + ids)
+                arrivals = arrivals + ids
             }
         }
     }
 
-    if ((intro || (source == Source.GADGET && selectedId == null)) &&
+    var justPaired by remember { mutableStateOf(false) }
+    if (source == Source.GADGET && (intro || selectedId == null) &&
         !settings && !achievements && tab == Tab.HOME) {
-        FirstConnectionScreen(vm, permissions) { intro = false }
+        FirstConnectionScreen(vm, permissions, onStartPairing = { pairingStarted = true }, onArchive = {
+            openHikeId = null
+            tab = Tab.HIKES
+        }) {
+            justPaired = true
+            intro = false
+        }
         return
     }
 
+    // Transport-keyed navigation state must not recreate the connection scene
+    // when the first selection changes from no source to a device.
+    val chartState = key(source, selectedId, hikeStart) { rememberSaveableStateHolder() }
+    val deviceState = key(source, selectedId) { rememberSaveableStateHolder() }
+    val motion = finishMotion()
+    val readings = remember { Animatable(if (justPaired && motion) 0f else 1f) }
+    LaunchedEffect(justPaired) {
+        if (justPaired) {
+            readings.animateTo(1f, tween(360))
+            justPaired = false
+        }
+    }
     ExpeditionCues(vm)
-    BackHandler(enabled = settings) { settings = false }
+    BackHandler(enabled = settings) { backFromSettings() }
     BackHandler(enabled = !settings && !achievements && tab != Tab.HOME) { tab = Tab.HOME }
     BackHandler(enabled = !settings && achievements) {achievements=false;tab=Tab.HIKES}
 
     var celebration by remember { mutableStateOf<String?>(null) }
     var stage by remember { mutableStateOf(FinishStage.DONE) }
-    val motion = finishMotion()
+    val imprintProgress = remember(celebration) { Animatable(0f) }
     val eyes = companionVisible()
     var batch by remember { mutableStateOf(emptySet<String>()) }
+    fun hasImprint(id: String?) = id != null && vm.hikes.value?.any {
+        "${it.device}|${it.hike}" == id && it.imprint != null
+    } == true
+
     fun present(ids: Set<String>) {
-        reviews.edit().apply { ids.forEach { putBoolean(it, true) } }.apply()
+        // The batch summary does not consume each individual first opening.
+        ids.singleOrNull()?.let { reviews.edit().putBoolean(it, true).apply() }
         snackbar.currentSnackbarData?.takeIf {
             it.visuals.message == "Поход завершён и сохранён на устройстве"
         }?.dismiss()
@@ -220,12 +288,21 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         batch = if (ids.size > 1) ids else emptySet()
         tab = Tab.HIKES
         if (motion) {
-            stage = if (eyes) FinishStage.JOY else FinishStage.TOTALS
+            stage = when {
+                eyes -> FinishStage.JOY
+                hasImprint(openHikeId) -> FinishStage.IMPRINT
+                else -> FinishStage.TOTALS
+            }
             celebration = openHikeId ?: "batch"
         }
     }
 
     val foreground by lifecycle.currentStateAsState()
+    if (source == Source.GADGET && selectedId != null) key(selectedId) {
+        FirmwareUpdates(vm, canPrompt = foreground == androidx.lifecycle.Lifecycle.State.RESUMED &&
+            !settings && !achievements && !firstConnection && celebration == null &&
+            (tab == Tab.HOME || tab == Tab.DEVICE))
+    }
     val finish: (String, Long) -> Unit = { device, hike ->
         scope.launch {
             val id = "$device|$hike"
@@ -236,7 +313,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 } == true }
             }
             if (saved != null && foreground == androidx.lifecycle.Lifecycle.State.RESUMED &&
-                !reviews.getBoolean(id, false) && vm.repo.currentTransport.key == device &&
+                pending(id) && vm.repo.currentTransport.key == device &&
                 vm.repo.lifecycle.value?.phase == HikeStateMsg.ENDED && vm.repo.lifecycle.value?.hike == hike &&
                 !settings && !achievements && (tab == Tab.HOME || tab == Tab.HIKES && openHikeId == id)) {
                 present(setOf(id))
@@ -247,9 +324,10 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     LaunchedEffect(arrivals, foreground, tab, settings, achievements, openHikeId, celebration) {
         if (arrivals.isEmpty() || foreground != androidx.lifecycle.Lifecycle.State.RESUMED ||
             settings || achievements || celebration != null) return@LaunchedEffect
-        val ids = arrivals.filterTo(mutableSetOf()) { !reviews.getBoolean(it, false) }
+        val queued = arrivals
+        val ids = queued.filterTo(mutableSetOf(), ::pending)
         if (ids.isEmpty()) {
-            arrivals = arrayListOf()
+            arrivals = emptyList()
             return@LaunchedEffect
         }
         if (tab != Tab.HOME && (tab != Tab.HIKES || openHikeId != null && openHikeId !in ids)) return@LaunchedEffect
@@ -258,23 +336,36 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 list?.count { it.phase == HikeStateMsg.ENDED && "${it.device}|${it.hike}" in ids } == ids.size
             }
         }
-        arrivals = arrayListOf()
+        // The flow can append a second batch in the same frame as the Room
+        // result, before Compose cancels this effect. Leave it for the next run.
+        if (arrivals != queued) return@LaunchedEffect
+        arrivals = emptyList()
         val device = vm.repo.currentTransport.key
         val rows = saved?.filter { "${it.device}|${it.hike}" in ids } ?: return@LaunchedEffect
-        if (rows.size != ids.size || ids.any { reviews.getBoolean(it, false) }) return@LaunchedEffect
-        if (autoReview(rows, device, vm.repo.lifecycle.value?.phase, System.currentTimeMillis())) present(ids)
+        if (rows.size != ids.size || ids.any { !pending(it) }) return@LaunchedEffect
+        if (autoReview(rows, device, vm.repo.lifecycle.value?.phase, System.currentTimeMillis())) {
+            if (tab == Tab.HIKES && openHikeId == null && history.canScrollBackward) {
+                batch = batch + ids
+            } else present(ids)
+        }
     }
     LaunchedEffect(tab, openHikeId) {
         if (tab != Tab.HIKES || openHikeId != null) batch = emptySet()
     }
-    LaunchedEffect(celebration, tab, openHikeId, settings, achievements) {
+    LaunchedEffect(celebration, tab, openHikeId, settings, achievements, motion, foreground) {
         if (celebration == null) return@LaunchedEffect
         val visible = if (batch.isNotEmpty()) openHikeId == null else celebration == openHikeId
-        if (tab == Tab.HIKES && visible && !settings && !achievements) {
+        if (motion && tab == Tab.HIKES && visible && !settings && !achievements &&
+            foreground == androidx.lifecycle.Lifecycle.State.RESUMED) {
+            val hasPrint = hasImprint(openHikeId)
             if (stage == FinishStage.JOY) {
-                kotlinx.coroutines.delay(1120)
+                kotlinx.coroutines.delay(if (hasPrint) 880 else 1120)
                 stage = FinishStage.BLINK
                 kotlinx.coroutines.delay(160)
+            }
+            if (hasPrint) {
+                stage = FinishStage.IMPRINT
+                imprintProgress.animateTo(1f, tween(3890, easing = LinearEasing))
             }
             stage = FinishStage.TOTALS
             kotlinx.coroutines.delay(460)
@@ -286,7 +377,7 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
     }
     Scaffold(
         containerColor = Palette.Bg,
-        snackbarHost = { SnackbarHost(snackbar) },
+        snackbarHost = { DeviceNotices(snackbar) },
         topBar = {
             Row(
                 Modifier
@@ -297,44 +388,67 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 if (settings || achievements) {
-                    IconButton(onClick = { if(settings)settings=false else {achievements=false;tab=Tab.HIKES} }) {
+                    IconButton(onClick = { if(settings) backFromSettings() else {achievements=false;tab=Tab.HIKES} }) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад", tint = Palette.Text)
                     }
-                    Text(if(settings)"Настройки" else "Достижения", style = MaterialTheme.typography.titleLarge, color = Palette.Text)
+                    val titleStyle = if (LocalDensity.current.fontScale > 1.3f) MaterialTheme.typography.titleSmall else MaterialTheme.typography.titleLarge
+                    val label = when {
+                        !settings -> "Достижения"
+                        mapTool != null -> "Карта"
+                        else -> settingsPage?.title ?: "Настройки"
+                    }
+                    HeaderLabel(label, titleStyle, Palette.Text, Modifier.weight(1f))
                 } else {
-                    if (tab == Tab.HIKES && openHikeId != null) {
+                    val inDetail = tab == Tab.HIKES && openHikeId != null
+                    if (inDetail) {
                         IconButton(onClick = { openHikeId = null }, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад к походам", Modifier.size(20.dp), tint = Palette.TextDim)
                         }
-                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = 17.sp)
-                        else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, 17.sp) }
-                    } else {
-                        Spacer(Modifier.width(8.dp))
-                        val narrow = LocalConfiguration.current.screenWidthDp < 350
-                        if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = if (narrow) 17.sp else 20.sp)
-                        else CompositionLocalProvider(LocalFinishStage provides stage) {
-                            PocketLogo(vm, if (narrow) 17.sp else 20.sp)
+                    } else if (localArchive) {
+                        IconButton(onClick = { tab = Tab.HOME }) {
+                            Icon(Icons.AutoMirrored.Filled.ArrowBack, "К подключению", tint = Palette.TextDim)
                         }
-                    }
+                    } else Spacer(Modifier.width(8.dp))
+                    val size = pocketLogoSize(inDetail)
+                    if (stage == FinishStage.JOY || stage == FinishStage.BLINK) Logo(size = size)
+                    else CompositionLocalProvider(LocalFinishStage provides stage) { PocketLogo(vm, size) }
+                }
+                val sourceLabel = when {
+                    localArchive -> "Архив"
+                    source == Source.EMULATOR -> "Демо"
+                    else -> "Устройство"
                 }
                 val progress by vm.repo.archiveProgress.collectAsStateWithLifecycle()
-                if (progress.active) {
-                    Row(
-                        Modifier.weight(1f).height(48.dp).clickable(onClickLabel = "Синхронизация походов") {
-                            settings = false
-                            achievements = false
-                            gadgetRequest++
-                            tab = Tab.DEVICE
-                        },
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        CircularProgressIndicator(Modifier.size(13.dp), color = Palette.Geo, strokeWidth = 2.dp)
-                        ConnectionIndicator(source.title, gadgetColor)
-                    }
-                } else ConnectionIndicator(
-                    if (link == LinkState.CONNECTED) source.title else LinkState.DISCONNECTED.title,
-                    gadgetColor, Modifier.weight(1f),
+                val transfer by vm.repo.transfer.collectAsStateWithLifecycle()
+                val series = transfer
+                val phase = when {
+                    localArchive || link != LinkState.CONNECTED -> null
+                    series?.stage == TransferStage.TRACK -> "Трек · ${series.received}"
+                    series?.stage == TransferStage.MARKS -> "Метки · ${series.received}"
+                    progress.active && progress.total > 0 -> "Архив ${progress.completed}/${progress.total}"
+                    progress.active -> "Архив"
+                    series?.stage == TransferStage.LOG -> "Журнал · ${series.received}"
+                    else -> null
+                }
+                val display = com.vabugeode.app.ui.linkDisplay(link, fresh, phase != null)
+                val lamp = if (localArchive) null else gadgetIssue?.color ?: display.lamp
+                val connection = when {
+                    localArchive || selectedId == null -> null
+                    link == LinkState.CONNECTED && fresh -> null
+                    // The home panel already describes the connection and the next step.
+                    tab == Tab.HOME && !settings && !achievements -> null
+                    tab == Tab.DEVICE && !settings && !achievements && link != LinkState.CONNECTED -> null
+                    else -> display.title
+                }
+                val indicator = if (phase == null) Modifier else Modifier.heightIn(min = 48.dp).quietClick("Ход обмена с устройством") {
+                    settings = false
+                    achievements = false
+                    gadgetRequest++
+                    tab = Tab.DEVICE
+                }
+                ConnectionIndicator(
+                    sourceLabel, lamp, Modifier.weight(1f).then(indicator),
+                    status = phase ?: connection, transferring = phase != null,
                 )
                 if (!settings) {
                     IconButton(onClick = { settings = true }) {
@@ -345,14 +459,27 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
         },
         bottomBar = {
             if (!settings) {
-                TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) { achievements=false;tab = it }
+                TermNavBar(if(achievements)Tab.HIKES else tab, gadgetColor, gadgetIssue) {
+                    achievements = false
+                    tab = it
+                }
             }
         },
         modifier = Modifier.fillMaxSize().scanlines(),
     ) { padding ->
-        CompositionLocalProvider(LocalAppPermissions provides permissions, LocalFinished provides finish, LocalFinishScope provides scope, LocalFinishStage provides stage) {
-            if (settings) {
-                SettingsScreen(vm, padding)
+        CompositionLocalProvider(
+            LocalAppPermissions provides permissions, LocalFinished provides finish,
+            LocalFinishScope provides scope, LocalFinishStage provides stage,
+            LocalImprintProgress provides { imprintProgress.value },
+            LocalSkipFinish provides { stage = FinishStage.DONE; celebration = null },
+        ) {
+            if (settings && mapTool != null) {
+                MapScreen(vm, padding, initialTool = mapTool, onAdded = ::toast)
+            } else if (settings) {
+                SettingsScreen(vm, padding, settingsPage, settingsSearch, onMapTool = { mapTool = it }) { next ->
+                    fromDeparture = settingsPage == SettingsPage.DEPARTURE && next != null
+                    settingsPage = next
+                }
             } else if (achievements) {
                 AchievementsScreen(vm, padding)
             } else if (tab == Tab.MAP) {
@@ -360,23 +487,42 @@ internal fun App(vm: AppViewModel = viewModel(), openAchievements:Int=0) {
                 MapScreen(vm, padding, onAdded = ::toast)
             } else androidx.compose.animation.Crossfade(tab, animationSpec = androidx.compose.animation.core.tween(200), label = "tab") { currentTab ->
                 when (currentTab) {
-                    Tab.HOME -> {
-                        HomeScreen(vm, padding, issues, onOpenGadget = {
-                            gadgetRequest++
-                            tab = Tab.DEVICE
-                        })
+                    Tab.HOME -> tabs.SaveableStateProvider("home") {
+                        key(source, selectedId, hikeStart) {
+                            Box(Modifier.graphicsLayer {
+                                alpha = readings.value
+                                translationY = 10.dp.toPx() * (1f - readings.value)
+                            }) {
+                                HomeScreen(vm, padding, issues, onOpenChart = {
+                                    metric = it
+                                    chartRequest++
+                                    tab = Tab.CHARTS
+                                }, onOpenGadget = {
+                                    gadgetRequest++
+                                    tab = Tab.DEVICE
+                                })
+                            }
+                        }
                     }
                     Tab.MAP -> Unit
-                    Tab.CHARTS -> ChartsScreen(vm, padding,
-                        onHome = { tab = Tab.HOME },
-                        onHikes = { openHikeId = null; tab = Tab.HIKES },
-                        onDevice = { gadgetRequest++; tab = Tab.DEVICE },
-                    )
-                    Tab.HIKES -> HikesScreen(vm, padding, openHikeId, { id ->
-                        if (id != null && !reviews.getBoolean(id, true)) present(setOf(id))
-                        else openHikeId = id
-                    }, batch) { achievements = true }
-                    Tab.DEVICE -> key(gadgetRequest) { DeviceScreen(vm, padding, issues) }
+                    Tab.CHARTS -> chartState.SaveableStateProvider("charts") {
+                        ChartsScreen(vm, padding, metric, { metric = it },
+                            onHome = { tab = Tab.HOME },
+                            onDevice = { gadgetRequest++; tab = Tab.DEVICE },
+                            openAtTop = chartRequest,
+                        )
+                    }
+                    Tab.HIKES -> tabs.SaveableStateProvider("history") {
+                        HikesScreen(vm, padding, openHikeId, { id ->
+                            if (id != null && pending(id)) present(setOf(id))
+                            else openHikeId = id
+                        }, batch, history, localArchive)
+                    }
+                    Tab.DEVICE -> deviceState.SaveableStateProvider("device") {
+                        key(gadgetRequest) {
+                            DeviceScreen(vm, padding, issues) { openHikeId = null; tab = Tab.HIKES }
+                        }
+                    }
                 }
             }
         }
@@ -402,30 +548,28 @@ private fun TermNavBar(selected: Tab, gadgetColor: Color?, gadgetIssue: GadgetIs
             .navigationBarsPadding(),
     ) {
         Box(Modifier.fillMaxWidth().height(1.dp).background(Palette.Outline))
-        Row(
-            Modifier.fillMaxWidth().selectableGroup().padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            Tab.entries.forEach { t ->
-                val on = t == selected
-                val tint = if (on) Palette.Geo else Palette.TextDim
-                ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) 1.25f else 1f), selected = on) {
-                    Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            t.icon,
-                            contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
-                                if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
-                            } else null,
-                            tint = if (t == Tab.DEVICE) gadgetColor ?: Palette.TextDim else tint,
-                            modifier = Modifier.size(22.dp),
-                        )
-                        BoxWithConstraints {
-                            val style = MaterialTheme.typography.labelSmall.copy(letterSpacing = 0.sp)
-                            val measurer = rememberTextMeasurer()
-                            val width = measurer.measure(t.title, style, maxLines = 1, softWrap = false).size.width
-                            val available = with(LocalDensity.current) { maxWidth.toPx() }
-                            val scale = ((available - 1f) / width).coerceIn(0.1f, 1f)
-                            Text(t.title, maxLines = 1, softWrap = false, style = style.copy(fontSize = style.fontSize * scale), color = tint)
+        BoxWithConstraints(Modifier.fillMaxWidth().padding(6.dp)) {
+            val gap = 4.dp
+            val deviceWeight = 1.25f
+            val otherTabs = Tab.entries.size - 1
+            val deviceWidth = (maxWidth - gap * otherTabs) * (deviceWeight / (otherTabs + deviceWeight))
+            val labelStyle = fittedLabel(Tab.DEVICE.title, MaterialTheme.typography.labelSmall,
+                with(LocalDensity.current) { (deviceWidth - 3.dp).roundToPx() })
+            Row(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(gap)) {
+                Tab.entries.forEach { t ->
+                    val on = t == selected
+                    val tint = if (on) Palette.Geo else Palette.TextDim
+                    ConsoleKey(tint, onClick = { onSelect(t) }, Modifier.weight(if (t == Tab.DEVICE) deviceWeight else 1f), selected = on) {
+                        Column(Modifier.padding(vertical = 7.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                t.icon,
+                                contentDescription = if (t == Tab.DEVICE && gadgetIssue != null) {
+                                    if (gadgetIssue.critical) "Критическая проблема устройства" else "Предупреждение устройства"
+                                } else null,
+                                tint = if (t == Tab.DEVICE && gadgetIssue != null) gadgetColor ?: tint else tint,
+                                modifier = Modifier.size(22.dp),
+                            )
+                            Text(t.title, maxLines = 1, softWrap = false, style = labelStyle, color = tint)
                         }
                     }
                 }

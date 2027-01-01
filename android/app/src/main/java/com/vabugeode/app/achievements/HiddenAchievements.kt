@@ -4,6 +4,7 @@ import com.vabugeode.app.model.*
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.time.ZonedDateTime
 import kotlin.math.abs
 import kotlin.math.max
 
@@ -33,20 +34,33 @@ internal fun hiddenCatalog(): List<Achievement> {
         b(20,"Путь продолжается","Пройти три километра по шагам без GPS за один поход.",BadgeGroup.SIGNAL,Rarity.RARE,"xOfflineKm",3.0),
     )
 }
-internal fun updateHiddenFacts(v:MutableMap<String,Double>,p:TrackPoint,a:TrackPoint,dt:Double,km:Double,moving:Boolean,
-    lost:Double,envOk:Boolean,date:LocalDate,hour:Int,minute:Int) {
+internal fun updateCalendarFacts(
+    v: MutableMap<String, Double>, local: ZonedDateTime, durationMs: Long, km: Double, moving: Boolean,
+) {
     fun peak(k:String,n:Double){v[k]=max(v[k]?:0.0,n)}
     fun add(k:String,n:Double){v[k]=(v[k]?:0.0)+n}
-    fun run(k:String,on:Boolean){v["run:$k"]=if(on)(v["run:$k"]?:0.0)+dt/3600 else 0.0;peak(k,v["run:$k"]!!)}
-    if(moving&&hour==3&&minute in 32..34)peak("x0333",1.0)
+    val date = local.toLocalDate()
+    val hour = local.hour
+    val inHour = local.toLocalTime().toNanoOfDay() / 1_000_000L % 3_600_000L
+    if (moving && hour == 3 && inHour < 35 * 60_000L && inHour + durationMs > 32 * 60_000L) peak("x0333", 1.0)
+    if (moving && date.monthValue == 1 && date.dayOfMonth == 1 && hour == 0 && local.minute < 5) peak("xNewYear", 1.0)
     if(date.dayOfMonth==13&&date.dayOfWeek.value==5)add("xFriday13Km",km)
     if(date.monthValue==3&&date.dayOfMonth==14)add("xPiKm",km)
     if(date.monthValue==12&&date.dayOfMonth in 21..22)add("xWinterKm",km)
     if(date.monthValue==6&&date.dayOfMonth in 20..21)add("xSummerKm",km)
-    if(moving&&date.monthValue==1&&date.dayOfMonth==1&&hour==0&&minute<5)peak("xNewYear",1.0)
-    if(moving&&TrailAnalyzer.gps(p)&&p.lat>=59&&hour<3&&
+    val part=when(hour){in 0..3->"Night";in 6..11->"Morning";in 18..23->"Evening";else->null}
+    if(part!=null)add("part:$part",km)
+    if(listOf("Night","Morning","Evening").all{(v["part:$it"]?:0.0)>=1})peak("xThreeTimes",1.0)
+}
+
+internal fun updateHiddenFacts(v:MutableMap<String,Double>,p:TrackPoint,a:TrackPoint,dt:Double,moving:Boolean,
+    lost:Double,envOk:Boolean,date:LocalDate,hour:Int,acceptedGps:Boolean,validPair:Boolean) {
+    fun peak(k:String,n:Double){v[k]=max(v[k]?:0.0,n)}
+    fun add(k:String,n:Double){v[k]=(v[k]?:0.0)+n}
+    fun run(k:String,on:Boolean){v["run:$k"]=if(on)(v["run:$k"]?:0.0)+dt/3600 else 0.0;peak(k,v["run:$k"]!!)}
+    if(moving&&acceptedGps&&p.lat>=59&&hour<3&&
         ((date.monthValue==6&&date.dayOfMonth>=11)||(date.monthValue==7&&date.dayOfMonth<=2)))peak("xWhiteNight",1.0)
-    if(TrailAnalyzer.gps(p)&&TrailAnalyzer.gps(a)&&com.vabugeode.app.data.distanceM(a.lat,a.lon,p.lat,p.lon)<=dt*15+10){
+    if(validPair){
         if(a.lon*p.lon<0&&abs(a.lon-p.lon)<1)peak("xGreenwich",1.0)
         if(a.lat*p.lat<0&&abs(a.lat-p.lat)<1)peak("xEquator",1.0)
     }
@@ -56,9 +70,6 @@ internal fun updateHiddenFacts(v:MutableMap<String,Double>,p:TrackPoint,a:TrackP
     run("xRestHours",!moving&&(v["km"]?:0.0)>=1)
     run("xZeroHours",envOk&&abs(a.tempCorr)<=.2&&abs(p.tempCorr)<=.2)
     peak("xZeroMinutes",(v["xZeroHours"]?:0.0)*60)
-    val part=when(hour){in 0..3->"Night";in 6..11->"Morning";in 18..23->"Evening";else->null}
-    if(part!=null)add("part:$part",km)
-    if(listOf("Night","Morning","Evening").all{(v["part:$it"]?:0.0)>=1})peak("xThreeTimes",1.0)
     peak("xOfflineKm",v["offlineKm"]?:0.0)
 }
 internal fun finalizeHiddenFacts(v:MutableMap<String,Double>,track:List<TrackPoint>,marks:List<Mark>,zone:ZoneId) {

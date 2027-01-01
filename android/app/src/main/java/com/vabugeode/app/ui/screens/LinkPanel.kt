@@ -21,6 +21,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -46,6 +47,8 @@ import com.vabugeode.app.transport.FoundGadget
 import com.vabugeode.app.transport.VIRTUAL_DEVICE_NAME
 import com.vabugeode.app.ui.AppViewModel
 import com.vabugeode.app.ui.Fmt
+import com.vabugeode.app.ui.LinkDisplay
+import com.vabugeode.app.ui.linkDisplay
 import com.vabugeode.app.ui.gadgetDisplayName
 import com.vabugeode.app.ui.components.BluetoothGate
 import com.vabugeode.app.ui.components.IconBadge
@@ -69,7 +72,9 @@ internal fun LinkPanel(vm: AppViewModel, showIndicators: Boolean = false) {
 @Composable
 private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
-    val stats by vm.repo.stats.collectAsStateWithLifecycle()
+    val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
+    val transfer by vm.repo.transfer.collectAsStateWithLifecycle()
+    val archive by vm.repo.archiveProgress.collectAsStateWithLifecycle()
     val source by vm.link.source.collectAsStateWithLifecycle()
     val selectedId by vm.link.selectedId.collectAsStateWithLifecycle()
     val selectedName by vm.link.selectedName.collectAsStateWithLifecycle()
@@ -79,11 +84,8 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     val scanError by scanner.error.collectAsStateWithLifecycle()
     var searchOpen by rememberSaveable { mutableStateOf(false) }
     val showSearch = selectedId == null || searchOpen
-    val color = when (link) {
-        LinkState.CONNECTED -> Palette.Good
-        LinkState.CONNECTING -> Palette.Warn
-        else -> Palette.TextDim
-    }
+    val display = linkDisplay(link, fresh, transfer != null || archive.active)
+    val color = display.lamp ?: Palette.TextDim
 
     Panel(accent = if (showIndicators) null else color, fill = if (showIndicators) Palette.Surface else null) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -97,20 +99,37 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
                     color = Palette.Text,
                 )
                 if (selectedId != null && !showIndicators) {
-                    val state = if (stats.syncing && link == LinkState.CONNECTED) "Синхронизация…" else link.title
-                    Text(state, style = MaterialTheme.typography.labelMedium, color = color)
+                    Text(display.title, style = MaterialTheme.typography.labelMedium, color = color)
+                }
+            }
+            val device = selectedId
+            if (showIndicators && source == Source.GADGET && link == LinkState.CONNECTED &&
+                device != null && device == vm.repo.currentTransport.key) {
+                val confirmed by vm.repo.firmwareConfirmed.collectAsStateWithLifecycle()
+                val visible by vm.repo.appVisible.collectAsStateWithLifecycle()
+                if (confirmed && visible && vm.repo.supportsEconomy()) {
+                    val session = vm.repo.targetSession
+                    androidx.compose.runtime.key(device, session) {
+                        DeviceSignalButton { vm.repo.ringConnectedDevice(device, session) }
+                    }
                 }
             }
         }
         if (showIndicators) {
             val status by vm.repo.status.collectAsStateWithLifecycle()
-            val fresh by vm.repo.statusFresh.collectAsStateWithLifecycle()
             Spacer(Modifier.height(12.dp))
             val phase by vm.repo.lifecycle.collectAsStateWithLifecycle()
             val phaseFresh by vm.repo.lifecycleFresh.collectAsStateWithLifecycle()
             val paused = phaseFresh && phase?.phase == com.vabugeode.app.protocol.HikeStateMsg.ACTIVE &&
                 vm.repo.supportsFullPause() && status?.recording == false
-            DeviceIndicators(link, stats.syncing, status.takeIf { fresh && link == LinkState.CONNECTED }, paused)
+            DeviceIndicators(display, status.takeIf { fresh && link == LinkState.CONNECTED }, paused)
+            if (link == LinkState.CONNECTED && !fresh) {
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    "Ждём свежие показания прибора, чтобы проверить запись и карту SD.",
+                    style = MaterialTheme.typography.labelMedium, color = Palette.TextDim,
+                )
+            }
         }
         if (selectedId != null && link == LinkState.DISCONNECTED) {
             Spacer(Modifier.height(6.dp))
@@ -134,10 +153,13 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
     if (source == Source.GADGET && selectedId != null) {
         TextButton(onClick = {
             searchOpen = !searchOpen
-            if (searchOpen && !scanning) vm.link.restartScan()
         }) { Text(if (showSearch) "Скрыть поиск" else "Найти другое устройство") }
     }
     if (source == Source.GADGET && showSearch) {
+        DisposableEffect(vm.link) {
+            val release = vm.link.requestDiscovery()
+            onDispose(release)
+        }
         Panel {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 IconBadge(Icons.AutoMirrored.Filled.BluetoothSearching, if (scanning) Palette.Geo else Palette.TextDim)
@@ -153,8 +175,8 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
             val candidates = found.values.sortedByDescending { it.seenAtMs }
             if (candidates.none { it.id != selectedId }) {
                 Text(
-                    "Разбудите экран прибора, удерживайте B и выберите «Подключить телефон». " +
-                        "В старых прошивках удержание B сразу открывает подключение.",
+                    "Разбудите экран прибора. С главного экрана нажмите ▲, выберите «Телефон» кнопкой ▼ " +
+                        "и откройте его кнопкой ▲. Нажмите ▼ «Добавить», затем удерживайте ▼ 1,5 с.",
                     style = MaterialTheme.typography.bodyMedium, color = Palette.TextDim,
                 )
             }
@@ -174,19 +196,14 @@ private fun LinkContent(vm: AppViewModel, showIndicators: Boolean) {
 private data class IndicatorState(val text: String, val color: Color, val lit: Boolean = true)
 
 @Composable
-private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceStatus?, paused: Boolean) {
+private fun DeviceIndicators(display: LinkDisplay, status: DeviceStatus?, paused: Boolean) {
     val unknown = IndicatorState("Нет данных", Palette.TextDim, lit = false)
-    val connection = when (link) {
-        LinkState.DISCONNECTED -> IndicatorState("Нет связи", Palette.TextDim, lit = false)
-        LinkState.CONNECTING -> IndicatorState("Подключение", Palette.Warn)
-        LinkState.CONNECTED -> if (syncing) IndicatorState("Синхронизация", Palette.Geo)
-            else IndicatorState("На связи", Palette.Geo)
-    }
+    val connection = IndicatorState(display.title, display.lamp ?: Palette.TextDim, lit = display.lamp != null)
     val recording = when {
         status == null -> unknown
+        status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
         paused -> IndicatorState("На паузе", Palette.Warn)
         !status.recording -> IndicatorState("Выключена", Palette.TextDim, lit = false)
-        status.sdOk == false -> IndicatorState("Сбой SD", Palette.Bad)
         else -> IndicatorState("Идёт", Palette.Good)
     }
     val card = when (status?.sdOk) {
@@ -203,7 +220,7 @@ private fun DeviceIndicators(link: LinkState, syncing: Boolean, status: DeviceSt
             .padding(horizontal = 9.dp, vertical = 9.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        Indicator("Связь", connection, pulsing = link == LinkState.CONNECTING, flashOnLight = true)
+        Indicator("Связь", connection, pulsing = display == LinkDisplay.CONNECTING, flashOnLight = true)
         HorizontalDivider(color = Palette.Outline)
         Indicator("Запись", recording, flashOnLight = true)
         HorizontalDivider(color = Palette.Outline)
@@ -218,16 +235,26 @@ private fun Indicator(
     pulsing: Boolean = false,
     flashOnLight: Boolean = false,
 ) {
-    Row(
-        Modifier.fillMaxWidth().semantics(mergeDescendants = true) {},
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+    val stacked = androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp <
+        96 + 184 * androidx.compose.ui.platform.LocalDensity.current.fontScale
+    val modifier = Modifier.fillMaxWidth().semantics(mergeDescendants = true) {}
+    @Composable fun Name(modifier: Modifier) {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
             SignalLamp(state.color, state.lit, pulsing = pulsing, flashOnLight = flashOnLight)
             SectionLabel(label)
         }
-        Text(state.text, Modifier.weight(1.3f), style = MaterialTheme.typography.labelMedium, color = state.color, textAlign = TextAlign.End)
+    }
+    if (stacked) {
+        Column(modifier) {
+            Name(Modifier)
+            Text(state.text, Modifier.padding(start = 16.dp), style = MaterialTheme.typography.labelMedium, color = state.color)
+        }
+    } else {
+        Row(modifier, horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Name(Modifier.weight(1f))
+            Text(state.text, Modifier.weight(1.3f), style = MaterialTheme.typography.labelMedium,
+                color = state.color, textAlign = TextAlign.End)
+        }
     }
 }
 

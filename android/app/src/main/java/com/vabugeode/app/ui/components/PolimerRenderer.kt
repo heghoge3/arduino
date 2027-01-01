@@ -19,14 +19,22 @@ internal data class PolimerOrbit(val yaw: Float = 25f, val pitch: Float = 12f) {
         val heading = (yaw % 360f + 360f) % 360f
         return when {
             pitch > 60f -> "Вид сверху"
-            pitch < -60f -> "Вид снизу"
-            heading < 45f || heading >= 315f -> "Вид спереди"
+            pitch <= -55f -> "Вид снизу"
+            heading < 40f || heading >= 320f -> "Вид спереди"
             heading < 135f -> "Вид слева"
             heading < 225f -> "Вид сзади"
             else -> "Вид справа"
         }
     }
 }
+
+internal data class ModelFrame(
+    val orbit: PolimerOrbit,
+    val reveal: Float,
+    val boot: Float,
+    val power: Float,
+    val found: Float,
+)
 
 internal class PolimerSurface(
     context: Context,
@@ -47,10 +55,8 @@ internal class PolimerSurface(
         requestRender()
     }
 
-    fun display(orbit: PolimerOrbit, reveal: Float, boot: Float) {
-        scene.boot = boot
-        scene.reveal = reveal
-        scene.orbit = orbit
+    fun display(frame: ModelFrame) {
+        scene.frame = frame
         requestRender()
     }
 }
@@ -76,14 +82,13 @@ private class PolimerRenderer(
     private var backdropVbo = 0
     private var revealUniform = 0
     private var glassUniform = 0
-    private var bootUniform = 0
+    private var powerUniform = 0
+    private var foundUniform = 0
     private var hardwareUniform = 0
-    @Volatile var boot = 0f
     private var phaseUniform = 0
     private var guideUniform = 0
     @Volatile var phase = 0f
-    @Volatile var reveal = 1f
-    @Volatile var orbit = PolimerOrbit()
+    @Volatile var frame = ModelFrame(PolimerOrbit(), 0f, 0f, 0f, 0f)
 
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         glClearColor(6f / 255, 10f / 255, 18f / 255, 1f)
@@ -101,7 +106,8 @@ private class PolimerRenderer(
             shadowUniform = glGetUniformLocation(program, "uShadowY")
             revealUniform = glGetUniformLocation(program, "uReveal")
             glassUniform = glGetUniformLocation(program, "uGlass")
-            bootUniform = glGetUniformLocation(program, "uBoot")
+            powerUniform = glGetUniformLocation(program, "uPower")
+            foundUniform = glGetUniformLocation(program, "uFound")
             hardwareUniform = glGetUniformLocation(program, "uHardware")
             phaseUniform = glGetUniformLocation(program, "uPhase")
             guideUniform = glGetUniformLocation(program, "uGuide")
@@ -124,20 +130,19 @@ private class PolimerRenderer(
     override fun onDrawFrame(gl: GL10?) {
         glClear(GL_COLOR_BUFFER_BIT or GL_DEPTH_BUFFER_BIT)
         if (program == 0) return
-        val progress = boot
-        val angles = orbit
-        val time = reveal
-        val scale = modelCamera(rotation, width, height, angles, time, progress, phase)
+        val shot = frame
+        val scale = modelCamera(rotation, width, height, shot)
         glUseProgram(program)
-        glUniform1f(bootUniform, progress)
-        glUniform1f(revealUniform, time)
+        glUniform1f(powerUniform, shot.power)
+        glUniform1f(foundUniform, shot.found)
+        glUniform1f(revealUniform, shot.reveal)
         glUniform1f(phaseUniform, phase)
-        glUniform1f(guideUniform, time)
+        glUniform1f(guideUniform, shot.reveal)
         glUniformMatrix4fv(rotationUniform, 1, false, rotation, 0)
         glUniform2f(extentUniform, width / (2 * scale), height / (2 * scale))
         glEnableVertexAttribArray(positionAttribute)
-        val pitch = Math.toRadians(angles.pitch.toDouble())
-        val shadowY = (-0.84 * cos(pitch) - 0.22 * abs(sin(pitch))).toFloat()
+        val pitch = Math.toRadians(shot.orbit.pitch.toDouble())
+        val shadowY = (-0.83 * abs(cos(pitch)) - 0.41 * abs(sin(pitch))).toFloat()
         glUniform1f(shadowUniform, shadowY)
         glUniform1i(backdropUniform, 1)
         glDisableVertexAttribArray(normalAttribute)
@@ -228,19 +233,13 @@ private class PolimerRenderer(
     }
 }
 
-
-// The touch target and GL scene use the same orthographic projection and PLM1 coordinates.
-internal fun modelCamera(
-    rotation: FloatArray, width: Int, height: Int, orbit: PolimerOrbit, reveal: Float, boot: Float, phase: Float,
-): Float {
-    val enter = (1f - reveal) * (1f - reveal) * (1f - reveal)
-    val t = ((boot - .10f) / .32f).coerceIn(0f, 1f)
+// Common orthographic projection for the mesh and the LCD layer drawn by Compose.
+internal fun modelCamera(rotation: FloatArray, width: Int, height: Int, frame: ModelFrame): Float {
+    val enter = (1f - frame.reveal) * (1f - frame.reveal) * (1f - frame.reveal)
+    val t = (frame.boot / .36f).coerceIn(0f, 1f)
     val turn = t * t * (3f - 2f * t)
-    val roll = -10f + 8f * enter + .65f * sin(phase * 9f)
-    Matrix.setRotateM(rotation, 0, roll + (-4f - roll) * turn, 0f, 0f, 1f)
-    val pitch = orbit.pitch + 9f * enter
-    val yaw = orbit.yaw + 34f * enter
-    Matrix.rotateM(rotation, 0, pitch + (7f - pitch) * turn, 1f, 0f, 0f)
-    Matrix.rotateM(rotation, 0, yaw + (-19f - yaw) * turn, 0f, 1f, 0f)
-    return minOf(width * .60f, height * .48f) * (1f - .1f * enter)
+    Matrix.setRotateM(rotation, 0, (-10f + 8f * enter) * (1f - turn), 0f, 0f, 1f)
+    Matrix.rotateM(rotation, 0, (frame.orbit.pitch + 9f * enter) * (1f - turn), 1f, 0f, 0f)
+    Matrix.rotateM(rotation, 0, (frame.orbit.yaw + 34f * enter) * (1f - turn), 0f, 1f, 0f)
+    return minOf(width * .66f, height * .48f) * (1f - .1f * enter + .095f * turn)
 }

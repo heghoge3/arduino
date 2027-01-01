@@ -1,22 +1,41 @@
 package com.vabugeode.app.data
 
-import com.vabugeode.app.model.PositionSource
 import com.vabugeode.app.model.TrackPoint
 import java.time.Instant
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 private const val HOUR_MS = 3_600_000L
 private const val STOP_MARK_MS = 10 * 60_000L
 internal const val METERS_PER_KILOMETER = 1000.0
 
+// 1250 шагов по 0,8 м дают ровно километр. В Double результат суммирования
+// может чуть отклониться в обе стороны. Не округляем замеры и реальные остатки.
+internal fun Double.alignKilometer(): Double {
+    val boundary = round(this / METERS_PER_KILOMETER) * METERS_PER_KILOMETER
+    return if (boundary > 0 && abs(this - boundary) <= 1e-6) boundary else this
+}
+
 internal data class HikeActivity(val movingMs: Long, val stoppedMs: Long, val meters: Double) {
     val paceSeconds: Int? get() = if (movingMs > 0 && meters > 0) (movingMs / meters).roundToInt() else null
     val speedKmh: Double get() = if (movingMs > 0) meters * 3600 / movingMs else 0.0
     val knownMs get() = movingMs + stoppedMs
+
+    /** Распределяем остаток округления между самыми большими дробными частями. */
+    fun shares(unknownMs: Long): Triple<Int, Int, Int> {
+        val total = knownMs + unknownMs
+        if (total <= 0) return Triple(0, 0, 0)
+        val exact = listOf(movingMs, stoppedMs, unknownMs).map { 100.0 * it / total }
+        val rounded = exact.map { it.toInt() }.toMutableList()
+        for (i in exact.indices.sortedByDescending { exact[it] - rounded[it] }.take(100 - rounded.sum())) {
+            rounded[i]++
+        }
+        return Triple(rounded[0], rounded[1], rounded[2])
+    }
 }
 
 internal data class HikeHour(val startMs: Long, val endMs: Long, val activity: HikeActivity) {
@@ -27,18 +46,24 @@ internal data class HikeStop(val startMs: Long, val endMs: Long, val position: T
 
 internal data class Climb(val endMs: Long, val durationMs: Long, val gain: Double)
 
+internal data class Descent(val endMs: Long, val durationMs: Long, val drop: Double)
+
 internal data class AltitudeReview(
     val samples: List<Pair<Long, Double>>,
     val ascentM: Double?,
     val descentM: Double?,
     val longestClimb: Climb? = null,
+    val longestDescent: Descent? = null,
+    val breaks: Set<Long> = emptySet(),
 )
 
 internal data class ActivitySample(val startMs: Long, val endMs: Long, val meters: Double)
 
 internal data class PaceStopInterval(val startMs: Long, val endMs: Long, val meters: Double)
 
-internal data class KilometerPace(val fromMeters: Double, val toMeters: Double, val seconds: Int?)
+internal data class KilometerPace(
+    val fromMeters: Double, val toMeters: Double, val seconds: Int?, val interrupted: Boolean = false,
+)
 
 internal class HikeReview(
     val startMs: Long,
@@ -46,7 +71,7 @@ internal class HikeReview(
     private val samples: List<ActivitySample>,
     val stops: List<HikeStop>,
     val altitude: AltitudeReview,
-    zone: ZoneId,
+    val zone: ZoneId,
     fromTrack: Boolean = false,
 ) {
     val durationMs = endMs - startMs
@@ -54,42 +79,50 @@ internal class HikeReview(
     val paceSummarySamples: List<ActivitySample> = if (fromTrack) emptyList() else samples
     val paceStops = buildList<PaceStopInterval> {
         var distance = 0.0
-        for (sample in samples) {
+        var i = 0
+        while (i < samples.size) {
+            val sample = samples[i++]
             if (sample.meters > 0) {
                 distance += sample.meters
-            } else {
-                val previous = lastOrNull()
-                if (previous != null && previous.endMs == sample.startMs) {
-                    set(lastIndex, previous.copy(endMs = sample.endMs))
-                } else {
-                    add(PaceStopInterval(sample.startMs, sample.endMs, distance))
-                }
+                continue
             }
+            var end = sample.endMs
+            while (i < samples.size && samples[i].startMs == end && samples[i].meters == 0.0) {
+                end = samples[i++].endMs
+            }
+            add(PaceStopInterval(sample.startMs, end, distance.alignKilometer()))
         }
     }
     private val nextHour = Instant.ofEpochMilli(startMs).atZone(zone).truncatedTo(ChronoUnit.HOURS)
         .plusHours(1).toInstant().toEpochMilli()
     val hourCount = if (durationMs <= 0) 0 else
         (1 + ((endMs - nextHour + HOUR_MS - 1).coerceAtLeast(0) / HOUR_MS)).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-    val recordedHours = samples.asSequence()
-        .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
-        .distinct().map(::hour).toList()
+    val recordedHours by lazy {
+        samples.asSequence()
+            .flatMap { sequenceOf(hourIndex(it.startMs), hourIndex(it.endMs - 1)) }
+            .distinct().map(::hour).toList()
+    }
     val kilometerCount = ceil(activity.meters / METERS_PER_KILOMETER).toInt()
     fun activitySamples(): List<ActivitySample> = samples
 
     // A data gap inside a kilometer makes its pace unreliable, even when both ends are recorded.
-    val fastestKilometer by lazy {
+    val interruptedKilometers: Set<Int> by lazy {
         var covered = 0.0
-        var end: Long? = null
+        var end = startMs
         val broken = mutableSetOf<Int>()
         for (sample in samples) {
-            if (sample.startMs != end && covered % METERS_PER_KILOMETER > 0) {
-                broken += (covered / METERS_PER_KILOMETER).toInt()
+            if (sample.startMs != end) {
+                val at = covered.alignKilometer()
+                if (at % METERS_PER_KILOMETER > 0) broken += (at / METERS_PER_KILOMETER).toInt()
             }
             covered += sample.meters
             end = sample.endMs
         }
-        (0 until (covered / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in broken }
+        broken
+    }
+
+    val fastestKilometer by lazy {
+        (0 until (activity.meters / METERS_PER_KILOMETER).toInt()).asSequence().filterNot { it in interruptedKilometers }
             .mapNotNull { i -> kilometer(i).seconds?.let { i to it } }
             .minByOrNull { it.second }
     }
@@ -100,18 +133,22 @@ internal class HikeReview(
         return KilometerPace(from, to, paceBetweenDistances(from, to))
     }
 
+    // Отдельные массивы исключают создание пары и упаковку двух чисел
+    // на каждом замере. Нулевой элемент задаёт начало движения.
     private val movingTimeByDistance by lazy {
-        buildList {
-            var distance = 0.0
-            var elapsed = 0L
-            add(distance to elapsed)
-            for (sample in samples) {
-                if (sample.meters <= 0.0) continue
-                distance += sample.meters
-                elapsed += sample.endMs - sample.startMs
-                add(distance to elapsed)
-            }
+        val size = samples.count { it.meters > 0 } + 1
+        val distances = DoubleArray(size)
+        val times = LongArray(size)
+        var distance = 0.0
+        var i = 0
+        for (sample in samples) {
+            if (!(sample.meters > 0)) continue
+            distance += sample.meters
+            i++
+            distances[i] = distance.alignKilometer()
+            times[i] = times[i - 1] + (sample.endMs - sample.startMs)
         }
+        distances to times
     }
 
     fun paceBetweenDistances(fromMeters: Double, toMeters: Double): Int? {
@@ -123,14 +160,14 @@ internal class HikeReview(
     }
 
     private fun movingTimeAt(meters: Double): Double {
-        val last = movingTimeByDistance.last()
-        if (meters >= last.first) return last.second.toDouble()
-        val index = movingTimeByDistance.binarySearchBy(meters) { it.first }
-        if (index >= 0) return movingTimeByDistance[index].second.toDouble()
+        val (distances, times) = movingTimeByDistance
+        if (meters >= distances.last()) return times.last().toDouble()
+        val index = distances.binarySearch(meters)
+        if (index >= 0) return times[index].toDouble()
         val next = -index - 1
-        val (start, startTime) = movingTimeByDistance[next - 1]
-        val (end, endTime) = movingTimeByDistance[next]
-        return startTime + (endTime - startTime) * ((meters - start) / (end - start))
+        val prev = next - 1
+        val fraction = (meters - distances[prev]) / (distances[next] - distances[prev])
+        return times[prev] + (times[next] - times[prev]) * fraction
     }
 
     fun hourIndex(timeMs: Long): Int = if (timeMs < nextHour) 0 else ((timeMs - nextHour) / HOUR_MS + 1).toInt()
@@ -141,7 +178,7 @@ internal class HikeReview(
         return HikeHour(from, to, activityBetween(from, to))
     }
 
-    private fun activityBetween(from: Long, to: Long): HikeActivity {
+    internal fun activityBetween(from: Long, to: Long): HikeActivity {
         var moving = 0L
         var stopped = 0L
         var meters = 0.0
@@ -156,7 +193,7 @@ internal class HikeReview(
                 meters += sample.meters * duration / (sample.endMs - sample.startMs)
             } else stopped += duration
         }
-        return HikeActivity(moving, stopped, meters)
+        return HikeActivity(moving, stopped, meters.alignKilometer())
     }
 }
 
@@ -165,9 +202,9 @@ internal fun reviewHike(
 ): HikeReview {
     val samples = ArrayList<ActivitySample>()
     val stops = ArrayList<HikeStop>()
-    val stride = strideMeters.takeIf { it in .3..1.5 } ?: .75
-    val hasSteps = track.any { it.steps > 0 }
-    var lastPosition: TrackPoint? = null
+    val stride = validStride(strideMeters)
+    val motion = MotionCursor(track, stride)
+    val counter = StepEvidence(track, endMs)
     var stop: HikeStop? = null
     fun finishStop() {
         stop?.takeIf { it.endMs - it.startMs > STOP_MARK_MS }?.let(stops::add)
@@ -176,24 +213,21 @@ internal fun reviewHike(
     for (i in 1 until track.size) {
         val from = track[i - 1]
         val to = track[i]
-        if (from.isRoutePoint()) lastPosition = from
-        val continuous = continuousForPace(from, to)
-        val meters = if (continuous) movingSampleMeters(from, to, stride) else 0.0
-        val stationary = continuous && meters == 0.0 &&
-            (hasSteps || (from.src == PositionSource.GPS && to.src == PositionSource.GPS &&
-                from.isRoutePoint() && to.isRoutePoint() && from.speedKmh in 0.0..<1.0 && to.speedKmh in 0.0..<1.0))
+        val meters = motion.recorded(i, counter)
         val a = maxOf(from.tsUtcMs, startMs)
         val b = minOf(to.tsUtcMs, endMs)
-        if (b <= a || meters <= 0 && !stationary) {
+        if (b <= a || !meters.isFinite()) {
             finishStop()
             continue
         }
         samples += ActivitySample(a, b, meters * (b - a) / (to.tsUtcMs - from.tsUtcMs))
-        if (!stationary) {
+        if (meters > 0) {
             finishStop()
             continue
         }
-        stop = stop?.copy(endMs = b) ?: HikeStop(a, b, lastPosition?.takeIf { a - it.tsUtcMs in 0..MAX_SAMPLE_GAP_MS })
+        // Значок относится к началу стоянки. Последняя точка до перехода или паузы
+        // может быть далеко от привала, даже если ей всего несколько секунд.
+        stop = stop?.copy(endMs = b) ?: HikeStop(a, b, from.takeIf { it.tsUtcMs == a && it.isRoutePoint() })
     }
     finishStop()
     return HikeReview(
@@ -217,25 +251,37 @@ internal fun reviewAltitude(
     var anchorTime = 0L
     var extremeTime = 0L
     var longest: Climb? = null
+    var longestDescent: Descent? = null
+    val breaks = mutableSetOf<Long>()
     fun finishClimb() {
         val duration = extremeTime - anchorTime
         if (duration > (longest?.durationMs ?: 0L)) longest = Climb(extremeTime, duration, extreme - anchor)
         ascent += extreme - anchor
     }
+    fun finishDescent() {
+        val duration = extremeTime - anchorTime
+        if (duration > (longestDescent?.durationMs ?: 0L)) {
+            longestDescent = Descent(extremeTime, duration, anchor - extreme)
+        }
+        descent += anchor - extreme
+    }
     fun endSegment() {
         if (direction > 0) finishClimb()
-        if (direction < 0) descent += anchor - extreme
+        if (direction < 0) finishDescent()
         anchor = Double.NaN
         direction = 0
     }
     for ((i, point) in track.withIndex()) {
         if (point.tsUtcMs !in startMs..endMs) continue
-        val altitude = point.relativeAltitudeM ?: altitudeFromStart(point.pressureHpa, pressure)
-        val gap = i > 0 && (point.measurementGap || point.src == PositionSource.PAUSE && point.breakBefore ||
+        val altitude = point.hikeAltitude(pressure)
+        val gap = i > 0 && (point.measurementGap || !point.sameAltitudeSource(track[i - 1]) ||
             point.tsUtcMs - track[i - 1].tsUtcMs !in 1..MAX_SAMPLE_GAP_MS)
         if (gap || !altitude.isFinite()) endSegment()
         if (!altitude.isFinite()) continue
-        if (includeSamples) samples += point.tsUtcMs to altitude
+        if (includeSamples) {
+            if (anchor.isNaN() && samples.isNotEmpty()) breaks += point.tsUtcMs
+            samples += point.tsUtcMs to altitude
+        }
         if (anchor.isNaN()) {
             anchorTime = point.tsUtcMs
             anchor = altitude
@@ -257,14 +303,15 @@ internal fun reviewAltitude(
             }
             direction > 0 && extreme - altitude >= 3.0 -> {
                 finishClimb()
+                anchorTime = extremeTime
                 anchor = extreme
                 extremeTime = point.tsUtcMs
                 extreme = altitude
                 direction = -1
             }
             direction < 0 && altitude - extreme >= 3.0 -> {
+                finishDescent()
                 anchorTime = extremeTime
-                descent += anchor - extreme
                 anchor = extreme
                 extremeTime = point.tsUtcMs
                 extreme = altitude
@@ -273,5 +320,5 @@ internal fun reviewAltitude(
         }
     }
     endSegment()
-    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared }, longest)
+    return AltitudeReview(samples, ascent.takeIf { compared }, descent.takeIf { compared }, longest, longestDescent, breaks)
 }

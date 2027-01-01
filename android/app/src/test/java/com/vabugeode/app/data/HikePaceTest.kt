@@ -50,13 +50,37 @@ class HikePaceTest {
 
     @Test fun homeMetricsIgnoreMissingIntervalsAndRest() {
         val track = listOf(point(0, 0), point(30, 60), point(90, 60), point(120, 120))
-        assertEquals(7.2, checkNotNull(averageMovingKmh(track, 0, 120000, 1.0)), .001)
+        val activity = measuredActivity(track, 0, 120000, 1.0)
+        assertEquals(7.2, activity.speedKmh, .001)
+        assertEquals(60_000L, activity.movingMs)
+        assertEquals(60_000L, activity.stoppedMs)
         assertEquals(60, cadencePerMinute(track, 0, 120000, 120))
         assertEquals(90, cadencePerMinute(track, 0, 135000, 150))
         assertNull(cadencePerMinute(track, 0, 210000, 120))
         val gap = listOf(point(0, 0), point(30, 60).copy(measurementGap = true))
-        assertNull(averageMovingKmh(gap, 0, 30000, 1.0))
+        assertEquals(0L, measuredActivity(gap, 0, 30000, 1.0).knownMs)
         assertNull(cadencePerMinute(gap, 0, 30000, 60))
+    }
+
+    @Test fun homeAndReviewExcludePausesAndUnknownGapsFromStops() {
+        val track = listOf(
+            point(0, 0), point(60, 60), point(120, 60),
+            point(180, 60).copy(src = PositionSource.PAUSE), point(240, 60),
+            point(300, 60).copy(measurementGap = true), point(360, 60).copy(breakBefore = true),
+            point(780, 60), point(840, 120),
+        )
+        val activity = measuredActivity(track, 30_000, 810_000, 1.0)
+        assertEquals(60_000L, activity.movingMs)
+        assertEquals(60_000L, activity.stoppedMs)
+        assertEquals(60.0, activity.meters, .001)
+        assertEquals(reviewHike(track, 30_000, 810_000, 1.0).activity, activity)
+    }
+
+    @Test fun noStopIsInferredWithoutStepsOrStationaryGps() {
+        val unknown = listOf(point(0, 0), point(60, 0))
+        assertEquals(0L, measuredActivity(unknown, 0, 60_000, .75).knownMs)
+        val stopped = unknown.map { it.copy(src = PositionSource.GPS, lat = 60.0, lon = 30.0) }
+        assertEquals(60_000L, measuredActivity(stopped, 0, 60_000, .75).stoppedMs)
     }
 
     @Test fun dewPointNeedsValidHumidity() {

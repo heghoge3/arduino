@@ -94,6 +94,33 @@ void full_frame_uses_eight_pages_without_ack() {
   TEST_ASSERT_TRUE(pins.sda() && pins.scl());
 }
 
+void periodic_frame_addresses_each_dirty_chunk() {
+  uint8_t old[1024]{}, pixels[1024]{};
+  for (unsigned index=0;index<1024;++index) {
+    Pins pins;
+    pins.ack=(index&1)!=0;
+    Bus bus(pins);
+    pixels[index]=0x5a;
+    TEST_ASSERT_TRUE(gm12864::frame(bus,pixels,nullptr,old));
+    TEST_ASSERT_EQUAL(4,pins.starts);
+    TEST_ASSERT_EQUAL(4,pins.stops);
+    TEST_ASSERT_EQUAL(27,pins.bytes.size());
+    TEST_ASSERT_EQUAL_HEX8(0xb0 | (index/128),pins.bytes[2]);
+    TEST_ASSERT_EQUAL_HEX8(0x10 | ((index%128)/16),pins.bytes[5]);
+    TEST_ASSERT_EQUAL_HEX8(0,pins.bytes[8]);
+    TEST_ASSERT_EQUAL_HEX8(0x40,pins.bytes[10]);
+    TEST_ASSERT_EQUAL_HEX8_ARRAY(pixels+(index/16)*16,&pins.bytes[11],16);
+    pixels[index]=0;
+  }
+  Pins pins;
+  Bus bus(pins);
+  TEST_ASSERT_TRUE(gm12864::frame(bus,pixels,nullptr,old));
+  TEST_ASSERT_EQUAL(0,pins.starts);
+  pixels[0]=pixels[127]=pixels[1023]=1;
+  TEST_ASSERT_TRUE(gm12864::frame(bus,pixels,nullptr,old));
+  TEST_ASSERT_EQUAL(15,pins.starts); // one full page and one chunk
+}
+
 void busy_lines_and_expired_budget_prevent_start() {
   for (unsigned error = 0; error < 3; ++error) {
     Pins pins;
@@ -150,6 +177,7 @@ int main() {
   UNITY_BEGIN();
   RUN_TEST(exact_init_with_or_without_ack);
   RUN_TEST(full_frame_uses_eight_pages_without_ack);
+  RUN_TEST(periodic_frame_addresses_each_dirty_chunk);
   RUN_TEST(busy_lines_and_expired_budget_prevent_start);
   RUN_TEST(bounded_clock_stretch_preserves_bytes);
   RUN_TEST(clock_timeout_and_contention_release_outputs);

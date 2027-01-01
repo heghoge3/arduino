@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import com.vabugeode.app.data.switchValue
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
@@ -13,9 +14,9 @@ import android.hardware.SensorManager
 import android.os.PowerManager
 import android.os.SystemClock
 import android.view.Surface
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,12 +38,13 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import androidx.lifecycle.repeatOnLifecycle
 import com.vabugeode.app.astro.SunSchedule
 import com.vabugeode.app.data.Weather
 import com.vabugeode.app.ui.components.Panel
@@ -63,7 +65,11 @@ private enum class Effect(val title: String, val default: Boolean = true) {
 private fun rememberEffects(): Set<Effect> {
     val context = LocalContext.current
     val prefs = remember(context) { context.getSharedPreferences("home-glass", Context.MODE_PRIVATE) }
-    fun read() = Effect.entries.filterTo(mutableSetOf()) { prefs.getBoolean(it.name, it.default) }
+    fun read(): Set<Effect> = buildSet {
+        for (effect in Effect.entries) {
+            if (prefs.switchValue(effect.name, effect.default)) add(effect)
+        }
+    }
     var effects by remember(prefs) { mutableStateOf(read()) }
     DisposableEffect(prefs) {
         val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ -> effects = read() }
@@ -89,7 +95,7 @@ internal fun GlassSettings() {
     var expanded by rememberSaveable { mutableStateOf(false) }
     Panel {
         Row(
-            Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
+            Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text("Живое стекло", Modifier.weight(1f), color = Palette.Text)
@@ -112,7 +118,7 @@ internal fun GlassSettings() {
             Effect.entries.forEach { effect ->
                 val enabled = effect in effects
                 Row(
-                    Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(enabled, role = Role.Switch) {
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).quietToggle(enabled) {
                         context.getSharedPreferences("home-glass", Context.MODE_PRIVATE)
                             .edit().putBoolean(effect.name, it).apply()
                     },
@@ -143,11 +149,16 @@ internal fun homeGlass(
 ): Modifier {
     if (climate != null) return chamberGlass(climate)
     val effects = rememberEffects()
-    var phoneTime by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(forecast) {
-        while (true) {
-            phoneTime = System.currentTimeMillis()
-            delay(60_000)
+    var phoneTime by remember(forecast) { mutableLongStateOf(System.currentTimeMillis()) }
+    if (forecast?.current != null && forecast.locationMs != null) {
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(forecast, lifecycle) {
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                while (true) {
+                    phoneTime = System.currentTimeMillis()
+                    delay(60_000)
+                }
+            }
         }
     }
     val scene = glassScene(sun, deviceTime, temperature, live, forecast, phoneTime)
@@ -163,7 +174,10 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
     if (!enabled) return tilt
     val context = LocalContext.current
     val view = LocalView.current
-    DisposableEffect(context, view) {
+    // A rapid pause/resume can pass without any composition frame. Release
+    // directly on pause and ignore any callbacks queued for the old sensor.
+    LifecycleResumeEffect(context, view) {
+        var current = true
         val sensors = context.getSystemService(SensorManager::class.java)
         val sensor = sensors?.getDefaultSensor(Sensor.TYPE_GRAVITY)
             ?: sensors?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
@@ -171,6 +185,7 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
             private var filtered = Offset.Zero
             override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
             override fun onSensorChanged(event: SensorEvent) {
+                if (!current) return
                 val x = event.values[0] / SensorManager.GRAVITY_EARTH
                 val y = event.values[1] / SensorManager.GRAVITY_EARTH
                 if (!x.isFinite() || !y.isFinite()) return
@@ -185,8 +200,14 @@ private fun rememberTilt(enabled: Boolean): State<Offset> {
                 if ((next - tilt.value).getDistance() > .009f) tilt.value = next
             }
         }
-        if (sensor != null) sensors?.registerListener(listener, sensor, 50_000)
-        onDispose { sensors?.unregisterListener(listener) }
+        val saving = context.getSystemService(PowerManager::class.java)?.isPowerSaveMode == true
+        if (sensor != null && !saving && ValueAnimator.areAnimatorsEnabled()) {
+            sensors.registerListener(listener, sensor, 50_000)
+        }
+        onPauseOrDispose {
+            current = false
+            sensors?.unregisterListener(listener)
+        }
     }
     return tilt
 }
@@ -197,23 +218,47 @@ private fun layerOpacity(
     target: Float, motion: Boolean, instant: Boolean, rise: Long, fall: Long, hold: Long = 0,
 ): State<Float> {
     val value = remember { mutableFloatStateOf(if (instant) target else 0f) }
-    LaunchedEffect(target, motion, instant) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, target, motion, instant) {
         if (instant) {
             value.floatValue = target
             return@LaunchedEffect
         }
         if (!motion || value.floatValue == target) return@LaunchedEffect
-        if (target == 0f && hold > 0) delay(hold)
-        var previous = SystemClock.elapsedRealtime()
-        while (value.floatValue != target) {
-            delay(50)
-            val now = SystemClock.elapsedRealtime()
-            val old = value.floatValue
-            value.floatValue = approachGlass(old, target, now - previous, if (target > old) rise else fall)
-            previous = now
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            if (target == 0f && hold > 0) delay(hold)
+            var previous = SystemClock.elapsedRealtime()
+            while (value.floatValue != target) {
+                delay(50)
+                val now = SystemClock.elapsedRealtime()
+                val old = value.floatValue
+                value.floatValue = approachGlass(old, target, now - previous, if (target > old) rise else fall)
+                previous = now
+            }
         }
     }
     return value
+}
+
+@Composable
+internal fun powerSaving(active: Boolean = true): Boolean {
+    val context = LocalContext.current
+    val power = context.getSystemService(PowerManager::class.java)
+    var saving by remember(context) { mutableStateOf(power?.isPowerSaveMode == true) }
+    if (active) {
+        DisposableEffect(context) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    saving = power?.isPowerSaveMode == true
+                }
+            }
+            ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED)
+            saving = power?.isPowerSaveMode == true
+            onDispose { context.unregisterReceiver(receiver) }
+        }
+    }
+    return saving
 }
 
 @Composable
@@ -231,25 +276,11 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
         else -> air.rain
     }
     if (effects.none { it != Effect.STATIC }) return Modifier
-    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateAsState()
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val state by lifecycle.currentStateAsState()
     var visible by remember { mutableStateOf(false) }
-    val context = LocalContext.current
-    val power = context.getSystemService(PowerManager::class.java)
-    var saving by remember(context) { mutableStateOf(power?.isPowerSaveMode == true) }
-    val active = visible && lifecycle == Lifecycle.State.RESUMED && Effect.STATIC !in effects
-    if (active) {
-        DisposableEffect(context) {
-            val receiver = object : BroadcastReceiver() {
-                override fun onReceive(context: Context, intent: Intent) {
-                    saving = power?.isPowerSaveMode == true
-                }
-            }
-            ContextCompat.registerReceiver(context, receiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
-                ContextCompat.RECEIVER_NOT_EXPORTED)
-            saving = power?.isPowerSaveMode == true
-            onDispose { context.unregisterReceiver(receiver) }
-        }
-    }
+    val active = visible && state == Lifecycle.State.RESUMED && Effect.STATIC !in effects
+    val saving = powerSaving(active)
     val motion = active && !saving && ValueAnimator.areAnimatorsEnabled()
     val tilt = rememberTilt(motion && Effect.TILT in effects)
     val instant = preview || saving || Effect.STATIC in effects || !ValueAnimator.areAnimatorsEnabled()
@@ -274,15 +305,19 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
     } }
     val wipeable by remember { derivedStateOf { ice.value + dew.value + fog.value > 0f } }
     val trail = rememberWipe(wipeable, motion)
-    LaunchedEffect(animated, motion) {
+    // Handler delays can still fire after the frame clock has stopped and
+    // before Compose has recomposed the new visibility state.
+    LaunchedEffect(lifecycle, animated, motion) {
         if (!motion || !animated) return@LaunchedEffect
-        val start = SystemClock.elapsedRealtime() - (clock.floatValue * 1000).toLong()
-        while (true) {
-            delay(50)
-            val next = (SystemClock.elapsedRealtime() - start) / 1000f
-            // Integrate velocity so a change in rain strength cannot teleport drops.
-            if (rain.value > 0f) rainTime.floatValue += (next - clock.floatValue) * (.55f + rain.value)
-            clock.floatValue = next
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            val start = SystemClock.elapsedRealtime() - (clock.floatValue * 1000).toLong()
+            while (true) {
+                delay(50)
+                val next = (SystemClock.elapsedRealtime() - start) / 1000f
+                // Integrate velocity so a change in rain strength cannot teleport drops.
+                if (rain.value > 0f) rainTime.floatValue += (next - clock.floatValue) * (.55f + rain.value)
+                clock.floatValue = next
+            }
         }
     }
     return Modifier.onGloballyPositioned { visible = !it.boundsInWindow().isEmpty }
@@ -326,8 +361,8 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
             val frost = lazy { frostPaths(w, h, d) }
             val drops = lazy { GlassRain(w, h, d) }
             val shadeLabels = Brush.verticalGradient(
-                0f to Color.Transparent, .12f to Color(0x63030a11), .26f to Color.Transparent,
-                .79f to Color.Transparent, .91f to Color(0x50030a11), 1f to Color.Transparent
+                0f to Color.Transparent, .10f to Color(0x79030a11), .28f to Color(0x5C030a11),
+                .76f to Color(0x5C030a11), .91f to Color(0x79030a11), 1f to Color.Transparent
             )
             onDrawBehind {
                 val offset = tilt.value
@@ -395,10 +430,11 @@ private fun glass(source: GlassScene, effects: Set<Effect>, cold: Float = 0f, pr
                             }
                         }
                     }
-                    val haze = maxOf(growth, fog.value, dew.value, dawn.value, dusk.value, snow.value)
-                    if (haze > 0) drawRect(shadeLabels, alpha = haze)
                     val intensity = rain.value
                     if (intensity > 0f) drops.value.draw(this, rainTime.floatValue, offset, intensity, wind.value, crystal)
+                    // Keep the frame bright, shade the weather *behind* the text and graph.
+                    val haze = maxOf(growth, fog.value, dew.value, snow.value, intensity, storm.value)
+                    if (haze > 0) drawRect(shadeLabels, alpha = haze)
                 }
             }
         }

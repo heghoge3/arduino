@@ -1,18 +1,19 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.PowerManager
 import android.os.SystemClock
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -37,7 +38,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.TextUnit
 import com.vabugeode.app.ui.components.Logo
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
@@ -66,10 +66,10 @@ private fun pocketPreferences(): SharedPreferences {
 
 @Composable
 private fun SharedPreferences.observe(key: String): Boolean {
-    var checked by remember(this, key) { mutableStateOf(getBoolean(key, true)) }
+    var checked by remember(this, key) { mutableStateOf(switchValue(key, true)) }
     DisposableEffect(this, key) {
         val observer = SharedPreferences.OnSharedPreferenceChangeListener { prefs, name ->
-            if (name == key || name == null) checked = prefs.getBoolean(key, true)
+            if (name == key || name == null) checked = prefs.switchValue(key, true)
         }
         registerOnSharedPreferenceChangeListener(observer)
         onDispose { unregisterOnSharedPreferenceChangeListener(observer) }
@@ -105,7 +105,7 @@ internal fun PocketSettings(vm: AppViewModel) {
 private fun PocketSwitch(label: String, checked: Boolean, change: (Boolean) -> Unit) {
     Row(
         Modifier.fillMaxWidth().heightIn(min = 48.dp)
-            .toggleable(checked, role = Role.Switch, onValueChange = change),
+            .quietToggle(checked, change),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -123,7 +123,7 @@ internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
     val phase = state?.phase
     var previous by remember { mutableStateOf(phase) }
     SideEffect { previous = phase }
-    if (companionVisible() && phase != HikeStateMsg.IDLE) {
+    if (companionVisible()) {
         val wake = remember(phase) { previous == HikeStateMsg.IDLE && phase == HikeStateMsg.ACTIVE }
         val motion = pocketPreferences().observe(MOTION)
         Logo(size) { modifier ->
@@ -132,19 +132,15 @@ internal fun PocketLogo(vm: AppViewModel, size: TextUnit) {
     } else Logo(size)
 }
 
-@Composable
-internal fun StandbyEyes(vm: AppViewModel, modifier: Modifier) {
-    EyeWindow(vm, pocketPreferences().observe(MOTION), modifier.testTag("standby-eyes"), large = true)
-}
-
-internal enum class FinishStage { JOY, BLINK, TOTALS, ROUTE, DONE }
+internal enum class FinishStage { JOY, BLINK, IMPRINT, TOTALS, ROUTE, DONE }
+internal val LocalImprintProgress = androidx.compose.runtime.staticCompositionLocalOf<() -> Float> { { 1f } }
+internal val LocalSkipFinish = androidx.compose.runtime.staticCompositionLocalOf<() -> Unit> { {} }
 internal val LocalFinishStage = androidx.compose.runtime.compositionLocalOf { FinishStage.DONE }
 internal val LocalFinishScope = androidx.compose.runtime.staticCompositionLocalOf<kotlinx.coroutines.CoroutineScope?> { null }
 internal val LocalFinished = androidx.compose.runtime.staticCompositionLocalOf<(String, Long) -> Unit> { { _, _ -> } }
 
 @Composable
-internal fun finishMotion() = pocketPreferences().observe(MOTION) && ValueAnimator.areAnimatorsEnabled() &&
-    LocalContext.current.getSystemService(PowerManager::class.java)?.isPowerSaveMode != true
+internal fun finishMotion() = pocketPreferences().observe(MOTION) && !powerSaving() && ValueAnimator.areAnimatorsEnabled()
 
 @Composable
 internal fun FinishEyes(modifier: Modifier) {
@@ -159,7 +155,7 @@ private enum class Look { OPEN, DOZE, WORRIED, CLOSED, LEFT, RIGHT, SMILE, WINK,
 
 @Composable
 private fun EyeWindow(
-    vm: AppViewModel, motion: Boolean, embedded: Modifier? = null, large: Boolean = false, wake: Boolean = false,
+    vm: AppViewModel, motion: Boolean, embedded: Modifier? = null, wake: Boolean = false,
 ) {
     val link by vm.repo.link.collectAsStateWithLifecycle()
     val status by vm.repo.status.collectAsStateWithLifecycle()
@@ -188,17 +184,18 @@ private fun EyeWindow(
         else -> Look.OPEN
     }
     val animate = motion && resumed == Lifecycle.State.RESUMED &&
-        ValueAnimator.areAnimatorsEnabled() && power?.isPowerSaveMode != true
+        !powerSaving() && ValueAnimator.areAnimatorsEnabled()
     var frame by remember { mutableStateOf<Look?>(null) }
     var greeting by remember { mutableIntStateOf(0) }
     var lastTouch by remember { mutableStateOf(0L) }
     var taps by remember { mutableIntStateOf(0) }
     var waking by remember(wake) { mutableStateOf(wake) }
-    var wasConnected by remember { mutableStateOf(connected) }
-    // A few hand-timed poses rather than a continuous frame clock. No work while hidden.
-    LaunchedEffect(connected, animate, greeting, cold, resting) {
-        val reconnected = connected && !wasConnected
-        wasConnected = connected
+    var awaitingReturn by remember { mutableStateOf(!connected) }
+    // Reconnect only once, after a new reading. A stale sample alone is not a disconnect.
+    LaunchedEffect(connected, fresh, animate, greeting, cold, resting) {
+        if (!connected) awaitingReturn = true
+        val reconnected = awaitingReturn && connected && fresh
+        if (reconnected) awaitingReturn = false
         frame = null
         if (!animate) return@LaunchedEffect
         suspend fun pose(look: Look, duration: Long) {
@@ -213,8 +210,8 @@ private fun EyeWindow(
             pose(Look.OPEN, 250)
             if (resting != Look.WORRIED) pose(Look.SMILE, 480)
         } else if (reconnected) {
-            pose(Look.DOZE, 160)
-            pose(Look.SMILE, 840)
+            pose(Look.CLOSED, 95)
+            if (resting == Look.OPEN) pose(Look.SMILE, 370)
         } else if (greeting != 0 && SystemClock.elapsedRealtime() - lastTouch < 300) {
             pose(Look.CLOSED, 95)
             pose(when (taps) {
@@ -233,9 +230,7 @@ private fun EyeWindow(
             pose(Look.CLOSED, 110)
         }
     }
-    val touch = if (animate) Modifier.semantics { contentDescription = "Спутник" }.clickable(
-        role = Role.Button, onClickLabel = "Поздороваться со спутником",
-    ) {
+    val touch = if (animate) Modifier.semantics { contentDescription = "Спутник" }.quietClick("Поздороваться со спутником") {
         val now = SystemClock.elapsedRealtime()
         taps = if (now - lastTouch < 800) taps % 3 + 1 else 1
         lastTouch = now
@@ -244,7 +239,6 @@ private fun EyeWindow(
     Canvas((embedded ?: Modifier.size(38.dp, 24.dp)).then(touch)) {
         val look = if (animate) frame ?: resting else resting
         val step = when {
-            large -> minOf(size.width / 17f, size.height / 10f).roundToInt().coerceAtLeast(1).toFloat()
             embedded != null -> size.width / 14f
             else -> (size.width / 21f).roundToInt().coerceAtLeast(1).toFloat()
         }
@@ -264,10 +258,14 @@ private fun EyeWindow(
     }
 }
 
+internal fun androidx.compose.ui.graphics.drawscope.DrawScope.drawAwakeningEyes(step: Float, opening: Float, light: Color) {
+    drawEyes(Look.OPEN, step, step * 1.28f * opening, Offset.Zero, light)
+}
+
 private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEyes(
     look: Look, step: Float, rowHeight: Float, center: Offset,
+    light: Color = if (look == Look.CLOSED || look == Look.DOZE) Color(0xFFCD8045) else Color(0xFFFFA74D),
 ) {
-        val light = if (look == Look.CLOSED || look == Look.DOZE) Color(0xFFCD8045) else Color(0xFFFFA74D)
         val glance = when (look) {
             Look.LEFT -> -step
             Look.RIGHT -> step
@@ -276,7 +274,7 @@ private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawEyes(
         for (side in -1..1 step 2) {
             val eye = center + Offset(side * step * 4 + glance, 0f)
             drawCircle(
-                Brush.radialGradient(listOf(light.copy(alpha = .22f), Color.Transparent), eye, step * 4),
+                Brush.radialGradient(listOf(light.copy(alpha = light.alpha * .22f), Color.Transparent), eye, step * 4),
                 step * 4, eye,
             )
             val glyph = when (look) {

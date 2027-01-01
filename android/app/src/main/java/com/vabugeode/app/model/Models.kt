@@ -80,6 +80,7 @@ data class PowerState(
     val charging: Boolean,
     val usedMah: Double,
     val hoursLeft: Double,
+    val load: BatteryLoad? = null,
 ) {
     val batteryKnown: Boolean get() = voltage.isFinite() && voltage in 0.5..6.0
 }
@@ -96,7 +97,7 @@ data class EnvState(
 )
 
 /** Результат самопроверки одного узла (ТЗ, раздел 13). */
-enum class CheckLevel { OK, WARN, ERROR }
+enum class CheckLevel { OK, WARN, ERROR, DEFERRED }
 
 data class SelfCheck(
     val name: String,
@@ -125,6 +126,7 @@ data class DeviceStatus(
     val lowBattery: Boolean = false,
     val alerts: Int = 0,
     val timeSynced: Boolean? = null,
+    val statusSequence: Int? = null,
 )
 
 /** Одна строка лога трека (CSV на SD). */

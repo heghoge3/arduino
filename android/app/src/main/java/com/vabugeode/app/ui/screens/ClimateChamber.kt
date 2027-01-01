@@ -1,6 +1,6 @@
 package com.vabugeode.app.ui.screens
 
-import androidx.compose.foundation.clickable
+import com.vabugeode.app.ui.components.quietClick
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -51,11 +51,11 @@ internal val climates = linkedMapOf(
 )
 
 @Composable
-internal fun ClimateChamber(vm: AppViewModel) {
+internal fun ClimateChamber(vm: AppViewModel, initiallyExpanded: Boolean = false) {
     val state by vm.climate.collectAsStateWithLifecycle()
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    var expanded by rememberSaveable { mutableStateOf(initiallyExpanded) }
     Panel {
-        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).clickable { expanded = !expanded },
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).quietClick { expanded = !expanded },
             verticalAlignment = Alignment.CenterVertically) {
             Text("Климатическая камера", Modifier.weight(1f), color = Palette.Geo)
             Text(if (expanded) "−" else "+", color = Palette.TextDim)

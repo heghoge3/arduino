@@ -27,6 +27,7 @@ struct Sample {
   double trustedGpsMslM = NAN;
   bool mpuQuiet = false;
   bool moving = false;
+  bool quietCamp = false;
 };
 
 struct Estimate {
@@ -51,6 +52,7 @@ class Filter {
   Checkpoint checkpoint() const;
   bool restore(const Checkpoint& checkpoint);
   void resetTiming();
+  bool needsPressureCheck() const { return pendingS_ != 0; }
 
  private:
   bool updateStationary(const Sample& sample, double barometricM, uint32_t elapsedS, bool continuous);
@@ -58,6 +60,7 @@ class Filter {
 
   Config config_;
   bool haveTime_ = false;
+  uint8_t pendingS_ = 0;
   uint32_t lastTimeS_ = 0;
   double startPressureHpa_ = NAN;
   double lastBarometricM_ = NAN;

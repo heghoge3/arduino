@@ -1,10 +1,11 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import android.content.Context
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.selection.toggleable
+import com.vabugeode.app.ui.components.quietToggle
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -17,9 +18,9 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.vabugeode.app.data.HikeSummary
+import com.vabugeode.app.data.restartSeparator
 import com.vabugeode.app.model.TrackPoint
 import com.vabugeode.app.ui.theme.Palette
 import java.time.Instant
@@ -34,9 +35,9 @@ private const val H = 40
 @Composable
 internal fun JournalSettings() {
     val prefs = LocalContext.current.getSharedPreferences("journal", Context.MODE_PRIVATE)
-    var enabled by remember { mutableStateOf(prefs.getBoolean(COVERS, true)) }
+    var enabled by remember { mutableStateOf(prefs.switchValue(COVERS, true)) }
     Row(
-        Modifier.fillMaxWidth().toggleable(enabled, role = Role.Switch) {
+        Modifier.fillMaxWidth().quietToggle(enabled) {
             enabled = it
             prefs.edit().putBoolean(COVERS, it).apply()
         }.heightIn(min = 48.dp),
@@ -52,7 +53,7 @@ internal fun JournalSettings() {
 @Composable
 internal fun JournalPanorama(hike: HikeSummary, track: List<TrackPoint>?) {
     val prefs = LocalContext.current.getSharedPreferences("journal", Context.MODE_PRIVATE)
-    if (!prefs.getBoolean(COVERS, true) || track == null) return
+    if (!prefs.switchValue(COVERS, true) || track == null) return
     val image = remember(hike.device, hike.hike, hike.endMs, track) {
         journalLandscape(hike, track).asImageBitmap()
     }
@@ -67,7 +68,7 @@ internal fun journalLandscape(hike: HikeSummary, track: List<TrackPoint>): Bitma
     val time = Instant.ofEpochMilli(hike.startMs).atZone(ZoneId.systemDefault())
     val profile = if (track.isEmpty()) emptyList() else List(25) { i ->
         val point = track[(track.lastIndex.toLong() * i / 24).toInt()]
-        (point.relativeAltitudeM ?: point.altBaro).takeIf(Double::isFinite)
+        if (point.restartSeparator) null else (point.relativeAltitudeM ?: point.altBaro).takeIf(Double::isFinite)
     }
     val colors = journalPixels(hike.startMs xor (hike.completedAtMs ?: hike.endMs).rotateLeft(17), time.hour, hike.tempMin < 0, profile)
     return Bitmap.createBitmap(colors, W, H, Bitmap.Config.ARGB_8888)

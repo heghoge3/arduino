@@ -1,0 +1,94 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/hike_card"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/hike_widget_glass"
+    android:paddingHorizontal="10dp"
+    android:paddingVertical="8dp"
+    android:orientation="vertical">
+    <TextView
+        android:id="@+id/hike_title"
+        style="@style/HikeWidgetLine"
+        android:layout_width="wrap_content"
+        android:layout_gravity="center_horizontal"
+        android:layout_weight="21"
+        android:drawableStart="@drawable/hike_widget_peaks"
+        android:drawablePadding="4dp"
+        android:fontFamily="@font/ibm_plex_mono_medium"
+        android:gravity="center"
+        android:text="@string/hike_widget_title"
+        android:textColor="#D7EEFF"
+        android:autoSizeMaxTextSize="13sp" />
+    <TextView
+        android:id="@+id/hike_empty"
+        style="@style/HikeWidgetLine"
+        android:layout_weight="57"
+        android:fontFamily="@font/ibm_plex_mono_medium"
+        android:maxLines="2"
+        android:text="@string/hike_widget_empty"
+        android:textColor="#9FD8FF"
+        android:autoSizeMaxTextSize="16dp" />
+    <TextView
+        android:id="@+id/hike_km"
+        style="@style/HikeWidgetNumber"
+        android:visibility="gone"
+        android:layout_weight="35.34" />
+    <TextView
+        android:id="@+id/hike_steps"
+        style="@style/HikeWidgetLine"
+        android:visibility="gone"
+        android:layout_weight="21.66"
+        android:fontFamily="@font/ibm_plex_mono_medium"
+        android:textColor="#D7EEFF"
+        android:autoSizeMaxTextSize="16sp" />
+    <LinearLayout
+        android:id="@+id/hike_wide"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="57"
+        android:orientation="horizontal"
+        android:visibility="gone">
+        <LinearLayout
+            style="@style/HikeWidgetColumn">
+            <TextView
+                android:id="@+id/hike_distance"
+                style="@style/HikeWidgetNumber"
+                android:layout_weight="65" />
+            <TextView
+                style="@style/HikeWidgetLine"
+                android:layout_weight="35"
+                android:text="@string/hike_widget_km" />
+        </LinearLayout>
+        <ImageView
+            android:layout_width="1dp"
+            android:layout_height="match_parent"
+            android:layout_marginVertical="7dp"
+            android:background="#38526C"
+            android:importantForAccessibility="no" />
+        <LinearLayout
+            style="@style/HikeWidgetColumn">
+            <TextView
+                android:id="@+id/hike_count"
+                style="@style/HikeWidgetNumber"
+                android:layout_weight="65"
+                android:textColor="#D7EEFF" />
+            <TextView
+                android:id="@+id/hike_count_label"
+                style="@style/HikeWidgetLine"
+                android:layout_weight="35"
+                android:text="@string/hike_widget_steps" />
+        </LinearLayout>
+    </LinearLayout>
+    <ImageView
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:layout_marginTop="2dp"
+        android:background="#38526C"
+        android:importantForAccessibility="no" />
+    <TextView
+        android:id="@+id/hike_stamp"
+        style="@style/HikeWidgetLine"
+        android:layout_weight="22"
+        android:text="@string/hike_widget_stamp" />
+</LinearLayout>

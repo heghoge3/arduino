@@ -1,5 +1,6 @@
 package com.vabugeode.app.ui.screens
 
+import com.vabugeode.app.data.switchValue
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -13,6 +14,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -109,7 +111,7 @@ internal fun AchievementCollection(all:List<AchievementProgress>,ready:Boolean,p
 @Composable
 private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
     val b=p.badge;val color=b.rarity.color()
-    val patches = LocalContext.current.getSharedPreferences("journal",0).getBoolean("patches",true)
+    val patches = LocalContext.current.getSharedPreferences("journal",0).switchValue("patches",true)
     val symbol = if(b.secret) Icons.Default.AutoAwesome else b.group.icon()
     var expanded by remember { mutableStateOf(false) }
     if (expanded) AlertDialog(
@@ -126,7 +128,7 @@ private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
         },
         confirmButton = { TextButton(onClick = { expanded = false }) { Text("Закрыть") } },
     )
-    Panel(Modifier.fillMaxWidth().clickable(enabled=p.new || patches){
+    Panel(Modifier.fillMaxWidth().frameAction(color, shape=RectangleShape, enabled=p.new || patches){
         if(p.new) onRead(b.id)
         if(patches) expanded = true
     },accent=if(p.unlocked)color else color.copy(alpha=.6f)){
@@ -154,21 +156,36 @@ private fun AchievementCard(p:AchievementProgress,onRead:(String)->Unit){
 }
 
 @Composable
-internal fun HikeStatisticsControl(vm:AppViewModel,h:HikeSummary){
+internal fun HikeStatisticsControl(vm: AppViewModel, h: HikeSummary) {
     val selected by vm.achievementHikes.collectAsStateWithLifecycle()
     val busy by vm.repo.hikeBusy.collectAsStateWithLifecycle()
-    val checked=selected.any{it.device==h.device&&it.hike==h.hike}
-    var confirm by remember {mutableStateOf(false)}
-    Row(verticalAlignment=Alignment.CenterVertically,modifier=Modifier.fillMaxWidth()){
-        Checkbox(checked=checked,onCheckedChange={if(it)confirm=true},enabled=!checked&&!h.demo&&!busy)
-        Column(Modifier.weight(1f)){
-            Text("Учитывать в статистике",style=MaterialTheme.typography.labelMedium,color=if(checked)Palette.Good else Palette.TextDim)
-            if(checked)Text("Учёт закреплён · удаление недоступно",style=MaterialTheme.typography.labelSmall,color=Palette.TextFaint)
-            if(h.demo)Text("Эмулятор не участвует",style=MaterialTheme.typography.labelSmall,color=Palette.TextFaint)
+    val checked = selected.any { it.device == h.device && it.hike == h.hike }
+    val local = h.device.startsWith("restored:")
+    var confirm by remember { mutableStateOf(false) }
+    val details = "Поход будет учитываться в достижениях. На этом телефоне его нельзя будет исключить из статистики или удалить." +
+        if (local) "" else " Если удалить поход с прибора через другой телефон, он исчезнет здесь при синхронизации."
+    if (checked) {
+        TextButton(onClick = { confirm = true }) {
+            Icon(Icons.Default.Lock, null, tint = Palette.TextDim, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("В статистике · закреплён на этом телефоне", color = Palette.TextDim)
         }
-        if(checked)Icon(Icons.Default.Lock,"Поход защищён от удаления",tint=Palette.TextFaint,modifier=Modifier.size(16.dp))
+    } else {
+        OutlinedButton(onClick = { confirm = true }, enabled = !h.demo && !busy, modifier = Modifier.fillMaxWidth()) {
+            Text("Добавить в статистику")
+        }
     }
-    if(confirm)AlertDialog(onDismissRequest={confirm=false},title={Text("Добавить в статистику навсегда?")},text={Text("Поход начнёт учитываться в достижениях. Снять галочку и удалить этот поход через приложение, включая удаление с SD, после этого будет нельзя.")},confirmButton={TextButton(enabled=!busy,onClick={
-        vm.includeStatistics(h);confirm=false
-    }){Text("Учитывать навсегда")}},dismissButton={TextButton(onClick={confirm=false}){Text("Отмена")}})
+    if (confirm) AlertDialog(
+        onDismissRequest = { confirm = false },
+        title = { Text(if (checked) "Закреплён на этом телефоне" else "Закрепить на этом телефоне?") },
+        text = { Text(details) },
+        confirmButton = {
+            if (checked) TextButton(onClick = { confirm = false }) { Text("Понятно") }
+            else TextButton(enabled = !busy && !h.demo, onClick = {
+                vm.includeStatistics(h)
+                confirm = false
+            }) { Text("Закрепить") }
+        },
+        dismissButton = { if (!checked) TextButton(onClick = { confirm = false }) { Text("Отмена") } },
+    )
 }
