@@ -11,6 +11,7 @@
 #include "backlight.h"
 #include "lcd_power.h"
 #include "lcd_bus.h"
+#include "i2c_guard.h"
 #include "compass_lcd.h"
 #include "compass_usb.h"
 #include "config.h"
@@ -52,7 +53,7 @@ struct LcdBackend {
   bool nacksOnly() { return sensors::displayNacksOnly(); }
   bool gmTransfer(bool software, bool init, gm12864::BeforePage beforePage=nullptr,
                   const uint8_t* previous=nullptr) {
-    if (!settled() || !oled.getBufferPtr() ||
+    if (i2cguard::blocked() || !settled() || !oled.getBufferPtr() ||
         oled.getBufferTileWidth() != 16 || oled.getBufferTileHeight() != 8) return false;
     if (!software) {
       lcdbus::WireBus bus;

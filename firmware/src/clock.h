@@ -22,6 +22,9 @@ uint32_t uptimeS();
 bool trusted();
 Source source();
 bool rtcPresent();
+void busUnavailable();
+// Probe the address without changing system time, RTC contents or trust.
+bool reprobe();
 
 // Поставить время (и записать в DS3231)
 void setFromPhone(uint32_t utc);

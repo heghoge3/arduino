@@ -75,7 +75,7 @@ class PowerLogic {
   // Нужен ли GPS прямо сейчас в режиме «всегда» (импульсы решает GpsPulse)
   bool gpsContinuous(GpsMode mode) const;
   // Нужны ли импульсы GPS
-  bool gpsPulsed(GpsMode mode) const;
+  bool gpsPulsed(GpsMode mode, bool lostAccel = false) const;
   // На малом заряде включаем GPS только для очередной записи в движении.
   bool gpsForScheduledLog() const;
 

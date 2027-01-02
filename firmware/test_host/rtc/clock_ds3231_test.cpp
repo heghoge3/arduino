@@ -86,6 +86,22 @@ int main() {
   assert(absentWrites==1 && !Preferences::trusted);
   clockx::setFromPhone(t+80);
   assert(Preferences::trusted && clockx::begin(true) && clockx::trusted());
+  // A bus recovery only rechecks identity. Do not copy stale RTC time
+  // or mutate a previously trusted running clock on a missing response.
+  const unsigned oldWrites=Wire.writes, oldBase=baseWrites, oldPrefs=Preferences::writes;
+  const auto oldTime=clockx::now();
+  const auto oldSource=clockx::source();
+  clockx::busUnavailable();
+  assert(!clockx::rtcPresent());
+  Wire.present=false;
+  assert(!clockx::reprobe() && clockx::trusted());
+  Wire.present=true;
+  Wire.reg[0x75]=0x68;
+  assert(!clockx::reprobe());
+  Wire.reg[0x75]=0;
+  assert(clockx::reprobe() && clockx::trusted() && clockx::source()==oldSource);
+  assert(clockx::now()==oldTime && Wire.writes==oldWrites &&
+         baseWrites==oldBase && Preferences::writes==oldPrefs);
   const unsigned beforeChecks=baseWrites;
   for(unsigned i=0;i<144;++i) assert(!clockx::resync());
   printf("100 absent clock corrections: %u trust writes, 144 equal RTC checks: %u time rewrites\n",

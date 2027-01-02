@@ -5,7 +5,7 @@
 // запись, тревоги, маячок, живой сеанс → команды телефона → синхронизация → сон, если можно.
 
 #include <Arduino.h>
-#include <Wire.h>
+#include "i2c_guard.h"
 #include "boot_preferences.h"
 #include <nvs.h>
 #include <driver/rtc_io.h>
@@ -1495,7 +1495,7 @@ ota::Conditions otaConditions(){
  bool syncing=g_sync.active || g_archive.active();for(const auto& job:g_syncWait)syncing|=job.active;
  ota::Conditions c;c.idle=(H.phase==hike::IDLE||H.phase==hike::ENDED)&&!P.recording&&!syncing;
  c.storage=storage::sdOk()&&!g_sdError&&!P.campN;c.on=powergate::switchOn()&&!g_sliderOff.busy();
- c.powerKnown=N.pwr.batteryKnown()&&isfinite(N.pwr.voltage);c.voltage=N.pwr.voltage;c.percent=N.pwr.pct;return c;
+ c.powerKnown=!i2cguard::blocked()&&N.pwr.batteryKnown()&&isfinite(N.pwr.voltage);c.voltage=N.pwr.voltage;c.percent=N.pwr.pct;return c;
 }
 
 void handleCommand(const uint8_t* data, size_t len) {
@@ -2081,6 +2081,62 @@ inline void timedThrough(const char* stage) {
   if (g_loopTiming.detailed()) g_loopTiming.finish(millis(),stage);
 }
 
+// Treat an empty scan as a bus fault only after an independent RTC probe.
+// A missing display, a single NACK or a bad measurement is not a bus fault.
+void checkSensorBus() {
+#ifndef FAKE_SENSORS
+  const auto& p=sensors::presence();
+  if (!p.ina && !p.mpu && !p.bme && !p.compass && !clockx::rtcPresent())
+    i2cguard::noReply();
+#endif
+}
+
+void serviceSensorBus() {
+  if (!i2cguard::blocked()) return;
+  static uint32_t firstMs=0, attempts=0, lastReport=0;
+  static bool reported=false;
+  const uint32_t now=millis();
+  if (!reported) {
+    const auto f=i2cguard::reason();
+    firstMs=lastReport=now;
+    attempts=0;
+    reported=true;
+    LOGW(M_SENS,"I2C fault=%u addr=%02X SDA=%u SCL=%u dt=%lu ms",
+         unsigned(f.cause),unsigned(f.address),!(f.low&1),!(f.low&2),(unsigned long)f.elapsed);
+    sensors::busUnavailable();
+    clockx::busUnavailable();
+    g_lastEnvMs=0;
+  }
+  if (!i2cguard::due()) return;
+  ++attempts;
+  const bool paused=measurementsPaused();
+  if (i2cguard::recover()) {
+    clockx::reprobe();
+    if (!paused && !i2cguard::blocked()) {
+      sensors::begin(false);
+      checkSensorBus();
+      g_lastSelftestMs=millis();
+      g_lastEnvMs=0;
+    }
+  }
+  if (i2cguard::blocked()) {
+    sensors::busUnavailable();
+    clockx::busUnavailable();
+    if (now-lastReport>=60000u) {
+      lastReport=now;
+      const auto f=i2cguard::reason();
+      LOGW(M_SENS,"I2C fault=%u SDA=%u SCL=%u retry=%lu ms",
+           unsigned(f.cause),!(f.low&1),!(f.low&2),(unsigned long)i2cguard::retryMs());
+    }
+    return;
+  }
+  reported=false;
+  const auto& p=sensors::presence();
+  LOGI(M_SENS,"I2C %lu ms n=%lu RTC=%u INA=%u MPU=%u BME=%u pause=%u",
+       (unsigned long)(millis()-firstMs),(unsigned long)attempts,clockx::rtcPresent(),
+       !paused && p.ina,!paused && p.mpu,!paused && p.bmeIdOk,paused);
+}
+
 void secondTick(uint32_t elapsedMs) {
   g_tick++;
   uint32_t ms = millis();
@@ -2144,7 +2200,9 @@ void secondTick(uint32_t elapsedMs) {
   const bool fixAtDeadline = scheduledGpsLog && logDelay == logic::LOG_FIX_WINDOW_S &&
       N.fix && N.src == 1 && !N.spoof && gps::fixFresh();
   const auto mode = static_cast<logic::GpsMode>(S.gpsMode);
-  const bool pulsed = P.recording && P.power.gpsPulsed(mode);
+  const bool lostAccel = H.phase==hike::ACTIVE && P.recording &&
+      (!sensors::presence().mpu || i2cguard::blocked());
+  const bool pulsed = P.recording && P.power.gpsPulsed(mode,lostAccel);
   // N.fix is also true during the five-sample warm-up and during recovery.
   // If a manual anchor already occupies this second, retry on the next fix.
   const bool accepted = pulsed && newFixThisSecond && N.src == 1 && N.fix &&
@@ -2217,10 +2275,11 @@ void secondTick(uint32_t elapsedMs) {
   publishReadings();
 
   // Самопроверка раз в минуту, часы — раз в 10 мин
-  const bool lostAccel = H.phase==hike::ACTIVE && P.recording && !sensors::presence().mpu;
-  if (ms - g_lastSelftestMs >= (lostAccel ? 3000u : 60000u)) {
-    g_lastSelftestMs = ms;
+  if (!i2cguard::blocked() && ms - g_lastSelftestMs >= (lostAccel ? 3000u : 60000u)) {
     sensors::rescan();
+    if (!i2cguard::blocked()) clockx::reprobe();
+    checkSensorBus();
+    g_lastSelftestMs = millis();
   }
   // Warm RTC wakes may occur more often than the 10-minute clock check.
   const uint32_t up = clockx::uptimeS();
@@ -2312,7 +2371,8 @@ campsleep::Action sleepAction(uint32_t ms) {
   (void)ms;
   return Action::Awake;
 #else
-  if (g_awake.active(ms) || compassusb::active() || ota::exclusive() || keyTest ||
+  if ((i2cguard::blocked() && P.recording && !P.power.low() && !P.power.critical()) ||
+      g_awake.active(ms) || compassusb::active() || ota::exclusive() || keyTest ||
       (powergate::sliderProfile() && (g_sliderOff.busy() || !powergate::sliderWakeMask())))
     return Action::Awake;
   const bool resting = measurementsPaused() || P.power.state() == logic::CAMP ||
@@ -3184,8 +3244,7 @@ void setup() {
   // retries use millis() so buttons, BLE and the power switch keep working.
   const uint32_t remaining = backlight::settleRemainingMs();
   if (remaining) delay(remaining);
-  Wire.begin(PIN_SDA,PIN_SCL,100000);
-  Wire.setTimeOut(50);
+  i2cguard::begin();
   // Read the latched event and restore the original configuration before
   // accelerometer discovery. A button or fallback wake can never pass.
   if (probeWake) {
@@ -3244,6 +3303,7 @@ void setup() {
     N.trend3h=NAN;
   } else {
     sensors::begin(cold);
+    checkSensorBus();
   }
   if (cold || wake == ESP_SLEEP_WAKEUP_EXT0 || !sensors::presence().mpu) P.altitudeQuietSleep = false;
   if (!probeWake && !bootPaused && wake == ESP_SLEEP_WAKEUP_EXT0) {
@@ -3395,6 +3455,11 @@ void loop() {
   if(!actionsBlocked)handleButton(button);
   if (sensors::trial().active()) return;
 
+  if (i2cguard::blocked() && !actionsBlocked && powergate::switchOn() && !g_sliderOff.busy()) {
+    timedThrough("FRONT");
+    serviceSensorBus();
+    timedThrough("I2C");
+  }
   if (ota::exclusive() || measurementsPaused()) compassusb::stop();
   else {
     compassusb::poll(S.headingOffset, S.compassInverted);

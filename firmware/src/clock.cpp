@@ -118,15 +118,19 @@ uint32_t buildTime() {
 
 }  // namespace
 
+bool reprobe() {
+  uint8_t status, who;
+  // A misplaced MPU6050 at 0x68 must never receive RTC writes.
+  g_present = readBytes(0x0F,&status,1) && readBytes(0x75,&who,1) &&
+      (who&0x7E)!=0x68;
+  return g_present;
+}
+
 bool begin(bool cold) {
   if (cold) { g_bootUtc=0; g_unmirrored=false; }
   if(!g_prefsReady)g_prefsReady=g_clockPrefs.begin("rtc-v2",false);
   g_savedTrust=g_prefsReady&&g_clockPrefs.getBool("trusted",false);
-  uint8_t status;
-  g_present=readBytes(0x0F,&status,1);
-  // A misplaced MPU6050 at 0x68 must never receive RTC writes. Fail closed.
-  uint8_t who=0;
-  if(g_present && readBytes(0x75,&who,1) && (who&0x7E)==0x68)g_present=false;
+  reprobe();
   uint32_t utc=0;
   bool halted=true;
   if (!cold && g_sysValid) {
@@ -161,6 +165,7 @@ uint32_t uptimeS() {
 bool trusted() { return g_trusted; }
 Source source() { return g_source; }
 bool rtcPresent() { return g_present; }
+void busUnavailable() { g_present=false; }
 
 void setFromPhone(uint32_t utc) {
   setBase(utc);

@@ -9,6 +9,7 @@
 #include <math.h>
 
 #include "clock.h"
+#include "i2c_guard.h"
 #include "ina_restore.h"
 #include "backlight.h"
 #include "dlog.h"
@@ -98,7 +99,7 @@ struct MpuBus {
     Wire.write(value);
     return Wire.endTransmission()==0;
   }
-  void wait() { delay(10); }
+  void wait() { if (!i2cguard::blocked()) delay(10); }
   void waitMs(unsigned ms) { delay(ms); }
   bool probe(uint8_t addr) { return i2cProbe(addr); }
   bool select(uint8_t reg, bool stop, uint8_t count) {
@@ -433,6 +434,16 @@ void pauseMeasurements() {
   Wire.write(0x39);
   Wire.write(0x98);
   Wire.endTransmission();
+#endif
+}
+
+void busUnavailable() {
+#ifndef FAKE_SENSORS
+  // Keep the last verified Accel72 state for recheck, but do not feed a
+  // missing device to the sampling loop, sleep policy or self-test.
+  g_pres = {};
+  bme.reset();
+  averaging=false;
 #endif
 }
 

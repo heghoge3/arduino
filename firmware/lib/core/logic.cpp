@@ -93,8 +93,11 @@ bool PowerLogic::gpsContinuous(GpsMode mode) const {
   return state_ == MOVING && mode == GPS_ALWAYS;
 }
 
-bool PowerLogic::gpsPulsed(GpsMode mode) const {
-  return state_ == MOVING && mode == GPS_PULSE;
+bool PowerLogic::gpsPulsed(GpsMode mode, bool lostAccel) const {
+  // Missing steps are not evidence of a stop. During recording, keep
+  // acquiring real fixes in bursts, without inventing steps or overriding
+  // low/critical power. The caller cancels pulses on pause.
+  return (state_ == MOVING && mode == GPS_PULSE) || (state_ == CAMP && lostAccel);
 }
 
 bool PowerLogic::gpsForScheduledLog() const {
